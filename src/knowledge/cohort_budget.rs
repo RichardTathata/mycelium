@@ -160,6 +160,7 @@ impl CohortBudget {
 mod tests {
     use super::*;
     use crate::knowledge::cohort::{CohortDeclaration, SignedCohortDeclaration};
+    use crate::mandate::test_sign::FLEET;
     use crate::knowledge::issuer::{MemberKeys, TrustedExternalIssuers};
     use crate::node_id::NodeId;
     use ed25519_dalek::SigningKey;
@@ -185,8 +186,8 @@ mod tests {
                 valid_from_ms: 0,
                 valid_until_ms: u64::MAX,
             };
-            let signature = mycelium_core::tls::sign_bytes(&sk, &declaration.canonical_bytes()).to_vec();
-            v.offer(&SignedCohortDeclaration { declaration, signature }, &Map::<NodeId, MemberKeys>::new(), &ext);
+            let signed = SignedCohortDeclaration::sign(declaration, &mycelium_core::sig::SecretKey::ed25519(&sk), FLEET).unwrap();
+            v.offer(&signed, Some(FLEET), &Map::<NodeId, MemberKeys>::new(), &ext);
         }
         v
     }

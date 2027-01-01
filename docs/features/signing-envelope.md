@@ -13,7 +13,9 @@ the end of the window it gives a call; a door's record that a [grant](grants.md)
 grant; the
 [federation](federation.md) records — a call's credential, a partner's catalogue, a domain's descriptor —; the
 [consensus](consensus-electorates.md) messages; the CA's endorsement of a node's key; [AgentFacts](agentfacts.md), a
-node's document and each field; the [contract net's](contract-net.md) announcements, offers, closes, awards, reports and assessments; and an application's own data.
+node's document and each field; the [contract net's](contract-net.md) announcements, offers, closes, awards, reports and assessments;
+the [knowledge layer's](knowledge-layer.md) records, stream heads and cohort declarations; the head of a node's
+[rights ledger](adaptive-stability.md); and an application's own data.
 **Not built yet:** every other record of the substrate. Each kind moves over in a change of its own.
 
 ## When to use it, and when not

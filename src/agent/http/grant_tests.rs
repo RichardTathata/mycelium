@@ -593,6 +593,7 @@ async fn a_revoked_grant_is_refused_at_every_door_and_stops_admitted_work() {
     // mis-bound grant, the test above), not this. Stated on the feature page.
     #[cfg(feature = "compliance")]
     {
+        a.task_ctx.evidence_journal.get().unwrap().refusals_recorded().await;
         let errored: Vec<String> = a.audit_stream(a.node_id()).into_iter()
             .filter(|r| r.record.action == crate::AuditAction::Invoke && r.record.outcome == crate::AuditOutcome::Error && r.record.principal == agent_principal)
             .filter_map(|r| serde_json::from_str::<serde_json::Value>(r.record.detail.as_deref()?).ok()?["operation_id"].as_str().map(str::to_string))
@@ -645,6 +646,7 @@ async fn a_grant_revoked_between_the_preflight_and_the_registration_refuses_the_
     assert!(error["data"]["found"].as_str().is_some_and(|f| f.contains("revoked")), "what the re-assessment found: {error}");
     assert_eq!(ran.load(Ordering::SeqCst), 0, "the tool did not run");
     // The provider's journal: the permit (`Attempted`), then an execution record for the same attempt saying nothing ran.
+    a.task_ctx.evidence_journal.get().unwrap().refusals_recorded().await;
     let evidence = records(&journal);
     let at_provider = |e: &&AeEvidence| e.enforcement_point == crate::agent::provider_enforcement::ENFORCEMENT_POINT_PROVIDER;
     let none = evidence.iter().filter(at_provider)
@@ -675,6 +677,7 @@ async fn a_permit_the_cohort_budget_refuses_is_recorded_as_nothing_ran() {
     let err = call_deploy(&a, None, &mandate, &args).await.expect_err("the budget is full");
     assert!(err.contains("at_capacity"), "{err}");
     assert_eq!(ran.load(Ordering::SeqCst), 0, "the tool did not run");
+    a.task_ctx.evidence_journal.get().unwrap().refusals_recorded().await;
     let evidence = records(&journal);
     let at_provider = |e: &&AeEvidence| e.enforcement_point == crate::agent::provider_enforcement::ENFORCEMENT_POINT_PROVIDER;
     let permit = evidence.iter().filter(at_provider)
@@ -1216,6 +1219,8 @@ async fn a_protected_call_is_refused_when_its_grant_use_cannot_be_made_durable()
     let err = call_deploy(&a, None, &mandate, &args).await.expect_err("a use that cannot be recorded durably does not run");
     assert!(err.contains("not recorded durably"), "the refusal names the reason: {err}");
     assert_eq!(ran.load(Ordering::SeqCst), 0, "the tool ran nothing");
+    // A refusal is answered first and recorded right after.
+    a.task_ctx.evidence_journal.get().unwrap().refusals_recorded().await;
     let denied = records(&journal).into_iter().filter(|r| r.reason.contains("not recorded durably")).count();
     assert_eq!(denied, 1, "the refusal is a decision on the record");
     // Nothing ran, so the use is not spent: once the disk is back (a repairing snapshot un-poisons the writer), the
@@ -1259,6 +1264,7 @@ async fn a_revocation_the_disk_will_not_take_is_refused_and_the_retried_one_surv
     assert_eq!(status, 503, "a revocation the disk will not take is refused by name: {body}");
     assert_eq!(body["error"], "not_durable", "{body}");
     assert!(body["detail"].as_str().unwrap_or_default().contains("revocation not recorded durably"), "{body}");
+    a.task_ctx.evidence_journal.get().unwrap().refusals_recorded().await;
     let failed = records(&journal).iter().filter(|r| r.execution == crate::agent::action_evaluator::Execution::Failed).count();
     assert_eq!(failed, 1, "the execution record says the revocation was not completed");
     // In this process the revocation stands: the checkpoint was offered to the authority before the write.

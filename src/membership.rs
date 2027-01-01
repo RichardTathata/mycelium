@@ -124,7 +124,7 @@ impl MembershipAuthorities {
         let external = self.external.read().clone();
         match verify_signed_by(&r.authority, &r.canonical_bytes(), &signed.signature, members, &external) {
             Authenticity::Current { .. } => Ok(()),
-            Authenticity::Revoked { .. } => Err(RemovalOffer::Unverifiable(UnverifiableReason::BadSignature)),
+            Authenticity::Revoked { .. } | Authenticity::Retired { .. } => Err(RemovalOffer::Unverifiable(UnverifiableReason::BadSignature)),
             Authenticity::Unverifiable(reason) => Err(RemovalOffer::Unverifiable(reason)),
         }
     }

@@ -13,16 +13,20 @@
 use std::collections::HashMap;
 
 use super::GossipAgent;
-use crate::knowledge::issuer::{MemberKeys, SignAsMemberError};
+use crate::knowledge::issuer::{Issued, MemberKeys, SignAsMemberError};
+use crate::knowledge::heads::SignedHead;
+use crate::knowledge::store::Head;
 use crate::knowledge::{IssuerId, KnowledgeRecord};
 use crate::node_id::NodeId;
+use mycelium_core::sig;
 
 impl GossipAgent {
     /// This node's current view of every member's identity keys, for
     /// [`crate::knowledge::issuer::verify_issuer`].
     ///
     /// A **snapshot**: the keys a judged certificate record names (current and historical, so a signature made before a
-    /// routine rotation still verifies) and, separately, the subset this node has seen **validly revoked**.
+    /// routine rotation still verifies) and, separately, the subset this node has seen **validly revoked**, and the subset the node
+    /// replaced, each with the time of it.
     /// Revoked keys are kept in `retained` on purpose — a record signed under one is still
     /// attributable as history, and verification reports it as `Revoked` rather than failing it.
     ///
@@ -35,24 +39,60 @@ impl GossipAgent {
     /// ([`IssuerId::for_node`] of this node's id).
     ///
     /// The refusal is the point: this API never produces a signature a reader would check against
-    /// another member's keys. (A key holder can of course sign arbitrary bytes with
-    /// [`sign_with_identity`](Self::sign_with_identity); such a signature still verifies only under
-    /// this node's keys, so it cannot make this node another issuer.)
+    /// another member's keys. The signature is for this node's fleet ([`fleet_id`](Self::fleet_id)) and counts in no other.
     pub fn sign_knowledge_record(
         &self,
         record: &KnowledgeRecord,
-    ) -> Result<[u8; 64], SignAsMemberError> {
-        let mine = IssuerId::for_node(&self.node_id);
-        if record.issuer() != &mine {
-            return Err(SignAsMemberError::NotThisMember { issuer: record.issuer().clone() });
+    ) -> Result<sig::Signature, SignAsMemberError> {
+        self.sign_issued(Issued::Record, record.issuer(), &record.canonical_bytes())
+    }
+
+    /// Sign `head` with this node's identity key — **only if the stream is this node's**, and `head` continues the one it signed last there:
+    /// later, with that one's digest as its `prev`. The same head again is signed again.
+    ///
+    /// The node holds the newest head of each of its streams, on its disk where it has `[persistence]`, before it answers. So it never makes a
+    /// fork of its own, and [`own_knowledge_heads`](Self::own_knowledge_heads) can give them under a new key.
+    pub async fn sign_knowledge_head(&self, head: Head) -> Result<SignedHead, SignAsMemberError> {
+        let signature = self.sign_issued(Issued::Head, &head.issuer, &head.canonical_bytes())?;
+        if head.record.issuer != head.issuer {
+            return Err(SignAsMemberError::MismatchedRecord);
         }
-        self.sign_with_identity(&record.canonical_bytes()).ok_or(SignAsMemberError::NoIdentity)
+        self.own_heads.take(self.own_heads_path(), &head).await?;
+        Ok(SignedHead { head, signature })
+    }
+
+    /// The newest head of each of this node's streams, **signed under its present key**: what to send again after
+    /// [`rotate_identity`](Self::rotate_identity), and after a start, which can take a new key too. Readers refuse a head under the
+    /// replaced key until then; the records under it stand. The older heads need no new signature: the newest one names them by digest.
+    ///
+    /// They are what this node held, never what lies in the shared store, where whoever kept its old key could have put one. Without
+    /// `[persistence]` a restarted node holds none, and the application signs its newest heads anew.
+    pub async fn own_knowledge_heads(&self) -> Result<Vec<SignedHead>, SignAsMemberError> {
+        let held = self.own_heads.all(self.own_heads_path()).await?;
+        held.into_iter()
+            .map(|head| Ok(SignedHead { signature: self.sign_issued(Issued::Head, &head.issuer, &head.canonical_bytes())?, head }))
+            .collect()
+    }
+
+    fn own_heads_path(&self) -> Option<std::path::PathBuf> {
+        self.config.persistence.as_ref().map(|p| super::own_heads::path(&p.base_path, &self.node_id))
+    }
+
+    fn sign_issued(&self, what: Issued, issuer: &IssuerId, payload: &[u8]) -> Result<sig::Signature, SignAsMemberError> {
+        if issuer != &IssuerId::for_node(&self.node_id) {
+            return Err(SignAsMemberError::NotThisMember { issuer: issuer.clone() });
+        }
+        let tls = self.task_ctx.tls.get().ok_or(SignAsMemberError::NoIdentity)?;
+        let key = sig::SecretKey::ed25519(&tls.signing_key());
+        // It fails without a fleet, which is given, or for a key of another suite, which this is not.
+        what.sign(issuer, payload, &key, Some(tls.fleet())).map_err(|_| SignAsMemberError::NoIdentity)
     }
 }
 
 /// The member-key snapshot behind [`GossipAgent::knowledge_member_keys`], from a task context: for records that **stand** and
 /// say when they were made (a knowledge record, a member's removal, a capability policy). A key its node retired still
-/// verifies one, so a routine rotation takes none of them back. One it called stolen does not.
+/// verifies one, so a routine rotation takes none of them back; `retired` says until when, which the knowledge layer holds a record's
+/// date against. One it called stolen does not.
 pub(crate) fn member_keys_of(ctx: &super::TaskCtx) -> HashMap<NodeId, MemberKeys> {
     keys_of(ctx, true)
 }
@@ -110,6 +150,10 @@ fn keys_of(ctx: &super::TaskCtx, past: bool) -> HashMap<NodeId, MemberKeys> {
         // about who signed, so it is not offered, and a record under it reads as unknown rather than as revoked.
         entry.retained.retain(|k| trusted.contains(k) || ctx.is_key_revoked(node, k));
         entry.revoked = entry.retained.iter().filter(|k| !trusted.contains(*k)).copied().collect();
+        if past {
+            let ended = |k: &[u8; 32]| ctx.is_key_retired(node, k).then(|| ctx.key_standing.end_of(node, k)).flatten();
+            entry.retired = entry.retained.iter().filter_map(|k| Some((*k, mycelium_core::hlc::physical_ms(ended(k)?.cut_off)))).collect();
+        }
     }
     out
 }

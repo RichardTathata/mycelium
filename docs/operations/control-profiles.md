@@ -84,6 +84,10 @@ which reading you are looking at.
                            allocated_by, term, state: RightState::Serving, valid_until_ms }).await?;
    provisioner.with_install_rights(ledger, holder, "installs", signing_key);   // mycelium-wasm-host
    ```
+   The head it publishes at `rights/head/{holder}` is signed for the node's fleet, so the node needs a `[tls]` identity; without one the
+   head goes out unsigned, a claim nobody can check, and a warning says so once.
+   If `allocate` answers `NotDurable`, do not give those units to anybody else: the change may be on disk. Every further
+   change is then `Unsettled` until you drop the ledger and open it again, which reads what is there.
    The journal is **node-local, never gossiped**, and belongs in the backup set beside
    `auto_cert_dir` ([deployment.md § Backup & restore](deployment.md#backup--restore)). An unallocated node under this profile is refused every install —
    visibly, which is the point, and not what you want by surprise.

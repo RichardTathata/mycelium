@@ -1100,6 +1100,8 @@ fn warnings_during(f: impl FnOnce()) -> Vec<String> {
         fn exit(&self, _: &tracing::span::Id) {}
     }
     let seen = Arc::new(Mutex::new(Vec::new()));
+    // Never the default: with one subscriber alone another test's thread can switch a log line off for all (test_util's `Warnings`).
+    let _second = tracing::Dispatch::new(Capture(Arc::default()));
     tracing::subscriber::with_default(Capture(Arc::clone(&seen)), f);
     let out = seen.lock().unwrap().clone();
     #[allow(clippy::let_and_return)] // the guard must drop before `seen` does

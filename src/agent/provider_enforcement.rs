@@ -234,10 +234,10 @@ impl ProviderBudget {
     }
 
     /// Offer a signed cohort declaration to this provider's view.
-    pub(crate) fn offer(&self, signed: &SignedCohortDeclaration, members: &impl MemberKeySource) -> CohortOffer {
+    pub(crate) fn offer(&self, signed: &SignedCohortDeclaration, fleet: Option<mycelium_core::sig::FleetId>, members: &impl MemberKeySource) -> CohortOffer {
         // A snapshot before the view's lock: the shared set's lock is never held with another (lock-order row 77).
         let external = self.external.read().clone();
-        self.view.write().unwrap_or_else(|e| e.into_inner()).offer(signed, members, &external)
+        self.view.write().unwrap_or_else(|e| e.into_inner()).offer(signed, fleet, members, &external)
     }
 
     /// Calls refused for want of room since the budget was attached.
@@ -1316,10 +1316,14 @@ mod tests {
             valid_from_ms: 0,
             valid_until_ms: wall + 3_600_000,
         };
-        let signed = SignedCohortDeclaration {
-            signature: crate::tls::sign_bytes(&operator, &declaration.canonical_bytes()).to_vec(),
-            declaration,
-        };
+        let key = mycelium_core::sig::SecretKey::ed25519(&operator);
+        let elsewhere = SignedCohortDeclaration::sign(declaration.clone(), &key, mycelium_core::sig::FleetId::from_bytes([1; 32]).unwrap()).unwrap();
+        assert_eq!(
+            agent.offer_cohort_declaration(&elsewhere),
+            Some(CohortOffer::Unverifiable(crate::knowledge::issuer::UnverifiableReason::BadSignature)),
+            "signed for another fleet"
+        );
+        let signed = SignedCohortDeclaration::sign(declaration, &key, agent.fleet_id().expect("the node's fleet")).unwrap();
         assert_eq!(agent.offer_cohort_declaration(&signed), Some(CohortOffer::Accepted));
 
         let held: Arc<Mutex<Vec<RpcRequest>>> = Arc::default();

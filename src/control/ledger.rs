@@ -15,8 +15,9 @@
 //! # The three rules the type enforces
 //!
 //! - **Persisted before acting.** Every mutation is appended and fsynced *first*, and applied to the
-//!   in-memory view only on an `OnDisk` receipt. A right whose record did not reach disk has not
-//!   been allocated, and the view says so.
+//!   in-memory view only on an `OnDisk` receipt. After a change whose record **may or may not** have reached
+//!   the disk, the ledger changes nothing more until it is opened again and has read what is there
+//!   ([`LedgerRefusal::Unsettled`]): units given out in doubt could otherwise be given out twice.
 //! - **Never reclaimed because an owner vanished from discovery.** There is no method on this type
 //!   that takes a peer set, a membership table or a heartbeat. A right leaves the ledger by its
 //!   holder's release, its term's expiry, or its allocator's revocation — and by nothing else.
@@ -42,6 +43,8 @@ use crate::agent::journal::{Appended, Journal, JournalError};
 use crate::mandate::{PrincipalId, TermId};
 use mycelium_core::receipt::LocalDurability;
 use mycelium_core::serde_fixint;
+#[cfg(feature = "tls")]
+use mycelium_core::sig;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -161,9 +164,13 @@ pub enum LedgerEvent {
 /// Why the ledger refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LedgerRefusal {
-    /// The record did not reach disk, so nothing happened. Carries the journal's own reason — a
-    /// full queue, a persistence failure, or *unknown*, which is a different claim from failure.
+    /// The record is not known to be on disk, and the view is unchanged. Carries the journal's own reason. A **full queue**
+    /// wrote nothing. Any other reason leaves a change of rights in doubt: it may be found at the next open, and until then
+    /// every further change is [`Unsettled`](Self::Unsettled).
     NotDurable(JournalError),
+    /// An earlier change is in doubt, so what is allocated is not known here, and nothing more is changed: open the ledger again,
+    /// which reads what reached the disk.
+    Unsettled,
     /// This `(holder, term)` is already live. A term is an appointment; allocating it twice is the
     /// double issue the ledger exists to prevent.
     Duplicate {
@@ -194,7 +201,11 @@ pub enum LedgerRefusal {
 impl std::fmt::Display for LedgerRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::NotDurable(e) => write!(f, "not recorded, so not done: {e}"),
+            Self::NotDurable(e) => write!(f, "not known to be recorded: {e}"),
+            Self::Unsettled => write!(
+                f,
+                "an earlier change may or may not have reached the disk: open the ledger again before changing more"
+            ),
             Self::Duplicate { holder, term } => {
                 write!(f, "right {holder}/{term} is already live; a term is allocated once")
             }
@@ -298,28 +309,64 @@ pub struct RightsHead {
 }
 
 impl RightsHead {
-    /// The bytes a signature covers.
+    /// The bytes a signature covers, as the payload of the signing envelope.
     pub fn canonical_bytes(&self) -> Vec<u8> {
         serde_fixint::to_vec(self).unwrap_or_default()
     }
 
-    /// Does `signature` verify over this head under `key`?
+    /// This head without a signature: a claim nobody can check.
+    pub fn unsigned(self) -> PublishedRightsHead {
+        PublishedRightsHead { head: self, signature: Vec::new() }
+    }
+
+    /// This head signed with the holder's `key` as `rights/head`, for `fleet` (`GossipAgent::fleet_id`): it verifies in no other.
     #[cfg(feature = "tls")]
-    pub fn verify(&self, key: &[u8; 32], signature: &[u8]) -> bool {
-        mycelium_core::tls::verify_bytes(key, &self.canonical_bytes(), signature)
+    pub fn sign(self, key: &sig::SecretKey, fleet: sig::FleetId) -> Result<PublishedRightsHead, sig::SignError> {
+        let signature = sig::sign(&sig::domain::RIGHTS_HEAD, fleet, key, &self.canonical_bytes())?.to_bytes();
+        Ok(PublishedRightsHead { head: self, signature })
     }
 }
 
+/// Why [`PublishedRightsHead::verify`] refused a head.
+#[cfg(feature = "tls")]
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RightsHeadRefused {
+    /// It carries no signature: a claim without proof, and not a forged one.
+    Unsigned,
+    /// It is the head of another holder than the one asked about.
+    AnotherHolder,
+    /// Its 64 bytes are a signature as Mycelium 2.x made it. The holder's node has to be upgraded.
+    Release2x,
+    /// None of the keys given signed it, for this fleet.
+    Signature(sig::Refusal),
+}
+
+#[cfg(feature = "tls")]
+impl std::fmt::Display for RightsHeadRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unsigned => write!(f, "the head is unsigned: a claim without proof"),
+            Self::AnotherHolder => write!(f, "the head is another holder's"),
+            Self::Release2x => write!(f, "the head is signed as Mycelium 2.x did: upgrade the holder's node"),
+            Self::Signature(r) => write!(f, "{r}"),
+        }
+    }
+}
+
+#[cfg(feature = "tls")]
+impl std::error::Error for RightsHeadRefused {}
+
 /// What actually enters the medium at `rights/head/{holder}` (item 4 PR 4c): the head and the
-/// holder's Ed25519 signature over [`RightsHead::canonical_bytes`] — **empty when the holder had no
-/// signing key**, in which case the head is a claim without proof and a reader must say so rather
+/// holder's signature over [`RightsHead::canonical_bytes`] — **empty when the holder signed none**,
+/// in which case the head is a claim without proof and a reader must say so rather
 /// than treat absence as validity. Encoded with `serde_fixint`, the byte layer under every other
 /// signed document here.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PublishedRightsHead {
     /// The claim.
     pub head: RightsHead,
-    /// The signature over `head.canonical_bytes()`, or empty.
+    /// The signature ([`RightsHead::sign`]) as the envelope's 73 bytes, or empty.
     pub signature: Vec<u8>,
 }
 
@@ -338,6 +385,24 @@ impl PublishedRightsHead {
     pub fn is_signed(&self) -> bool {
         !self.signature.is_empty()
     }
+
+    /// Is this the head of `holder`, signed for `fleet` with one of `keys`? `holder` is the name in the key it was found under,
+    /// `fleet` the reader's own (`GossipAgent::fleet_id`), and `keys` what the reader trusts for that holder.
+    #[cfg(feature = "tls")]
+    pub fn verify(&self, holder: &PrincipalId, fleet: sig::FleetId, keys: &[sig::PublicKey]) -> Result<(), RightsHeadRefused> {
+        if &self.head.holder != holder {
+            return Err(RightsHeadRefused::AnotherHolder);
+        }
+        match self.signature.len() {
+            0 => return Err(RightsHeadRefused::Unsigned),
+            64 => return Err(RightsHeadRefused::Release2x),
+            _ => {}
+        }
+        let signature = sig::Signature::from_bytes(&self.signature).map_err(RightsHeadRefused::Signature)?;
+        sig::verify(&sig::domain::RIGHTS_HEAD, fleet, keys, &self.head.canonical_bytes(), &signature)
+            .map(|_| ())
+            .map_err(RightsHeadRefused::Signature)
+    }
 }
 
 /// The ledger: a journal and the view folded from it. **Single-owner** (`&mut self`); how it is
@@ -346,6 +411,8 @@ pub struct RightsLedger {
     journal:  Arc<Journal>,
     view:     LedgerView,
     last_seq: Option<u64>,
+    /// A change of rights was handed to the journal and its fate is not known: the view may lack a right that is on disk.
+    in_doubt: bool,
 }
 
 impl RightsLedger {
@@ -368,13 +435,13 @@ impl RightsLedger {
             view.apply(&ev);
             last_seq = Some(i as u64);
         }
-        Ok(Self { journal, view, last_seq })
+        Ok(Self { journal, view, last_seq, in_doubt: false })
     }
 
     /// A ledger over a journal supplied by the test — how a stalled writer is arranged.
     #[cfg(test)]
     pub(crate) fn with_journal(journal: Arc<Journal>) -> Self {
-        Self { journal, view: LedgerView::default(), last_seq: None }
+        Self { journal, view: LedgerView::default(), last_seq: None, in_doubt: false }
     }
 
     /// The folded view.
@@ -386,7 +453,22 @@ impl RightsLedger {
     /// journal says `OnDisk`.
     async fn record(&mut self, ev: LedgerEvent) -> Result<Appended, LedgerRefusal> {
         let bytes = serde_fixint::to_vec(&ev).map_err(|e| LedgerRefusal::Encoding(format!("{e:?}")))?;
-        let appended = self.journal.append(bytes).await.map_err(LedgerRefusal::NotDurable)?;
+        // A refusal's record changes no right: whether it landed is not a doubt about what is allocated.
+        let changes_rights = !matches!(ev, LedgerEvent::AdmissionRejected { .. });
+        if changes_rights {
+            self.settled()?;
+            // Before the wait: a caller that stops waiting leaves the record's fate unknown too.
+            self.in_doubt = true;
+        }
+        let appended = match self.journal.append(bytes).await {
+            Ok(appended) => appended,
+            Err(e) => {
+                if changes_rights && e == JournalError::Saturated {
+                    self.in_doubt = false; // never queued, so never written
+                }
+                return Err(LedgerRefusal::NotDurable(e));
+            }
+        };
         if appended.durability != LocalDurability::OnDisk {
             return Err(LedgerRefusal::NotDurable(JournalError::Failed(format!(
                 "receipt was {:?}, not OnDisk",
@@ -395,12 +477,16 @@ impl RightsLedger {
         }
         self.view.apply(&ev);
         self.last_seq = Some(appended.seq);
+        if changes_rights {
+            self.in_doubt = false;
+        }
         Ok(appended)
     }
 
     /// Allocate a right. Refused as [`Duplicate`](LedgerRefusal::Duplicate) if the same
     /// `(holder, term)` is live — a term is allocated once.
     pub async fn allocate(&mut self, right: Right) -> Result<Appended, LedgerRefusal> {
+        self.settled()?;
         if self.view.live.contains_key(&right.key()) {
             return Err(LedgerRefusal::Duplicate { holder: right.holder, term: right.term });
         }
@@ -486,7 +572,12 @@ impl RightsLedger {
         }
     }
 
+    fn settled(&self) -> Result<(), LedgerRefusal> {
+        if self.in_doubt { Err(LedgerRefusal::Unsettled) } else { Ok(()) }
+    }
+
     fn require_live(&self, holder: &PrincipalId, term: &TermId) -> Result<(), LedgerRefusal> {
+        self.settled()?;
         if self.view.live.contains_key(&(holder.clone(), term.clone())) {
             Ok(())
         } else {
@@ -574,6 +665,71 @@ mod tests {
         assert_eq!(l.head(&p("a")).seq, 0);
     }
 
+    /// **Units whose allocation is in doubt are not given out twice** (#1191). The disk answers late: the allocator is told
+    /// `DeliveryUnknown`, and the record lands. Until the ledger is opened again and has read what is there, it changes nothing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn units_whose_allocation_is_in_doubt_are_not_given_out_twice() {
+        use std::sync::atomic::{AtomicU8, Ordering::SeqCst};
+        let path = temp("doubt");
+        let hold = Arc::new(AtomicU8::new(crate::agent::journal::HELD));
+        let journal = Journal::open_with_held_sync(&path, STREAM, Arc::clone(&hold)).unwrap();
+        journal.set_ack_timeout_ms(50);
+        let mut l = RightsLedger::with_journal(Arc::clone(&journal));
+        assert_eq!(l.allocate(right("a", "term-1", "gpu-slots", 4)).await.unwrap_err(), LedgerRefusal::NotDurable(JournalError::DeliveryUnknown));
+        // The disk answers after all, and the allocator, told the first was not done, gives the units to another.
+        hold.store(0, SeqCst);
+        journal.set_ack_timeout_ms(5_000);
+        assert_eq!(l.release(&p("a"), &t("term-1")).await, Err(LedgerRefusal::Unsettled), "not `Unknown`: it may be live");
+        let second = l.allocate(right("b", "term-1", "gpu-slots", 4)).await;
+        drop((l, journal));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let again = loop {
+            match RightsLedger::open(&path) {
+                Ok(l) => break l,
+                Err(e) => assert!(std::time::Instant::now() < deadline, "{e}"),
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        };
+        let held = (again.view().held_units(&p("a"), "gpu-slots"), again.view().held_units(&p("b"), "gpu-slots"));
+        assert_eq!(held, (4, 0), "four units, given out once (the second answer was {second:?})");
+        assert_eq!(second, Err(LedgerRefusal::Unsettled));
+    }
+
+    /// What puts it in doubt, and what does not: a queue that was full wrote nothing, and a refusal's own record changes no
+    /// right, so neither stops the next allocation.
+    #[tokio::test]
+    async fn only_a_change_of_rights_whose_fate_is_unknown_stops_the_ledger() {
+        use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+        let stall = Arc::new(AtomicU32::new(1));
+        let mut l = RightsLedger::with_journal(Journal::open_with_hooks(temp("doubt-kinds"), STREAM, None, Some(Arc::clone(&stall))).unwrap());
+        let unknown = || LedgerRefusal::NotDurable(JournalError::DeliveryUnknown);
+        assert_eq!(l.admit(&p("a"), "gpu-slots", 1).await, Err(unknown()), "the refusal's record is in doubt");
+        l.allocate(right("a", "term-1", "gpu-slots", 4)).await.expect("no right is");
+        stall.store(1, SeqCst);
+        assert_eq!(l.transition(&p("a"), &t("term-1"), RightState::Serving).await, Err(unknown()));
+        assert_eq!(l.allocate(right("b", "term-1", "gpu-slots", 1)).await, Err(LedgerRefusal::Unsettled));
+        assert_eq!(l.admit(&p("a"), "gpu-slots", 5).await, Err(LedgerRefusal::Rejected { requested: 5, available: 4 }), "and a refusal is still recorded");
+        assert_eq!(l.view().rejections(), 1);
+
+        // A queue with no room.
+        let mut full = RightsLedger::with_journal(Journal::full(STREAM));
+        for _ in 0..2 {
+            assert_eq!(full.allocate(right("a", "term-1", "gpu-slots", 4)).await, Err(LedgerRefusal::NotDurable(JournalError::Saturated)));
+        }
+    }
+
+    /// An allocation whose caller stopped waiting is in doubt too: nobody heard its answer.
+    #[tokio::test]
+    async fn an_allocation_its_caller_dropped_is_in_doubt() {
+        let mut l = RightsLedger::with_journal(Journal::stalled(STREAM));
+        {
+            let mut first = Box::pin(l.allocate(right("a", "term-1", "gpu-slots", 4)));
+            let polled = std::future::poll_fn(|cx| std::task::Poll::Ready(first.as_mut().poll(cx).is_pending())).await;
+            assert!(polled, "the premise: handed to the journal, and not answered");
+        }
+        assert_eq!(l.allocate(right("b", "term-1", "gpu-slots", 4)).await, Err(LedgerRefusal::Unsettled));
+    }
+
     /// **`admission.rejected` beside the completions.** An over-request is refused *and recorded*,
     /// and the record survives a reopen.
     #[tokio::test]
@@ -655,22 +811,30 @@ mod tests {
         assert_ne!(h.canonical_bytes(), l.head(&p("b")).canonical_bytes());
     }
 
-    /// The head's signature covers its canonical bytes; a changed total does not verify.
+    /// **A published head is the holder's, for this fleet, or the refusal says what it is.** Before, it was a `bool`, and one key in
+    /// two fleets proved in the one what it held in the other.
     #[cfg(feature = "tls")]
-    #[tokio::test]
-    async fn a_signed_head_does_not_verify_once_a_total_changes() {
-        use ed25519_dalek::SigningKey;
-        let key = SigningKey::from_bytes(&[7u8; 32]);
-        let pubkey = key.verifying_key().to_bytes();
+    #[test]
+    fn a_published_head_is_refused_by_name() {
+        use mycelium_core::sig::{FleetId, Refusal, SecretKey};
+        let key = |seed| SecretKey::ed25519(&ed25519_dalek::SigningKey::from_bytes(&[seed; 32]));
+        let (mine, other) = (key(1), key(2));
+        let (here, elsewhere) = (FleetId::from_bytes([1; 32]).unwrap(), FleetId::from_bytes([2; 32]).unwrap());
+        let head = RightsHead { holder: p("a"), seq: 3, totals: vec![("gpu-slots".into(), 4)] };
+        let keys = [mine.public().clone()];
+        // As a reader finds it, at the key of `a`.
+        let read = |published: PublishedRightsHead| PublishedRightsHead::decode(&published.encode()).unwrap().verify(&p("a"), here, &keys);
 
-        let mut l = RightsLedger::open(temp("sign")).unwrap();
-        l.allocate(right("a", "term-1", "gpu-slots", 4)).await.unwrap();
-        let head = l.head(&p("a"));
-        let sig = mycelium_core::tls::sign_bytes(&key, &head.canonical_bytes());
-        assert!(head.verify(&pubkey, &sig));
-
-        let mut forged = head.clone();
-        forged.totals[0].1 = 40;
-        assert!(!forged.verify(&pubkey, &sig), "a bigger claim under the old signature is caught");
+        let good = head.clone().sign(&mine, here).unwrap();
+        assert_eq!((good.signature.len(), read(good.clone())), (73, Ok(())));
+        assert_eq!(read(head.clone().unsigned()), Err(RightsHeadRefused::Unsigned));
+        assert_eq!(read(head.clone().sign(&mine, elsewhere).unwrap()), Err(RightsHeadRefused::Signature(Refusal::Signature)));
+        assert!(matches!(read(head.clone().sign(&other, here).unwrap()), Err(RightsHeadRefused::Signature(_))));
+        let more = RightsHead { totals: vec![("gpu-slots".into(), 40)], ..head.clone() };
+        assert_eq!(read(PublishedRightsHead { head: more, ..good }), Err(RightsHeadRefused::Signature(Refusal::Signature)));
+        let bs = RightsHead { holder: p("b"), ..head.clone() };
+        assert_eq!(read(bs.sign(&mine, here).unwrap()), Err(RightsHeadRefused::AnotherHolder), "b's head, copied to a's key");
+        assert_eq!(read(PublishedRightsHead { signature: vec![7; 64], head: head.clone() }), Err(RightsHeadRefused::Release2x));
+        assert!(matches!(read(PublishedRightsHead { signature: vec![7; 65], head }), Err(RightsHeadRefused::Signature(_))));
     }
 }
