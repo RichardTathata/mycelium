@@ -703,7 +703,7 @@ impl DiskStagedSource {
             }
             file.flush().await.map_err(|e| disk("flush", e))?;
             drop(file);
-            let actual = ArtifactId::from_hex(&format!("{:x}", hasher.finalize())).map_err(|e| (None, e.to_string()))?;
+            let actual = ArtifactId::from_bytes(hasher.finalize().into());
             if actual != *id {
                 return Err((Some(PullEnd::WrongBytes), format!("artifact hash mismatch: expected {id}, got {actual}")));
             }
@@ -847,7 +847,7 @@ mod tests {
             h.update(&buf[..n]);
             off += n as u64;
         }
-        ArtifactId::from_hex(&format!("{:x}", h.finalize())).unwrap()
+        ArtifactId::from_bytes(h.finalize().into())
     }
 
     #[derive(Clone, Copy)]

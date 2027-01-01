@@ -196,6 +196,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **`sha2` 0.11** in every crate of the workspace: on Arm it uses the processor's SHA instructions, which 0.10 did only with an assembly
+  build. 64 KiB in about 30 µs for 185–204, `arguments_digest` of 1 KB in 3.3–3.7 for 5.7–6.4 (Apple M2 Max, release build). No digest
+  changes: each one written, signed or sent is pinned by a value taken before. The wasm host still compiles 0.10 beside it, for `cranelift-codegen`.
 - **Breaking: a capability name that ends in `.store` is reserved** (`deprecations.md` §293, #1176) for the state of a companion's
   store: every door that advertises for a client refuses it, and no catalogue line may provide it.
 - **Breaking: knowledge records, stream heads, cohort declarations and rights heads are signed in the signing envelope**

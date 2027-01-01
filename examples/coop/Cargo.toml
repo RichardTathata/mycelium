@@ -157,6 +157,6 @@ reqwest            = { version = "0.12", features = ["json"] }
 ed25519-dalek      = "3"
 # procurement_authority: an evidence correction cites the content hash of the record it replaces,
 # derived the same way the journal and the exporter derive it.
-sha2               = "0.10"
+sha2               = "0.11"
 # card_feed: a card and its signature travel as base64 inside an evidence record.
 base64             = "0.22"

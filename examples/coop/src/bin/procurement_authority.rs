@@ -169,7 +169,7 @@ async fn main() {
     first.kind = RecordKind::Execution;
     let first_hash = {
         use sha2::{Digest, Sha256};
-        format!("{:x}", Sha256::digest(serde_json::to_vec(&first).expect("encode")))
+        Sha256::digest(serde_json::to_vec(&first).expect("encode")).iter().map(|b| format!("{b:02x}")).collect::<String>()
     };
     let mut corrected =
         AeEvidence::for_decision(&within, &permit, Execution::Failed, ENFORCEMENT_POINT);
