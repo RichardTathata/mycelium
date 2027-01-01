@@ -420,6 +420,8 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
             let r = &ctx.agent_ctx.grant_issued_refused;
             let n = |v: &std::sync::atomic::AtomicU64| v.load(std::sync::atomic::Ordering::Relaxed);
             body["grant_issued_refused"] = json!({ "revoke": n(&r.revoke), "agent_wait": n(&r.agent_wait), "status": n(&r.status) });
+            // Reads, too: something at `…/refused` that no node signed for that request (#1222).
+            body["grant_refusals_unverified"] = json!(n(&ctx.agent_ctx.grant_refusals_unverified));
         }
         // #911: grant decisions the decision and revoke routes refused on authority grounds before the evaluator ran,
         // by refusal code — each also an evidence record where an action evaluator is attached. In memory.
@@ -435,6 +437,8 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
             let g = &ctx.agent_ctx.grant_uses;
             body["grant_use"] = json!(Odd::ALL.iter().map(|o| (o.label(), g.counted(*o))).collect::<std::collections::BTreeMap<_, _>>());
             // Entries of this node's grant-use journal that did not decode at start: each is a use it has forgotten.
+            // The deletions at grants' revocation keys this node remembers, and those that found no room (#1167).
+            body["grant_endings"] = json!({ "held": g.ended_len(), "refused": g.ended_refused.load(std::sync::atomic::Ordering::Relaxed) });
             body["grant_use_journal_undecoded"] = json!(g.undecoded.load(std::sync::atomic::Ordering::Relaxed));
         }
         // Identity-and-lifecycle I7-S, PR 2: the spent-decision memory — decisions refused because this node's own record
@@ -451,6 +455,7 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
                 "journal_undecoded": n(&m.undecoded),
                 "compactions_failed": n(&m.compactions_failed),
                 "revocations_restated": n(&m.restated),
+                "revocations_reasserted": n(&m.reasserted),
                 "revocation_journal_failures": n(&m.revocation_journal_failures),
                 "remembers": m.remembers(),
                 "held": m.len(),
@@ -482,6 +487,15 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
         body["call_records_collected"] = json!(n(&c.call_records_collected));
         body["call_records_unverifiable"] = json!(n(&c.call_records_unverifiable));
         body["grant_records_collected"] = json!(n(&c.grant_records_collected));
+        // The gateway's own journal of the calls it issued: whether it takes entries, what the start took over from it, and what it
+        // could not read.
+        body["call_journal"] = json!({
+            "open": c.journal.takes_entries(),
+            "restored": n(&c.journal.restored),
+            "unreadable": n(&c.journal.unreadable),
+            "undecoded": n(&c.journal.undecoded),
+            "trims_failed": n(&c.journal.trims_failed),
+        });
         // Identity-and-lifecycle I4, PR 3: this gateway's cancel receipts by class — what each provider answered for
         // its own stop, or why there is no answer (`delivery_unknown` is never a negative); the cancel-forwards this
         // node refused as a provider, by reason; and the `/mcp` door's `notifications/cancelled` table: cancels made,

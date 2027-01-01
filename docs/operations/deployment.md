@@ -407,6 +407,9 @@ the **old** snapshot and an **empty** tail: every record that was in the tail is
 it took. The WAL makes a *single* file consistent under a torn write; it does not make two files
 consistent with each other across a compaction. (External readiness review, 2026-09-26.)
 
+**Run the backup as the node's user, or as root:** nobody else can read what a node keeps
+([which files](../guide/deprecations.md#298-what-a-node-keeps-on-disk-is-its-own-users-alone-to-read-300)).
+
 **Supported backup, pick one:**
 
 1. **Quiesced copy.** Stop the node (or `SIGTERM` and wait for `/health` to go away), copy the

@@ -266,6 +266,8 @@ pub struct Opened<B> {
     pub cut: Option<Cut>,
     /// Damaged files, under the names they were kept as.
     pub kept: Vec<PathBuf>,
+    /// While the history is incomplete: the name of the newest damaged file, also of an earlier life's.
+    pub lost_with: Option<String>,
 }
 
 impl<B> std::fmt::Debug for Opened<B> {
@@ -567,6 +569,8 @@ struct Current {
     synced: u64,
     /// Appends are refused, and why.
     refusing: Option<Refused>,
+    /// The largest write that failed and was taken back, since one as large was made. The disk is full, as a rule.
+    failed: usize,
     incomplete: bool,
     rewriting: bool,
     /// A sync of the file is under way. One at a time: the system tells one caller of a failed write-back, and the next
@@ -582,6 +586,7 @@ struct Shown {
     incomplete: AtomicBool,
     rewriting: AtomicBool,
     refusing: AtomicU8,
+    failed: AtomicBool,
 }
 
 impl Shown {
@@ -591,6 +596,7 @@ impl Shown {
         self.incomplete.store(c.incomplete, Relaxed);
         self.rewriting.store(c.rewriting, Relaxed);
         self.refusing.store(c.refusing.map_or(0, |why| why as u8), Relaxed);
+        self.failed.store(c.failed > 0, Relaxed);
     }
 }
 
@@ -670,6 +676,8 @@ fn numbered(name: &str, kind: &str) -> Option<u64> {
 const UNFINISHED: &str = "new";
 /// A damaged file is kept under this and its number.
 const KEPT: &str = "damaged-";
+/// Damage whose file somebody has taken away.
+const UNNAMED: &str = "damaged-unnamed";
 
 impl Log {
     /// Open the log of `config`, or begin one, and read what it holds.
@@ -802,7 +810,7 @@ impl Log {
                     }
                 }
                 disk.sync_names().map_err(io("syncing", ""))?;
-                Current { file: Arc::clone(file), number, end, said: end, synced: synced.min(end), refusing: None, incomplete, rewriting: false, syncing: false }
+                Current { file: Arc::clone(file), number, end, said: end, synced: synced.min(end), refusing: None, failed: 0, incomplete, rewriting: false, syncing: false }
             }
             _ => {
                 // past the files that were kept, too: none of them is ever written over
@@ -831,7 +839,7 @@ impl Log {
                 if !files.is_empty() {
                     disk.sync_names().map_err(io("syncing", ""))?;
                 }
-                Current { file: to.file, number, end: to.end, said: to.said, synced: to.said, refusing: None, incomplete, rewriting: false, syncing: false }
+                Current { file: to.file, number, end: to.end, said: to.said, synced: to.said, refusing: None, failed: 0, incomplete, rewriting: false, syncing: false }
             }
         };
         let shown = Shown::default();
@@ -845,7 +853,12 @@ impl Log {
         if damaged {
             tracing::error!(log = %config.dir.display(), ?kept, live = ledger.live_len(), "item log: damaged before its last synced record; every whole record was taken, the file is kept, and the history is incomplete");
         }
-        Ok(Opened { log, ledger, history, cut: cut.map(|c| c.1), kept })
+        let lost_with = (history == History::Incomplete).then(|| {
+            let now = kept.iter().filter_map(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
+            let newest = names.iter().cloned().chain(now).filter(|n| numbered(n, KEPT).is_some()).max();
+            newest.unwrap_or_else(|| UNNAMED.into())
+        });
+        Ok(Opened { log, ledger, history, cut: cut.map(|c| c.1), kept, lost_with })
     }
 
     /// Everything up to the end is on the disk: say so in the file, and put that on the disk too.
@@ -881,6 +894,7 @@ impl Log {
         }
         frames.seal(&self.owner, c.number, c.end);
         if let Err(error) = c.file.append(&frames.bytes) {
+            c.failed = c.failed.max(frames.bytes.len());
             // Part of it may be there. Take it back, or nothing may be written behind it.
             if let Err(e) = c.file.cut(c.end) {
                 c.refusing = Some(Refused::Write);
@@ -890,7 +904,29 @@ impl Log {
             return Err(LogError::Io { doing: "writing", path: self.path(c.number), error });
         }
         c.end += frames.bytes.len() as u64;
+        if frames.bytes.len() >= c.failed {
+            c.failed = 0;
+        }
         Ok(())
+    }
+
+    /// Whether there is room again for the largest write that failed: try, and take it back. Nobody may be writing any more, as on a
+    /// node that gave its role away for this.
+    fn try_for_room(&self) {
+        let mut c = self.current.lock();
+        if c.failed == 0 || c.refusing.is_some() {
+            return;
+        }
+        let fits = c.file.append(&vec![0; c.failed]);
+        match c.file.cut(c.end) {
+            Ok(()) if fits.is_ok() => c.failed = 0,
+            Ok(()) => {}
+            Err(error) => {
+                c.refusing = Some(Refused::Write);
+                tracing::error!(log = %self.dir.display(), %error, "item log: what was written to try for room could not be taken back; changes are refused until a rewrite");
+            }
+        }
+        self.shown.show(&c);
     }
 
     /// Write `changes` down, all or none. **Only then may they be applied.** `Ok` says that they are written, not that they
@@ -986,9 +1022,22 @@ impl Log {
         [Refused::Write, Refused::Sync, Refused::Rename, Refused::Name].into_iter().find(|r| *r as u8 == why)
     }
 
+    /// Whether it takes changes, as far as it knows: it refuses none, and no write failed that would not fit still. **A write that
+    /// failed is one thing, a log that refuses is another:** here changes go on being tried, and smaller ones may fit.
+    pub fn accepts(&self) -> bool {
+        self.refusing().is_none() && !self.shown.failed.load(Relaxed)
+    }
+
     /// Bytes in the file, and those of them that no sync has covered.
     pub fn bytes(&self) -> (u64, u64) {
         (self.shown.end.load(Relaxed), self.shown.unsynced.load(Relaxed))
+    }
+
+    /// The part of the upkeep that [`Store::maintain`](super::Store::maintain) does not do by itself.
+    pub(super) fn look_for_room(&self) {
+        if self.shown.failed.load(Relaxed) {
+            self.try_for_room();
+        }
     }
 
     /// Whether a [rewrite](Self::rewrite) is needed, or worth it: the file is large and more than twice what a new one would
@@ -1091,7 +1140,7 @@ impl Log {
         }
         // From here the new file is the log, whatever comes: it has its name, and an opening would read it.
         let before = c.end;
-        *c = Current { file: Arc::clone(&to.file), number: number + 1, end: to.end, said: to.said, synced: to.said, refusing: None, incomplete: c.incomplete, rewriting: true, syncing: c.syncing };
+        *c = Current { file: Arc::clone(&to.file), number: number + 1, end: to.end, said: to.said, synced: to.said, refusing: None, failed: 0, incomplete: c.incomplete, rewriting: true, syncing: c.syncing };
         if let Err(error) = self.disk.sync_names() {
             // The name may be lost with the power, and an opening would then read the old file: nothing more may go into this one.
             c.refusing = Some(Refused::Name);

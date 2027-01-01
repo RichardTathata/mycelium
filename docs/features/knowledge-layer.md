@@ -32,6 +32,10 @@ This feature is turned on in code, in a build with `tls` (`mycelium::knowledge` 
   only verified records count; nothing sets it for you.
 - `put_signed` on the [`KnowledgeStore`](../../src/knowledge/store.rs) or the `DurableKnowledgeStore` for any record
   from another node; `put` keeps one unverified.
+- `GossipAgent::sign_knowledge_record` and `sign_knowledge_head` (feature `compliance`): this node signs its own, for its fleet, and holds
+  the newest head of each stream. **After a rotation and after a start, send `own_knowledge_heads()` again**: the same heads under the
+  present key ([why](../guide/23-knowledge.md#after-a-rotation-and-after-a-start)). An
+  outside issuer signs with [`SignedRecord::sign`](../../src/knowledge/store.rs) and its own key.
 - [`DurableKnowledgeStore`](../../src/knowledge/durable.rs): the records on the node-local journal; the semantic gate is
   [`src/knowledge/gate.rs`](../../src/knowledge/gate.rs).
 - [`observations`](../../mycelium-reason/src/knowledge.rs) (`mycelium-reason`, `knowledge`): trace events as observation
@@ -55,7 +59,22 @@ its output without failing CI; the check is the semantic gate, `make gate-knowle
 - No guarantee or rule id of its own: the knowledge layer registers nothing in the
   [guarantee catalogue](../reference/guarantee-catalogue.md); a verified record whose key is revoked after it was stored
   stops counting ([node identity](node-identity.md) for revocation).
-- **Not built:** attribution for records stored with `put` — the default reader policy counts them; evidence that
+- **A member's record, head or cohort declaration counts in one fleet**, the one it was signed for. An outside issuer's record
+  counts wherever a reader has configured its key. A reader with no `[tls]` is in no fleet: it reads outside issuers' records and no
+  member's (`a_members_record_does_not_count_in_another_fleet`, `an_outside_issuers_record_reads_the_same_in_every_fleet`).
+- **A replaced key and a stolen one differ.** A record under a [replaced key](../operations/cert-rotation.md) counts if it is dated up to the
+  replacement, and is refused as `after_key_ended` if later (`a_replaced_keys_record_counts_up_to_the_replacement`). A head or a cohort
+  declaration says how things are now, and needs the present key (`a_head_needs_the_present_key_and_links_those_before_it`,
+  `a_declaration_under_a_replaced_key_is_refused`). What a stolen key signed counts for nothing, whatever date it bears: a record's date is
+  its signer's word, and a thief would write an earlier one. An honest node must [sign its records again](../guide/23-knowledge.md#after-a-key-is-stolen)
+  (`a_record_signed_again_takes_the_new_signature_and_no_worse_one`).
+- **After a theft an honest node goes on.** Its head under the new key replaces a checkpoint the thief had moved
+  (`a_checkpoint_a_thief_moved_gives_way_to_the_present_key`), which the reader remembers; and support it had withdrawn stays out at a reader that held the withdrawal before (`a_withdrawal_under_a_key_since_stolen_keeps_support_out`),
+  though no warning is taken away so (`a_withdrawal_under_a_key_since_stolen_takes_no_warning_away`).
+- **Keys are asked again only in `classify_eligible`.** `classify`, `standing` and the context selector go by what was found when a record was stored.
+- **A back-dated record under a replaced key counts.** A replaced key is not a stolen one. Whoever fears that somebody kept a copy
+  [calls it stolen](../operations/cert-rotation.md) and signs its records again.
+- **Not built:** sending heads — a node signs them, and the application sends them; attribution for records stored with `put` — the default reader policy counts them; evidence that
   resolving this way improves outcomes — a research question, not a deliverable;
   protection against a dishonest issuer beyond attribution; last-writer-wins, deliberately
   ([guide 23 § What this does not establish](../guide/23-knowledge.md#what-this-does-not-establish)).

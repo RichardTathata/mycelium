@@ -91,7 +91,7 @@ impl Node {
         let ctx = Arc::clone(&self.0.task_ctx);
         let members = super::gateway_member_keys(&ctx);
         self.1
-            .assess_call(&self.gateway(), OP, &self.resource(), &args(), c, now, self.0.fleet_id(), &members, |key| mycelium_core::ops::kv_get(&ctx, key))
+            .assess_call(&self.gateway(), OP, &self.resource(), &args(), c, now, self.0.fleet_id(), &members, |key| super::grant_revocations::entry(&ctx, key).map(|(_, value)| value))
             .binding
             .map(|b| b.state)
     }
@@ -285,7 +285,7 @@ async fn the_call_feeder_reads_only_the_key_that_changed_and_only_for_a_window_i
         super::state_machine::write_owned_kv(&n.0.task_ctx, &format!("call/node:10.0.0.1:1/y{i}/checkpoint"), other.clone());
     }
     assert!(until(|| n.rescans() == 1, Duration::from_secs(20)).await, "the queue overflowed and the feeder re-read its windows");
-    assert_eq!(n.reads() - before, 10, "one read per held window, once");
+    assert_eq!(n.reads() - before, 20, "both keys of each held window, once");
     n.0.shutdown().await;
 }
 

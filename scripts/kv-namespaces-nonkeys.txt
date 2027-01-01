@@ -25,6 +25,7 @@ ae/tally-heartbeat    # agent/fleet_history.rs GRACE_STREAM / TICK_STREAM: the t
 rights/journal        # control/ledger.rs STREAM: the rights ledger journal's seam stream (node-local, never gossiped)
 knowledge/records     # knowledge/durable.rs RECORDS_STREAM: the durable record journal's seam stream (node-local)
 knowledge/heads       # knowledge/durable.rs HEADS_STREAM: the head-checkpoint journal's seam stream (node-local)
+knowledge/own-heads   # agent/own_heads.rs STREAM: the journal of the heads this node signed, its seam stream (node-local)
 
 # ── consensus slot names (the key is consensus/{committed,ballot,decided,lease}/{slot}, which has rows)
 consistent/           # consensus_handle.rs + http/overlay.rs: the overlay-consistent KV write's slot
@@ -42,6 +43,7 @@ boundary/             # agent/opacity.rs: the opacity governor's ControlSpec act
 cap.invoke/           # mycelium-wasm-host runtime.rs cap_invoke_kind: the rpc_call kind for a component capability
 
 # ── identifiers that are not keys
+item-store/           # item_ledger/driver.rs: timer stream names of a store's driver
 tuple/{}/{}/{}        # mycelium-effects tuple_consumer.rs operation_id: an item's stable OperationId, never a KV key
 llm/                  # mycelium-reason route.rs: the `{ns}/{name}` prompt id in an llm.invoke request (the key is prompts/llm/{model})
 
@@ -106,3 +108,4 @@ mycelium.audit-evidence/1  # audit_evidence.rs EVIDENCE_SCHEMA: the schema of an
 shutdown/begin        # sim_seam.rs: the place of a shutdown in a recording, not a key
 shutdown/given-back   # sim_seam.rs: the place of a shutdown in a recording, not a key
 shutdown/stop         # sim_seam.rs: the place of a shutdown in a recording, not a key
+journal/cut/          # agent/audit.rs JOURNAL_CUT_TARGET: the target of an audit record, followed by a journal's name; not a key

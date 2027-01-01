@@ -68,6 +68,14 @@ pub(crate) mod provider_enforcement;
 pub(crate) mod grant_use;
 #[cfg(all(feature = "gateway", feature = "tls"))]
 pub(crate) mod grant_journals;
+/// A grant's revocation, written where a member cannot undo it and kept there (#1167).
+#[cfg(all(feature = "gateway", feature = "tls"))]
+pub(crate) mod grant_revocations;
+/// A grant request's refusal, signed by the node that answered (#1222).
+#[cfg(all(feature = "gateway", feature = "tls"))]
+pub(crate) mod grant_refusals;
+#[cfg(all(feature = "gateway", feature = "tls"))]
+pub(crate) mod call_journal;
 /// Identity-and-lifecycle I7-S, PR 2: the addressed node's own record of the answers it gave to grant requests — the
 /// spent-decision memory, and the start fence where it cannot remember.
 #[cfg(all(feature = "gateway", feature = "tls"))]
@@ -142,7 +150,7 @@ mod mcp;
 #[cfg(feature = "gateway")]
 mod mcp_declared;
 pub(crate) mod opacity;
-mod capability_ops;
+pub(crate) mod capability_ops;
 mod demand;
 mod emergent_groups;
 mod wiring;
@@ -271,6 +279,8 @@ mod ca_commit_tests;
 mod start_refusal_tests;
 #[cfg(feature = "compliance")]
 mod knowledge_keys;
+#[cfg(feature = "compliance")]
+mod own_heads;
 /// Closure plan C5: applying member removals at the agent.
 #[cfg(feature = "tls")]
 mod membership_ops;
@@ -298,6 +308,12 @@ mod call_mint_tests;
 /// Identity-and-lifecycle I4, PR 3: the cancel doors — the cancel-forward, the receipt, MCP and A2A.
 #[cfg(all(test, feature = "compliance"))]
 mod call_cancel_tests;
+/// The gateway's journal of the calls it issued, over restarts and through the doors.
+#[cfg(all(test, feature = "compliance"))]
+mod call_journal_tests;
+/// A cancel against a member that hides it, before and after the gateway's restart (#1225).
+#[cfg(all(test, feature = "compliance"))]
+mod call_cancel_kept_tests;
 /// B1, PR 2: the cancel-forward and its reply on the control lane.
 #[cfg(all(test, feature = "compliance"))]
 mod call_cancel_lane_tests;
@@ -563,7 +579,7 @@ pub use rbac::{role_key, RoleClaim, SignedRoleClaim, ROLE_PREFIX};
 pub use audit::{
     audit_key, audit_stream_prefix, verify_chain, verify_chain_keys, verify_linked, verify_stream_from_genesis,
     AuditAction, AuditOutcome, AuditRecord, AuditSegments, AuditSigners, AuditSink, AuditTally, AuditVerifyError, SignedAuditRecord,
-    AUDIT_PREFIX, KEY_LINK_TARGET,
+    AUDIT_PREFIX, KEY_LINK_TARGET, JOURNAL_CUT_TARGET,
 };
 #[cfg(feature = "compliance")]
 pub use audit_evidence::{verify_evidence, EvidenceBranch, EvidenceNote, EvidenceReport, EvidenceSigner, EVIDENCE_SCHEMA};
@@ -1560,6 +1576,12 @@ pub(crate) struct TaskCtx {
     /// `…/issued` records a reader treated as absent: another request's grant, or (revoke) one that does not verify.
     #[cfg(all(feature = "gateway", feature = "tls"))]
     pub(crate) grant_issued_refused: gateway_authority::IssuedRefused,
+    /// Reads of `…/refused` that found something else than a refusal its node signed for the request (#1222).
+    #[cfg(all(feature = "gateway", feature = "tls"))]
+    pub(crate) grant_refusals_unverified: std::sync::atomic::AtomicU64,
+    /// Which refusals were verified, by request, and on what ([`grant_refusals::at`]). Lock-free, no lock row.
+    #[cfg(all(feature = "gateway", feature = "tls"))]
+    pub(crate) grant_refusal_verdicts: papaya::HashMap<String, grant_refusals::Verdict>,
     /// Grant decisions refused on authority grounds before the evaluator ran, by code (#911): each also recorded.
     #[cfg(all(feature = "gateway", feature = "tls"))]
     pub(crate) grant_decision_refusals: grant_decision::DecisionRefusals,
@@ -1777,6 +1799,8 @@ pub struct GossipAgent {
     /// which degrades RPC-heavy Individual-scoped traffic to flood-relay; a pinned peer keeps a
     /// direct route so those RPCs (e.g. tuple-space secondary → primary) don't time out (#150).
     pub(super) pinned_peers: Arc<papaya::HashMap<NodeId, ()>>,
+    /// The names of the item stores that this node drives (`item_ledger::driver`): one driver for each.
+    pub(crate) driven_stores: Arc<papaya::HashMap<String, ()>>,
     /// Cached count of live (non-tombstone) store entries. Updated by the GC task;
     /// up to one GC interval stale but O(1) to read via system_stats().
     pub(super) live_entries: Arc<AtomicUsize>,
@@ -1796,6 +1820,9 @@ pub struct GossipAgent {
     /// Infrastructure bundle shared with `ConsensusEngine` and long-lived task helpers.
     /// Access fields via `self.task_ctx.x`.
     pub(super) task_ctx: Arc<TaskCtx>,
+    /// The newest head this node signed on each of its knowledge streams.
+    #[cfg(feature = "compliance")]
+    own_heads: own_heads::OwnHeads,
     /// Application-supplied axum routes merged into the embedded gateway at [`start`](Self::start) time:
     /// the declared routers and the `with_http_routes` ones (SR1). Taken once by the HTTP server task;
     /// subsequent calls to `with_http_routes` / `with_declared_routes` are no-ops after start.
@@ -2316,6 +2343,10 @@ impl GossipAgent {
             #[cfg(all(feature = "gateway", feature = "tls"))]
             grant_issued_refused: Default::default(),
             #[cfg(all(feature = "gateway", feature = "tls"))]
+            grant_refusals_unverified: Default::default(),
+            #[cfg(all(feature = "gateway", feature = "tls"))]
+            grant_refusal_verdicts: Default::default(),
+            #[cfg(all(feature = "gateway", feature = "tls"))]
             grant_decision_refusals: Default::default(),
             #[cfg(all(feature = "gateway", feature = "tls"))]
             refusal_rate: Default::default(),
@@ -2384,6 +2415,7 @@ impl GossipAgent {
             gossip_rxs: std::sync::Mutex::new(Some(gossip_rxs_inner)),
             peer_writers: peer_writers_arc,
             pinned_peers,
+            driven_stores: Arc::new(papaya::HashMap::new()),
             live_entries: Arc::new(AtomicUsize::new(0)),
             state: AtomicU8::new(AgentState::Idle as u8),
             shutdown_tx: shutdown_tx_arc,
@@ -2394,6 +2426,8 @@ impl GossipAgent {
             gc_alive: Arc::new(AtomicBool::new(false)),
             kv_state,
             task_ctx,
+            #[cfg(feature = "compliance")]
+            own_heads: Default::default(),
             #[cfg(feature = "gateway")]
             extra_routes: std::sync::Mutex::new(None),
             data_at_rest_cipher: std::sync::OnceLock::new(),
@@ -2651,15 +2685,15 @@ impl GossipAgent {
         }
     }
 
-    /// Offer a signed cohort declaration to the provider's budget view. `None` if no budget is
-    /// attached.
+    /// Offer a signed cohort declaration to the provider's budget view. It must have been signed for this node's fleet
+    /// ([`fleet_id`](Self::fleet_id)). `None` if no budget is attached.
     #[cfg(all(feature = "gateway", feature = "tls"))]
     pub fn offer_cohort_declaration(
         &self,
         signed: &crate::knowledge::cohort::SignedCohortDeclaration,
     ) -> Option<crate::knowledge::cohort::CohortOffer> {
         let b = self.task_ctx.cohort_budget.get()?;
-        Some(b.offer(signed, &gateway_member_keys(&self.task_ctx)))
+        Some(b.offer(signed, fleet_of(&self.task_ctx), &gateway_member_keys(&self.task_ctx)))
     }
 
     /// Protected calls this provider refused for want of room in a cohort budget, since the budget
@@ -2700,21 +2734,10 @@ impl GossipAgent {
         // Adopter-surface X3 (second PR): a grant's checkpoints travel in the KV (`grant/{agent}/{request}/checkpoint`);
         // every one that lands here is offered to this authority, so a grant issued — or revoked — at another node is
         // known to this node's verifier and to its sweep.
-        {
-            let (ctx, authority) = (Arc::clone(&self.task_ctx), Arc::clone(&authority));
-            let mut shutdown = self.task_ctx.shutdown_tx.subscribe();
-            self.task_ctx.spawn_task(async move {
-                // Woken by a checkpoint's write only, not by every key under the prefix (#678's review, finding 4).
-                let mut rx = mycelium_core::kv_handle::KvHandle::from_core(Arc::clone(&ctx.core)).subscribe_prefix_with_predicate("grant/", |k: &str| k.ends_with("/checkpoint"));
-                loop {
-                    tokio::select! {
-                        _ = capability_ops::await_shutdown(&mut shutdown) => break,
-                        changed = rx.changed() => { if changed.is_err() { break; } }
-                    }
-                    gateway_authority::feed_grant_checkpoints(&ctx, &authority);
-                }
-            });
-        }
+        // Woken by a checkpoint's or a revocation's write only, not by every key under the prefix (#678's review, finding 4).
+        grant_revocations::feed(&self.task_ctx, Arc::clone(&authority));
+        // What is deleted at a revocation key is remembered, for the store does not for long (#1167).
+        grant_revocations::GrantEndings::start(&self.task_ctx);
         // Identity-and-lifecycle I4: a `call:` mandate's checkpoints travel in the KV too
         // (`call/{gateway}/{term}/checkpoint`). A write under the family wakes this loop, which reads the written key
         // if this node holds that call's window — never the family, and not the windows it holds — so a call

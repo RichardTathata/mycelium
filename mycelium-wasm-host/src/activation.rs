@@ -219,7 +219,7 @@ pub fn rendered_path(path: &Path) -> PathBuf {
 }
 
 /// Write `{path}.rendered`: every `artifact:<64 hex>` reference replaced by that artifact's placed
-/// path in the same placement root. A reference not placed yet is an error — the next round retries.
+/// path in the same placement root, with the mode the placed file has. A reference not placed yet is an error — the next round retries.
 pub fn render(path: &Path) -> Result<PathBuf, String> {
     render_typed(path).map_err(|f| f.message)
 }
@@ -261,7 +261,7 @@ pub(crate) fn render_typed(path: &Path) -> Result<PathBuf, RenderFailure> {
     }
     out.push_str(rest);
     let rendered = rendered_path(path);
-    std::fs::write(&rendered, out).map_err(|e| io(format!("render {}: {e}", rendered.display())))?;
+    mycelium::owner_only::write_like(&rendered, out.as_bytes(), path).map_err(|e| io(format!("render {}: {e}", rendered.display())))?;
     Ok(rendered)
 }
 
@@ -1375,6 +1375,29 @@ except OSError as e:
         let e = got.expect_err("the command exited 1");
         assert!(e.contains(DID_NOT_FINISH), "precondition: the error carries the printed phrase: {e}");
         assert_eq!(recs, [("prov.activation".to_string(), "command_failed".to_string())]);
+    }
+
+    /// **A rendered file is as open as its template and no more**, the first time and when it is rendered again, a template its owner may not
+    /// write included, and where an earlier release left it open. Seen failing first: 0644 for a template at 0600.
+    #[cfg(unix)]
+    #[test]
+    fn a_rendered_file_is_no_more_open_than_its_template() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir().join(format!("render-modes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (template, mut seen) = (dir.join("t"), Vec::new());
+        std::fs::write(&template, "secret = 1").unwrap();
+        std::fs::write(rendered_path(&template), "left open").unwrap();
+        for mode in [0o600, 0o400, 0o400, 0o755] {
+            std::fs::set_permissions(&template, std::fs::Permissions::from_mode(mode)).unwrap();
+            let rendered = render(&template).unwrap();
+            seen.push((std::fs::metadata(&rendered).unwrap().permissions().mode() & 0o777, std::fs::read_to_string(&rendered).unwrap()));
+        }
+        let left = std::fs::read_dir(&dir).unwrap().count();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(seen, [0o600, 0o400, 0o400, 0o755].map(|m| (m, "secret = 1".to_string())));
+        assert_eq!(left, 2, "the template and the rendered file");
     }
 
     /// ER36 (R14-07's sibling): **a render that fails on I/O is `render_failed`, whatever its path says.** The placed

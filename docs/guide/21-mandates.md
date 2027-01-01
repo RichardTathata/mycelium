@@ -173,8 +173,13 @@ the assumption. Each rule then needs its own kind of coverage:
 
 **Who the source is.** Whoever builds the `ChainedTerm`s and chooses the `Origin`. The substrate now has one
 that establishes coverage itself (2.26.0): `mandate::history_source::history_from_appointment_stream` (`tls`)
-reads an **appointment stream** in the knowledge layer — one `(issuer, stream)` the appointing authority publishes, pinned by the caller. It walks **back from this node's reader's checkpoint** for that stream (`HeadCheckpoints::checkpoint`, or the durable reader's) along each head's `prev` digest, authenticating every head against the pinned issuer's keys; heads a presenter offers that are not on that chain — another member's stream, a newer head, a duplicate, any order — change nothing, and the read moves no checkpoint. A linked head whose record cannot be fetched is a gap (only the terms after it count); the walk reaching `prev: None` is genesis, and reaching the head a `StreamOrigin::Baseline` names by digest binds that baseline — anything else leaves the origin unknown. "Through the head" means through **this reader's** checkpoint: a reader not yet offered the authority's newest head decides as of the one it holds. The checkpoint head must verify under a key this node holds as current; each older head reached through `prev` need only be attributable to the issuer (a key since revoked still says who signed — the current-key head's signature already fixes it by hash), so a publisher must chain each head from its *own* previous head. A reader whose checkpoint is under a revoked key vouches for nothing until it holds a current-key checkpoint, and a stream the reader has seen fork since it was opened vouches for nothing (forks are held in memory, so a restart forgets them). Build the stream with `AppointmentStream::from_reader` (or `from_parts` for the durable reader) — the struct is `#[non_exhaustive]`; `records` must answer `None` for a record that is not an appointment. `from_chain` remains for
+reads an **appointment stream** in the knowledge layer — one `(issuer, stream)` the appointing authority publishes, pinned by the caller. It walks **back from this node's reader's checkpoint** for that stream (`HeadCheckpoints::checkpoint`, or the durable reader's) along each head's `prev` digest, authenticating every head against the pinned issuer's keys; heads a presenter offers that are not on that chain — another member's stream, a newer head, a duplicate, any order — change nothing, and the read moves no checkpoint. A linked head whose record cannot be fetched is a gap (only the terms after it count); the walk reaching `prev: None` is genesis, and reaching the head a `StreamOrigin::Baseline` names by digest binds that baseline — anything else leaves the origin unknown. "Through the head" means through **this reader's** checkpoint: a reader not yet offered the authority's newest head decides as of the one it holds. The checkpoint head must verify under a key this node holds as current; each older head reached through `prev` need only be attributable to the issuer (a key since revoked still says who signed — the current-key head's signature already fixes it by hash), so a publisher must chain each head from its *own* previous head. A reader whose checkpoint is under a revoked key vouches for nothing until it holds a current-key checkpoint, and a stream the reader has seen fork since it was opened vouches for nothing (forks are held in memory, so a restart forgets them). Build the stream with `AppointmentStream::from_reader` (or `from_parts`, with its `replaced`, for the durable reader) — the struct is `#[non_exhaustive]`; `records` must answer `None` for a record that is not an appointment. `from_chain` remains for
 a source of your own.
+
+**A stream that began again vouches for nothing at first.** An authority can call its own key stolen and offer a new first head, and a reader has to take
+it, since after a real theft that is how a stream goes on ([guide 23](23-knowledge.md#after-a-key-is-stolen)). The reader keeps the
+checkpoint it held before, over restarts. Until the walk back passes that one, or reaches your `StreamOrigin::Baseline`, every rule reads `Unknown`, so terms
+served before do not drop out of one. After a real theft, give the readers a baseline.
 
 `cargo run --example strict_eligibility --features tls` calls the source end to end (CI runs it): a food co-op's
 members' assembly publishes signed appointment records and heads for its rotating coordinator role (two terms in a
@@ -288,7 +293,8 @@ this. Provider enforcement **fails closed without an evaluator**: attaching none
 
 **Work already running.** When a mandate expires, is revoked or is superseded, admitted work is
 cancelled by a sweeper within its class's bound; a cooperative skill races
-`req.authority_lapsed()` against its own work in a `select!` (`src/agent/rpc.rs`) and stops on its own. `cargo run --example authority_drain --features
+`req.authority_lapsed()` against its own work in a `select!` (`src/agent/rpc.rs`) and stops on its own; its caller is
+answered `cancelled`, whatever the skill replies then. `cargo run --example authority_drain --features
 compliance` measures the stop against the bound; it runs in CI.
 
 **Doors.** The raw routes (`rpc/call`, `scatter`, `signal/emit`, `mailbox/deliver`, `shard/emit`,
@@ -403,6 +409,7 @@ checkpoint from the issuer naming the term. The decision record carries the gran
 GET  /gateway/grants/pending                      grant:read   — the open requests, oldest first
 POST /gateway/grants/{agent}/{request}            grant:issue or grant:relay — {"decision": "issue"|"refuse", "ttl_secs", "reason", "signed" (naming "shown")}
 POST /gateway/grants/{agent}/{request}/revoke     grant:issue or grant:relay — {"reason", "signed"}, at the node that issued
+GET  /gateway/grants/issued/{request}             grant:read   — what became of a request here: live · barred · ended · revoked · issued_elsewhere · …, with the signed grant
 GET  /gateway/grants/stream                       grant:read   — SSE: grant_request once each, grant_answered on issue · refuse · revoke, grant_expired on a lapse
 ```
 
@@ -412,8 +419,8 @@ holds; a signed **issue** at a node that cannot vouch for an earlier process's a
 created at this start, or one it could not read) is `409 decision_predates_start` until `max_clock_drift_ms` after its
 start — unless the request is one that node created after its start and the decision's signed `shown` names exactly
 what it created (the fence's [upgrade note](deprecations.md#249-the-start-fence-is-lifted-for-a-grant-request-this-process-created-its-id-ends-with-the-starts-tag-2450-1068));
-an answer the WAL or the journal will not take is `503 not_durable`. A revocation is never fenced, and one whose
-`…/revoked` was removed is written again ([grants](../features/grants.md)).
+an answer the WAL or the journal will not take is `503 not_durable`. A revocation is never fenced, and one
+that a member removed or wrote over is written again ([grants](../features/grants.md)).
 
 `shown` is what the decider read of the request — its record's `tool`, `resource`, `arguments_digest` and
 `expires_at_ms` as `request_expires_at_ms`, inside `signed`. The

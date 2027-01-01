@@ -29,7 +29,7 @@ struct Marked<E> {
     entry: E,
 }
 
-/// `entry` as a journal holds it.
+/// `entry` as a journal holds it: these two, and the calls a gateway issued ([`super::call_journal`]).
 pub(crate) fn encode<E: Serialize>(entry: &E) -> Result<Vec<u8>, String> {
     serde_json::to_vec(&Written { v: FORM, entry }).map_err(|e| e.to_string())
 }
@@ -49,8 +49,8 @@ pub(crate) fn decisions_path(base: &Path, node: &NodeId) -> PathBuf {
     base.join(node.to_string()).join("grants").join("decisions.journal")
 }
 
-/// The kinds of entry the two journals hold (`e`). A journal with another one is a later version's, as one with another `v` is.
-const KINDS: [&str; 4] = ["used", "released", "answered", "withdrawn"];
+/// The kinds of entry the two grant journals hold (`e`). A journal with another one is a later version's, as one with another `v` is.
+const KINDS: [&str; 6] = ["used", "released", "ended", "issued", "answered", "withdrawn"];
 
 /// What wrote an entry that is not of this form.
 #[derive(Clone, Copy, PartialEq, Eq)]

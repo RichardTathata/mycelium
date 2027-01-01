@@ -1588,7 +1588,7 @@ impl NodeCapabilityConfig {
                 return Err(invalid(section, format!("{ns:?}/{name:?}: {problem}")));
             }
             if section != "requirement"
-                && let Some(problem) = crate::capability::reserved_capability_namespace(ns)
+                && let Some(problem) = crate::capability::reserved_capability(ns, name)
             {
                 return Err(invalid(section, format!("{ns:?}/{name:?}: {problem}")));
             }

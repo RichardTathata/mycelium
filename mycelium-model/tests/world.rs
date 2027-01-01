@@ -7,7 +7,7 @@ use mycelium_model::world::{Setup, World};
 use std::collections::BTreeMap;
 
 fn setup(parts: &[Part], logs: &str, crashes: u8, page: usize) -> Setup {
-    Setup { parts: parts.to_vec(), logs: logs.chars().collect(), items: 2, hops: 2, crashes, sick: true, hang: true, page, events: 400 }
+    Setup { parts: parts.to_vec(), logs: logs.chars().collect(), items: 2, hops: 2, crashes, sick: true, hang: true, page, events: 400, stops: true }
 }
 
 fn runs() -> u64 {
@@ -86,6 +86,7 @@ fn three_nodes() {
 /// others: here a machine that takes "it has taken in all" for "it has given all" opens beside one that holds more.
 #[test]
 fn seeds_that_found_something() {
+    let one = |name: &str, setup: Setup, seed: u64| one(name, Setup { stops: false, ..setup }, seed);
     for seed in [9_003_470, 20_011_025, 30_025_289, 40_006_290, 61_039_514, 83_006_038] {
         one("three", three(seed), seed);
     }
@@ -101,4 +102,12 @@ fn seeds_that_found_something() {
         gets_there("configured", random(&[Primary, Mirror], seed), seed);
     }
     gets_there("two configured", random(&[Primary, Primary], 69_708), 69_708);
+}
+
+/// The same, with stores that are stopped: a node was told to stop while it filled, and opened when the last answer came.
+#[test]
+fn seeds_that_found_something_about_a_stop() {
+    one("two configured", random(&[Primary, Primary], 700_019_084), 700_019_084);
+    one("configured", random(&[Primary, Mirror], 700_039_857), 700_039_857);
+    one("three", three(700_033_500), 700_033_500);
 }

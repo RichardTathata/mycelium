@@ -309,6 +309,12 @@ pub struct GrantVerifier {
 }
 
 impl GrantVerifier {
+    /// Is `authority` entitled to answer for `scope`, by configuration?
+    #[cfg(all(feature = "gateway", feature = "tls"))]
+    pub(crate) fn is_entitled(&self, scope: &str, authority: &PrincipalId) -> bool {
+        self.entitlements.is_entitled(scope, authority)
+    }
+
     /// A verifier over `entitlements`.
     pub fn new(entitlements: EntitlementTable) -> Self {
         Self { entitlements, highest: BTreeMap::new() }
@@ -337,6 +343,7 @@ impl GrantVerifier {
         match grant.authenticity(fleet, members, external) {
             Authenticity::Current { .. } => {}
             Authenticity::Revoked { .. } => return GrantVerdict::SignedUnderRevokedKey,
+            Authenticity::Retired { until_ms, .. } => return GrantVerdict::Unverifiable(UnverifiableReason::AfterKeyEnded { until_ms }),
             Authenticity::Unverifiable(r) => return GrantVerdict::Unverifiable(r),
         }
         if !self.entitlements.is_entitled(&m.scope, &m.established_by) {
@@ -428,6 +435,7 @@ pub fn check_call_mandate(
     match grant.authenticity(fleet, members, external) {
         Authenticity::Current { .. } => {}
         Authenticity::Revoked { .. } => return GrantVerdict::SignedUnderRevokedKey,
+        Authenticity::Retired { until_ms, .. } => return GrantVerdict::Unverifiable(UnverifiableReason::AfterKeyEnded { until_ms }),
         Authenticity::Unverifiable(r) => return GrantVerdict::Unverifiable(r),
     }
     if !m.is_current(now_ms) || m.valid_until_ms.saturating_sub(m.valid_from_ms) > GRANT_TTL_CAP_SECS * 1_000 {
@@ -587,7 +595,7 @@ pub(crate) mod tests {
         let auth_node = NodeId::new("127.0.0.1", 7502).unwrap();
         let mut members = w.members.clone();
         let pk = auth_key.verifying_key().to_bytes();
-        members.insert(auth_node.clone(), MemberKeys { retained: vec![pk], revoked: [pk].into_iter().collect() });
+        members.insert(auth_node.clone(), MemberKeys { retained: vec![pk], revoked: [pk].into_iter().collect(), ..Default::default() });
         let mut m = mandate(&w, "cap/fleet", &["serve:x/y"], 1);
         m.established_by = PrincipalId::new(IssuerId::for_node(&auth_node).as_str()).unwrap();
         let g = test_sign::grant(&auth_key, m, FLEET);

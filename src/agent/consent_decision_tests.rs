@@ -151,7 +151,7 @@ fn decided<'a>(journal: &'a [AeEvidence], op: &str, subject: &str) -> Vec<&'a Ae
 /// `consent:fleet/richard` holds `grant:issue` in the consent table. His signed issue, carried by a relay, is
 /// answered: the evidence record's subject is the consent principal and its `signed_decision.signed_with` says
 /// `p256`, `tty`, and that the grade is the **operator's** statement; the body re-verifies from the record alone. His
-/// signed revocation's record carries the same `signed_with`. A service decider's records say `ed25519`, `service`,
+/// signed revocation's evidence record carries the same `signed_with`. A service decider's records say `ed25519`, `service`,
 /// `certificate_scheme` — naming no grade (a pre-I7 body) and naming `service`.
 ///
 /// Each `signed_with` names **which certificate the grade was read from** — its issuance, and for the consent key its
@@ -159,7 +159,7 @@ fn decided<'a>(journal: &'a [AeEvidence], op: &str, subject: &str) -> Vec<&'a Ae
 /// about (#810's review, finding 2).
 ///
 /// Seen failing first, one build per plant: `verify` answering every decision `SignedWith::service()` (the consent
-/// record said `service`); `Relayed::mark` not writing `signed_with` (the revocation record carried none); `verify`
+/// record said `service`); `verify`
 /// not naming the certificate (the record carried no issuance or digest).
 #[tokio::test]
 async fn a_consent_decision_is_verified_and_recorded_with_the_grade_its_certificate_carries() {
@@ -183,9 +183,6 @@ async fn a_consent_decision_is_verified_and_recorded_with_the_grade_its_certific
 
     let issued = post_decision(http_port, "relay-secret", &requests[0], issue_body(key.sign(RICHARD, &node, &requests[0], "issue", Some(600), None, Some("tty")))).await;
     let revoked = post_revoke(http_port, "relay-secret", &requests[0], serde_json::json!({"reason": "season over", "signed": key.sign(RICHARD, &node, &requests[0], "revoke", None, Some("season over"), Some("tty"))})).await;
-    let revocation: serde_json::Value = mycelium_core::ops::kv_get(&a.task_ctx, &format!("grant/{}/{}/revoked", crate::agent::gateway_authority::grant_holder_segment(FORECASTER), requests[0]))
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default();
     let now = mycelium_core::sim_seam::wall_now_ms();
     let plain = post_decision(http_port, "relay-secret", &requests[1], issue_body(crate::sign_grant_decision(&treasurer, grant_test_signer::fleet_of(&treasurer, &node), DECIDER, &node, FORECASTER, &requests[1], "issue", Some(600), None, now))).await;
     let named = crate::sign_grant_decision_graded(&treasurer, grant_test_signer::fleet_of(&treasurer, &node), DECIDER, &node, FORECASTER, &requests[2], "issue", Some(600), None, now, Some("service"));
@@ -206,7 +203,8 @@ async fn a_consent_decision_is_verified_and_recorded_with_the_grade_its_certific
     assert_eq!(body.grade.as_deref(), Some("tty"));
     assert!(body.verify_signature(a.fleet_id().unwrap(), "issue", kept["ttl_secs"].as_u64(), kept["reason"].as_str()), "RE-VERIFY: the consent signature from the record alone: {kept}");
     assert!(!body.verify_signature(a.fleet_id().unwrap(), "issue", Some(601), None), "another term re-verified");
-    assert_eq!((revocation["issuer"].as_str(), &revocation["signed_with"]), (Some(RICHARD), &operator_tty), "REVOCATION RECORD: {revocation}");
+    let revocation = decided(&journal, "grant.revoke", RICHARD);
+    assert_eq!((revocation.len(), &revocation[0].signed_decision.clone().unwrap_or_default()["signed_with"]), (1, &operator_tty), "REVOCATION RECORD");
     assert_eq!((plain.0, named.0), (200, 200), "{} / {}", plain.1, named.1);
     let by_service: Vec<_> = decided(&journal, "grant.issue", DECIDER).iter().map(|r| r.signed_decision.clone().unwrap_or_default()).collect();
     assert_eq!(by_service.len(), 2);
@@ -760,8 +758,10 @@ async fn a_consent_key_is_refused_or_ignored_wherever_an_ed25519_key_is_read() {
     // ProviderBudget: a cohort declaration the consent key signed, from the consent principal it is told to trust.
     crate::agent::client_cert::refresh_through_for_test(&a.task_ctx);
     let declaration = crate::knowledge::cohort::CohortDeclaration { operator: consent.clone(), cohort: "night".into(), seq: 1, members: Default::default(), valid_from_ms: 0, valid_until_ms: u64::MAX };
-    let signed = crate::knowledge::cohort::SignedCohortDeclaration { signature: raw(&declaration.canonical_bytes()), declaration };
-    let offer = budget.offer(&signed, &members);
+    // A cohort's domain is Ed25519's. The key's bytes, carried as if they were such a signature.
+    let signature = sig::forge::carry(sig::Suite::Ed25519, [0; 8], &raw(&declaration.canonical_bytes()));
+    let signed = crate::knowledge::cohort::SignedCohortDeclaration { signature, declaration };
+    let offer = budget.offer(&signed, a.fleet_id(), &members);
     assert!(matches!(offer, crate::knowledge::cohort::CohortOffer::Unverifiable(_)), "BUDGET: a consent key's cohort declaration: {offer:?}");
     assert_eq!(fed.read().client_key(&consent), None, "BUDGET: a consent principal's key in the set ProviderBudget reads");
     a.shutdown().await;

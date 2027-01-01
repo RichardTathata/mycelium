@@ -234,12 +234,7 @@ pub(super) async fn gw_llm_call(
     }
     #[cfg(feature = "tls")]
     {
-        use super::action_evaluator::Execution;
-        let mut observed = observed_execution(&dispatched);
-        if observed == Execution::Completed && dispatched.as_ref().is_ok_and(|b| reply_reports_failure(b)) {
-            observed = Execution::Failed;
-        }
-        ae_record_execution(&ctx.agent_ctx, &preflight, observed).await;
+        ae_record_execution(&ctx.agent_ctx, &preflight, observed_of_reply(&dispatched)).await;
     }
     match dispatched {
         Ok(reply) => {
@@ -412,12 +407,7 @@ pub(super) async fn llm_stream_event(
     }
     #[cfg(feature = "tls")]
     {
-        use super::action_evaluator::Execution;
-        let mut observed = observed_execution(&dispatched);
-        if observed == Execution::Completed && dispatched.as_ref().is_ok_and(|b| reply_reports_failure(b)) {
-            observed = Execution::Failed;
-        }
-        ae_record_execution(&ctx.agent_ctx, &preflight, observed).await;
+        ae_record_execution(&ctx.agent_ctx, &preflight, observed_of_reply(&dispatched)).await;
     }
     match dispatched {
         Ok(reply) => {

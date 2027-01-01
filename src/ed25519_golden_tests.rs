@@ -3,12 +3,12 @@
 //! `tests/fixtures/ed25519/vectors.json` — written by ed25519-dalek 2.2.0 before the upgrade, read unchanged after.
 //! The primitive is pinned in `mycelium-core` (`ed25519_golden_tests`); the published cross-language vectors
 //! (`tests/fixtures/{cs,decision,possession}/vector.json`) pin the client signature, the grant decision and the
-//! possession proof; this file pins a member removal, a knowledge record, and, under `compliance`, a role
+//! possession proof; this file pins a member removal, and, under `compliance`, a role
 //! claim. Each record also verifies through its own reader. **Not pinned here, record by record:** the KV update
 //! (`mycelium_core::framing`), `CaCommitment::sign`, the revocation records, the identity proof, the OIDC exchange, the
-//! grant records, the knowledge heads and the wasm host's rights head. They sign through the same `sign_bytes` /
-//! `Signer::sign`, which the core's vectors pin. **Not here at all:** the federation's records, AgentFacts and the contract
-//! net's, signed in the envelope (`mycelium_core::sig`), whose vectors are `tests/fixtures/sig-v3/`.
+//! grant records. They sign through the same `sign_bytes` /
+//! `Signer::sign`, which the core's vectors pin. **Not here at all:** the federation's records, AgentFacts, the contract
+//! net's, the knowledge layer's, the audit log's and the rights ledger's head, signed in the envelope (`mycelium_core::sig`), whose vectors are `tests/fixtures/sig-v3/`.
 
 use ed25519_dalek::SigningKey;
 use mycelium_core::NodeId;
@@ -66,20 +66,6 @@ fn every_signing_site_signs_the_pinned_bytes() {
         let sig = crate::tls::sign_bytes(&sk, &removal.canonical_bytes());
         assert!(crate::tls::verify_bytes(&vk, &removal.canonical_bytes(), &sig));
         out.push(("root.member_removal".into(), hex(&sig)));
-    }
-
-    // A knowledge record.
-    {
-        let record = crate::knowledge::KnowledgeRecord::new(
-            crate::knowledge::IssuerId::for_node(&node()),
-            crate::knowledge::RecordKind::Assessment,
-            1_000,
-            "release/x",
-            b"j".to_vec(),
-            vec![],
-        )
-        .unwrap();
-        out.push(("root.knowledge_record".into(), hex(&crate::tls::sign_bytes(&sk, &record.canonical_bytes()))));
     }
 
     #[cfg(feature = "compliance")]

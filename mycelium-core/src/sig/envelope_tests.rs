@@ -707,6 +707,10 @@ fn a_signature_has_one_text_and_one_binary_form() {
     let json = serde_json::to_string(&signed).unwrap();
     assert_eq!(json, format!("\"{}\"", signed.to_base64()));
     assert_eq!(serde_json::from_str::<Signature>(&json).unwrap(), signed);
+    // As 2.x wrote one: named, not "invalid type".
+    let said = serde_json::from_str::<Signature>("[1, 2, 3]").unwrap_err().to_string();
+    assert!(said.contains("2.x") && said.contains("signed again"), "{said}");
+    assert!(serde_json::from_str::<Signature>("7").is_err());
     let binary = crate::serde_fixint::to_vec(&signed).unwrap();
     assert_eq!(crate::serde_fixint::from_slice::<Signature>(&binary).unwrap(), signed);
     let text = signed.to_base64();
@@ -740,7 +744,7 @@ fn each_domains_judging_is_the_one_listed() {
     let want: &[(KeyJudging, &[&str])] = &[
         (Live, &[
             "identity/role", "consensus/message", "call/envelope", "call/client", "call/window",
-            "grant/decision-service", "grant/decision-consent", "grant/use", "mandate/grant", "mandate/possession",
+            "grant/decision-service", "grant/decision-consent", "grant/use", "grant/refusal", "mandate/grant", "mandate/possession",
             "mandate/checkpoint", "facts/document", "facts/field",
         ]),
         (History, &["audit/record", "audit/checkpoint"]),

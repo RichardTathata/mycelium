@@ -234,7 +234,13 @@ the notice.
 | 286 | code that builds a `Leadership` or matches all its fields; a leader that counts its term from its own call; a client of `GET /gateway/overlay/log/group/subscribe` | 3.0.0 | lead until `Leadership::deadline`; reconnect when the stream ends | the literal only ([§286](#286-a-leadership-says-when-its-lease-ends-300)) |
 | 287 | **code that calls `audit_verify`, `verify_chain`, `verify_chain_keys`, `verify_linked` or `verify_stream_from_genesis`, builds or verifies a `SignedAuditRecord` or a `SignedAuditCheckpoint`, matches `AuditVerifyError`, or uses `prove_denials`**; a reader of `verified` in `GET /gateway/audit`; whoever prunes the audit log; a fleet that will drop an old CA | 3.0.0 | read a record's `standing` with its basis; keep the certificates the sink is given; make a checkpoint before pruning ([§287](#287-an-audit-record-is-shown-with-what-its-standing-rests-on-300)) | **Yes** for Rust; **no** for the route, the pruning and the CA |
 | 288 | an alert or a dashboard on the reading `legacy` of `GET /stats` `grant_use` or `mycelium_grant_use_reads_total`, or on `GET /stats` `grant_markers_without_window` | 3.0.0 | remove it; watch `unverifiable` | **No** — the names are no longer there ([§288](#288-the-reading-legacy-of-a-grants-use-marker-and-the-counter-of-markers-without-a-window-are-gone-300)) |
+| 289 | Rust code that signs, checks or stores knowledge records, stream heads, cohort declarations or rights heads; **an application that publishes stream heads, at each rotation and start**; **an operator that signs cohort declarations, for each fleet**; **a program with a `DurableKnowledgeStore` that 2.x wrote**; a tool that signs or checks these outside Mycelium; a node that publishes a signed rights head without `[tls]` | 3.0.0 | sign with `SignedRecord::sign`, `sign_knowledge_head`, `SignedCohortDeclaration::sign`; pass `GossipAgent::fleet_id()` to each reader; move the old record journal away and have the records signed again; send `own_knowledge_heads()` again after each rotation and start; sign cohorts for the fleet's id (`mycelium tls show`) | **Yes** for Rust; **no** for the journal, which refuses to open and says why, nor for the rights head without `[tls]`, which goes out unsigned with a warning ([§289](#289-knowledge-records-cohort-declarations-and-rights-heads-are-signed-in-the-signing-envelope-300)) |
 | 291 | an operator of a fleet with `[tls]` and `compliance`: every node writes a few audit records of its own a day; code that matches `AuditBasis` or counts the records of a stream; a token with a list of scopes | 3.0.0 | nothing, or set `audit_witness_secs`; count by `target`; give `audit:write` to whoever may ask for a note ([§291](#291-other-nodes-note-each-audit-stream-and-a-stream-can-be-checked-from-a-file-300)) | **No** |
+| 293 | a capability of your own whose name ends in `.store` | 3.0.0 | rename it, at its provider and its callers ([§293](#293-a-capability-name-that-ends-in-store-is-reserved-300-1176)) | no |
+| 295 | a gateway that issues grants without `[persistence]`; a client that reads the state of its grant (`barred` is new); whoever shows a holder who revoked a grant and why; a program that reads `grant/…/revoked` | 3.0.0 (#1167, #1219) | give it `[persistence]`; treat `barred` as `revoked`; read who and why with `audit:read` at the node that issued the grant |
+| 296 | Rust code that matches `ClientError` or builds `ClientError::Egress`, `ClientError::Transport` or `TlsRefusal::PinMismatch`; a caller of `POST /gateway/federation/call` that reads `delivery` or `error`; an alert on federated calls recorded `failed` | 3.0.0 | treat `outcome-unknown` as a call that may have run ([§296](#296-a-partners-answer-that-does-not-know-is-unknown-not-a-refusal-300)) | the three variants only |
+| 298 | **a backup job, a sidecar, a log shipper or a person that reads a node's files as another user**; a node that is not always run as the same user | 3.0.0 | run the reader as the node's user ([§298](#298-what-a-node-keeps-on-disk-is-its-own-users-alone-to-read-300)) | **No** — the reader is refused by the file system |
+| 299 | code that calls `ExecutionAuthority::assess_call`, or matches `CancelRefusal`; whoever matches the cause of a refused `call:` mandate | 3.0.0 (#1225) | return what the store holds, a deletion included; treat `barred` as `revoked`; cancel again on `NotStanding` ([§299](#299-a-cancel-stands-against-what-a-member-writes-300-1225)) | **Yes** for `assess_call`; **no** for the two names |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -7634,6 +7640,8 @@ refused as used although nothing had run (pre-existing; §178 listed the LLM doo
   principal, a plaintext endpoint under pins, a link not ready, an export not in a fresh catalogue, a full pool; and an
   egress refusal or a pin mismatch **only for an at-most-once call** — a repeatable call meets them after failing over
   from a gateway that went silent and may have run it (`refused_before_any_send`).
+  *Since 3.0.0 what counts is whether a gateway was tried before, not how the call was declared
+  ([§296](#296-a-partners-answer-that-does-not-know-is-unknown-not-a-refusal-300)).*
 - **The raw doors** (a registered door kind's decision, `door::decide_raw`): `/gateway/rpc/call` and
   `/gateway/overlay/emit_reliable` release it on the gateway's own refusal before sending — the reliable emit too when
   it answers `not_sent` as `{"ack": "timeout"}` (unacknowledged, as before), since nothing was handed on; `/gateway/scatter` only when
@@ -11895,9 +11903,11 @@ from the record afterwards.
 - **Every supervisor that decides with a bearer token alone**, whether through the SDKs without a `signer` or by hand.
 - **A supervisor this gateway knows only through OIDC, or a positional token.** It has no certificate a gateway can check, so
   it cannot sign. Decide through a named-token service principal that holds a client certificate, or give the person a
-  [consent certificate](../features/consent-certificates.md) and an entry in `gateway_consent_principals`. **A consent
-  principal cannot revoke with what ships**: `mycelium dev consent approve` signs an issue or a refusal, and the SDK
-  signers refuse a consent key. Where such a person revoked with their bearer, give the revocation to a service principal.
+  [consent certificate](../features/consent-certificates.md) and an entry in `gateway_consent_principals`. **Such a person
+  approves with `mycelium dev consent approve` and, from 3.0, revokes with** `mycelium dev consent revoke --issuer <issuer> --name
+  <name> --gateway <the gateway that issued the grant> --token <bearer> <request>`, whose bearer holds `grant:read` and
+  `grant:relay`; the gateway has to be 3.0 too. 2.46 has no command that signs a revocation, and the SDK signers refuse a consent
+  key: until then, give the revocation to a service principal ([#1167](https://github.com/RichardTathata/mycelium/issues/1167)).
 - **A gateway without `[tls]` or `gateway_identity_issuer`.** It can check no signature (`decision_unverifiable`,
   `gateway_identity_issuer_unset`), so its routes answer no grant request at all until both are set.
 - **A gateway that cannot remember an earlier process, deciding requests that other nodes created.** Every issue is signed
@@ -13175,7 +13185,8 @@ none: two fleets that held a certificate for one key took each other's.
    three; the file is public.
 2. **For a person's certificate**, `mycelium tls issue --client … --consent` writes `consent-{issuer}-{name}.json` too. Send it back
    with the certificate. `mycelium dev consent enrol --cert` reads it from beside the certificate; for a development node,
-   `--ca-dir <its certificate directory>` stands for it, and the certificate has to be that CA's. Without either, nothing is enrolled: `fleet_unknown`.
+   `--ca-dir <its certificate directory>` stands for it, and the certificate has to be that CA's. Without `--ca-dir` nothing at
+   hand can tell whose certificate it is: one of fleet A beside fleet B's `.json` is enrolled for B, and neither fleet takes what it signs. Without either, nothing is enrolled: `fleet_unknown`.
 3. **Upgrade the SDK packages with the gateways**: `mycelium-py` 1.0 and `mycelium-ts` 1.0. Neither older one signs a call that 3.0
    accepts.
 
@@ -13501,6 +13512,78 @@ means a member wrote a marker key that is not its own.
 - ***Check:*** `curl -s http://NODE:HTTP_PORT/stats | jq '.grant_use, .grant_markers_without_window'`: seven readings, and `null`.
 - **Code:** `src/agent/grant_use.rs` (`Odd`), `src/agent/call_issuer.rs` (`collect`).
 
+## 289. Knowledge records, cohort declarations and rights heads are signed in the signing envelope (3.0.0)
+
+**What changes.** A knowledge record, the head of a stream, a cohort declaration and a rights head are signed in the
+[signing envelope](../reference/signatures.md#what-a-knowledge-record-signs). Their signatures named no fleet before, so with one name
+and one key in two fleets, what was signed in the one counted in the other.
+
+- **A member's record or head is its fleet's**, and is refused in every other. **An outside issuer's names no fleet**, and one
+  signature reads everywhere. Which it is follows from the issuer's name: `node:` is a member.
+- **A cohort declaration and a rights head are for one fleet.** An operator of two fleets signs for each.
+- **A reader says which fleet it is in**, `GossipAgent::fleet_id()`. Without `[tls]` it is in none: it reads outside issuers'
+  records, and answers `NoFleet` to a member's and to a cohort declaration.
+- **A record its issuer signed again counts again.** `put_signed` kept the first signature for good, so once a key was called
+  stolen, its owner had no way back for a record a reader held. The new signature now takes the place of one that no longer counts.
+- **A record under a stolen key counts for nothing, whatever its date**
+  ([§277](#277-a-replaced-key-ends-by-itself-and-a-stolen-one-needs-a-time-300)): [what an honest node does
+  then](23-knowledge.md#after-a-key-is-stolen), **its withdrawals and replacements first**. Until then support it had
+  withdrawn stays out at readers that held the withdrawal before (`Exclusion::WithdrawnUnderStolenKey`).
+- **A checkpoint a thief moved gives way** to a head under the present key, as `HeadVerdict::ReplacedAfterTheft`, counted. The reader keeps what it
+  held, and [tenure rules](21-mandates.md) decide nothing from such a stream until its heads pass that one again.
+- **A key the member replaced counts for what it said until then.** A record dated later is refused as `after_key_ended`. A head and a cohort
+  declaration say how things are now and need the present key. After a rotation or a start, send
+  [`own_knowledge_heads()`](23-knowledge.md#after-a-rotation-and-after-a-start) again; until then readers refuse the old copies by name.
+- **A node holds the newest head it signed on each stream**, in `{base_path}/{node}/knowledge/own-heads.journal` under `[persistence]`, and signs none that does not
+  continue it. After a loss of that file, or an older backup, take the last head from your own records, never from the shared store.
+- **A rights ledger whose last change is in doubt changes nothing more** until it is opened again (`LedgerRefusal::Unsettled`,
+  #1191).
+
+The payloads are what they were, and so are the ids of records and the digests of heads: links and streams stand.
+
+**What a program finds of 2.x.**
+
+| | What happens |
+|---|---|
+| the journal of a `DurableKnowledgeStore` | `open` refuses with `DurableOpenError::Release2x`, whose text says to move the file away and to have the records signed again |
+| the journal of a `DurableHeadCheckpoints` | refused the same way: it did not say what key signed a checkpoint. The first head of each stream is taken anew |
+| a record, head or declaration in JSON | does not decode; the error says that a list of numbers is 2.x's form and has to be signed again |
+| a published rights head | `RightsHeadRefused::Release2x` |
+
+| Rust, before | Now |
+|---|---|
+| `SignedRecord { record, signature: Vec<u8> }`, `SignedHead`, `SignedCohortDeclaration` | `signature: mycelium::sig::Signature`; one base64 string in JSON |
+| `sign_knowledge_record(&record)`: `[u8; 64]` | `Signature` |
+| `sign_with_identity(&head.canonical_bytes())` | `sign_knowledge_head(head).await`: `SignedHead`, for this node's own streams |
+| a `MemberKeys` literal | has `retired`: each replaced key and when it was replaced |
+| a `match` on `Authenticity`, `UnverifiableReason`, `HeadVerdict` or `SignAsMemberError` | more of them: `Retired`; `NoFleet`, `AfterKeyEnded`; `SignedUnderRetiredKey`, `ReplacedAfterTheft`; `MismatchedRecord`, `NotContinued`, `NotKept` |
+| an outside issuer's `key.sign(&record.canonical_bytes())` | `SignedRecord::sign(record, &SecretKey::ed25519(&key), None)`; `SignedHead::sign` likewise |
+| an operator's `key.sign(&declaration.canonical_bytes())` | `SignedCohortDeclaration::sign(declaration, &SecretKey::ed25519(&key), fleet)` |
+| `put_signed`, `verify_signed`, `verify_issuer`, `HeadCheckpoints::offer`, `DurableHeadCheckpoints::offer`, `CohortView::offer`, `classify_eligible`, `check_condensed`, `write_condensed`, `history_from_appointment_stream` `(.., members, external)` | `(.., fleet, members, external)`, an `Option<FleetId>` |
+| `KnowledgeStore::signature`: `Option<&[u8]>` | `Option<&Signature>` |
+| `KnowledgeRecord::verify(key, signature)` | gone: `verify_issuer`, or `sig::verify` with the domain and the key you hold |
+| `RightsHead::verify`; `mycelium_wasm_host::verify_published_head(&published, &key)`: `bool` | `published.verify(&holder, fleet, &keys)`: `Result<(), RightsHeadRefused>` |
+| a `PublishedRightsHead` literal | `head.sign(&SecretKey::ed25519(&key), fleet)`, `head.unsigned()` |
+| a `Checkpoint` or a `ForkRecord` literal | `Checkpoint` has `key`, the one that signed it; `ForkRecord` has `before_theft` |
+| `AppointmentStream::from_parts(.., forks)` | `(.., forks, replaced)`, from `DurableHeadCheckpoints::replaced` |
+| a `match` on `LedgerRefusal` | one more: `Unsettled` |
+
+`mycelium-wasm-host` turns on `mycelium`'s `tls` feature. That starts no TLS: a node with no `[tls]` runs as before.
+
+**Not covered.** A record made with a replaced key after its replacement, and dated before it, counts: a replaced key is not a stolen one.
+Whoever fears a copy calls the key stolen and signs its records again. Mycelium does not send heads; the application does. A signature says
+who made a statement, not that it is true.
+
+**Who is affected.** Anyone in the index row.
+
+**Will the compiler tell me?** **Yes** for the Rust items. **No** for a journal, for a signer in another language, or for a rights head
+from a node without `[tls]`.
+
+- ***Check:*** `cargo test --lib --features tls,compliance,a2a -- knowledge:: history_source ledger::
+  test_boundary_h_p1_issuer_binding_on_live_nodes`; `cargo run --example strict_eligibility --features tls`.
+- **Code:** `src/knowledge/issuer.rs` (`Issued`), `src/knowledge/store.rs` (`KnowledgeStore::decide`), `src/knowledge/heads.rs`,
+  `src/knowledge/cohort.rs`, `src/knowledge/durable.rs`, `src/agent/knowledge_keys.rs`, `src/control/ledger.rs`.
+
 ## 291. Other nodes note each audit stream, and a stream can be checked from a file (3.0.0)
 
 **What changed.**
@@ -13522,3 +13605,181 @@ certificate by another way than the file.
 
 - ***Check:*** `cargo test --lib --features compliance,a2a -- audit_witness audit_evidence`; `cargo test --features compliance --test audit_offline`.
 - **Code:** `src/agent/audit_witness.rs` (`round`, `ask_now`), `src/agent/audit_evidence.rs` (`evidence`, `verify_evidence`), `src/audit_cli.rs`.
+
+## 293. A capability name that ends in `.store` is reserved (3.0.0, #1176)
+
+**What changes.** `{namespace}/{name}.store` is where a companion's store will say whether it serves or mirrors, and callers go
+where it says. So no client may write one: the gateway's `capability/advertise` answers `403 reserved_namespace`, a unit file
+that declares one is refused, and `advertise_capability` logs it and advertises nothing. The A2A card leaves such a name out,
+and a catalogue line that provides one is never installed. `.primary`, `.secondary`, `.candidate` and `.curator` are
+treated as before.
+
+**What you do.** Give a capability of your own whose name ends in `.store` another name, at its provider and its callers. The
+name `store` alone, without a dot before it, is not affected.
+
+**Will the compiler tell me?** **No.**
+
+- ***Check:*** search your code and unit files for a capability name that ends in `.store`.
+
+## 295. A revocation stands against what a member writes, and `grant/…/revoked` is signed (3.0.0, #1167)
+
+**What changes.** Any member could prevent a grant's revocation, or undo one. `grant/{agent}/{request}/revoked` was signed by nobody, and where
+one stood the revoke route answered `409 already_revoked` and signed nothing. And the signed record, the grant's checkpoint, could be written
+over with the first one, which says that nothing is revoked: a provider that had not read the revocation, or restarted, took the grant again.
+
+- **The issuing node writes its signed revocation twice**, over the checkpoint and at `grant/…/revoked`, and again whenever a member changed one,
+  while the grant stands. A door refuses a new call on either, and on **anything** at `grant/…/revoked`, a deletion too. How, and what can still hide a
+  revocation, is on [the page](../features/grants.md#what-it-guarantees-and-what-it-does-not).
+- **`POST /gateway/grants/{agent}/{request}/revoke`** answers `already_revoked` only where both stand under a key the node has today, and `200` only
+  where the store held them when it was read back; `stands` in the answer names what is at each key. New: `503 superseded`, where a member keeps
+  writing over them. On a gateway whose store is full, `revoked` in `stands` is `deletion`, which refuses too; `507 store_full` says that the deletion
+  is all there is, and the node writes the signed records when there is room. After `503 not_durable` the revocation is in force and sent; it was
+  forgotten. Repeat it, as before, until the disk has it. New in `/stats`: `grant_endings`.
+- **`POST /gateway/grants/{agent}/{request}`** has three new refusals of an issue: `400 malformed_request_id`, for an id that is not printable ASCII of at most 256 bytes; `409 revocation_key_taken`, where something other than this node's own revocation stands at
+  `grant/…/revoked` already, and `503 superseded`, as above. A refusal and a client's request can be `503 superseded` too; all four
+  were answered as written.
+- **`GET /gateway/grants/request/{request}`** says `issued` and `revoked` only on the signature of the node that issued the grant, under a key that
+  counts today, or, for `revoked` at that node, from its own journal. New state: **`barred`**, where something else stands at `grant/…/revoked`; no
+  door takes the grant. `revocation` holds `authority`, and `checkpoint_seq` and `at_ms` where the record is there; it held `issuer`,
+  `reason`, `signed`, `signed_with` and `relayed_by`.
+- **`GET /gateway/grants/stream`**: a `grant_answered` with `outcome` `revoked` has no `issuer` and no `reason`, and an issue is
+  reported only under its issuer's signature.
+- The evidence record of a refused second revocation reads `deny`; it read `indeterminate`.
+
+**A refusal is signed too** ([#1222](https://github.com/RichardTathata/mycelium/issues/1222)): `grant/{agent}/{request}/refused` holds `grant`, `node`,
+`issuer`, `reason`, `at_ms` and the signature of the node that answered, as `grant/refusal`. One that is not so signed for that request
+is read as absent and counted (`/stats` `grant_refusals_unverified`); any member could make a waiting agent stop, and a request unanswerable, with one.
+`schema`, `request`, `signed`, `signed_with` and `relayed_by` are gone from it; the decision as its decider signed it is on the node's
+evidence record. `issuer`, who refused, is what the node that signed says. The status route's `refusal` holds `request`, `node`, `issuer`, `reason` and `at_ms`, and `request` and `node` alone where a member
+removed the record and the node that answered is asked. A `grant_answered` event of the stream has a `node`.
+
+**Who is affected.** A client of its own that reads the state and does not know `barred`: treat it as `revoked`. A holder or a dashboard that shows
+who revoked a grant and why: that is in the evidence journal of the node that issued the grant, for a token with `audit:read`. A
+program that reads `grant/…/revoked`: it holds a signed checkpoint now.
+
+**The grant's own record prevents none either** ([#1219](https://github.com/RichardTathata/mycelium/issues/1219)). The issuing node journals the grant
+itself, and revokes by that; a member that removes `grant/…/issued`, or writes something else there, no longer causes `404 not_issued` or
+`409 unreadable_grant`. **A gateway that issues grants needs `[persistence]` for this**: without it, or with its journal lost, a restart forgets, and the node goes by
+the record. `503 superseded` on an issue now says that the grant was sent and may be in force; revoke it if it is not to stand. It is not issued again. And an issuer now collects (`collect_expired_records`) the grants it issued before it replaced its key; they stayed for good.
+
+**Will the compiler tell me?** In TypeScript, a `switch` over `GrantStatus["state"]` that has to be exhaustive. Otherwise no.
+
+- ***Check:*** `cargo test --lib --features compliance,a2a -- a_member_that a_revocation_that_arrived a_provider_that_was_away an_issuing_node records_at
+  a_provider_whose_store_is_full only_the_issuers_revocation the_holder_is_told grant_revocations
+  grants_issued_before_a_rotation an_issue_is_remembered`.
+- **Code:** `src/agent/grant_revocations.rs`, `src/agent/http/grants.rs` (`revoke_grant_checked`, `write_record_durable`),
+  `src/agent/gateway_authority.rs` (`unless_barred`), `src/agent/grant_use.rs` (`remember_ended`),
+  `src/agent/grant_spent.rs` (`Entry::Issued`), `src/agent/call_issuer.rs` (`collect`).
+
+## 296. A partner's answer that does not know is unknown, not a refusal (3.0.0)
+
+A partner answers a federated call that did not complete with an HTTP status or a JSON-RPC error. All of them were
+`ClientError::Refused`, recorded `failed`, and answered `delivery: "refused"`: nothing ran. Some say something else. At
+`/a2a`, a provider that did not answer in time is `-32603`, and a call that lost its authority while it ran is `-32003` with the
+reason `cancelled`.
+
+| The partner's answer | Before | Now |
+|---|---|---|
+| a code its door gives before it dispatches; an HTTP status with the edge's own `reason` in the body | `Refused` | the same |
+| `-32603`, `-32000`, `-32002`; the reason `cancelled`, `replayed` or `replay_undecidable` | `Refused` | `OutcomeUnknown` |
+| any other code or status, a proxy's 403, 413, 429 or 502 say | `Refused` | `OutcomeUnknown` |
+| a refusal by a second gateway, after the first went silent (`repeatable` calls) | `Refused` | `OutcomeUnknown` |
+
+`OutcomeUnknown` is recorded `unknown`, and `POST /gateway/federation/call` answers it HTTP 502, as before, with
+`error: "outcome-unknown"`, `sent: true` and `delivery: "unknown"`, beside `partner_status`, `partner_code` and
+`attempted_via`. Python raises `DeliveryUnknown`, TypeScript `DeliveryUnknownError`. An answer to a catalogue request is not
+affected: no call was sent.
+
+**The edge's own refusals carry a `reason`**, beside `error`: `federation_credential_malformed`, `_required` or `_refused`, and
+`federation_catalogue_refused`. A proxy can answer the same status after it has passed the call on, and only the reason tells
+the two apart.
+
+**An egress refusal, a pin mismatch and an unreadable reply carry `attempted_via`** (#880). With one gateway tried the first two answer `sent: false`,
+`delivery: "none"`, are recorded `none` and give a grant's use back, for a `repeatable` call too; that one was answered `unknown`
+since 2.41.0. After a failover they are `unknown`, as before.
+
+**A skill whose call is withdrawn while it runs is answered `cancelled`.** A `skill.invoke` whose authority lapsed before its reply (a cancel,
+or the caller's mandate) was answered the skill's own text, `stopped: authority lapsed` say, and read as a completed task with
+that text, at `/a2a`, in a stream and across domains. The node now sends the refusal `cancelled` in its place: `-32003` with
+that reason at `/a2a`. A skill that finished its work just after the lapse is answered so too, and its result is lost
+to the caller. The same holds for `mcp.invoke` and `llm.invoke` served by an application's own `rpc_rx`. Replies of other kinds go
+out as before.
+
+**A call withdrawn while it ran is recorded `unknown`, no longer `failed`**, at `/a2a`, `/mcp`, the LLM doors and a companion's door, and a native
+tool's `-32603` for it carries `data.reason` `cancelled`.
+
+**What you do.**
+
+- Code that looks for a skill's stop text: read the error's `data.reason`, `cancelled`.
+- A `match` on `ClientError` that takes its last arm for *it did not run*: give `OutcomeUnknown` an arm of its own.
+- A client without an SDK: do not send a call again that is answered `delivery: "unknown"`, unless it may run twice.
+- An alert on `failed` for federated calls: count `unknown` beside it.
+
+**Will the compiler tell me?** For a literal or a full pattern of `Egress`, `Transport` or `PinMismatch`, yes. For `OutcomeUnknown`, no:
+`ClientError` is `#[non_exhaustive]`.
+
+- ***Check:*** `cargo test --lib --features tls,a2a,compliance -- federation_call_tests federation::answer`.
+- **Code:** `src/federation/answer.rs`, `src/federation/client.rs` (`not_a_result`, `Slot`), `src/agent/federation_http.rs`.
+
+## 298. What a node keeps on disk is its own user's alone to read (3.0.0)
+
+Files that hold a node's state or its records are 0600, and the node's own directory `<base_path>/<node>/` and those in it are 0700, whatever
+the umask, where the platform has modes. A node used to leave both to the umask, so every user of the machine could read the whole KV, and
+could hold a lock file and keep the node from starting.
+
+| Closed to others | When |
+|---|---|
+| everything under `<base_path>/<node>/`: the KV's log and snapshot, the journals, the lock files | when it is made, and again at each start |
+| the evidence journal; the journals in `<base_path>/identity/`; the logs of a tuple space, a blackboard and an item ledger; a CA's issue list | when it is made, and when it is opened |
+| the reasoning blobs | when one is written, and when the store is opened |
+| the files of `mycelium-stem --trace-dir` and of a recorded run | when they are written |
+| the rendered copy of a placed file, as open as that file is and no more | when it is rendered |
+| the database of `SqliteDestination` | when it makes one |
+
+**Left as they are:**
+
+- a directory outside `<base_path>/<node>/`: one that is missing is made as the umask says, so certificates beside the node's stay readable;
+- what a link names, and a file with a second name (a backup made of hard links): the node logs how many, and the first. `<base_path>/<node>` itself
+  may be a link to a data volume, and what it names is closed.
+  A `wal.bin` with a second name, a backup made with `cp -l`, stays open to others as long as that name exists: remove it and start the node again, or
+  `chmod 600` the file, which closes both names. Such a link is no backup: both names are one file, which goes on changing;
+- an effects database that was there, since the application may share it. Close one that an earlier release made with `chmod 600 <file>`, and its
+  `-wal` and `-shm` beside it;
+- what others are meant to read: certificates, requests and revocations, artifacts and their catalogue, a placed artifact, a wiki's pages, and the
+  files `mycelium init` writes.
+
+**What you do.**
+
+- Run whatever reads these files, a backup or a log shipper, as the node's user or as root. A group or an access list on a file under `<base_path>/<node>/`
+  lasts only until the next start.
+- Run the node as the same user each time. **A container that gets another user id at each start and reaches its volume through a fixed group** cannot
+  read what it wrote before, and does not start: give it a fixed user id (`runAsUser`).
+- Run `mycelium doctor` as the node's user. As another it cannot see into `<base_path>/<node>/`.
+
+**Will the compiler tell me?** No.
+
+- ***Check:*** `find <base_path>/<node> -type f -perm +077` prints nothing after the first start, run as the node's user (GNU `find`: `-perm /077`).
+- **Code:** `mycelium-core/src/owner_only.rs`, the one place that does it.
+
+## 299. A cancel stands against what a member writes (3.0.0, #1225)
+
+A member could hide the cancel of a call by writing the call's first checkpoint back. The gateway writes a cancel at two keys now, and
+keeps both: [how](../features/mandates.md).
+
+**A change of behaviour under every rule.** A provider refuses a call where anything stands at the second key, also under a rule that is not
+`cancellable`. That a write by somebody else than the gateway can keep a call from beginning is new: a value the gateway did not sign used to
+count as absent, and the call ran. Only who has seen the mandate knows the key: the gateway, the provider and a node that relays the call. Under such a rule a call whose `call:` mandate does not establish for another reason still runs.
+
+| Before | Now |
+|---|---|
+| a cancel at `call/{gateway}/{term}/checkpoint` | there and at `call/{gateway}/{term}/revoked-{tag}`, the tag a hash of the signature on the call's mandate; anything at the second refuses a call that has not begun |
+| `data.cause` of a refused `call:` mandate, and the label of `mycelium_provider_call_mandate_refusals_total`: nine names | `barred` beside them: the call may have been cancelled, and did not run, whatever its rule |
+| `cancel_call` answered with a receipt where the KV did not take the cancel, and without `[persistence]` that it was not on disk | `CancelRefusal::NotStanding { forwarded }`, each time it is asked; A2A `-32603` |
+| `ExecutionAuthority::assess_call(…, read_local: FnOnce(&str) -> Option<Bytes>)` | `Fn(&str) -> Option<Option<Bytes>>`, called for both keys: `None` where nothing was ever written, `Some(None)` for a deletion |
+| `call_checkpoints_reasserted` counts calls | it counts records, two for a cancel |
+| a restarted gateway forwarded a cancel only when asked | it forwards what it cancelled before, at once after each restart; for a call that had finished the answer is `Forgotten` |
+
+**Will the compiler tell me?** Yes for `assess_call`. No for the names: `CancelRefusal` is `non_exhaustive`.
+
+- ***Check:*** `curl -s http://GATEWAY:HTTP_PORT/stats | jq .call_checkpoints_reasserted`: a number that keeps rising means a member writes over this gateway's records.
+- **Code:** `src/agent/call_issuer.rs` (`write_cancel`, `look_at`, `forward_again`), `src/agent/gateway_authority.rs` (`assess_call`).

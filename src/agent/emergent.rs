@@ -202,6 +202,13 @@ pub fn detect_coverage_gaps(ctx: &TaskCtx, now: u64) -> Vec<String> {
 /// would have to be edited by exactly the person who just added the thing worth noticing.
 const SINGLE_WRITER_SUFFIXES: [&str; 2] = [".primary", ".curator"];
 
+/// Whether `cap` says that its node holds a single-writer role. A store of the item ledger has one advertisement for all its
+/// states (`{scope}.store`), so there the state is asked too: every mirror advertises that name, and holds nothing by it.
+fn holds_a_role(name: &str, cap: &crate::capability::Capability) -> bool {
+    use crate::item_ledger::role::advert;
+    SINGLE_WRITER_SUFFIXES.iter().any(|sfx| name.ends_with(sfx)) || (name.ends_with(advert::SUFFIX) && advert::serves(cap))
+}
+
 /// Below this many live single-writer roles, concentration is not a meaningful reading: with two
 /// roles in the whole fleet, one node holding both is ordinary rather than pathological.
 const MIN_ROLES_FOR_CONCENTRATION: usize = 3;
@@ -261,12 +268,12 @@ pub fn detect_role_concentration(kv_state: &crate::store::KvState, now: u64) -> 
     let mut total = 0usize;
     for (key, bytes, hlc_ts) in scan_prefix_kv_with_ts(kv_state, "cap/") {
         let Some((node, _ns, name)) = parse_cap_key_or_warn("cap/", &key) else { continue };
-        if !SINGLE_WRITER_SUFFIXES.iter().any(|sfx| name.ends_with(sfx)) {
-            continue;
-        }
         // `decode_cap_entry`, never `CapEntry::decode` — a legacy bare-`Capability` entry must be
         // counted, not silently skipped. See that function for why the distinction matters here.
         let Some(entry) = super::capability_ops::decode_cap_entry(&bytes) else { continue };
+        if !holds_a_role(&name, &entry.capability) {
+            continue;
+        }
         if !entry.is_fresh(hlc_ts, now) {
             continue; // a dead holder's advertisement ages out; it is not still holding the role
         }
@@ -1579,6 +1586,29 @@ mod tests {
         use crate::capability::Capability;
         let key: Arc<str> = Arc::from(format!("cap/{node}/{ns}/{name}").as_str());
         apply_and_notify(kv, &make_gossip_update(node, 4, key, Capability::new(ns, name).encode(), false, hlc));
+    }
+
+    /// A store of the item ledger has one advertisement for all its states: it counts when it says that it serves. Seen
+    /// failing first: one node that served three stores was no concentration.
+    #[test]
+    fn a_store_that_serves_is_a_role_and_one_that_mirrors_is_none() {
+        use crate::item_ledger::role::{Claim, Stand};
+        let kv = KvState::new(0);
+        let hlc = Hlc::new();
+        let (a, b) = (NodeId::new("127.0.0.1", 41010).unwrap(), NodeId::new("127.0.0.1", 41011).unwrap());
+        let seed = |node: &NodeId, name: &str, stand| {
+            let cap = Claim { stand, ..Claim::opening(false) }.to_capability("tuple", name);
+            let entry = crate::capability::CapEntry { capability: cap, refresh_interval_ms: 10_000 };
+            let key: Arc<str> = format!("cap/{node}/tuple/{}", entry.capability.name).into();
+            apply_and_notify(&kv, &make_gossip_update(node, 4, key, entry.encode(), false, &hlc));
+        };
+        for name in ["orders", "returns", "deliveries"] {
+            seed(&a, name, Stand::Serving);
+            seed(&b, name, Stand::Mirror);
+        }
+        seed(&b, "repairs", Stand::Serving);
+        let c = detect_role_concentration(&kv, mycelium_core::hlc::physical_ms(hlc.tick())).expect("two holders");
+        assert_eq!((c.node, c.roles_held, c.roles_total, c.holders), (a.to_string(), 3, 4, 2));
     }
 
     /// **The P10 gate — a coordinator nobody declared.**

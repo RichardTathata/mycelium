@@ -11,6 +11,7 @@ is right.
 > [a client's calls and a supervisor's decisions](#what-a-client-and-a-supervisor-sign),
 > the three `federation/` domains, `consensus/message`,
 > the two `facts/` domains, the six `commitment/` domains,
+> the five `knowledge/` domains and `rights/head` ([their payloads](#what-a-knowledge-record-signs)),
 > `ca/key-endorsement` and an application's own data ([`sign_app`](#an-applications-own-data)). Each other kind moves to it
 > in a change of its own, and until then is signed as before. The
 > places that still sign by hand are listed in
@@ -144,6 +145,7 @@ fleet does not compile.
 | `grant/decision-service` | Ed25519 | fleet |
 | `grant/decision-consent` | P-256 | fleet |
 | `grant/use` | Ed25519 | fleet |
+| `grant/refusal` | Ed25519 | fleet |
 | `mandate/grant` | Ed25519 | fleet |
 | `mandate/possession` | Ed25519 | fleet |
 | `mandate/checkpoint` | Ed25519 | fleet |
@@ -334,8 +336,9 @@ mandate, the client's own signature and an exchanged token prove themselves; wha
 |---|---|
 | `call/window` | `text` the gateway, as `node:{id}` · `text` the term · `u64` the end of the window (ms) |
 | `grant/use` | one byte, `1` for a use and `2` for a release · `text` the grant, `{holder}/{term}` as the record's key names it · `text` the door, `gateway` or `provider` · `text` the door's node · `text` the use · `u64` made at (ms) · `u64` the end of the grant's window (ms) |
+| `grant/refusal` | `text` the request, `{holder}/{request}` as the record's key names it · `text` the node that answered · `text` the principal that refused · `text` the reason · `u64` made at (ms) |
 
-The reader compares the gateway and the term, or the grant and the door, with the record's key, and allows the keys it trusts
+The reader compares the gateway and the term, the grant and the door, or the request, with the record's key, and allows the keys it trusts
 for the node the record names. A window that fails is absent. A use record that fails reads as a use.
 
 ## What a mandate signs
@@ -373,6 +376,41 @@ their certificate, in `client-{issuer}-{name}.json` or `consent-{issuer}-{name}.
 `grant/decision-consent`, every other principal a service's Ed25519 key and `grant/decision-service`. The length of the key that a
 decision carries picks nothing, so a decision signed by the other kind of key verifies nowhere, in
 `SignedDecision::verify_signature` as little as at the gateway.
+
+## What a knowledge record signs
+
+`text` and integers are as above; `digest` is 32 bytes.
+
+| Domain | Payload, in order |
+|---|---|
+| `knowledge/member-record`, `knowledge/external-record` | `text` the kind's tag · `text` issuer · `u64` made at (ms) · `text` subject · `u32` length of the body, and the body · `u32` count of links, and each as `u8` kind, `text` the target's issuer, `digest` the target's |
+| `knowledge/member-head`, `knowledge/external-head` | `text` `mycelium.knowledge/head/1` · `text` issuer · `text` stream · `u64` sequence · `u8` `0` for a stream's first head, or `1` and the `digest` of the head before it · `text` the record's issuer · `digest` the record's |
+| `knowledge/cohort` | `text` `mycelium.knowledge/cohort/1` · `text` operator · `text` cohort · `u64` sequence · `u64` valid from (ms) · `u64` valid until (ms) · `u32` count of members, and each as `text`, in ascending order of their bytes, each once |
+| `rights/head` | holder, with a `u64` length · `u64` sequence · `u64` count of resources, and each as its name, with a `u64` length, and `u64` units |
+
+The tags of the four kinds are `mycelium.knowledge/claim/1`, `mycelium.knowledge/observation/1`,
+`mycelium.knowledge/assessment/1` and `mycelium.knowledge/acceptance/1`. A link's kind is `1` supports, `2` challenges, `3` derived
+from, `4` supersedes, `5` retracts, `6` adopts. The digest of a record, or of a head, is the SHA-256 of its payload.
+
+**Which of the two domains** a record or a head is in follows from its issuer's name, never from anything beside it:
+
+- `node:{host}:{port}` is a member. Its records and heads are `member-…`, in its fleet. A reader uses its own fleet's id, so they
+  count in no other fleet.
+- Any other name is an outside issuer. Its records and heads are `external-…`, with no fleet, so it signs once for every reader.
+
+A cohort declaration and a rights head are for one fleet, whoever signs them: an operator of two fleets signs for each.
+
+**To check one without Mycelium**, you need the key, which the issuer or the fleet's operator gives you and never the record. For a
+member's record you need the fleet's id too (`mycelium tls show` over the fleet's CA certificate). Then:
+
+1. Lay out the payload from the record's fields, and compare its SHA-256 with the digest in the record's `id`.
+2. Build the signed bytes with the domain the issuer's name gives, and [verify](#what-ed25519-checks).
+
+The vectors `knowledge__*.json` and `rights__head.json` hold real payloads, with the record of each beside it.
+
+In JSON the signature stands beside what it signs, as one base64 string: `{"record": {…}, "signature": "…"}`, and `head` or
+`declaration` in the place of `record`. A published rights head is binary: the payload, then the 73 bytes with a `u64` length, or
+the length zero for a head nobody signed.
 
 ## An application's own data
 
