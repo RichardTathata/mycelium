@@ -169,8 +169,8 @@ def case_logs(directory):
             if m := re.match(r'@@case@@ (\S+)', line):
                 now = []
                 out.setdefault(m[1], []).append(now)
-            elif line.startswith('##[group]'):
-                now = None  # the next step
+            elif line.startswith('##[group]Run '):
+                now = None  # the next step; a script's own group is part of what its case prints
             elif now is not None:
                 now.append(line)
     return out

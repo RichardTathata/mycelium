@@ -80,9 +80,9 @@ mesh: 6 tls nodes formed (coordinator, north, south, planner, settlement, rogue)
 settlement: policy strength report (which clause is which guarantee — the legibility):
   · act_within_groups [Tier A — self-imposed prevention (boundary drop)] — boundary admits groups: region-north, region-south
   · deny_tools [Tier B — self-imposed (state transition)] — these tools are always blocked: shell
-  · authorized_callers [Tier C — hard prevention (provider-rejected)] — only these callers may invoke guarded capabilities: 127.0.0.1:31105
+  · authorized_callers [Tier C — hard prevention (provider-rejected)] — only these callers may invoke guarded capabilities: 127.0.0.1:…
 …
-  [seq 0] caller 127.0.0.1:31110 was DENIED coop.settle (sealed, hash bcd14718…)
+  [seq 0] caller 127.0.0.1:… was DENIED coop.settle (sealed, hash …)
 …
 ✓ Tier C: unauthorized settlement invocation rejected + sealed; proof reconstructed
 FLEET OK

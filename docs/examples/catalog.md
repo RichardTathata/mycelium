@@ -72,7 +72,9 @@ cargo run -p mycelium-coop-examples --features wasm --bin catalog
 <!-- output: examples/coop/ci_smoke.sh::catalog -->
 ```text
 [cluster] librarian dead + library deleted — origin tier is gone
+…
 [late] joined after the origin died — installed from a peer cache and ran it
+…
 All assertions passed — runtime-read bytes → durable library → librarian → discovered pull → provisioned → origin killed → late joiner installed from a peer cache. …
 ```
 

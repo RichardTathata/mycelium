@@ -63,10 +63,21 @@ need no model and no key. From the repository root:
 cargo run -p mycelium-coop-examples --bin mailbox_llm
 ```
 
-**You should see** the three depots start, three questions and three answers, and as the last line:
+**You should see** the three depots start, three questions, of which the first stands here, and
+three answers:
 
 <!-- output: examples/coop/ci_smoke.sh::mailbox_llm -->
 ```text
+[kitchen-router] registered skill routing/suggest (EchoBackend)
+…
+[depot-intake] → asked triage to route donation #1 — 12 crates mixed veg from borough-market (origin: southwark)  (queued=true)
+…
+[depot-intake] ← triage replied: [1] echo: Route this donation to the nearest community kitchen: donation #1 — 12 crates mixed veg from borough-market (origin: southwark)
+…
+[depot-intake] ← triage replied: [2] echo: Route this donation to the nearest community kitchen: donation #2 — 8 trays of eggs from borough-market (origin: southwark)
+…
+[depot-intake] ← triage replied: [3] echo: Route this donation to the nearest community kitchen: donation #3 — 30 loaves of bread from borough-market (origin: southwark)
+…
 All assertions passed — 3 donations routed via the mailbox, in order.
 ```
 
