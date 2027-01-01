@@ -157,6 +157,26 @@ def another_directory_is_never_removed():
 
 
 @case
+def a_run_that_was_killed_does_not_block_the_next():
+    with repo(SITE) as root:
+        out = root / 'out'
+        site.fresh(out)
+        (out / 'docs').mkdir()
+        (out / 'docs/half.md').write_text('x')
+        real = shutil.rmtree
+        try:
+            shutil.rmtree = lambda p, *a, **k: (_ for _ in ()).throw(KeyboardInterrupt)  # killed while it clears
+            try:
+                site.fresh(out)
+            except KeyboardInterrupt:
+                pass
+        finally:
+            shutil.rmtree = real
+        site.build_stage(root, out, 'REF', '')
+        assert not (out / 'docs/half.md').exists()
+
+
+@case
 def the_link_baseline_only_shrinks():
     assert site.against_baseline(['a', 'b'], {'a'}) == ['b']
     has(site.against_baseline([], {'a'}), 'mended')
@@ -206,6 +226,17 @@ def a_marker_that_is_not_closed_fails():
 @case
 def a_source_ci_does_not_run_fails():
     has(snip(examples__README_dot_md=ROW.format('·'))[0], 'CI does not run this file')
+
+
+@case
+def a_file_of_an_example_that_is_a_directory_may_be_quoted():
+    row = ROW.format('✓').replace('(a.rs)', '(suite)')
+    page = SNIP['docs/p.md'].replace('examples/a.rs', 'examples/suite/x.toml')
+    marked = '# ANCHOR: one\nlet x = 1;\n# ANCHOR_END: one\n'
+    with repo({'examples/README.md': row, 'docs/p.md': page, 'examples/suite/x.toml': marked}) as root:
+        assert not snippets.sync(root, ['docs/p.md'])[0], snippets.sync(root, ['docs/p.md'])[0]
+    with repo({'examples/README.md': row, 'docs/p.md': page.replace('suite/', 'suite-two/'), 'examples/suite-two/x.toml': marked}) as root:
+        has(snippets.sync(root, ['docs/p.md'])[0], 'CI does not run this file')
 
 
 @case
