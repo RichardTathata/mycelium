@@ -1227,13 +1227,39 @@ jobs:
           trap 'for n in one two three four stranger; do bash fleet.sh stop $n || true; done; for f in fleet/*/node.log; do echo "--- $f"; tail -n 30 "$f"; done' EXIT
           peers() { for _ in $(seq 1 100); do [ "$(bash fleet.sh peers "$1")" = "$2" ] && return; sleep 0.3; done; echo "$1 knows $(bash fleet.sh peers "$1") others, expected $2"; return 1; }
           bash fleet.sh setup
-          ! find fleet -name 'ca-key*' | grep .   # no node holds the CA's key
+          if find fleet -name 'ca-key*' | grep .; then echo 'a node holds the key of the CA'; exit 1; fi
           test -z "$(find fleet ca -type f -name '*.key.pem' -perm /077 -o -name node.toml -perm /077 -o -name ca-key.pem -perm /077)"
           for n in one two three; do bash fleet.sh doctor $n > doctor.log || { cat doctor.log; exit 1; }; bash fleet.sh start $n; done
           for n in one two three; do peers $n 2; done
-          echo 'four 127.0.0.1:7964' >> nodes.conf
+          # A node that comes later has the authorities' keys of the others, and a list of gateways that was changed by hand stays.
+          key=$(printf 'ab%.0s' $(seq 32))
+          for n in one two three; do sed -i "s/^gateways = .*/&\nmembership_authorities = [\"pair:$key\"]/" fleet/$n/node.toml; done
+          sed -i 's/^gateways = .*/gateways = ["127.0.0.1:7961"]/' fleet/three/node.toml
+          # An address that is none changes nothing, and the next setup goes on as if it had not been.
+          mkdir before; for n in one two three; do cp fleet/$n/node.toml before/$n; done; echo 'four 127.0.0.x:7964' >> nodes.conf
+          if bash fleet.sh setup; then echo 'setup took an address that is none'; exit 1; fi
+          for n in one two three; do cmp before/$n fleet/$n/node.toml; done; test ! -e fleet/four; rm -r before; sed -i 's/127.0.0.x/127.0.0.1/' nodes.conf
           bash fleet.sh setup; bash fleet.sh start four
+          grep -q 7964 fleet/two/node.toml
+          grep -q '^membership_authorities = \["pair:abab' fleet/four/node.toml
+          grep -qx 'gateways = \["127.0.0.1:7961"\]' fleet/three/node.toml
           peers four 3; peers one 3
+          # A program's call through its own node's gateway, to a program on another machine: taken once the other node has the new list.
+          tok() { sed -n 's/^gateway_auth_token = "\(.*\)"/\1/p' "fleet/$1/node.toml"; }
+          ask() { curl -sS -H "Authorization: Bearer $(tok four)" -H 'content-type: application/json' -d '{"target":"127.0.0.1:7961","method":"lan.hello","payload_b64":"aGk=","timeout_secs":8}' http://127.0.0.1:8364/gateway/rpc/call; }
+          listen() { curl -sSN -H "Authorization: Bearer $(tok one)" http://127.0.0.1:8361/gateway/rpc/serve/lan.hello > serve.log & }
+          listen; L=$!
+          said() { python3 -c 'import base64,json; v = json.load(open("asked.json")); print(v.get("reason", ""), base64.b64decode(v.get("result_b64", "")).decode())'; }
+          for _ in $(seq 1 40); do ask > asked.json; said | grep -q not_a_named_gateway && break; sleep 0.5; done
+          said | grep not_a_named_gateway || { cat asked.json; exit 1; }
+          if grep -q nonce_hex serve.log; then cat serve.log; exit 1; fi   # the program on `one` was asked nothing
+          kill $L || true
+          bash fleet.sh stop one; grep -q 7964 fleet/one/node.toml; bash fleet.sh start one; peers one 3
+          listen; L=$!
+          (for _ in $(seq 1 40); do ask > asked.json; sleep 0.5; done) & A=$!
+          for _ in $(seq 1 200); do grep -q nonce_hex serve.log && break; sleep 0.1; done
+          grep -q nonce_hex serve.log || { cat asked.json serve.log; exit 1; }
+          kill $L $A || true
           # A node with every address and another CA's certificate is nobody here.
           mv ca ca-ours; echo 'stranger 127.0.0.1:7965' >> nodes.conf; bash fleet.sh setup; bash fleet.sh start stranger
           sleep 8; peers stranger 0; peers one 3
@@ -1330,7 +1356,7 @@ jobs:
           bash fleet.sh stop
           for n in foodbank-gw foodbank-1 kitchen-gw kitchen-1; do
             bash fleet.sh doctor "$n" > "doctor-$n.log"
-            grep -q '^profile: secure-multi-domain rev 4$' "doctor-$n.log"
+            grep -q '^profile: secure-multi-domain rev 5$' "doctor-$n.log"
             grep -q '^start(): would start$' "doctor-$n.log" || { cat "doctor-$n.log"; exit 1; }
           done
           # A domain's signing seed is read by its gateway alone: with it gone, the members still build and would start,

@@ -140,6 +140,7 @@ fleet does not compile.
 | `call/envelope` | Ed25519 | fleet |
 | `call/client` | Ed25519 | fleet |
 | `call/window` | Ed25519 | fleet |
+| `grant/request` | Ed25519 | fleet |
 | `grant/decision-service` | Ed25519 | fleet |
 | `grant/decision-consent` | P-256 | fleet |
 | `grant/use` | Ed25519 | fleet |
@@ -302,7 +303,7 @@ and can be copied. In Rust, use `mycelium-agentfacts`: `SignedFacts::from_served
 ## Names set aside
 
 Set aside for records that do not exist in this form, and signable by nothing: `kv/entry`, `mesh/message`,
-`mesh/bulk-ticket`, `swim/datagram`, `group/join`, `grant/request`, `catalogue/withdrawal`, `operator/setting`,
+`mesh/bulk-ticket`, `swim/datagram`, `group/join`, `catalogue/withdrawal`, `operator/setting`,
 `audit/anchor`.
 
 ## What a caller envelope signs
@@ -346,6 +347,7 @@ which is its correlation nonce. The signal `sys.call-busy.v1` carries the number
 | Domain | Payload, in order |
 |---|---|
 | `call/window` | `text` the gateway, as `node:{id}` · `text` the term · `u64` the end of the window (ms) |
+| `grant/request` | the record without `sig`, as RFC 8785 writes it |
 | `grant/use` | one byte, `1` for a use and `2` for a release · `text` the grant, `{holder}/{term}` as the record's key names it · `text` the door, `gateway` or `provider` · `text` the door's node · `text` the use · `u64` made at (ms) · `u64` the end of the grant's window (ms) |
 | `grant/refusal` | `text` the request, `{holder}/{request}` as the record's key names it · `text` the node that answered · `text` the principal that refused · `text` the reason · `u64` made at (ms) |
 

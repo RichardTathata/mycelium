@@ -872,7 +872,7 @@ pub(crate) struct Collected {
 /// **No other record is deleted.** Another agent's record — a member's `call/` pair, another issuer's grant, another
 /// door's marker, an agent's request, an unsigned `revoked` or `refused` — is left alone; a record at a path that
 /// names this node and does not verify under its key is left alone and counted (`call_records_unverifiable`). A
-/// request record is unsigned, so it is never collected: after its grant's records go, the holder's status route
+/// request record is never collected: after its grant's records go, the holder's status route
 /// still answers it `expired` from it.
 ///
 /// **Nor is a grant's `issued` or `checkpoint` signed under a key this node has replaced since**: a record counts here under today's key,

@@ -397,6 +397,8 @@ export interface PendingGrant {
   key: string;
   agent: string;
   request: string;
+  /** The node that asked, `node:{id}`: the gateway lists a request only if this node signed it. */
+  asked_by?: string;
   tool: string;
   arguments_digest: string;
   policy_revision?: string | null;

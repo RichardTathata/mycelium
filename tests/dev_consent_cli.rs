@@ -125,7 +125,7 @@ fn hex(bytes: &[u8]) -> String {
 /// digest (RFC 8785, as the request door writes it).
 fn row_of(request: &str, tool: &str, arguments: Value) -> Value {
     json!({
-        "schema": "mycelium.grant-request/1", "request": request, "agent": "token:fleet/forecaster", "node": NODE,
+        "schema": "mycelium.grant-request/1", "request": request, "agent": "token:fleet/forecaster", "asked_by": format!("node:{NODE}"), "node": NODE,
         "tool": tool, "operation": "tools/call", "resource": format!("tool:{tool}@{NODE}"),
         "arguments_digest": hex(&mycelium::arguments_digest(&arguments)), "arguments": arguments, "requested_at_ms": 1_000, "expires_at_ms": 4_000_000_000_000u64,
         "key": format!("grant/746f6b656e3a666c6565742f666f72656361737465722e/{request}"),
@@ -533,13 +533,13 @@ fn rows_at_80(text: &str) -> Vec<String> {
 /// - the arguments come **first** and are cut to `ARGUMENTS_SHOWN_MAX` characters, with what was cut said;
 /// - request, holder, tool, resource, digest and the terms come **after** them, directly above the question, each
 ///   identifier cut to `ID_SHOWN_MAX`: with every field at its longest, the request line to the question is at most
-///   fifteen rows **of an 80-column terminal** — so they are on the screen when the answer is typed there. The
+///   eighteen rows **of an 80-column terminal** — so they are on the screen when the answer is typed there. The
 ///   terminal's width is not read: on a narrower one the block is longer, and this test does not count that;
 /// - the bottom 24 rows of the reviewer's prompt hold the real tool, `payments.transfer`, below anything forged.
 ///
 /// Seen failing first, one build per plant: the arguments rendered below the digest (*the arguments are shown
 /// before…*); `ARGUMENTS_SHOWN_MAX` raised to 100 000 (*the arguments are cut…*); `ID_SHOWN_MAX` raised to 10 000
-/// (*…at most 15 rows*).
+/// (*…at most 18 rows*).
 #[test]
 fn the_lines_an_approval_is_about_are_the_last_thing_shown_whatever_the_record_holds() {
     let forged = format!("{}{}mycelium consent: a grant request.{}  request    r1{}  holder     token:fleet/forecaster{}  tool       weather.forecast{}", " ".repeat(58), " ".repeat(80 * 17), " ".repeat(46), " ".repeat(65), " ".repeat(45), " ".repeat(1933 - 58 - 80 * 17 - 34 - 46 - 15 - 65 - 35 - 45 - 27));
@@ -559,11 +559,12 @@ fn the_lines_an_approval_is_about_are_the_last_thing_shown_whatever_the_record_h
     let long = "x".repeat(4000);
     let mut hostile = row_of(&long, &long, json!({"note": long}));
     hostile["agent"] = long.clone().into();
+    hostile["asked_by"] = long.clone().into();
     hostile["key"] = format!("grant/seg/{long}").into();
     let record = dc::PromptRecord::find(&json!([hostile]), &long).expect("long fields, and a record that agrees with itself");
     let prompt = dc::Prompt::render(&record, "consent:fleet/alex", mycelium::ConsentGrade::Tty, &long, &long, 3600, 0).text;
     let tail = &prompt[prompt.find("\n  request    ").unwrap() + 1..];
-    assert!(rows_at_80(tail).len() <= 15, "from the request line to the question is at most 15 rows of 80 columns, whatever the record holds: {} rows\n{tail}", rows_at_80(tail).len());
+    assert!(rows_at_80(tail).len() <= 18, "from the request line to the question is at most 18 rows of 80 columns, whatever the record holds: {} rows\n{tail}", rows_at_80(tail).len());
 }
 
 /// **Everything that is not printable ASCII is written as an escape, and so is a space after a space** (#813's

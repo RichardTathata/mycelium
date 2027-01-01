@@ -43,6 +43,10 @@ mod overlay_consistent;
 mod overlay_reliable;
 pub(crate) mod rpc;
 pub(crate) mod gateway_caller;
+#[cfg(all(test, feature = "gateway", feature = "tls"))]
+mod token_gateway_tests;
+#[cfg(all(test, feature = "gateway", feature = "tls"))]
+mod named_gateway_tests;
 /// The probes `mycelium test --faults` drives against a built fleet (adopter-surface X6). Its `revoke` class
 /// rotates a node on compromise, which `compliance` provides, so the probes exist under the same gate.
 #[cfg(all(feature = "tls", feature = "compliance"))]
@@ -74,6 +78,9 @@ pub(crate) mod grant_revocations;
 /// A grant request's refusal, signed by the node that answered (#1222).
 #[cfg(all(feature = "gateway", feature = "tls"))]
 pub(crate) mod grant_refusals;
+/// A grant request, signed by the node that asked.
+#[cfg(all(feature = "gateway", feature = "tls"))]
+pub(crate) mod grant_requests;
 #[cfg(all(feature = "gateway", feature = "tls"))]
 pub(crate) mod call_journal;
 /// Identity-and-lifecycle I7-S, PR 2: the addressed node's own record of the answers it gave to grant requests — the
@@ -1612,6 +1619,10 @@ pub(crate) struct TaskCtx {
     /// Post-360 row E: each gateway's recent caller-envelope ids, checked once per received request
     /// (`gateway_caller::verify_received`), so a captured envelope is not served twice.
     pub(crate) caller_replay: gateway_caller::ReplayWindows,
+    /// Calls for a client from a node that is not named as a gateway (`GossipConfig::gateways`).
+    pub(crate) unnamed_gateways: gateway_caller::UnnamedGateways,
+    /// The calls refused for who calls, by reason.
+    pub(crate) caller_refusals: gateway_caller::CallerRefusals,
     /// #864: this node's own RPC requests, by how each left (`GET /stats` `rpc_requests`).
     pub(crate) request_sends: rpc::RequestSends,
     /// #802's review, M1: providers a choosing door passed over for want of their caller-context marker, by door.
@@ -1649,7 +1660,13 @@ pub(crate) struct TaskCtx {
     pub(crate) grant_refusals_unverified: std::sync::atomic::AtomicU64,
     /// Which refusals were verified, by request, and on what ([`grant_refusals::at`]). Lock-free, no lock row.
     #[cfg(all(feature = "gateway", feature = "tls"))]
-    pub(crate) grant_refusal_verdicts: papaya::HashMap<String, grant_refusals::Verdict>,
+    pub(crate) grant_refusal_verdicts: grant_refusals::Verdicts,
+    /// Reads of a grant request that found a record its node may not ask, or did not sign.
+    #[cfg(all(feature = "gateway", feature = "tls"))]
+    pub(crate) grant_requests_unverified: std::sync::atomic::AtomicU64,
+    /// Which requests were verified, by key, and on what. Lock-free, no lock row.
+    #[cfg(all(feature = "gateway", feature = "tls"))]
+    pub(crate) grant_request_verdicts: grant_refusals::Verdicts,
     /// Grant decisions refused on authority grounds before the evaluator ran, by code (#911): each also recorded.
     #[cfg(all(feature = "gateway", feature = "tls"))]
     pub(crate) grant_decision_refusals: grant_decision::DecisionRefusals,
@@ -2426,6 +2443,8 @@ impl GossipAgent {
             #[cfg(feature = "tls")]
             client_key_sinks: papaya::HashMap::new(),
             caller_replay: Default::default(),
+            unnamed_gateways: Default::default(),
+            caller_refusals: Default::default(),
             request_sends: Default::default(),
             #[cfg(feature = "gateway")]
             passed_over: Default::default(),
@@ -2445,6 +2464,10 @@ impl GossipAgent {
             grant_refusals_unverified: Default::default(),
             #[cfg(all(feature = "gateway", feature = "tls"))]
             grant_refusal_verdicts: Default::default(),
+            #[cfg(all(feature = "gateway", feature = "tls"))]
+            grant_requests_unverified: Default::default(),
+            #[cfg(all(feature = "gateway", feature = "tls"))]
+            grant_request_verdicts: Default::default(),
             #[cfg(all(feature = "gateway", feature = "tls"))]
             grant_decision_refusals: Default::default(),
             #[cfg(all(feature = "gateway", feature = "tls"))]

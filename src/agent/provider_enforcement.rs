@@ -360,6 +360,7 @@ pub(crate) async fn check(ctx: &Arc<TaskCtx>, req: &RpcRequest, already_verified
     let caller = match gateway_caller::verify(ctx, req) {
         Ok(c) => c,
         Err(e) => {
+            ctx.caller_refusals.note(&e); // it passed the receive boundary, and no longer holds
             return Checked::Done(Err(ProviderRefusal::local("caller_context_refused", format!("caller context refused: {e}"))))
         }
     };

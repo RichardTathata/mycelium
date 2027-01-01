@@ -240,6 +240,18 @@
       "docs": "docs/guide/20-authorising-actions.md"
     },
     {
+      "id": "prov.gateways_named",
+      "revision": 1,
+      "subsystem": "authority",
+      "kind": "node_enforced",
+      "promise": "another node's caller context counts for a client only where that node is named as a gateway",
+      "needs": "`tls`; `[tls]` and `gateways` (an empty list: no other node speaks for a client here)",
+      "enforcement_points": [
+        "gateway_caller::verify_at"
+      ],
+      "docs": "docs/features/gateway-caller-identity.md"
+    },
+    {
       "id": "a2a.admission",
       "revision": 2,
       "subsystem": "authority",

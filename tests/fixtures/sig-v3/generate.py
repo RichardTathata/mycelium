@@ -37,7 +37,7 @@ DOMAINS = [
     ('identity/revocation', PAIR, FLEET), ('membership/removal', PAIR, FLEET), ('identity/role', ED, FLEET), ('identity/process', ED, FLEET), ('call/busy', ED, FLEET), ('audit/record', ED, FLEET),
     ('audit/checkpoint', PAIR, FLEET), ('capability/policy', PAIR, FLEET), ('consensus/message', ED, FLEET),
     ('call/envelope', ED, FLEET), ('call/client', ED, FLEET),
-    ('call/window', ED, FLEET), ('grant/decision-service', ED, FLEET), ('grant/decision-consent', P256, FLEET),
+    ('call/window', ED, FLEET), ('grant/request', ED, FLEET), ('grant/decision-service', ED, FLEET), ('grant/decision-consent', P256, FLEET),
     ('grant/use', ED, FLEET), ('grant/refusal', ED, FLEET), ('mandate/grant', ED, FLEET), ('mandate/possession', ED, FLEET),
     ('mandate/checkpoint', ED, FLEET), ('federation/call', ED, NONE), ('federation/catalogue', ED, NONE),
     ('federation/descriptor', ED, NONE), ('knowledge/member-record', ED, FLEET), ('knowledge/member-head', ED, FLEET),
@@ -275,6 +275,18 @@ def grant_refusal(r: dict) -> bytes:
     return b''.join(text(r[k]) for k in ('grant', 'node', 'issuer', 'reason')) + struct.pack('<Q', r['at_ms'])
 
 
+GRANT_REQUEST = {'schema': 'mycelium.grant-request/1', 'request': '0000000000000a01-10.0.0.1:7946-5d3c', 'agent': 'token:fleet/forecaster',
+                 'asked_by': 'node:10.0.0.1:7946', 'node': '10.0.0.3:7946', 'tool': 'weather.forecast', 'operation': 'tools/call',
+                 'resource': 'tool:weather.forecast@10.0.0.3:7946',
+                 'arguments_digest': hashlib.sha256(b'{"city":"Lyon"}').hexdigest(), 'arguments': {'city': 'Lyon'},
+                 'arguments_class': None, 'policy_revision': None, 'requested_at_ms': 1735214400123, 'expires_at_ms': 1735214460123}
+
+
+def grant_request(r: dict) -> bytes:
+    # RFC 8785 for these values: ASCII names and texts, and integers.
+    return json.dumps(r, sort_keys=True, separators=(',', ':')).encode()
+
+
 # A mandate, as its authority grants it, and that authority's statement of what it has revoked in the scope.
 GRANT = {'holder': 'token:fleet/forecaster', 'established_by': 'node:10.0.0.1:7946', 'purpose': 'grant for request r1', 'scope': 'grant:r1',
          'operations': ['tools/call:tool:weather.forecast', 'bound:policy:rev-9'], 'epoch': 1, 'term': 'r1',
@@ -409,6 +421,7 @@ STATED = {
     'grant/decision-service': (decision, [DECISION, {**DECISION, 'decision': 'revoke', 'ttl_secs': None, 'reason': 'season over', 'grade': None, 'shown': None}]),
     'grant/decision-consent': (decision, [CONSENT, {**CONSENT, 'decision': 'refuse', 'ttl_secs': None, 'reason': 'not today'}]),
     'grant/use': (grant_use, [GRANT_USE, {**GRANT_USE, 'kind': 'release', 'door': 'provider'}]),
+    'grant/request': (grant_request, [GRANT_REQUEST, {**GRANT_REQUEST, 'arguments': {'withheld': 'data class household', 'bytes': 15}, 'arguments_class': 'household'}]),
     'grant/refusal': (grant_refusal, [GRANT_REFUSAL, {**GRANT_REFUSAL, 'issuer': 'consent:fleet/richard', 'reason': ''}]),
 }
 

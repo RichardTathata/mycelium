@@ -370,6 +370,7 @@ async fn the_table_meets_the_secure_profiles_authority_requirements() {
     cfg.egress.allow_hosts = vec!["idp.coop.example".into()];
     cfg.persistence = Some(persistence(&root));
     cfg.consensus_require_electorate = true;
+    cfg.gateways = Some(vec![]);
     cfg.profile = Some("secure-single-domain".into());
     cfg.authority = Some(authority(&root, units(&root, &[("purchaser", PURCHASER)]), "purchaser"));
     let a = GossipAgent::new(id.clone(), cfg);
@@ -411,7 +412,7 @@ async fn secure_node_toml(root: &Path, profile: &str) -> (PathBuf, NodeId) {
     let domain = if profile == "secure-multi-domain" { "domain_profile = \"enforced\"\nswim_failure_detector = false\n" } else { "" };
     let toml = format!(
         "{domain}profile = \"{profile}\"\nbind_address = \"127.0.0.1\"\nbind_port = {port}\nhttp_port = {http}\nhttp_addr = \"127.0.0.1\"\n\
-         gateway_auth_token = \"s3cret\"\nrequire_identity_proofs = true\nconsensus_require_electorate = true\n\n\
+         gateway_auth_token = \"s3cret\"\nrequire_identity_proofs = true\nconsensus_require_electorate = true\ngateways = []\n\n\
          [tls]\nauto_cert_dir = \"{tls}\"\ncert_pem = \"{cert}\"\nkey_pem = \"{key}\"\n\n[gateway_tls]\n\n\
          [egress]\nallow_hosts = [\"idp.coop.example\"]\n\n[persistence]\nbase_path = \"{persist}\"\nsync_mode = \"Flush\"\n\n\
          [authority]\ndeclarations = \"{decl}\"\nunit = \"purchaser\"\njournal = \"{journal}\"\n",
@@ -444,7 +445,7 @@ async fn a_node_without_a_stem_reads_the_activation_ids_not_applicable() {
         "host.component_bounded", "host.component_no_ambient", "host.install_signed", "host.install_namespaced",
         "stem.activation_confined", "stem.activation_egress",
     ];
-    for (profile, rev) in [("secure-single-domain", 8), ("secure-multi-domain", 4)] {
+    for (profile, rev) in [("secure-single-domain", 9), ("secure-multi-domain", 5)] {
         let p = profile_named(profile).unwrap();
         assert_eq!(p.revision, rev, "{profile}");
         for id in HOSTED_IDS {

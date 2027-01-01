@@ -1035,8 +1035,8 @@ cfg.profile = Some("secure-single-domain".into());   // or GOSSIP_PROFILE=secure
 `start()` then returns `Err(InvalidField { field: "profile", .. })` naming each guarantee the profile
 requires that is not `enforced` (or `not_applicable` to this node's role), what is missing and where to
 read; `dev` (the default) requires nothing and the startup log says so. The required set is
-`mycelium::SECURE_SINGLE_DOMAIN_PROFILE` (rev 8: twenty-seven ids — rev 3 added `gw.exposed_closed`, rev 4
-`cons.safety_profile`; rev 5 `mesh.signed_writes`, which resolves on what `mesh.tls` does; rev 6 `gw.extra_routes_auth`; rev 7 the capability host's three `host.*` ids and the stem's two `stem.activation_*` ids, `not_applicable` on a node that hosts nothing; rev 8 `host.install_namespaced`, which resolves on what `host.install_signed` does), `mycelium::check_profile` runs it against any report, and
+`mycelium::SECURE_SINGLE_DOMAIN_PROFILE` (rev 9: twenty-eight ids — rev 3 added `gw.exposed_closed`, rev 4
+`cons.safety_profile`; rev 5 `mesh.signed_writes`, which resolves on what `mesh.tls` does; rev 6 `gw.extra_routes_auth`; rev 7 the capability host's three `host.*` ids and the stem's two `stem.activation_*` ids, `not_applicable` on a node that hosts nothing; rev 8 `host.install_namespaced`, which resolves on what `host.install_signed` does; rev 9 `prov.gateways_named`), `mycelium::check_profile` runs it against any report, and
 `profile_named` resolves a name. Rev 4's `cons.safety_profile` is `consensus_require_electorate = true`, so a lock
 or an election is decided only by an electorate group. The profile needs a `compliance` + `tls` build and — since
 rev 2 — a node certificate **issued off-node**, so the fleet CA's key is on no node:

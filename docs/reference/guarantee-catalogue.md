@@ -2,7 +2,7 @@
 
 **Generated** from `core_guarantees()` (`src/agent/guarantee.rs`); do not edit. Regenerate with `UPDATE_GUARANTEE_CATALOGUE=1 cargo test --lib --features compliance,a2a the_checked_in_guarantee_catalogue_is_current`. A guarantee is a claim the startup report resolves against the node as built and configured — `enforced` · `not_configured` (the setting named) · `not_in_build` (the feature named) · `not_applicable` (the role fact named) · `not_verifiable_here` (external prerequisites, never counted). The plan is `docs/plans/guarantees-and-rule-catalogue.md`; the live report is `guarantee_report()` / `GET /gateway/guarantees`.
 
-Schema `mycelium.guarantees/1` · 51 core guarantees.
+Schema `mycelium.guarantees/1` · 52 core guarantees.
 
 ## The descriptors
 
@@ -27,6 +27,7 @@ Schema `mycelium.guarantees/1` · 51 core guarantees.
 | <a id="ae.authorised_at_seam"></a>`ae.authorised_at_seam` | 2 | authority | NodeEnforced | a dispatch through a decided gateway door is authorised by policy before it runs — permit, deny or indeterminate: `/mcp` `tools/call`, `/a2a`, `/gateway/llm/call` and `/gateway/llm/stream`, `/gateway/federation/call`, the grant decision routes, and a companion route that calls `gateway_preflight`; at a take, claim or emit door (`tuple.take`, `tuple.take_by_key`, `bb.claim`, `mailbox.deliver`, `shard.emit`, `signal.emit`, `overlay.emit_reliable`, and `/gateway/rpc/call` or `/gateway/scatter` of a kind a companion registered as a door) only when an exposure rule selects it. **Not covered:** a door no exposure rule selects, and every other call on `/gateway/rpc/call` or `/gateway/scatter`, which is dispatched undecided (a protected kind is refused there, not decided) | `gateway` + `tls`; `with_action_evaluator` | `http::ae_preflight` | `docs/guide/20-authorising-actions.md` |
 | <a id="ae.recorded_before_dispatch"></a>`ae.recorded_before_dispatch` | 3 | authority | NodeEnforced | every decision that lets an action run is journalled, fsynced, before the action is dispatched | `gateway` + `tls`; `with_action_evaluator` and `with_evidence_journal` with `EvidenceProfile::Strict` (`[authority]` opens one) | `http::ae_record` | `docs/guide/20-authorising-actions.md` |
 | <a id="prov.enforcement"></a>`prov.enforcement` | 1 | authority | NodeEnforced | protected work (`mcp.invoke`, `skill.invoke`, …) is authorised where it runs, not only at a gateway | `gateway` + `tls`; `with_provider_enforcement` (with an evaluator; without one every protected call is refused) | `provider_enforcement::check` | `docs/guide/20-authorising-actions.md` |
+| <a id="prov.gateways_named"></a>`prov.gateways_named` | 1 | authority | NodeEnforced | another node's caller context counts for a client only where that node is named as a gateway | `tls`; `[tls]` and `gateways` (an empty list: no other node speaks for a client here) | `gateway_caller::verify_at` | `docs/features/gateway-caller-identity.md` |
 | <a id="a2a.admission"></a>`a2a.admission` | 2 | authority | NodeEnforced | `/a2a` is not anonymous skill dispatch — `start()` refuses it beyond loopback without an evaluator, unless `gateway_allow_unauthenticated` waives that | `a2a`; an evaluator that denies anonymous principals — a bearer does not gate this route | `http::a2a_optional_auth`, `a2a preflight` | `docs/operations/production-readiness.md` |
 | <a id="authz.execution_authority"></a>`authz.execution_authority` | 1 | authority | NodeEnforced | mandates are established and verified at this node (scoped authority, revocation) | `gateway` + `tls`; `with_execution_authority` | `gateway_authority::ExecutionAuthority` | `docs/guide/21-mandates.md` |
 | <a id="authz.durable_epochs"></a>`authz.durable_epochs` | 1 | authority | NodeEnforced | a restart does not restore revoked authority: installed epochs are journalled first | `gateway` + `tls`; `ExecutionAuthority::with_durable_epochs` | `gateway_authority::install_epoch_durably` | `docs/guide/21-mandates.md` |
@@ -70,9 +71,9 @@ Each guarantee's resolution on an **unstarted** node (nothing attached) under th
 | `gw.exposed_closed` | not_applicable | not_applicable | not_applicable | enforced |
 | `gw.extra_routes_auth` | not_applicable | not_applicable | not_applicable | enforced |
 | `gw.token_tables` | not_applicable | not_applicable | not_applicable | not_configured |
-| `gw.oidc` | not_applicable | not_applicable | not_applicable | not_configured |
-| `id.oidc_exchange` | not_configured | not_configured | not_configured | not_configured |
-| `id.oidc_exchanged_token` | not_configured | not_configured | not_configured | not_configured |
+| `gw.oidc` | not_applicable | not_applicable | not_applicable | not_applicable |
+| `id.oidc_exchange` | not_applicable | not_applicable | not_applicable | not_applicable |
+| `id.oidc_exchanged_token` | not_applicable | not_applicable | not_applicable | not_applicable |
 | `gw.tls` | not_applicable | not_applicable | not_applicable | not_configured |
 | `gw.caller_profile` | not_applicable | not_applicable | not_applicable | not_configured |
 | `mesh.tls` | not_configured | not_configured | not_configured | not_configured |
@@ -85,6 +86,7 @@ Each guarantee's resolution on an **unstarted** node (nothing attached) under th
 | `ae.authorised_at_seam` | not_applicable | not_applicable | not_applicable | not_configured |
 | `ae.recorded_before_dispatch` | not_applicable | not_applicable | not_applicable | not_configured |
 | `prov.enforcement` | not_configured | not_configured | not_configured | not_configured |
+| `prov.gateways_named` | not_configured | not_configured | not_configured | not_configured |
 | `a2a.admission` | not_applicable | not_applicable | not_applicable | not_applicable |
 | `authz.execution_authority` | not_applicable | not_applicable | not_applicable | not_configured |
 | `authz.durable_epochs` | not_applicable | not_applicable | not_applicable | not_applicable |

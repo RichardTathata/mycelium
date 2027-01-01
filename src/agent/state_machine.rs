@@ -624,26 +624,22 @@ impl AgentStateMachine {
         // — unless its grant was already consumed here, in which case this is a new call and a new request.
         let entries = crate::store::scan_kv_prefix(&self.ctx.kv_state, &prefix);
         let consumed: std::collections::HashSet<String> = entries.iter().filter_map(|(k, _)| k.strip_suffix("/consumed").and_then(|k| k.strip_prefix(prefix.as_str())).map(str::to_string)).collect();
-        let existing = entries.iter().find_map(|(key, bytes)| {
+        let existing = entries.iter().find_map(|(key, _)| {
             let rest = key.strip_prefix(prefix.as_str())?;
             if rest.contains('/') || consumed.contains(rest) { return None; }
-            let v: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+            let v = super::grant_requests::at(&self.ctx, key)?;
             // The RFC 8785 digest only: a request asked before identity-and-lifecycle I3 recorded the legacy form and was
             // the same request for I3's window (`deprecations.md` §93); since §9 O5 it is not (§241).
-            (v["tool"] == tool
-                && super::gateway_authority::recorded_digest_matches(&v["arguments_digest"], arguments)
-                && v["expires_at_ms"].as_u64()? > now_ms)
-                .then(|| rest.to_string())
+            let expires_at_ms = v["expires_at_ms"].as_u64().filter(|e| *e > now_ms)?;
+            (v["tool"] == tool && super::gateway_authority::recorded_digest_matches(&v["arguments_digest"], arguments))
+                .then(|| (rest.to_string(), expires_at_ms, v))
         });
-        let (request, expires_at_ms) = match existing {
-            Some(r) => {
-                let v: serde_json::Value = serde_json::from_slice(&mycelium_core::ops::kv_get(&self.ctx, &self.grant_key(&r)).unwrap_or_default()).unwrap_or_default();
-                (r, v["expires_at_ms"].as_u64().unwrap_or(now.wall_ms + window_ms))
-            }
+        let (request, expires_at_ms, record) = match existing {
+            Some(standing) => standing,
             None => {
                 // The id ends with this start's tag (#1068, PR 1): one no earlier process minted, nor had a decision
                 // signed for.
-                let request = format!("{:016x}-{}", self.ctx.hlc.tick(), self.ctx.grant_decisions_spent.start_tag());
+                let request = super::grant_requests::id(self.ctx.hlc.tick(), &self.ctx.node_id, &self.ctx.grant_decisions_spent.start_tag());
                 let expires_at_ms = now.wall_ms + window_ms;
                 let (class, renderable) = {
                     let p = self.policy.read();
@@ -661,6 +657,8 @@ impl AgentStateMachine {
                     now_ms: now.wall_ms,
                     expires_at_ms,
                 });
+                let signed = super::grant_requests::signed(&self.ctx, record.clone())
+                    .map_err(|why| PolicyViolation::GrantNotPresented(format!("{tool}: the grant request was not written: {why}")))?;
                 // #1068, PR 1: remembered as this process's before the write, so the start fence is lifted for a
                 // decision naming it; forgotten if the store refuses it.
                 let key = self.grant_key(&request);
@@ -669,19 +667,20 @@ impl AgentStateMachine {
                 }
                 // ER43's review, M2: a request the store refused stands nowhere for a supervisor to answer; waiting out
                 // the window for it would only end in "no grant presented". Refused at once, by name.
-                if self.write_kv(&key, record.to_string().into_bytes()) == mycelium_core::receipt::LocalApplication::Refused {
+                if self.write_kv(&key, signed) == mycelium_core::receipt::LocalApplication::Refused {
                     self.ctx.grant_decisions_spent.forget_minted(&key);
                     self.ctx.grant_request_refusals.note(GrantRequestRefusal::StoreFull);
                     return Err(PolicyViolation::GrantNotPresented(format!(
                         "{tool}: the grant request was not written: store_full — this node's store is at its live-entry cap (max_store_entries)"
                     )));
                 }
-                count_grant_requested(&self.ctx, now_ms);
-                (request, expires_at_ms)
+                count_grant_requested(&self.ctx, now.wall_ms);
+                (request, expires_at_ms, record)
             }
         };
+        let mut kept = super::grant_requests::Kept::new(self.grant_key(&request), record);
         let issued_key: Arc<str> = format!("{}/issued", self.grant_key(&request)).into();
-        let mut rx = mycelium_core::kv_handle::KvHandle::from_core(Arc::clone(&self.ctx.core)).subscribe_prefix(format!("{}/", self.grant_key(&request)));
+        let mut rx = mycelium_core::kv_handle::KvHandle::from_core(Arc::clone(&self.ctx.core)).subscribe_prefix(self.grant_key(&request));
         // An unknown standing is waited out, not refused: the issuer's checkpoint may land after the grant (#678's
         // review, finding 3); the revoked standing is final; the expiry names the last reason seen.
         let mut last_unknown: Option<String> = None;
@@ -742,10 +741,12 @@ impl AgentStateMachine {
                 #[cfg(feature = "metrics")]
                 metrics::counter!("mycelium_grants_expired_total").increment(1);
                 return Err(PolicyViolation::GrantNotPresented(format!(
-                    "{tool}: no established grant within {window_ms} ms (request {request}){}",
-                    last_unknown.map(|w| format!("; the grant seen was not established — {w}")).unwrap_or_default()
+                    "{tool}: no established grant within {window_ms} ms (request {request}){}{}",
+                    last_unknown.map(|w| format!("; the grant seen was not established — {w}")).unwrap_or_default(),
+                    if kept.times > 0 { format!("; the request was no longer there as this node asked it, and it was written again {} times", kept.times) } else { String::new() }
                 )));
             }
+            kept.look(&self.ctx, now);
             // Wake on a write under the request, or on the timer seam at the expiry — whichever first.
             let remaining = expires_at_ms - now;
             tokio::select! {
@@ -899,13 +900,7 @@ impl Drop for AgentStateMachine {
 /// Open grant requests at this node — the gauge `mycelium_grants_pending` (X3).
 #[cfg(all(feature = "gateway", feature = "tls", feature = "metrics"))]
 pub(crate) fn pending_grants(ctx: &TaskCtx, now_ms: u64) -> usize {
-    let entries = crate::store::scan_kv_prefix(&ctx.kv_state, "grant/");
-    let issued: std::collections::HashSet<&str> = entries.iter().filter_map(|(k, _)| k.strip_suffix("/issued")).collect();
-    entries.iter().filter(|(k, v)| {
-        k.matches('/').count() == 2 && !issued.contains(k.as_ref())
-            && serde_json::from_slice::<serde_json::Value>(v).ok().and_then(|r| r["expires_at_ms"].as_u64()).is_some_and(|e| e > now_ms)
-            && !super::grant_refusals::stands(ctx, k, now_ms)
-    }).count()
+    super::grant_requests::open(ctx, "grant/", now_ms).len()
 }
 
 /// What a grant request says — one shape for the agent's door and a client's (`POST /gateway/grants/request`,
@@ -1014,13 +1009,15 @@ impl GrantRequestRefusals {
 }
 
 /// The request record (`mycelium.grant-request/1`) a supervisor's door reads: the resource is `tool:{tool}@{node}`,
-/// the arguments rendered under the data-class policy and the 16 KiB cap, the digest beside them.
+/// the arguments rendered under the data-class policy and the 16 KiB cap, the digest beside them. What is written is
+/// this, signed ([`grant_requests::signed`](super::grant_requests::signed)).
 #[cfg(all(feature = "gateway", feature = "tls"))]
 pub(crate) fn grant_request_record(ctx: &TaskCtx, f: &GrantRequestFacts<'_>) -> serde_json::Value {
     serde_json::json!({
         "schema": "mycelium.grant-request/1",
         "request": f.request,
         "agent": f.agent,
+        "asked_by": super::gateway_caller::node_principal(&ctx.node_id),
         "node": f.node.to_string(),
         "tool": f.tool,
         "operation": "tools/call",

@@ -9,6 +9,7 @@ bind_port = 7946            # node B runs on bind_port + 1 and bootstraps to thi
 # The issuer of this gateway's token principals (`token:governed-call/<name>`), fixed so the unit's rules can name
 # them; without it the issuer is the node's id and changes with its port.
 gateway_identity_issuer = "governed-call"
+gateways = []               # the nodes that may speak for a client here beside this one's own gateway: none
 # How long an action waits for its evidence record to reach this node's disk before `Strict` refuses it (5000 when unset).
 evidence_ack_timeout_ms = 20000
 

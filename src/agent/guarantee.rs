@@ -301,7 +301,10 @@ pub const SECURE_SINGLE_DOMAIN: Profile = Profile {
     // does (an unbound key provides nothing), so rev 8 admits every node rev 7 admits, and a node with no host policy
     // reads it not applicable; it is required by name so the report says a signed install is also a namespaced one.
     // `the_production_profiles_require_install_namespaced_and_refuse_no_node_rev7_admitted` fails if the two diverge.
-    revision: 8,
+    //
+    // Rev 9: `prov.gateways_named` — another node's caller context counts for a client only where `gateways` names that
+    // node. Met by configuration; a node that leaves `gateways` unset does not start under the profile.
+    revision: 9,
     required: &[
         "mesh.tls",
         "mesh.signed_writes",
@@ -314,6 +317,7 @@ pub const SECURE_SINGLE_DOMAIN: Profile = Profile {
         "ae.authorised_at_seam",
         "ae.recorded_before_dispatch",
         "prov.enforcement",
+        "prov.gateways_named",
         "a2a.admission",
         "authz.execution_authority",
         "authz.durable_epochs",
@@ -352,10 +356,11 @@ pub const SECURE_SINGLE_DOMAIN: Profile = Profile {
 /// until this list and its revision move with it. Rev 2 (SR1, `deprecations.md` §233): the single-domain
 /// set at its rev 6, which adds `gw.extra_routes_auth`. Rev 3 (SR3, `deprecations.md` §234): the single-domain set
 /// at its rev 7, which adds the capability host's three `host.*` ids and the two `stem.activation_*` ids. Rev 4 (#1076,
-/// `deprecations.md` §246): the single-domain set at its rev 8, which adds `host.install_namespaced`.
+/// `deprecations.md` §246): the single-domain set at its rev 8, which adds `host.install_namespaced`. Rev 5: at its rev 9, which
+/// adds `prov.gateways_named`.
 pub const SECURE_MULTI_DOMAIN: Profile = Profile {
     name: "secure-multi-domain",
-    revision: 4,
+    revision: 5,
     required: &[
         "mesh.tls",
         "mesh.signed_writes",
@@ -368,6 +373,7 @@ pub const SECURE_MULTI_DOMAIN: Profile = Profile {
         "ae.authorised_at_seam",
         "ae.recorded_before_dispatch",
         "prov.enforcement",
+        "prov.gateways_named",
         "a2a.admission",
         "authz.execution_authority",
         "authz.durable_epochs",
@@ -751,6 +757,20 @@ fn in_gateway_build(
     move |c| if cfg!(feature = "gateway") { resolve(c) } else { Resolution::NotInBuild { feature: "gateway" } }
 }
 fn always(_: &TaskCtx) -> Option<&'static str> { None }
+
+/// What speaks of single sign-on, on a node that has none. No waiver: without an identity provider nobody can come in by one, so nothing that the
+/// three promise can be broken. A setting whose absence leaves a door open is `not_configured`, whoever left it out.
+fn sso_role(_ctx: &TaskCtx) -> Option<&'static str> {
+    #[cfg(feature = "compliance")]
+    if _ctx.config.oidc.is_none() { return Some("no `[oidc]`: nobody signs on through an identity provider here"); }
+    None
+}
+
+/// The first certificate in the PEM file at `path`.
+#[cfg(feature = "tls")]
+fn cert_in_file(path: &std::path::Path) -> Option<Vec<u8>> {
+    mycelium_core::tls::certificates_in_pem(&std::fs::read_to_string(path).ok()?).ok()?.into_iter().next()
+}
 fn external(evidence: &'static str) -> impl Fn(&TaskCtx) -> Resolution + Send + Sync + 'static {
     move |_| Resolution::NotVerifiableHere { evidence }
 }
@@ -1018,7 +1038,7 @@ pub(crate) fn core_guarantees() -> Vec<GuaranteeDescriptor> {
           "human operators authenticate to the gateway through the IdP, groups mapped to scopes",
           "`compliance`; `[oidc]`",
           &["gateway_auth", "oidc::OidcVerifier"], "docs/operations/sso.md",
-          gateway_role,
+          |c| gateway_role(c).or_else(|| sso_role(c)),
           |c| {
               #[cfg(feature = "compliance")]
               { if c.config.oidc.is_some() { Resolution::Enforced } else { Resolution::NotConfigured { missing: "[oidc]" } } }
@@ -1029,7 +1049,7 @@ pub(crate) fn core_guarantees() -> Vec<GuaranteeDescriptor> {
           "this gateway exchanges an OIDC user's token at the IdP for every action it dispatches for them, for one DPoP-bound to its node key (identity-and-lifecycle I5): a node exchanges iff `exchange_token_endpoint` is set",
           "`compliance`; `[oidc] exchange_token_endpoint` + `exchange_audience` + `exchange_client_id` + the secret's variable; `[tls]`",
           &["oidc_exchange::OidcExchanger"], "docs/features/gateway-sso.md",
-          |_| None,
+          sso_role,
           |c| {
               #[cfg(feature = "compliance")]
               {
@@ -1045,7 +1065,7 @@ pub(crate) fn core_guarantees() -> Vec<GuaranteeDescriptor> {
           "this provider verifies an OIDC user's exchanged token against its own issuer and the key that signed the envelope, and refuses an OIDC user's action without one (identity-and-lifecycle I5): a node verifies iff `exchange_audience` is set",
           "`compliance`; `[oidc] exchange_audience` + `exchange_client_id`; `[tls]`",
           &["exchanged_token::check"], "docs/features/gateway-sso.md",
-          |_| None,
+          sso_role,
           |c| {
               #[cfg(feature = "compliance")]
               {
@@ -1177,8 +1197,9 @@ pub(crate) fn core_guarantees() -> Vec<GuaranteeDescriptor> {
                       Some(t) if t.cert_pem.is_none() || t.auto_cert_dir.join("ca-key.pem").exists() => Resolution::NotConfigured {
                           missing: "the CA private key is on this node (the development posture): anyone holding it can issue a certificate that outranks every node's key, so revocation authority is only as strong as the CA key's custody",
                       },
-                      Some(_) => match c.tls.get().map(|tls| tls.node_cert_der()) {
-                          None => Resolution::NotConfigured { missing: "the node's certificate is judged once its identity loads (start())" },
+                      // Before the start, as `mycelium doctor` asks: the file's.
+                      Some(t) => match c.tls.get().map(|tls| tls.node_cert_der()).or_else(|| cert_in_file(t.cert_pem.as_deref()?)) {
+                          None => Resolution::NotConfigured { missing: "`[tls] cert_pem`: no certificate can be read from that file" },
                           Some(der) if mycelium_core::tls::cert_identity(&der).is_some_and(|id| id.node_uris.contains(&mycelium_core::tls::node_uri(&c.node_id))) => Resolution::Enforced,
                           Some(_) => Resolution::NotConfigured {
                               missing: "this node's certificate does not name it by URI (mycelium://<node>): re-issue it with `mycelium tls issue` — until then no revocation of its keys counts at upgraded peers, and keys it revoked before the upgrade verify again there",
@@ -1242,6 +1263,20 @@ pub(crate) fn core_guarantees() -> Vec<GuaranteeDescriptor> {
               { if c.provider_enforcement.load(std::sync::atomic::Ordering::Acquire) { Resolution::Enforced } else { Resolution::NotConfigured { missing: "with_provider_enforcement (off: no authority is checked at this provider, whatever the gateway does; an attached cohort budget still admits by cohort)" } } }
               #[cfg(not(all(feature = "gateway", feature = "tls")))]
               { let _ = c; Resolution::NotInBuild { feature: "gateway + tls" } }
+          }),
+        g("prov.gateways_named", 1, "authority", Node,
+          "another node's caller context counts for a client only where that node is named as a gateway",
+          "`tls`; `[tls]` and `gateways` (an empty list: no other node speaks for a client here)",
+          &["gateway_caller::verify_at"], "docs/features/gateway-caller-identity.md",
+          always,
+          |c| {
+              #[cfg(feature = "tls")]
+              {
+                  if c.config.tls.is_none() { return Resolution::NotConfigured { missing: "[tls] (no sender is known without it)" }; }
+                  if c.config.gateways.is_some() { Resolution::Enforced } else { Resolution::NotConfigured { missing: "gateways (the ids of the nodes that may speak for a client, or an empty list)" } }
+              }
+              #[cfg(not(feature = "tls"))]
+              { let _ = c; Resolution::NotInBuild { feature: "tls" } }
           }),
         g("a2a.admission", 2, "authority", Node,
           "`/a2a` is not anonymous skill dispatch — `start()` refuses it beyond loopback without an evaluator, unless `gateway_allow_unauthenticated` waives that",
@@ -1785,6 +1820,42 @@ mod tests {
         }
     }
 
+    /// Single sign-on that nobody set is not reported as missing.
+    #[cfg(feature = "compliance")]
+    #[test]
+    fn a_node_without_single_sign_on_does_not_miss_it() {
+        let mut cfg = GossipConfig::default();
+        cfg.http_port = Some(crate::test_util::alloc_port());
+        let r = agent(cfg).guarantee_report();
+        for id in ["gw.oidc", "id.oidc_exchange", "id.oidc_exchanged_token"] {
+            assert_eq!(state(&r, id), "not_applicable", "{id}");
+        }
+    }
+
+    /// Before the start, as `mycelium doctor` asks, the certificate in the file says whether this node's revocations will count.
+    #[cfg(feature = "tls")]
+    #[test]
+    fn the_certificate_in_the_file_is_judged_before_the_start() {
+        let dir = std::env::temp_dir().join(format!("mycelium-cert-in-file-{}", fastrand::u64(..)));
+        let (ca, node) = (dir.join("ca"), NodeId::new("127.0.0.1", 9).unwrap());
+        mycelium_core::tls::mint_ca_at(&ca, None, 0).unwrap();
+        let (cert, key) = mycelium_core::tls::issue_node_cert(&ca, &node, &dir.join("out")).unwrap();
+        let of = |port: u16, cert: std::path::PathBuf| {
+            let mut cfg = GossipConfig::default();
+            cfg.bind_port = port;
+            let mut tls = crate::TlsConfig::default();
+            tls.auto_cert_dir = dir.join("out");
+            tls.cert_pem = Some(cert);
+            tls.key_pem = Some(key.clone());
+            cfg.tls = Some(tls);
+            let a = GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg);
+            state(&a.guarantee_report(), "id.revocation_authority").to_string()
+        };
+        let got = [of(9, cert.clone()), of(10, cert), of(9, dir.join("nothing"))];
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(got, ["enforced", "not_configured", "not_configured"], "its own, another node's, none");
+    }
+
     #[cfg(feature = "compliance")]
     #[test]
     fn a_compliance_guarantee_resolves_on_its_setting_with_the_feature() {
@@ -2040,10 +2111,13 @@ mod tests {
     /// bump and a release note), every id is a core guarantee, and none is an external prerequisite.
     #[test]
     fn the_secure_profiles_required_set_is_pinned() {
-        assert_eq!(SECURE_SINGLE_DOMAIN.revision, 8);
+        assert_eq!(SECURE_SINGLE_DOMAIN.revision, 9);
         assert_eq!(SECURE_SINGLE_DOMAIN.required, &[
             "mesh.tls", "mesh.signed_writes", "id.proofs_required", "gw.not_open", "gw.exposed_closed", "gw.extra_routes_auth", "gw.tls", "gw.caller_profile",
-            "ae.authorised_at_seam", "ae.recorded_before_dispatch", "prov.enforcement", "a2a.admission",
+            "ae.authorised_at_seam", "ae.recorded_before_dispatch", "prov.enforcement",
+            // Rev 9: whom a provider lets speak for a client.
+            "prov.gateways_named",
+            "a2a.admission",
             "authz.execution_authority", "authz.durable_epochs", "audit.chain", "egress.allow_list",
             "persist.configured", "persist.sync_mode", "persist.unreadable_refused", "id.ca_key_off_node",
             "cons.safety_profile",
@@ -2061,14 +2135,14 @@ mod tests {
         }
     }
 
-    /// Y7: `secure-multi-domain` (rev 4) is the single-domain set, at its revision, and the seven
+    /// Y7: `secure-multi-domain` (rev 5) is the single-domain set, at its revision, and the seven
     /// federation node facts. Copied rather than named (a `const` slice cannot be concatenated), so a
     /// change to the single-domain set fails here until this profile moves with it, in the open.
     #[test]
     fn the_multi_domain_profile_is_the_single_domain_set_and_the_family() {
-        assert_eq!(SECURE_MULTI_DOMAIN.revision, 4);
+        assert_eq!(SECURE_MULTI_DOMAIN.revision, 5);
         let (single, family) = SECURE_MULTI_DOMAIN.required.split_at(SECURE_SINGLE_DOMAIN.required.len());
-        assert_eq!(single, SECURE_SINGLE_DOMAIN.required, "the single-domain set, in its order — move rev 4 with rev {}", SECURE_SINGLE_DOMAIN.revision);
+        assert_eq!(single, SECURE_SINGLE_DOMAIN.required, "the single-domain set, in its order — move rev 5 with rev {}", SECURE_SINGLE_DOMAIN.revision);
         assert_eq!(family, FED_NODE_IDS, "and the federation family's node facts");
         let r = agent(GossipConfig::default()).guarantee_report();
         for id in SECURE_MULTI_DOMAIN.required {
@@ -2158,7 +2232,7 @@ mod tests {
             .with_federation_edge(Arc::new(edge))
             .with_federation_clients([Arc::new(client)]);
         let e = a.start().await.expect_err("the rest of the single-domain set is unmet, so start() refuses").to_string();
-        assert!(e.contains("profile `secure-multi-domain` rev 4"), "{e}");
+        assert!(e.contains("profile `secure-multi-domain` rev 5"), "{e}");
         assert!(!a.guarantee_report().started, "the boundary was not passed");
         (e, a.guarantee_report())
     }
@@ -2258,7 +2332,7 @@ mod tests {
         cfg.profile = Some("secure-single-domain".into());
         let a = GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg);
         let e = a.start().await.unwrap_err().to_string();
-        assert!(e.contains("profile `secure-single-domain` rev 8"), "{e}");
+        assert!(e.contains("profile `secure-single-domain` rev 9"), "{e}");
         // `cons.safety_profile` is `not_applicable` in a build without `consensus` — nothing proposes there.
         let consensus_id: &[&str] = if cfg!(feature = "consensus") { &["cons.safety_profile"] } else { &[] };
         for id in ["gw.not_open", "mesh.tls", "mesh.signed_writes", "egress.allow_list", "persist.configured", "ae.authorised_at_seam"].iter().chain(consensus_id) {
@@ -2295,7 +2369,7 @@ mod tests {
         };
         let os = start_under(SyncMode::Os);
         let e = os.start().await.unwrap_err().to_string();
-        assert!(e.contains("profile `secure-single-domain` rev 8"), "{e}");
+        assert!(e.contains("profile `secure-single-domain` rev 9"), "{e}");
         assert!(e.contains("persist.sync_mode"), "`os` is named as unmet — the writer treats it as `async`: {e}");
         assert!(e.contains("os: the OS buffers"), "what is missing says why: {e}");
         assert_eq!(os.guarantee_report().entry("persist.sync_mode").unwrap().resolution, Resolution::NotConfigured { missing: "sync_mode (os: the OS buffers; an ack is `buffered`)" });
