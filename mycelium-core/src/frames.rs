@@ -325,6 +325,20 @@ impl Kind {
 mod tests {
     use super::*;
 
+    /// A frame's bytes, its two checksums among them, made here by Python's `hashlib` from the layout above: what a later release must still read.
+    #[test]
+    fn a_frame_is_pinned_byte_for_byte() {
+        for (kind, before, record, laid_out) in [
+            (JOURNAL, 0, &b"a record"[..], "ff4d59434a4e4c0108000000000000006cc16abd9b700ce8298dbf0761207265636f7264"),
+            (LOG, 300, &b"a record"[..], "ff4d59434c4f4701080000002c010000ba379e809b700ce8298dbf0761207265636f7264"),
+            (SNAPSHOT, 0, &b""[..], "ff4d5943534e50010000000000000000af5570f5e3b0c44298fc1c14"),
+            (LOG, 0, &b"\xffMYCLOG\x01"[..], "ff4d59434c4f470108000000000000802a6ce22954e252a0b2da7d8266663464353934333463346634373031"),
+        ] {
+            let frame = kind.frame_in_group(record, before).unwrap();
+            assert_eq!(frame.iter().map(|b| format!("{b:02x}")).collect::<String>(), laid_out, "{kind:?} {record:?}");
+        }
+    }
+
     /// The marker is found wherever it stands, across two stretches of the search too, and its first byte alone is not taken for it.
     #[test]
     fn the_marker_is_found_wherever_it_stands() {
