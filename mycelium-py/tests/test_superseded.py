@@ -16,7 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import httpx
 import pytest
 
-from mycelium import MyceliumAgent, SupersededError
+from mycelium import CalleeRestartedError, MyceliumAgent, SupersededError
 
 
 class _Stub(BaseHTTPRequestHandler):
@@ -77,3 +77,14 @@ def test_other_refusals_stay_http_errors(agent, verb):
     with pytest.raises(httpx.HTTPStatusError) as e:
         CALLS[verb](agent)
     assert not isinstance(e.value, SupersededError)
+
+
+def test_a_call_whose_target_restarted_is_a_timeout_with_a_type_of_its_own(agent):
+    _Stub.status, _Stub.reply = 504, {"ok": False, "error": "callee_restarted"}
+    with pytest.raises(TimeoutError) as e:
+        agent.rpc_call("127.0.0.1:1", "echo", b"x")
+    assert isinstance(e.value, CalleeRestartedError)
+    _Stub.reply = {"ok": False, "error": "timeout"}
+    with pytest.raises(TimeoutError) as e:
+        agent.rpc_call("127.0.0.1:1", "echo", b"x")
+    assert not isinstance(e.value, CalleeRestartedError)

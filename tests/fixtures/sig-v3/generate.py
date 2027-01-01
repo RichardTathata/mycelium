@@ -34,7 +34,7 @@ NONE, FLEET, ORIGIN = 0, 1, 2
 
 DOMAINS = [
     ('ca/key-endorsement', PAIR, FLEET), ('ca/key-revocation', PAIR, FLEET), ('ca/succession', PAIR, FLEET),
-    ('identity/revocation', PAIR, FLEET), ('membership/removal', PAIR, FLEET), ('identity/role', ED, FLEET), ('audit/record', ED, FLEET),
+    ('identity/revocation', PAIR, FLEET), ('membership/removal', PAIR, FLEET), ('identity/role', ED, FLEET), ('identity/process', ED, FLEET), ('audit/record', ED, FLEET),
     ('audit/checkpoint', PAIR, FLEET), ('capability/policy', PAIR, FLEET), ('consensus/message', ED, FLEET),
     ('call/envelope', ED, FLEET), ('call/client', ED, FLEET),
     ('call/window', ED, FLEET), ('grant/decision-service', ED, FLEET), ('grant/decision-consent', P256, FLEET),
@@ -207,7 +207,7 @@ def text(value: str) -> bytes:
 CALLER = {
     'principal': 'oidc:https://idp.example/alice', 'gateway': '10.0.0.1:7946', 'scopes': ['mcp:invoke', 'kv:read'],
     'issued_at_ms': 1735214400123, 'application_payload': '{"aisle":4}', 'id': 113718690000000001,
-    'target': '10.0.0.2:7946', 'kind': 'skill.invoke', 'resource': 'skill:depot/dispatch@10.0.0.2:7946',
+    'target': '10.0.0.2:7946', 'target_process': 11072879113718690561, 'kind': 'skill.invoke', 'resource': 'skill:depot/dispatch@10.0.0.2:7946',
     # What travels beside the statement: any JSON here, for its layout is its own record's.
     'm': {'grant': {'mandate': {'term': 'r1'}, 'signature': 'c2ln'}, 'possession': 'cHJvb2Y='},
     'cm': {'term': 'c113718690000000001'},
@@ -227,7 +227,7 @@ def caller_envelope(c: dict) -> bytes:
     resource = c['resource']
     return (text(c['principal']) + text(c['gateway']) + struct.pack('<I', len(c['scopes'])) + b''.join(map(text, c['scopes']))
             + struct.pack('<Q', c['issued_at_ms']) + hashlib.sha256(c['application_payload'].encode()).digest()
-            + struct.pack('<Q', c['id']) + text(c['target']) + text(c['kind'])
+            + struct.pack('<Q', c['id']) + text(c['target']) + struct.pack('<Q', c['target_process']) + text(c['kind'])
             + bytes([resource is not None]) + text(resource or '') + hashlib.sha256(beside(c)).digest())
 
 
@@ -237,6 +237,14 @@ CALL_WINDOW = {'gateway': 'node:10.0.0.1:7946', 'term': 'c113718690000000001', '
 
 def call_window(w: dict) -> bytes:
     return text(w['gateway']) + text(w['term']) + struct.pack('<Q', w['valid_until_ms'])
+
+
+# The name of a node's process, and when it started.
+PROCESS = {'node': '10.0.0.1:7946', 'process': 11072879113718690561, 'started_ms': 1735214400123}
+
+
+def identity_process(p: dict) -> bytes:
+    return text(p['node']) + struct.pack('<QQ', p['process'], p['started_ms'])
 
 
 # A door's use of a grant, or its release. `grant` is the holder and the term as the record's key names them.
@@ -375,7 +383,8 @@ CONSENT = {**DECISION, 'decider': 'consent:fleet/richard', 'grade': 'tty'}
 
 # The domains whose vectors hold a payload of the record's own layout, with what it states: the others' payloads are any bytes.
 STATED = {
-    'call/envelope': (caller_envelope, [CALLER, {**CALLER, 'scopes': [], 'resource': None, 'm': None, 'cm': None, 'cs': None, 'cn': None, 'ot': None}]),
+    'call/envelope': (caller_envelope, [CALLER, {**CALLER, 'target_process': 0, 'scopes': [], 'resource': None, 'm': None, 'cm': None, 'cs': None, 'cn': None, 'ot': None}]),
+    'identity/process': (identity_process, [PROCESS, {**PROCESS, 'process': 1, 'started_ms': 0}]),
     'call/window': (call_window, [CALL_WINDOW, {**CALL_WINDOW, 'term': 'c7', 'valid_until_ms': 0}]),
     'mandate/grant': (mandate_grant, [GRANT, {**GRANT, 'holder': 'node:10.0.0.3:7946', 'scope': 'call:c7', 'term': 'c7', 'operations': []}]),
     'mandate/checkpoint': (mandate_checkpoint, [CHECKPOINT, {**CHECKPOINT, 'seq': 2, 'revoked': ['r1', 'r2']}]),

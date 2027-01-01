@@ -51,10 +51,20 @@ fn err_response(e: &BlackboardError) -> Response {
         BlackboardError::NotFound => (StatusCode::NOT_FOUND, HeaderMap::new()),
         BlackboardError::AttributesTooLong { .. } => (StatusCode::BAD_REQUEST, HeaderMap::new()),
         BlackboardError::FactTooLarge { .. } => (StatusCode::PAYLOAD_TOO_LARGE, HeaderMap::new()),
+        BlackboardError::CalleeRestarted => (StatusCode::GATEWAY_TIMEOUT, HeaderMap::new()),
         _ => (StatusCode::BAD_GATEWAY, HeaderMap::new()),
     };
     headers.insert("Content-Type", HeaderValue::from_static("application/json"));
-    (status, headers, json!({ "error": e.to_string() }).to_string()).into_response()
+    // Named as every door names it, so that a client tells it from a refusal.
+    let error = match e { BlackboardError::CalleeRestarted => "callee_restarted".to_string(), e => e.to_string() };
+    (status, headers, json!({ "error": error }).to_string()).into_response()
+}
+
+#[cfg(test)]
+#[test]
+fn a_restarted_primary_is_answered_as_unknown() {
+    assert_eq!(err_response(&BlackboardError::CalleeRestarted).status(), StatusCode::GATEWAY_TIMEOUT);
+    assert_eq!(err_response(&BlackboardError::Rpc("x".into())).status(), StatusCode::BAD_GATEWAY);
 }
 
 fn bad_request(msg: &str) -> Response {

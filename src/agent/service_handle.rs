@@ -85,6 +85,9 @@ impl ServiceHandle {
     ) -> Result<Bytes, RpcError> {
         use super::gateway_caller::{frame_with_context_and_mandate, node_principal};
         let kind = kind.into();
+        let begun = mycelium_core::sim_seam::mono_instant();
+        let _ = super::rpc::name_for(&self.ctx, &target, timeout).await;
+        let timeout = timeout.saturating_sub(mycelium_core::sim_seam::mono_instant().saturating_duration_since(begun));
         let framed = frame_with_context_and_mandate(
             &self.ctx,
             &target,
@@ -295,7 +298,7 @@ impl ServiceHandle {
             Ok(_)                  => AckResult::Acknowledged,
             // `rpc_call_ctx` never returns `ContextTooLarge` (only `rpc_call_with_mandate` can); an
             // unsent call is unacknowledged either way.
-            Err(RpcError::Timeout | RpcError::ContextTooLarge | RpcError::NotSent) => AckResult::Timeout,
+            Err(RpcError::Timeout | RpcError::ContextTooLarge | RpcError::NotSent | RpcError::CalleeRestarted) => AckResult::Timeout,
         }
     }
 

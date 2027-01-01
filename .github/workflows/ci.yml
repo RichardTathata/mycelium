@@ -25,6 +25,20 @@ env:
   BASH_ENV: ${{ github.workspace }}/scripts/ci-merge-stderr.sh
 
 jobs:
+  changes:
+    # Whether this change needs the compile and test jobs: a pull request of pages alone that no code reads does not (scripts/ci-changes.py says
+    # what a page is). Every other job but `documentation` and `checks` waits for the answer; without one none of them runs, and `test` fails.
+    name: Changes (pages only, or code)
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.ask.outputs.code }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2   # HEAD^1 is the base of a pull request's merge commit
+      - id: ask
+        run: python3 scripts/ci-changes.py --base HEAD^1 >> "$GITHUB_OUTPUT"
+
   documentation:
     name: Documentation coherence
     runs-on: ubuntu-latest
@@ -61,14 +75,18 @@ jobs:
       - run: python3 scripts/test-check-identifiers.py
       - run: python3 scripts/check-pilot-kit.py
 
-  test:
-    name: Test
+  test-default:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    # The tests run in five jobs beside each other, each about as long as the longest suite: this one, `test-full`, `test-strict`,
+    # `test-single` and `test-rest`. `test` below answers for all five. A new step goes to the job whose features it shares, or to the shortest.
+    name: Test (library, default features)
     runs-on: ubuntu-latest
     # The opt-in the provisional OID features need (`provisional-consent-grade`, `provisional-ca-generation`; test-only
     # switches since the registered PEN 67762): without
     # `--cfg mycelium_unstable_provisional_oids` mycelium-core refuses to compile either (RELEASING.md § 2). Set for the
     # whole job, not per step, so every step shares one build (cargo keys its artifacts by RUSTFLAGS) — it changes
-    # nothing but that refusal. No other job sets it, so the shipped-binary checks build without it.
+    # nothing but that refusal. The jobs that build what ships do not set it, so the shipped-binary checks build without it.
     env:
       RUSTFLAGS: --cfg mycelium_unstable_provisional_oids
       RUSTDOCFLAGS: --cfg mycelium_unstable_provisional_oids
@@ -76,12 +94,31 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.97.0
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: test   # the five build the same dependencies: one cache, written by `test-full`
+          save-if: "false"
       # Socket-binding suites go through the flake tier (scripts/ci-retest.sh): a wall-clock
       # flake no longer reds main, but every flake is a loud annotation — never silent.
       # `test-frame-filter`: the test-only receive-path frame filter the row-A interleaving tests withhold
       # real frames with (`agent::lock_lifecycle_tests`, `agent::lock_lifecycle_review_tests`). Only lib
       # test runs enable it — never `test-support` — so examples and demo images do not compile it.
       - run: ./scripts/ci-retest.sh --lib --features test-frame-filter
+
+  test-full:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    name: Test (library, full features)
+    runs-on: ubuntu-latest
+    env:
+      RUSTFLAGS: --cfg mycelium_unstable_provisional_oids
+      RUSTDOCFLAGS: --cfg mycelium_unstable_provisional_oids
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.97.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: test   # the five build the same dependencies: one cache, written by `test-full`
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # `provisional-consent-grade` (I7, #800's review) and `provisional-ca-generation` (I2, PR 2a): test-only switches. Since the registered PEN arc (67762) every
       # build issues and reads both extensions; the features expose the switch that closes a gate on one thread and the test signer, and select the tests that use them.
       - run: ./scripts/ci-retest.sh --lib --features tls,metrics,a2a,llm,test-frame-filter,provisional-consent-grade,provisional-ca-generation
@@ -107,7 +144,7 @@ jobs:
           cargo test --lib --features tls,metrics,a2a,llm,test-frame-filter -- --exact $(for n in $names; do echo "lib_tests::$n"; done) 2>&1 | tee shutdown-delivery.log
           for n in $names; do grep -q "^test lib_tests::$n ... ok$" shutdown-delivery.log || { echo "::error::shutdown-delivery test $n did not pass"; exit 1; }; done
       # STRICT, no retry: #837's live test of a returning node against a collector. It needs `test-frame-filter`, so it
-      # left the strict compliance line below; the line above runs it in the flake tier, and here a pass on retry fails
+      # left the strict compliance line (`test-strict`); the line above runs it in the flake tier, and here a pass on retry fails
       # the step. On that line's features, so it reuses the build. The name must report `ok`, so a rename fails the step
       # instead of matching nothing.
       - run: |
@@ -115,6 +152,22 @@ jobs:
           t=agent::fleet_history::tests::a_returning_nodes_newer_records_survive_a_collector
           CI_RETEST_STRICT=1 ./scripts/ci-retest.sh --lib --features tls,metrics,a2a,llm,test-frame-filter,provisional-consent-grade,provisional-ca-generation -- --exact "$t" 2>&1 | tee collector-returning.log
           grep -q "^test $t ... ok$" collector-returning.log || { echo "::error::$t did not pass"; exit 1; }
+
+  test-strict:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    name: Test (library, compliance, strict)
+    runs-on: ubuntu-latest
+    env:
+      RUSTFLAGS: --cfg mycelium_unstable_provisional_oids
+      RUSTDOCFLAGS: --cfg mycelium_unstable_provisional_oids
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.97.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: test   # the five build the same dependencies: one cache, written by `test-full`
+          save-if: "false"
       # WS1 RBAC + WS2 audit + WS4 OIDC + WS5 rotation. Listed as a gate in
       # testing.md and run by `make check` since v2.1 — but never in CI until
       # 2026-07-21 (wiki-lint finding: local green masked the gap, the exact
@@ -127,13 +180,60 @@ jobs:
       # security gate that goes green on an isolated retry has not passed. The retry still runs
       # (it is diagnostic) and is still annotated, but it fails the job.
       - run: CI_RETEST_STRICT=1 ./scripts/ci-retest.sh --lib --features compliance,a2a,provisional-consent-grade,provisional-ca-generation
+
+  test-single:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    # Feature sets no other library line builds.
+    name: Test (library, one feature at a time)
+    runs-on: ubuntu-latest
+    env:
+      RUSTFLAGS: --cfg mycelium_unstable_provisional_oids
+      RUSTDOCFLAGS: --cfg mycelium_unstable_provisional_oids
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.97.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: test   # the five build the same dependencies: one cache, written by `test-full`
+          save-if: "false"
       # Consensus-free embed: gateway without the consensus feature must still
       # test green (a minimal-embed node forwards PROPOSE/VOTE/COMMIT without
       # running them). Same 2026-07-21 gap closure.
       - run: ./scripts/ci-retest.sh --lib --no-default-features --features gateway
+      # `tls` as well as `fuzz-internals`: two of the trust-edge parsers (the presented
+      # credential, the catalogue reply) live behind it, so without it they are not
+      # compiled and the mini-fuzz would silently cover two of four.
+      - run: cargo test --lib --features fuzz-internals,tls mini_fuzz_decoders_survive_adversarial_bytes
+      # Adopter-surface Y4: the span exporter's OTLP side is under `otel`, which no other test line enables — without
+      # this its test (`what_reaches_the_exporter_is_the_pinned_set_and_no_input`) compiles in the universe and runs
+      # nowhere. `tls` for the evidence half (the journal exists only where the evaluator seam does).
+      - run: cargo test --lib --features otel,tls span_export
+      # #781's review, F1: the built-in `llm.invoke` provider runs the provider check. Three of its tests present a
+      # `call:` mandate or a gateway token, which need `compliance` (a node's key is verified only through the
+      # member-key view it builds) as well as `llm` — a pair no lib line above builds, so without this step they
+      # compile in the universe and run nowhere. The suite's others run here too, and on the `llm` line above.
+      # Strict, as the `compliance,a2a` line is: this is an enforcement point, and a pass on retry is a failure.
+      - run: CI_RETEST_STRICT=1 ./scripts/ci-retest.sh --lib --features compliance,llm llm_door_tests
+
+  test-rest:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    name: Test (core, binaries, integration, examples)
+    runs-on: ubuntu-latest
+    env:
+      RUSTFLAGS: --cfg mycelium_unstable_provisional_oids
+      RUSTDOCFLAGS: --cfg mycelium_unstable_provisional_oids
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.97.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: test   # the five build the same dependencies: one cache, written by `test-full`
+          save-if: "false"
       # mycelium-core (the substrate: codec/framing/hlc/store/swim) — its unit suite was
-      # clippy-COMPILED (`clippy -p mycelium-core --lib --tests`) but never RUN: `--lib` above
-      # tests only the root `mycelium` package (core is a compiled dependency there, so its
+      # clippy-COMPILED (`clippy -p mycelium-core --lib --tests`) but never RUN: `--lib` in the
+      # other test jobs tests only the root `mycelium` package (core is a compiled dependency there, so its
       # `#[cfg(test)]` code is invisible). Same class of gap as the mini-fuzz below (M2 Run-20).
       # Includes the bytes of every frame and datagram (`*_is_the_pinned_bytes`, `tests/fixtures/wire/13.txt`).
       - run: ./scripts/ci-retest.sh -p mycelium-core
@@ -180,20 +280,6 @@ jobs:
       - run: cargo test --features tls,a2a,provisional-consent-grade --bins
       - run: cargo test --features tls,a2a --doc
       - run: cargo test -p mycelium-coop-examples --doc
-      # `tls` as well as `fuzz-internals`: two of the trust-edge parsers (the presented
-      # credential, the catalogue reply) live behind it, so without it they are not
-      # compiled and the mini-fuzz would silently cover two of four.
-      - run: cargo test --lib --features fuzz-internals,tls mini_fuzz_decoders_survive_adversarial_bytes
-      # Adopter-surface Y4: the span exporter's OTLP side is under `otel`, which no other test line enables — without
-      # this its test (`what_reaches_the_exporter_is_the_pinned_set_and_no_input`) compiles in the universe and runs
-      # nowhere. `tls` for the evidence half (the journal exists only where the evaluator seam does).
-      - run: cargo test --lib --features otel,tls span_export
-      # #781's review, F1: the built-in `llm.invoke` provider runs the provider check. Three of its tests present a
-      # `call:` mandate or a gateway token, which need `compliance` (a node's key is verified only through the
-      # member-key view it builds) as well as `llm` — a pair no lib line above builds, so without this step they
-      # compile in the universe and run nowhere. The suite's others run here too, and on the `llm` line above.
-      # Strict, as the `compliance,a2a` line is: this is an enforcement point, and a pass on retry is a failure.
-      - run: CI_RETEST_STRICT=1 ./scripts/ci-retest.sh --lib --features compliance,llm llm_door_tests
       - run: ./scripts/ci-retest.sh -p mycelium-tuple-space --features gateway
       # Examples are the documented contract for the guide chapters; an
       # examples-free CI let a stale include_str! path hide behind cargo's
@@ -239,14 +325,30 @@ jobs:
       # not compose" stays a property rather than a paragraph.
       - run: scripts/example-case.sh cargo run --example federation_trust_is_not_transitive --features tls
 
+  test:
+    # One answer for the five, under the name a rule or a script may ask for. It always runs: a job that was skipped would
+    # read as passed, so one of the five that failed, was cancelled or did not run fails this one. For a change of pages alone it
+    # passes only if all five were left out.
+    name: Test
+    runs-on: ubuntu-latest
+    if: ${{ !cancelled() }}   # not in a cancelled (superseded) run, as `test-coverage`
+    needs: [changes, test-default, test-full, test-strict, test-single, test-rest]
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 scripts/ci-gate.py
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+
   clippy:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     name: Clippy
     runs-on: ubuntu-latest
     # The opt-in the provisional OID features need (`provisional-consent-grade`, `provisional-ca-generation`; test-only
     # switches since the registered PEN 67762): without
     # `--cfg mycelium_unstable_provisional_oids` mycelium-core refuses to compile either (RELEASING.md § 2). Set for the
     # whole job, not per step, so every step shares one build (cargo keys its artifacts by RUSTFLAGS) — it changes
-    # nothing but that refusal. No other job sets it, so the shipped-binary checks build without it.
+    # nothing but that refusal. The jobs that build what ships do not set it, so the shipped-binary checks build without it.
     env:
       RUSTFLAGS: --cfg mycelium_unstable_provisional_oids
       RUSTDOCFLAGS: --cfg mycelium_unstable_provisional_oids
@@ -256,6 +358,8 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # The DEFAULT feature set (cli+gateway+consensus, no tls): an item live only under
       # `tls` is dead here — the matrix line below and `--no-default-features` both missed
       # `consensus::signer_authorized` (v2.4.1 release day finding).
@@ -279,7 +383,7 @@ jobs:
       - run: cargo clippy --benches --features gateway,test-util -- -D warnings
       - run: cargo clippy -p mycelium-tuple-space --features gateway,metrics --all-targets -- -D warnings
       # Core's own test code is a separate lint scope (`-p mycelium-core --lib
-      # --tests`): the Test job RUNS core's suite but nothing linted it after
+      # --tests`): `test-rest` RUNS core's suite but nothing linted it after
       # the 2026-07-11 restructure left this only in a comment (2026-07-21
       # wiki-lint finding; `make check` had it all along).
       - run: cargo clippy -p mycelium-core --lib --tests -- -D warnings
@@ -287,8 +391,8 @@ jobs:
       - run: cargo clippy -p mycelium-core --lib --tests --features tls -- -D warnings
       - run: cargo clippy -p mycelium-sim --all-targets -- -D warnings
       # The seams' OTHER arm. `mycelium-sim` is the harness; the code that ROUTES through it lives
-      # in `mycelium-core` behind `--features sim`, and until now nothing linted that arm — the Test
-      # job runs its suite, which is not the same claim. Third instance of this family (compliance
+      # in `mycelium-core` behind `--features sim`, and until now nothing linted that arm — `test-rest`
+      # runs its suite, which is not the same claim. Third instance of this family (compliance
       # 2026-09-04, core tests 2026-07-21): a feature whose code is tested but never linted.
       - run: cargo clippy -p mycelium-core --lib --tests --features sim -- -D warnings
       - run: cargo clippy -p mycelium-core --lib --tests --features sim,tls -- -D warnings
@@ -319,6 +423,27 @@ jobs:
       - run: RUSTDOCFLAGS="$RUSTDOCFLAGS -D warnings" cargo doc --no-deps -p mycelium-effects
       - run: RUSTDOCFLAGS="$RUSTDOCFLAGS -D warnings" cargo doc --no-deps -p mycelium-commitment
       - run: RUSTDOCFLAGS="$RUSTDOCFLAGS -D warnings" cargo doc --no-deps -p mycelium-coop-examples --features metrics
+      # A shipped build parses JSON floats exactly: serde_json's float_roundtrip in the normal graph (identity-and-
+      # lifecycle I3's RFC 8785 digest). Every test build has it through a dev-dependency, so only this sees it lost.
+      - run: ./scripts/check-serde-float-roundtrip.sh
+      # …and the provisional OID features cannot be enabled by accident: mycelium-core with either feature and without
+      # `--cfg mycelium_unstable_provisional_oids` is refused by a compile_error naming the cfg, and with it compiles.
+      # The script strips the cfg from this job's RUSTFLAGS for the first half, in a target directory of its own.
+      - run: ./scripts/check-provisional-oid-cfg.sh
+      # The knowledge layer's SEMANTIC gate (item 3) — a Phase D exit condition. Its own step so the
+      # exit condition is visible, rather than three tests inside a suite of hundreds. This is not
+      # the behavioural claim (§13, research track).
+      - run: make gate-knowledge
+
+  checks:
+    name: Checks (scripts and their self-tests)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # For the checks that read `cargo metadata`; nothing is compiled here.
+      - uses: dtolnay/rust-toolchain@1.97.0
+      - run: python3 scripts/ci-gate.py --self-test
+      - run: python3 scripts/ci-changes.py --self-test
       # The static forbidden-call check (item 6 PR 3, D12). Runs in the same job as clippy
       # because it is the same kind of claim: the seams cannot erode while PR 4-7 are built.
       - run: ./scripts/check-sim-seams.sh
@@ -326,9 +451,6 @@ jobs:
       # the waits that race something else; the self-test plants each shape.
       - run: python3 scripts/check-stop-races.py
       - run: python3 scripts/check-stop-races.py --self-test
-      # A shipped build parses JSON floats exactly: serde_json's float_roundtrip in the normal graph (identity-and-
-      # lifecycle I3's RFC 8785 digest). Every test build has it through a dev-dependency, so only this sees it lost.
-      - run: ./scripts/check-serde-float-roundtrip.sh
       - run: python3 scripts/check-causal-doors.py
       - run: python3 scripts/check-causal-doors.py --self-test
       # No port picked by binding :0 and releasing it (#897): the port is in the OS ephemeral range, and any outbound
@@ -369,10 +491,6 @@ jobs:
       # warning here and an error on the release workflow's tag push. The self-test plants each, and reads the tree.
       - run: ./scripts/check-release-blockers.sh
       - run: ./scripts/check-release-blockers.sh --self-test
-      # …and the provisional OID features cannot be enabled by accident: mycelium-core with either feature and without
-      # `--cfg mycelium_unstable_provisional_oids` is refused by a compile_error naming the cfg, and with it compiles.
-      # The script strips the cfg from this job's RUSTFLAGS for the first half, in a target directory of its own.
-      - run: ./scripts/check-provisional-oid-cfg.sh
       # Security-operations SO3: release.yml verifies every attestation before it uploads an asset or moves `latest`,
       # uploads only what its verification covers, grants signing only to the jobs that sign, and pins every action
       # by commit SHA; the self-test plants each fault and requires the check to name it.
@@ -387,12 +505,10 @@ jobs:
       # requires signed frames. The self-test plants one and requires the gate to name it.
       - run: ./scripts/check-signed-dispatch.sh
       - run: ./scripts/check-signed-dispatch.sh --self-test
-      # The knowledge layer's SEMANTIC gate (item 3) — a Phase D exit condition. Its own step so the
-      # exit condition is visible, rather than three tests inside a suite of hundreds. This is not
-      # the behavioural claim (§13, research track).
-      - run: make gate-knowledge
 
   signature-sites:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     # Nothing signs or verifies outside `mycelium-core/src/sig.rs` (docs/reference/signatures.md) but the sites
     # scripts/signature-sites-baseline.txt lists. One clippy lint and no other, over every target of the workspace with
     # every feature on (`examples/`, `examples/coop`, tests and benches included) and over each template; Python,
@@ -409,6 +525,8 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -419,6 +537,8 @@ jobs:
       - run: python3 scripts/test-check-signature-sites.py --rust
 
   embedded:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     name: Gateway-free build (no default features)
     runs-on: ubuntu-latest
     steps:
@@ -427,6 +547,8 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # --bins --tests too: the `mycelium` binary once failed to compile without `cli` (its tracing-subscriber) and
       # this line, being --lib only, never saw it.
       - run: cargo clippy --lib --bins --tests --no-default-features -- -D warnings
@@ -515,6 +637,8 @@ jobs:
           fi
 
   wasm-host:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     # WS-E M12 companion crate. Its own job: it pulls wasmtime (large first
     # build; rust-cache amortises it) and runs in parallel so it never blocks
     # the main test/clippy jobs. wasmtime is confined here — never in mycelium /
@@ -546,6 +670,8 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: ./scripts/ci-retest.sh -p mycelium-wasm-host
       # Every wasm-host test gated on `stem`, `gateway` or `llm` — `rule_catalogue` (the rule catalogue's gate,
       # claimed "gated in CI" since v2.20.0), `gateway` (signed entries across two nodes), the provisioner's
@@ -632,6 +758,8 @@ jobs:
           evidence: 'true'
 
   wasm-host-macos:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     # Post-360 row M (#636's review finding 8): the confined-activation tests on Seatbelt. The Linux job
     # shows Landlock and seccomp; this one shows sandbox-exec. Name-filtered to the confinement tests (the
     # rest of the crate runs on Linux), with the guard set so a runner that cannot confine fails them.
@@ -643,6 +771,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.97.0
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # `gateway`: the activation egress proxy's credential case attaches through the node's gate (rows L and M).
       # `peer_uid`: the proxy's accept-time owner check reads the kernel's `pcblist_n` here — its parser tests and
       # `the_kernel_names_this_users_own_loopback_connection` ran on Linux only until 2026-10-19 (v2.36.0's review).
@@ -659,6 +789,8 @@ jobs:
           --exact activation_egress::tests::another_users_connection_is_closed_at_accept
 
   agentfacts:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     # WS-F M16-A companion crate (self-certified AgentFacts emission). Public-API
     # only; its own job for parallelism + caching.
     name: AgentFacts (WS-F M16-A)
@@ -669,10 +801,15 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: companions
+          save-if: "false"
       - run: ./scripts/ci-retest.sh -p mycelium-agentfacts
       - run: cargo clippy -p mycelium-agentfacts --all-targets -- -D warnings
 
   blackboard:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     # WS-G G3 companion crate (claim-by-predicate shared working memory). Public-API
     # only; its own job for parallelism + caching.
     name: Blackboard (WS-G G3)
@@ -683,6 +820,9 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: companions
+          save-if: "false"
       - run: ./scripts/ci-retest.sh -p mycelium-blackboard --features gateway
       - run: cargo clippy -p mycelium-blackboard --features gateway,metrics --all-targets -- -D warnings
       # The community-microgrid worked example (rd shared / in competitive), Docker-free.
@@ -693,6 +833,8 @@ jobs:
       - run: scripts/example-case.sh cargo run -p mycelium-blackboard --example microgrid_viz -- --record "$RUNNER_TEMP/microgrid.jsonl" --ticks 120
 
   effects:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     # v3 item 1 PR 5 — the effects companion: the SQLite reference destination whose dedup row and
     # business change commit in one transaction (the destination-commit receipt). Public-API only;
     # `rusqlite` is bundled and quarantined to this crate, so its own job.
@@ -704,6 +846,9 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: companions
+          save-if: "false"
       - run: ./scripts/ci-retest.sh -p mycelium-effects --features tuple-space
       - run: cargo clippy -p mycelium-effects --all-targets -- -D warnings
       - run: cargo clippy -p mycelium-effects --features tuple-space --all-targets -- -D warnings
@@ -719,6 +864,8 @@ jobs:
       - run: scripts/example-case.sh cargo run -p mycelium-effects --example destination_commit
 
   commitment:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     # v3 §6.9 CN1 — the commitment companion: the contract net as five records on the public API.
     # Its gallery entry re-runs the redistribution workload as a contract net and is the CN1 gate.
     name: Commitment companion (v3 CN1)
@@ -729,11 +876,16 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: companions
+          save-if: "false"
       - run: ./scripts/ci-retest.sh -p mycelium-commitment
       - run: cargo clippy -p mycelium-commitment --all-targets -- -D warnings
       - run: scripts/example-case.sh cargo run -p mycelium-commitment --example redistribution_cn
 
   wiki:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     # Group-scoped LLM-curated wiki companion crate. Phase 1 = the data plane (Store trait +
     # FsStore), Mycelium-agnostic; the control plane (curator role + failover) is a later feature.
     name: Wiki (data plane)
@@ -744,6 +896,9 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: companions
+          save-if: "false"
       - run: ./scripts/ci-retest.sh -p mycelium-wiki
       - run: cargo clippy -p mycelium-wiki --all-targets -- -D warnings
       # Phase 2 — the Mycelium control plane (curator election + failover, single-writer apply).
@@ -777,6 +932,8 @@ jobs:
       - run: ./mycelium-wiki/ci_smoke.sh
 
   reason:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     # v3.0 Tier-3 companion crate (docs/plans/mycelium-reason.md): capability-routed
     # inference, fleet-reasoning traces, artifact-aware resume, plus the content-addressed
     # blob tier + /gateway/reason routes the Python LangGraph checkpointer consumes.
@@ -789,6 +946,9 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: companions   # one cache for the jobs that build the companion crates, written by `reason`
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # Cross-node integration suites bind real sockets — route through the flake tier.
       - run: ./scripts/ci-retest.sh -p mycelium-reason --features llm
       - run: ./scripts/ci-retest.sh -p mycelium-reason --features llm,gateway,ollama,knowledge
@@ -800,6 +960,8 @@ jobs:
       - run: ./mycelium-reason/ci_smoke.sh
 
   guardrails:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     # v3.0 guardrails companion (docs/plans/mycelium-guardrails.md), PR 1 — the ergonomic,
     # self-imposed, tier-labelled policy API: one declaration compiled to boundary + AgentPolicy +
     # authorized_callers, with the Tier-C denial sealed into the tamper-evident chain (compliance).
@@ -812,6 +974,9 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: companions
+          save-if: "false"
       # Cross-node integration suites bind real sockets — route through the flake tier.
       - run: ./scripts/ci-retest.sh -p mycelium-guardrails
       - run: ./scripts/ci-retest.sh -p mycelium-guardrails --features compliance
@@ -823,6 +988,8 @@ jobs:
       - run: ./mycelium-guardrails/ci_smoke.sh
 
   wire-refusal:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     # One wire version is spoken: this build and the released 2.46.0 binary refuse each other, and neither holds anything of
     # the other's. In-process, on captured bytes: `src/wire_refusal_tests.rs`. A job of its own because it downloads that
     # release (its digest is pinned in the script): when GitHub cannot serve it, this job alone fails, and says so.
@@ -833,6 +1000,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.97.0
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -845,6 +1014,8 @@ jobs:
       - run: python3 scripts/test-wire-refusal.py --new target/debug/mycelium
 
   scaffold:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     # X2 (docs/plans/adopter-surface.md): `mycelium init` writes a template the binary embeds from `templates/`;
     # this job is the proof that each template builds and runs as a project of its own. The Rust scaffold is
     # built against this checkout by rewriting its dependency to a path — a `[patch]` would still fetch the
@@ -858,6 +1029,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.97.0
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: node   # one cache for the jobs that build the node, written by `scaffold`
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -1129,6 +1303,8 @@ jobs:
           grep -q 'tls pin' reissue.err
 
   python-sdk:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     # The repo's first Python CI job: mycelium-py (call_typed) + the LangGraph
     # checkpointer, run as real integration tests against a two-node reason mesh
     # (the reason_node example) — node B resumes what node A checkpointed.
@@ -1138,6 +1314,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.97.0
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: node
+          save-if: "false"
       - run: cargo build -p mycelium-reason --features llm,gateway --example reason_node
       - uses: actions/setup-python@v5
         with:
@@ -1286,6 +1465,8 @@ jobs:
           if-no-files-found: ignore
 
   conway-gpu:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     # Standalone GPU demo (examples/conway-gpu): excluded from the workspace so its
     # wgpu stack is NOT a mycelium dev-dependency (it used to drag the whole GPU
     # toolchain into every `cargo test` / `clippy --tests`). Compile-check it here in
@@ -1296,15 +1477,22 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.97.0
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo build --manifest-path examples/conway-gpu/Cargo.toml
 
   demo-smoke:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     name: Demo smoke (community cluster + mock LLM)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.97.0
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: node
+          save-if: "false"
       - run: cargo build --bin skillrunner --features a2a
       # Scripted run of the community demo against a deterministic mock LLM.
       # Promoted to CI after a live run-through (2026-06-11) found four
@@ -1315,6 +1503,8 @@ jobs:
       - run: ./examples/community/ci_smoke.sh
 
   audit:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     name: Dependency audit (RUSTSEC)
     runs-on: ubuntu-latest
     steps:
@@ -1367,12 +1557,17 @@ jobs:
       - run: python3 scripts/check-advisory-exits.py
 
   afn-smoke:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     name: AFN fluid-pipeline smoke (pull + push)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.97.0
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: node
+          save-if: "false"
       - run: cargo build --example three_node_demo
       # Both distribution modes of the AFN demo end-to-end as local processes:
       # pull (tuple-space take/complete — the canonical pattern) and push
@@ -1381,12 +1576,16 @@ jobs:
       - run: ./examples/fluid_pipeline/ci_smoke.sh both
 
   coop-smoke:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     name: Food-Rescue Co-op example suite (13 demos)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.97.0
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # Pre-build the crate WITH `wasm` (provisioning + catalog pull wasmtime — a long first compile
       # cached by rust-cache) so the smoke's per-demo `cargo run`s are warm and the run-phase timing
       # isn't dominated by the build. `wasm` is opt-in (examples/coop/Cargo.toml) so the other ten
@@ -1405,6 +1604,8 @@ jobs:
       - run: ./examples/coop/ci_smoke.sh
 
   sdk-ts:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     name: TypeScript SDK type check + live suite
     runs-on: ubuntu-latest
     # The TS SDK shipped 8 tsc errors — including a runtime-breaking
@@ -1440,6 +1641,9 @@ jobs:
       # run by hand it failed 9 of its 19 assertions against the gateway it was written for.
       - uses: dtolnay/rust-toolchain@1.97.0
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: node
+          save-if: "false"
       - run: cargo build --bin mycelium
         working-directory: .
       - name: Start a node for the live suite
@@ -1489,6 +1693,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: fuzz
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # Explicit `tool:` form — the @cargo-fuzz tag shorthand resolved to no
       # tool at all on first run ("no such command: fuzz", exit 101).
       - uses: taiki-e/install-action@v2
@@ -1518,6 +1723,8 @@ jobs:
       - run: cargo +nightly fuzz run --target x86_64-unknown-linux-gnu fixint_decode -- -max_total_time=120
 
   loom:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     # Permutation model-checking of the lock-free/atomic patterns (the
     # calibration ledger's recurring "act on a stale read" bug family). `loom-spike`
     # is a deliberately tokio-free sibling crate: `--cfg loom` is global to a build
@@ -1536,9 +1743,13 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.97.0
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: RUSTFLAGS="--cfg loom" cargo test -p loom-spike --release
 
   model:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     # The model of the single-decree acceptor (critique plan row CR10; `mycelium-model`, Stateright): slot reuse
     # after a release or a lapsed lease, the lease's wall-clock end under a skew bound, the electorate migration.
     # Every configuration is finite and explored in full — the bounds are the constructors in
@@ -1563,6 +1774,8 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # --locked: the lockfile holds `dashmap` at 6.1.0 so that no shared dependency moved; an unlocked resolve would move it.
       - run: cargo test -p mycelium-model --release --locked
       # The role machine against its model from seeds that no run has had: a fault that 80,000 runs from seed 0 pass by was found so.
@@ -1577,6 +1790,8 @@ jobs:
       - run: cargo clippy --lib --no-default-features --features model-internals -- -D warnings
 
   test-universe:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     # Verification policy rule 3, the universe half: every test the compiler and the runners know of,
     # including ones gated on a feature no other step enables. `cargo test --all-features -- --list`
     # builds every crate's every test target with all its features and lists without running; the
@@ -1588,7 +1803,7 @@ jobs:
     # switches since the registered PEN 67762): without
     # `--cfg mycelium_unstable_provisional_oids` mycelium-core refuses to compile either (RELEASING.md § 2). Set for the
     # whole job, not per step, so every step shares one build (cargo keys its artifacts by RUSTFLAGS) — it changes
-    # nothing but that refusal. No other job sets it, so the shipped-binary checks build without it.
+    # nothing but that refusal. The jobs that build what ships do not set it, so the shipped-binary checks build without it.
     env:
       RUSTFLAGS: --cfg mycelium_unstable_provisional_oids
       RUSTDOCFLAGS: --cfg mycelium_unstable_provisional_oids
@@ -1601,6 +1816,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.97.0
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -1652,6 +1869,8 @@ jobs:
           echo "@@test-universe@@ end"
 
   a2a-sdk:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     # Post-360 plan row N: an unmodified A2A client — `a2a-sdk` 1.2.2, the library Strands Agents uses — reaches a
     # node's skills through `/a2a`. The 2026-10-12 probe (docs/plans/external/2026-10-12-a2a-sdk-probe/) found it
     # could not; this is that probe as a test. The SDK's card resolver, client factory and both its JSON-RPC
@@ -1663,6 +1882,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.97.0
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: node
+          save-if: "false"
       - run: cargo build --example a2a_sdk_node --features a2a,compliance
       - uses: actions/setup-python@v5
         with:
@@ -1686,6 +1908,8 @@ jobs:
         run: tail -n 200 "$RUNNER_TEMP/a2a-node.log" || true
 
   ops-console:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     # Adopter-surface Y3 (D16, D28): the Ops Console is a static page that reads each node's existing routes from the
     # browser. Chrome (on the runner image) renders it against a three-node fleet, every tab, and the DOM is checked
     # against the README's table: each node `ok`, from exactly the routes the row names. Then the same page from an
@@ -1699,10 +1923,15 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.97.0
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: node
+          save-if: "false"
       - run: cargo build --example observed_fleet --features metrics,compliance
       - run: bash scripts/ops-console-render.sh
 
   strands-fleet:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     # Post-360 plan row P: Strands agents on three nodes plan one shared task, keep their session and swarm memory in
     # the fleet (row O) and call fleet skills through `/a2a` (row N); a call outside an agent's mandate is refused and
     # read back from the evidence journal; the hub is stopped and the courier resumes on the depot from its stored
@@ -1714,6 +1943,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.97.0
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: node
+          save-if: "false"
       - run: cargo build --example strands_fleet_node --features tls,a2a,compliance
       - uses: actions/setup-python@v5
         with:
@@ -1725,6 +1957,8 @@ jobs:
           RUST_LOG: warn,mycelium::agent::tasks=debug
 
   eve-fleet:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     # Adopter-surface Y6: Eve's own tiny example, its `agent/` directory unmodified and pinned by version (eve 0.80.0),
     # loaded by mycelium-ts's loader on three nodes; its tool called through `/mcp` once permitted and once refused,
     # the refusal read back with `mycelium explain` from the deciding gateway's evidence journal; and X3's grant class
@@ -1737,6 +1971,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.97.0
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: node
+          save-if: "false"
       - run: cargo build --example eve_fleet_node --features compliance,llm
       # The release's NODE_FEATURES (release.yml), so the exit run's gateway is the binary as it ships, in debug.
       - run: cargo build --bin mycelium --features cli,tls,compliance,a2a,llm,metrics
@@ -1782,6 +2019,8 @@ jobs:
           if-no-files-found: ignore
 
   oidc-exchange-live:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     # Identity-and-lifecycle I5's exit: an OIDC user's call verified at the provider, against a real IdP. Keycloak
     # 26.8.2 pinned by digest — the image spike S-exchange ran (docs/plans/spikes/2026-11-11-s-exchange.md) — in
     # start-dev with default features; the test makes its own realm. The gateway exchanges the user's token at Keycloak
@@ -1795,6 +2034,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.97.0
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: node
+          save-if: "false"
       - name: Start Keycloak 26.8.2 (pinned by digest)
         run: |
           docker run -d --name keycloak -p 127.0.0.1:14090:8080 \
@@ -1827,9 +2069,11 @@ jobs:
     # pre-push approximation of this.
     name: Test coverage (observed)
     runs-on: ubuntu-latest
-    if: ${{ !cancelled() }}   # runs after a failed or skipped need, as always() did; not in a cancelled (superseded) run
-    needs: [test, embedded, wasm-host, wasm-host-macos, agentfacts, blackboard, effects, commitment, wiki, reason, scaffold,
-            guardrails, python-sdk, sdk-ts, loom, model, demo-smoke, afn-smoke, coop-smoke, conway-gpu, documentation, clippy,
+    # Runs after a failed or skipped need; not in a cancelled (superseded) run, nor for pages alone, where no test ran. `!= 'false'`: with no
+    # answer from `changes` it runs, and fails for the tests that did not.
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    needs: [changes, test-default, test-full, test-strict, test-single, test-rest, test, embedded, wasm-host, wasm-host-macos, agentfacts, blackboard, effects, commitment, wiki, reason, scaffold,
+            guardrails, python-sdk, sdk-ts, loom, model, demo-smoke, afn-smoke, coop-smoke, conway-gpu, documentation, clippy, checks,
             audit, test-universe, a2a-sdk, strands-fleet, eve-fleet, ops-console, oidc-exchange-live]
     permissions:
       actions: read
