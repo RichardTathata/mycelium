@@ -235,6 +235,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **A removed node says so of itself**, as an error in its own log, with what to do; it ran on in silence.
+- **`mycelium doctor` lists nothing about single sign-on on a node without `[oidc]`**, and judges the node's certificate by its file, before the start
+  (`id.revocation_authority`).
 - **Breaking: the tuple space stands on the item ledger** (`deprecations.md` §301, #1176, #1181). **Finish the work of every space with 2.x before the
   upgrade.** An item keeps one id for life, a string with its hop; two primaries become one; a primary that is back empty or with an old log does
   not hide what its mirror has; a mirror takes over in about 13 s after a death and at once after a stop, and calls wait for it. A 2.x log is

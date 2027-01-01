@@ -1228,15 +1228,21 @@ jobs:
           test -z "$(find fleet ca -type f -name '*.key.pem' -perm /077 -o -name node.toml -perm /077 -o -name ca-key.pem -perm /077)"
           for n in one two three; do bash fleet.sh doctor $n > doctor.log || { cat doctor.log; exit 1; }; bash fleet.sh start $n; done
           for n in one two three; do peers $n 2; done
+          # A node that comes later has the authorities' keys of the others, and a list of gateways that was changed by hand stays.
+          key=$(printf 'ab%.0s' $(seq 32))
+          for n in one two three; do sed -i "s/^gateways = .*/&\nmembership_authorities = [\"pair:$key\"]/" fleet/$n/node.toml; done
+          sed -i 's/^gateways = .*/gateways = ["127.0.0.1:7961"]/' fleet/three/node.toml
           echo 'four 127.0.0.1:7964' >> nodes.conf
           bash fleet.sh setup; bash fleet.sh start four
+          grep -q '^membership_authorities = \["pair:abab' fleet/four/node.toml
+          grep -qx 'gateways = \["127.0.0.1:7961"\]' fleet/three/node.toml
           peers four 3; peers one 3
           # A program's call through its own node's gateway, to a program on another machine: taken once the other node has the new list.
           tok() { sed -n 's/^gateway_auth_token = "\(.*\)"/\1/p' "fleet/$1/node.toml"; }
           ask() { curl -sS -H "Authorization: Bearer $(tok four)" -H 'content-type: application/json' -d '{"target":"127.0.0.1:7961","method":"lan.hello","payload_b64":"aGk=","timeout_secs":8}' http://127.0.0.1:8364/gateway/rpc/call; }
           listen() { curl -sSN -H "Authorization: Bearer $(tok one)" http://127.0.0.1:8361/gateway/rpc/serve/lan.hello > serve.log & }
           listen; L=$!
-          said() { python3 -c 'import base64,json; print(base64.b64decode(json.load(open("asked.json")).get("result_b64", "")).decode())'; }
+          said() { python3 -c 'import base64,json; v = json.load(open("asked.json")); print(v.get("reason", ""), base64.b64decode(v.get("result_b64", "")).decode())'; }
           for _ in $(seq 1 40); do ask > asked.json; said | grep -q not_a_named_gateway && break; sleep 0.5; done
           said | grep not_a_named_gateway || { cat asked.json; exit 1; }
           if grep -q nonce_hex serve.log; then cat serve.log; exit 1; fi   # the program on `one` was asked nothing

@@ -2,7 +2,7 @@
 # fleet.sh — make and run the fleet that `nodes.conf` lists. `MYCELIUM` is the `mycelium` binary (default: the one on PATH).
 #
 #   bash fleet.sh setup         the CA, for each node that has none a directory fleet/<name>/ to copy to its machine, and the list of
-#                               all nodes in each node's file
+#                               all nodes in each node's file, unless you wrote a list of your own there
 #   bash fleet.sh start <name>  run that node here in the background (its log: fleet/<name>/node.log)
 #   bash fleet.sh stop <name>   stop it
 #   bash fleet.sh doctor <name> what start() would say about that node
@@ -19,26 +19,45 @@ case "${1:-}" in
     [ -e ca ] || "$M" tls ca --out ca
     all=$(nodes)
     list=$(echo "$all" | awk '{printf "%s\"%s\"", sep, $2; sep = ", "}')
+    # The list that setup wrote last: a node's line that is another is yours, and stays.
+    before=$(cat fleet/.gateways 2>/dev/null || true); changed=""
+    while read -r name at; do
+      dir="fleet/$name"
+      if [ ! -e "$dir" ]; then continue; fi
+      if [ ! -f "$dir/node.toml" ]; then echo "$name: $dir/ has no node.toml: take the directory away and run setup again"; continue; fi
+      has=$(sed -n 's/^gateways = \[\(.*\)\].*/\1/p' "$dir/node.toml")
+      if [ "$has" = "$list" ]; then echo "$name: $dir/ is there, left as it is"
+      elif [ "$has" = "$before" ]; then
+        sed "s/^gateways = .*/gateways = [$list]/" "$dir/node.toml" > "$dir/node.toml.new"; mv "$dir/node.toml.new" "$dir/node.toml"
+        changed="$changed $name"; echo "$name: $dir/node.toml has the new list of nodes: copy it to ${at%:*}, and start the node again"
+      else echo "$name: $dir/ is there, left as it is, with a list of gateways of your own. Add a new node to it if programs use that node's gateway"; fi
+    done <<< "$all"
+    # What you gave the nodes that are there, a new one gets too: the authorities' keys, and your own list of gateways.
+    yours=""; has=$list; first=""
+    while read -r name _; do [ -f "fleet/$name/node.toml" ] && { first="fleet/$name/node.toml"; break; }; done <<< "$all" || true
+    if [ -n "$first" ]; then
+      yours=$(grep -E '^(membership|capability)_authorities = ' "$first" || true)
+      has=$(sed -n 's/^gateways = \[\(.*\)\].*/\1/p' "$first")
+    fi
     gateway=8361
     while read -r name at; do
       dir="fleet/$name"; http=$gateway; gateway=$((gateway + 1))
-      if [ -e "$dir" ] && [ ! -f "$dir/node.toml" ]; then
-        echo "$name: $dir/ has no node.toml: take the directory away and run setup again"; continue
-      elif [ -e "$dir" ]; then
-        sed "s/^gateways = .*/gateways = [$list]/" "$dir/node.toml" > "$dir/node.toml.new"
-        if cmp -s "$dir/node.toml" "$dir/node.toml.new"; then rm "$dir/node.toml.new"; echo "$name: $dir/ is there, left as it is"
-        else mv "$dir/node.toml.new" "$dir/node.toml"; echo "$name: the list of nodes in $dir/node.toml is new: copy that file to ${at%:*}, and start the node again"; fi
-        continue
-      fi
+      if [ -e "$dir" ]; then continue; fi
       mkdir -p "$dir"
-      "$M" tls issue --ca-dir ca --node "$at" --out "$dir/tls"
+      "$M" tls issue --ca-dir ca --node "$at" --out "$dir/tls" > /dev/null
       cp ca/ca-cert.pem "$dir/tls/"          # the CA's certificate, never its key
       peers=$(echo "$all" | awk -v me="$at" '$2 != me {printf "%s\"%s\"", sep, $2; sep = ", "}')
       token=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
-      sed -e "s/@ADDRESS@/${at%:*}/" -e "s/@PORT@/${at##*:}/" -e "s/@PEERS@/$peers/" -e "s/@NODES@/$list/" \
+      sed -e "s/@ADDRESS@/${at%:*}/" -e "s/@PORT@/${at##*:}/" -e "s/@PEERS@/$peers/" -e "s/@NODES@/$has/" \
         -e "s/@CERT@/$(echo "$at" | tr ':.' '__')/g" -e "s/@HTTP_PORT@/$http/" -e "s/@TOKEN@/$token/" node.toml > "$dir/node.toml"
-      echo "$name: copy $dir/ to the machine at ${at%:*}, and run there: mycelium -c node.toml"
+      while read -r line; do                 # before the first table, unless node.toml here has the line already
+        if [ -z "$line" ] || grep -q "^${line%% =*} = " "$dir/node.toml"; then continue; fi
+        awk -v l="$line" '!d && /^\[/ {print l "\n"; d = 1} {print}' "$dir/node.toml" > "$dir/node.toml.new"; mv "$dir/node.toml.new" "$dir/node.toml"
+      done <<< "$yours"
+      echo "$name: new. Copy $dir/ to the machine at ${at%:*}, and run there: mycelium -c node.toml"
     done <<< "$all"
+    echo "$list" > fleet/.gateways
+    if [ -n "$changed" ]; then echo "Copying a node.toml replaces the one on its machine: a line that was changed there alone is lost. Change it here, and copy it."; fi
     ;;
   start)
     named "${2:-}"; cd "fleet/$2"

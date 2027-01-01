@@ -71,9 +71,9 @@ Each guarantee's resolution on an **unstarted** node (nothing attached) under th
 | `gw.exposed_closed` | not_applicable | not_applicable | not_applicable | enforced |
 | `gw.extra_routes_auth` | not_applicable | not_applicable | not_applicable | enforced |
 | `gw.token_tables` | not_applicable | not_applicable | not_applicable | not_configured |
-| `gw.oidc` | not_applicable | not_applicable | not_applicable | not_configured |
-| `id.oidc_exchange` | not_configured | not_configured | not_configured | not_configured |
-| `id.oidc_exchanged_token` | not_configured | not_configured | not_configured | not_configured |
+| `gw.oidc` | not_applicable | not_applicable | not_applicable | not_applicable |
+| `id.oidc_exchange` | not_applicable | not_applicable | not_applicable | not_applicable |
+| `id.oidc_exchanged_token` | not_applicable | not_applicable | not_applicable | not_applicable |
 | `gw.tls` | not_applicable | not_applicable | not_applicable | not_configured |
 | `gw.caller_profile` | not_applicable | not_applicable | not_applicable | not_configured |
 | `mesh.tls` | not_configured | not_configured | not_configured | not_configured |

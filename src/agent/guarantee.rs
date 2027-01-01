@@ -757,6 +757,19 @@ fn in_gateway_build(
     move |c| if cfg!(feature = "gateway") { resolve(c) } else { Resolution::NotInBuild { feature: "gateway" } }
 }
 fn always(_: &TaskCtx) -> Option<&'static str> { None }
+
+/// What speaks of single sign-on, on a node that has none.
+fn sso_role(_ctx: &TaskCtx) -> Option<&'static str> {
+    #[cfg(feature = "compliance")]
+    if _ctx.config.oidc.is_none() { return Some("no `[oidc]`: nobody signs on through an identity provider here"); }
+    None
+}
+
+/// The first certificate in the PEM file at `path`.
+#[cfg(feature = "tls")]
+fn cert_in_file(path: &std::path::Path) -> Option<Vec<u8>> {
+    mycelium_core::tls::certificates_in_pem(&std::fs::read_to_string(path).ok()?).ok()?.into_iter().next()
+}
 fn external(evidence: &'static str) -> impl Fn(&TaskCtx) -> Resolution + Send + Sync + 'static {
     move |_| Resolution::NotVerifiableHere { evidence }
 }
@@ -1024,7 +1037,7 @@ pub(crate) fn core_guarantees() -> Vec<GuaranteeDescriptor> {
           "human operators authenticate to the gateway through the IdP, groups mapped to scopes",
           "`compliance`; `[oidc]`",
           &["gateway_auth", "oidc::OidcVerifier"], "docs/operations/sso.md",
-          gateway_role,
+          |c| gateway_role(c).or_else(|| sso_role(c)),
           |c| {
               #[cfg(feature = "compliance")]
               { if c.config.oidc.is_some() { Resolution::Enforced } else { Resolution::NotConfigured { missing: "[oidc]" } } }
@@ -1035,7 +1048,7 @@ pub(crate) fn core_guarantees() -> Vec<GuaranteeDescriptor> {
           "this gateway exchanges an OIDC user's token at the IdP for every action it dispatches for them, for one DPoP-bound to its node key (identity-and-lifecycle I5): a node exchanges iff `exchange_token_endpoint` is set",
           "`compliance`; `[oidc] exchange_token_endpoint` + `exchange_audience` + `exchange_client_id` + the secret's variable; `[tls]`",
           &["oidc_exchange::OidcExchanger"], "docs/features/gateway-sso.md",
-          |_| None,
+          sso_role,
           |c| {
               #[cfg(feature = "compliance")]
               {
@@ -1051,7 +1064,7 @@ pub(crate) fn core_guarantees() -> Vec<GuaranteeDescriptor> {
           "this provider verifies an OIDC user's exchanged token against its own issuer and the key that signed the envelope, and refuses an OIDC user's action without one (identity-and-lifecycle I5): a node verifies iff `exchange_audience` is set",
           "`compliance`; `[oidc] exchange_audience` + `exchange_client_id`; `[tls]`",
           &["exchanged_token::check"], "docs/features/gateway-sso.md",
-          |_| None,
+          sso_role,
           |c| {
               #[cfg(feature = "compliance")]
               {
@@ -1183,8 +1196,9 @@ pub(crate) fn core_guarantees() -> Vec<GuaranteeDescriptor> {
                       Some(t) if t.cert_pem.is_none() || t.auto_cert_dir.join("ca-key.pem").exists() => Resolution::NotConfigured {
                           missing: "the CA private key is on this node (the development posture): anyone holding it can issue a certificate that outranks every node's key, so revocation authority is only as strong as the CA key's custody",
                       },
-                      Some(_) => match c.tls.get().map(|tls| tls.node_cert_der()) {
-                          None => Resolution::NotConfigured { missing: "the node's certificate is judged once its identity loads (start())" },
+                      // Before the start, as `mycelium doctor` asks: the file's.
+                      Some(t) => match c.tls.get().map(|tls| tls.node_cert_der()).or_else(|| cert_in_file(t.cert_pem.as_deref()?)) {
+                          None => Resolution::NotConfigured { missing: "`[tls] cert_pem`: no certificate can be read from that file" },
                           Some(der) if mycelium_core::tls::cert_identity(&der).is_some_and(|id| id.node_uris.contains(&mycelium_core::tls::node_uri(&c.node_id))) => Resolution::Enforced,
                           Some(_) => Resolution::NotConfigured {
                               missing: "this node's certificate does not name it by URI (mycelium://<node>): re-issue it with `mycelium tls issue` — until then no revocation of its keys counts at upgraded peers, and keys it revoked before the upgrade verify again there",
@@ -1803,6 +1817,42 @@ mod tests {
         for id in ["gw.token_tables", "gw.oidc", "audit.chain", "audit.sink"] {
             assert_eq!(state(&r, id), "not_in_build", "{id}");
         }
+    }
+
+    /// Single sign-on that nobody set is not reported as missing.
+    #[cfg(feature = "compliance")]
+    #[test]
+    fn a_node_without_single_sign_on_does_not_miss_it() {
+        let mut cfg = GossipConfig::default();
+        cfg.http_port = Some(crate::test_util::alloc_port());
+        let r = agent(cfg).guarantee_report();
+        for id in ["gw.oidc", "id.oidc_exchange", "id.oidc_exchanged_token"] {
+            assert_eq!(state(&r, id), "not_applicable", "{id}");
+        }
+    }
+
+    /// Before the start, as `mycelium doctor` asks, the certificate in the file says whether this node's revocations will count.
+    #[cfg(feature = "tls")]
+    #[test]
+    fn the_certificate_in_the_file_is_judged_before_the_start() {
+        let dir = std::env::temp_dir().join(format!("mycelium-cert-in-file-{}", fastrand::u64(..)));
+        let (ca, node) = (dir.join("ca"), NodeId::new("127.0.0.1", 9).unwrap());
+        mycelium_core::tls::mint_ca_at(&ca, None, 0).unwrap();
+        let (cert, key) = mycelium_core::tls::issue_node_cert(&ca, &node, &dir.join("out")).unwrap();
+        let of = |port: u16, cert: std::path::PathBuf| {
+            let mut cfg = GossipConfig::default();
+            cfg.bind_port = port;
+            let mut tls = crate::TlsConfig::default();
+            tls.auto_cert_dir = dir.join("out");
+            tls.cert_pem = Some(cert);
+            tls.key_pem = Some(key.clone());
+            cfg.tls = Some(tls);
+            let a = GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg);
+            state(&a.guarantee_report(), "id.revocation_authority").to_string()
+        };
+        let got = [of(9, cert.clone()), of(10, cert), of(9, dir.join("nothing"))];
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(got, ["enforced", "not_configured", "not_configured"], "its own, another node's, none");
     }
 
     #[cfg(feature = "compliance")]
