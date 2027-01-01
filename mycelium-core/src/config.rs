@@ -1552,7 +1552,9 @@ pub struct GossipConfig {
     /// off, to a connection's first `Ping`), the anti-entropy pull it sends a new sender, and the
     /// `StateResponse` answering a `StateRequest`; with SWIM off, the health monitor's start-up
     /// hello and pull to each bootstrap peer and its pull to a bootstrap peer that reappears; and
-    /// pins (`connect_peer`), control lanes and electorate routes. Such a writer to a peer outside
+    /// pins (`connect_peer`), control lanes, electorate routes, the links this node opens to call a member
+    /// outside the set, and those on which it asks up to three members for a route
+    /// ([`route_ask`](crate::route_ask)). Such a writer to a peer outside
     /// the active set idle-closes after `writer_idle_timeout_secs`. Inbound connections are
     /// bounded by `max_connections`, not here.
     ///
