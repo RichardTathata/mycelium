@@ -125,7 +125,7 @@ nav:
           - Get a node and start it: docs/operate/get-and-start-a-node.md
           - Membership and topology: docs/operate/membership-and-topology.md
           - Deployment: docs/operations/deployment.md
-          - Before go-live: docs/operations/production-readiness.md
+          - Before go-live: docs/operate/before-go-live.md
           - Kubernetes: deploy/kubernetes/README.md
           - Terraform: deploy/terraform/README.md
           - Artifacts: docs/operations/artifacts.md
@@ -165,7 +165,7 @@ nav:
           - Who is responsible for what: docs/operations/shared-responsibility-matrix.md
       - Other domains:
           - Federation: docs/guide/17-federation.md
-          - Federation runbook: docs/operations/federation.md
+          - Federation runbook: docs/operate/federation-in-operation.md
       - Report a weakness: SECURITY.md
   - Audit:
       - Show, prove, replay: docs/audit/README.md
