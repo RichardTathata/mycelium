@@ -73,7 +73,7 @@
 use bytes::{BufMut, Bytes, BytesMut};
 use mycelium_core::receipt::{content_hash, ReplicaSync};
 use mycelium_core::NodeId;
-use std::{sync::Arc, time::Duration};
+use std::{collections::HashSet, sync::Arc, time::Duration};
 
 use super::TaskCtx;
 
@@ -83,7 +83,7 @@ use super::TaskCtx;
 pub(crate) const RPC_KIND: &str = "sys.replica-sync.v1";
 
 /// How long the origin waits for one peer. Bounded independently of the caller's overall deadline
-/// so a single unreachable peer cannot consume it — the others are asked concurrently.
+/// so a peer that lost one question is asked again within it.
 const PER_PEER_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Gap between rounds when some peer has not yet answered `Persisted`.
@@ -232,7 +232,30 @@ pub(crate) async fn answer(ctx: &TaskCtx, q: &Query) -> Answer {
     }
 }
 
-/// Asks every current peer whether it holds `query`, concurrently, and returns the receipt.
+/// How long fewer peers than were asked for could answer [`Answer::Persisted`] before a caller that named a number is told so. Not at the first
+/// look: a node that has just started knows nobody yet, and a peer may be coming back.
+const TOO_FEW_FOR: Duration = Duration::from_secs(1);
+
+/// What [`ask`] found.
+pub(crate) struct Replicas {
+    /// Who holds the operation on disk, and who of this node's list did not say so.
+    pub(crate) sync: ReplicaSync,
+    /// How many of those have said that they have no `[persistence]`.
+    pub(crate) without_persistence: usize,
+    /// Fewer peers than were asked for could ever have answered [`Answer::Persisted`], and that is why it ended.
+    pub(crate) too_few: bool,
+}
+
+/// Asks every current peer whether it holds `query`, concurrently, and returns the receipt: when all have answered
+/// [`Answer::Persisted`], or at `deadline`.
+pub(crate) async fn collect(ctx: &Arc<TaskCtx>, query: Query, deadline: Duration) -> ReplicaSync {
+    ask(ctx, query, deadline, None).await.sync
+}
+
+/// Asks every current peer whether it holds `query`, each by itself, and reads the answers as they come, so one that is silent holds up nobody.
+///
+/// **When it ends.** With `enough`: as soon as that many have answered [`Answer::Persisted`]; or, once for [`TOO_FEW_FOR`] fewer could, with
+/// [`Replicas::too_few`]. Without: when everybody has. And at `deadline` in any case.
 ///
 /// `persisted_by` names only peers that answered [`Answer::Persisted`]; **everyone else is
 /// `missing`** — including peers that answered `NotHeld`, `NotConfigured` or `Failed`. That
@@ -240,68 +263,81 @@ pub(crate) async fn answer(ctx: &TaskCtx, q: &Query) -> Answer {
 /// those three answers establishes that the peer does not hold the operation. `Failed` in
 /// particular denies nothing at all.
 ///
-/// The origin is never queried and never counted. Peers that have not answered `Persisted` are
-/// re-asked until `deadline`, because the commonest reason for a `NotHeld` immediately after a
-/// write is that gossip has not delivered it yet.
-pub(crate) async fn collect(ctx: &Arc<TaskCtx>, query: Query, deadline: Duration) -> ReplicaSync {
+/// The origin is never queried and never counted. A peer that answered `NotHeld` or `Failed` is asked again every [`RETRY_INTERVAL`]:
+/// the commonest reason for a `NotHeld` immediately after a write is that gossip has not delivered it yet. With `enough`, one that answered
+/// `NotConfigured` is not: its process has no log and gets none.
+pub(crate) async fn ask(ctx: &Arc<TaskCtx>, query: Query, deadline: Duration, enough: Option<usize>) -> Replicas {
     let started = tokio::time::Instant::now();
     let payload = encode_query(&query);
     let mut persisted_by: Vec<NodeId> = Vec::new();
+    let mut without: HashSet<NodeId> = HashSet::new();
+    let mut asked: HashSet<NodeId> = HashSet::new();
+    let mut too_few_since: Option<Duration> = None;
+    // Dropped with this call, and the questions still open with it.
+    let mut answers = tokio::task::JoinSet::new();
 
     loop {
         // Re-read the peer set each round: a peer that joins mid-window is a peer we should ask,
         // and one that left should not be waited on.
-        let outstanding: Vec<NodeId> = ctx
-            .peers
-            .pin()
-            .keys()
-            .filter(|p| !persisted_by.contains(p))
-            .cloned()
-            .collect();
-        if outstanding.is_empty() {
+        let missing: Vec<NodeId> =
+            ctx.peers.pin().keys().filter(|p| !persisted_by.contains(p)).cloned().collect();
+        let elapsed = started.elapsed();
+        let remaining = deadline.saturating_sub(elapsed);
+        let without_persistence = missing.iter().filter(|p| without.contains(p)).count();
+        let too_few = enough.is_some_and(|n| persisted_by.len() + missing.len() - without_persistence < n);
+        too_few_since = too_few.then(|| too_few_since.unwrap_or(elapsed));
+        let done = match enough {
+            Some(n) => persisted_by.len() >= n,
             // Either every peer has answered, or there are none. Both are answers.
-            return ReplicaSync::new(persisted_by, Vec::new());
+            None => missing.is_empty(),
+        };
+        if done || remaining.is_zero() || too_few_since.is_some_and(|since| elapsed - since >= TOO_FEW_FOR) {
+            return Replicas { sync: ReplicaSync::new(persisted_by, missing), without_persistence, too_few: too_few && !done };
         }
 
-        let remaining = deadline.saturating_sub(started.elapsed());
-        if remaining.is_zero() {
-            return ReplicaSync::new(persisted_by, outstanding);
-        }
-        let per_peer = PER_PEER_TIMEOUT.min(remaining);
-
-        let mut tasks = Vec::with_capacity(outstanding.len());
-        for peer in outstanding.clone() {
-            let ctx = Arc::clone(ctx);
-            let payload = payload.clone();
-            tasks.push(tokio::spawn(async move {
-                let reply = super::rpc::rpc_call_ctx(
-                    &ctx, peer.clone(), Arc::from(RPC_KIND), payload, per_peer,
-                )
-                .await;
-                (peer, reply.ok().and_then(|b| decode_answer(&b)))
-            }));
-        }
-        for t in tasks {
-            if let Ok((peer, Some(Answer::Persisted))) = t.await
-                && !persisted_by.contains(&peer)
-            {
-                persisted_by.push(peer);
+        for peer in missing {
+            if (enough.is_some() && without.contains(&peer)) || !asked.insert(peer.clone()) {
+                continue;
             }
+            let (ctx, payload, per_peer) = (Arc::clone(ctx), payload.clone(), PER_PEER_TIMEOUT.min(remaining));
+            answers.spawn(async move {
+                let reply = super::rpc::rpc_call_ctx(&ctx, peer.clone(), Arc::from(RPC_KIND), payload, per_peer).await;
+                (peer, reply.ok().and_then(|b| decode_answer(&b)))
+            });
         }
 
-        let still_out: Vec<NodeId> =
-            outstanding.into_iter().filter(|p| !persisted_by.contains(p)).collect();
-        if still_out.is_empty() {
-            return ReplicaSync::new(persisted_by, Vec::new());
-        }
-        if started.elapsed() >= deadline {
-            return ReplicaSync::new(persisted_by, still_out);
-        }
         // A peer that has not answered `Persisted` is very often one the write has not reached
         // yet — gossip is in flight, not broken. Asking again until the deadline is what makes
         // this verb usable immediately after a write, rather than only after some unstated
         // settling time the caller would have to guess at.
-        tokio::time::sleep(RETRY_INTERVAL.min(deadline.saturating_sub(started.elapsed()))).await;
+        let next_round = tokio::time::sleep(RETRY_INTERVAL.min(remaining));
+        tokio::pin!(next_round);
+        let mut again = Vec::new();
+        loop {
+            let answered = tokio::select! {
+                _ = &mut next_round => break,
+                Some(answered) = answers.join_next() => answered,
+            };
+            match answered {
+                Ok((peer, Some(Answer::Persisted))) => {
+                    persisted_by.push(peer);
+                    // The caller's number, or perhaps everybody: looked at above.
+                    if enough.map_or(answers.is_empty(), |n| persisted_by.len() >= n) {
+                        break;
+                    }
+                }
+                Ok((peer, answer)) => {
+                    if answer == Some(Answer::NotConfigured) {
+                        without.insert(peer.clone());
+                    }
+                    again.push(peer);
+                }
+                Err(_) => {}
+            }
+        }
+        for peer in again {
+            asked.remove(&peer);
+        }
     }
 }
 

@@ -6,6 +6,7 @@ export {
   ProtectedKindError,
   ProtectedSlotError,
   ProtectedStreamError,
+  TooFewReplicasError,
   ScheduleRefusedError,
   ServeEvictedError,
   SupersededError,

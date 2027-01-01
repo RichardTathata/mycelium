@@ -102,6 +102,23 @@ class CalleeRestartedError(TimeoutError):
     """
 
 
+class TooFewReplicasError(RuntimeError):
+    """:meth:`MyceliumAgent.set_with_min_acks` asked for more peers than the node knows that could hold the write on disk.
+
+    Not a :class:`TimeoutError`: waiting longer does not help, a peer that joins, or ``[persistence]`` on one that has none, does. The
+    write **was made**, stands at the node and is gossiped on, so do not send it again. ``acks_received`` peers hold it; ``unknown_peers`` did not say so, and of those
+    ``peers_without_persistence`` said that they keep nothing.
+    """
+
+    def __init__(self, min_acks: int, acks_received: int, unknown_peers: int, peers_without_persistence: int) -> None:
+        super().__init__(
+            f"the write was made and is gossiped on, do not send it again: {min_acks} acks asked for, {acks_received} received, and too few peers left that could give one "
+            f"({unknown_peers} did not, {peers_without_persistence} of them without [persistence])")
+        self.acks_received = acks_received
+        self.unknown_peers = unknown_peers
+        self.peers_without_persistence = peers_without_persistence
+
+
 class CancelNotReceivedError(RuntimeError):
     """:meth:`MyceliumAgent.rpc_confirm_stopped` was called for a request whose stream never received a ``cancel``
     event for it (identity-and-lifecycle I4; the maintainer's decision of 2026-11-17): the SDK never claims a stop it
@@ -1464,9 +1481,9 @@ class MyceliumAgent:
     ) -> int:
         """Write ``value`` under ``key`` and wait for peer acknowledgements.
 
-        Since the substrate's item 1 PR 4b the gateway **asks** each peer whether it holds the
-        operation, so this succeeds: the count is peers whose store holds this exact write and
-        whose WAL ``fdatasync`` returned ``Ok``.
+        The gateway **asks** each peer whether it holds the operation, and answers as soon as
+        ``min_acks`` do: the count is peers whose store holds this exact write and whose WAL
+        ``fdatasync`` returned ``Ok``.
 
         .. note::
 
@@ -1475,11 +1492,12 @@ class MyceliumAgent:
            not evidence the write failed; it is applied and gossiped either way, so do not retry
            the write on the strength of one.
 
-        Returns the number of peers that acknowledged the write (always ≥ ``min_acks``
-        on success). Raises :class:`TimeoutError` when fewer than ``min_acks`` peers
-        confirm within ``timeout_secs``.
+        Returns the number of peers that had acknowledged the write when it returned, at least
+        ``min_acks``; more may hold it. Raises :class:`TimeoutError` when fewer than ``min_acks`` peers
+        confirm within ``timeout_secs``, and :class:`TooFewReplicasError` after about a second where
+        fewer are known that could.
 
-        The write is **not** rolled back on timeout — it has been applied locally and
+        The write is **not** rolled back in either case — it has been applied locally and
         gossiped. ``min_acks=0`` returns ``0`` immediately without contacting peers.
 
         Args:
@@ -1491,6 +1509,7 @@ class MyceliumAgent:
 
         Raises:
             TimeoutError: When fewer than ``min_acks`` peers confirmed in time.
+            TooFewReplicasError: When the node knows fewer than ``min_acks`` peers that could.
             ProtectedKeyError: When ``key`` is in an owned namespace, as for :meth:`set`.
         """
         import base64
@@ -1508,8 +1527,12 @@ class MyceliumAgent:
             data = resp.json()
             if data.get("ok"):
                 return int(data["acks_received"])
+            if data.get("error") == "too_few_replicas":
+                raise TooFewReplicasError(min_acks, *(int(data.get(k, 0)) for k in
+                                                      ("acks_received", "unknown_peers", "peers_without_persistence")))
             raise TimeoutError(
-                f"set_with_min_acks timed out ({data.get('acks_received', 0)} peer(s) acknowledged)"
+                f"set_with_min_acks timed out ({data.get('acks_received', 0)} peer(s) acknowledged); "
+                "the write was made and is gossiped on"
             )
 
     def scan_prefix(self, prefix: str) -> dict[str, bytes]:

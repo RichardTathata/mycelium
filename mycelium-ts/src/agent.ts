@@ -342,6 +342,24 @@ export class SupersededError extends Error {
 }
 
 /**
+ * `setWithMinAcks` asked for more peers than the node knows that could hold the write on disk. Not a timeout: waiting longer does not
+ * help, a peer that joins, or `[persistence]` on one that has none, does. The write **was made**, stands at the node and is gossiped on, so do
+ * not send it again. `acksReceived` peers hold it; `unknownPeers` did not say so, and of those `peersWithoutPersistence` said that they keep nothing.
+ */
+export class TooFewReplicasError extends Error {
+  constructor(
+    minAcks: number,
+    public readonly acksReceived: number,
+    public readonly unknownPeers: number,
+    public readonly peersWithoutPersistence: number,
+  ) {
+    super(`the write was made and is gossiped on, do not send it again: ${minAcks} acks asked for, ${acksReceived} received, and too few peers left that could give one `
+      + `(${unknownPeers} did not, ${peersWithoutPersistence} of them without [persistence])`);
+    this.name = "TooFewReplicasError";
+  }
+}
+
+/**
  * The node a call went to restarted while the call was under way (HTTP 504 `callee_restarted`).
  *
  * **Unknown, as a timeout is, never a negative**: its last process may have run the call; its new one did not. So its `name` is
@@ -963,11 +981,12 @@ export class MyceliumAgent {
   /**
    * Writes `value` and waits for peer acknowledgements.
    *
-   * Since the substrate's item 1 PR 4b the gateway asks each peer whether it holds the operation.
+   * The gateway asks each peer whether it holds the operation, and answers as soon as `minAcks` do.
    * The count is peers whose store holds this exact write and whose WAL fdatasync returned Ok.
    * Peers that do not answer are unknown, never "did not persist" — a timeout is not evidence the
    * write failed, and the write is applied and gossiped either way.
-   * Returns the confirmed peer count on success; throws `TimeoutError` on timeout.
+   * Returns how many had confirmed when it returned, at least `minAcks`. Throws `TimeoutError` on timeout, and a
+   * {@link TooFewReplicasError} after about a second where fewer peers than `minAcks` are known that could confirm.
    */
   async setWithMinAcks(
     key: string,
@@ -982,9 +1001,14 @@ export class MyceliumAgent {
       value_b64: b64(value),
       min_acks: minAcks,
       timeout_secs: timeoutSecs,
-    }, { key }, (timeoutSecs + 10) * 1000) as { ok: boolean; acks_received: number; error?: string };
+    }, { key }, (timeoutSecs + 10) * 1000) as {
+      ok: boolean; acks_received: number; error?: string; unknown_peers?: number; peers_without_persistence?: number;
+    };
+    if (data.error === "too_few_replicas") {
+      throw new TooFewReplicasError(minAcks, data.acks_received, data.unknown_peers ?? 0, data.peers_without_persistence ?? 0);
+    }
     if (!data.ok) {
-      throw Object.assign(new Error(`set_with_min_acks timeout (${data.acks_received} acks)`), {
+      throw Object.assign(new Error(`set_with_min_acks timeout (${data.acks_received} acks); the write was made and is gossiped on`), {
         name: "TimeoutError",
         acksReceived: data.acks_received,
       });

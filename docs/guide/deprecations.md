@@ -242,6 +242,7 @@ the notice.
 | 298 | **a backup job, a sidecar, a log shipper or a person that reads a node's files as another user**; a node that is not always run as the same user | 3.0.0 | run the reader as the node's user ([§298](#298-what-a-node-keeps-on-disk-is-its-own-users-alone-to-read-300)) | **No** — the reader is refused by the file system |
 | 299 | code that calls `ExecutionAuthority::assess_call`, or matches `CancelRefusal`; whoever matches the cause of a refused `call:` mandate | 3.0.0 (#1225) | return what the store holds, a deletion included; treat `barred` as `revoked`; cancel again on `NotStanding` ([§299](#299-a-cancel-stands-against-what-a-member-writes-300-1225)) | **Yes** for `assess_call`; **no** for the two names |
 | 306 | **a fleet without `[tls]` on more than one machine**; a node in a container with no certificate; `/a2a` served beyond loopback without an evaluator; a node without `[persistence]` that decides grants, issues call mandates, names `consensus_electorate` or limits across the fleet; a build that wants no TLS | 3.0.0 | give each node a certificate, or name the open mode; attach an evaluator; add `[persistence]`; build with `default-features = false` ([§306](#306-a-node-that-is-open-or-forgets-does-not-start-300)) | **No** — the start refuses, and says which line mends it |
+| 308 | `POST /gateway/kv/quorum`, `set_with_min_acks`, `setWithMinAcks`: waiting for every peer; `timeout` and a `TimeoutError` where the fleet has too few peers that keep a log | 3.0.0 | handle `too_few_replicas`, in the SDKs `TooFewReplicasError` ([§308](#308-a-write-with-min_acks-is-answered-at-the-nth-peer-300)) | **No** |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -13831,3 +13832,28 @@ What used to run with a warning, or with none, is refused at the start. Each ref
 - ***Check:*** `mycelium doctor node.toml` ends without `WOULD REFUSE`.
 - **Code:** `src/agent/guarantee.rs` (`mesh_exposure`, `needs_memory`), `src/agent/lifecycle.rs` (`preflight`), `mycelium-core/src/owner_only.rs`
   (`anothers`), `mycelium-core/src/swim.rs` (`set_member`).
+
+## 308. A write with `min_acks` is answered at the Nth peer (3.0.0)
+
+`POST /gateway/kv/quorum`, which both SDKs' `set_with_min_acks` / `setWithMinAcks` call, asked every peer and answered when the slowest had: with one
+dead peer, or one without `[persistence]`, each write took five seconds or its whole `timeout_secs`, also where enough peers had long confirmed.
+
+| | 2.x | 3.0 |
+|---|---|---|
+| `min_acks` peers hold the write | answered when every peer has, or after the questions to the others have run out | answered at once; `acks_received` is at least `min_acks`, and was the number of all that had |
+| fewer peers than `min_acks` could, for a second | `"error": "timeout"`, at the timeout | `"error": "too_few_replicas"`, after a second; `TooFewReplicasError` in the SDKs, **which is no `TimeoutError`** |
+| a peer whose log has failed | unknown, asked again | the same: it is no peer without `[persistence]`, for it may be mended |
+| a peer without `[persistence]` | asked again and again until the timeout | asked once, and counted in the new field `peers_without_persistence` |
+
+**What you do.** A caller that reads `acks_received` as how widely the write has spread reads too little now: ask for the number you need. One that
+catches the timeout catches the new error too. **In both cases the write was made**, stands at this node and is gossiped on, and the answer's
+`detail` and the SDKs' errors say so: do not send it again. Add a peer, give one
+`[persistence]`, or ask for fewer.
+
+`GossipAgent::set_with_replica_sync` is as it was: it names peers, and waits for all of them.
+
+**Will the compiler tell me?** No.
+
+- ***Check:*** `curl -s -XPOST http://NODE:HTTP_PORT/gateway/kv/quorum -H 'content-type: application/json' -d '{"key":"app/check","value_b64":"dg==","min_acks":99}'`
+  says `too_few_replicas` after about a second.
+- **Code:** `src/agent/replica_sync.rs` (`ask`), `src/agent/http/kv.rs` (`gw_kv_quorum`).

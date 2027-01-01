@@ -32,6 +32,7 @@ from .agent import (
     ProtectedSlotError,
     ProtectedStreamError,
     SupersededError,
+    TooFewReplicasError,
 )
 from .a2a import A2aClient, TaskCanceledError, arguments_digest, mandate_request_bytes
 from .client_sig import ClientSigner, a2a_binding, canonical_json, client_arguments_digest, client_signature_payload, grant_decision_payload, holds_unsafe_integer, mandate_canonical_bytes, mandate_digest, mcp_binding, possession_payload, shown_from_record, signed_bytes
@@ -61,6 +62,7 @@ __all__ = [
     "ProtectedSlotError",
     "ProtectedStreamError",
     "SupersededError",
+    "TooFewReplicasError",
     "CapabilityHandle",
     "UnitHandle",
     "Signal",

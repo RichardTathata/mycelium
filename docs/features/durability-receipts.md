@@ -36,6 +36,9 @@ depends on [persistence](persistence.md) and its sync mode.
 - [`set_with_replica_sync`](../../src/agent/kv_quorum_ext.rs): rung 3 — which peers have persisted the record,
   with the ones that did not answer kept apart as missing. It returns when every peer has answered that it has, or at the
   timeout, so one dead peer costs the whole of it: choose a timeout the caller can wait each time.
+- `POST /gateway/kv/quorum` (`set_with_min_acks`, `setWithMinAcks`): rung 3 for a number of peers. It answers when `min_acks` of them hold
+  the write on disk, and waits for no other. Where fewer are known that could, because the rest have no `[persistence]` or there are not so many, it
+  says `too_few_replicas` after a second and not `timeout` at the end; the write stands either way (`src/agent/http/min_acks_tests.rs`).
 - [`persistence`](../reference/configuration.md#persistence): without it rung 2 is `NotConfigured`.
 - [`wal_ack_timeout_ms`](../reference/configuration.md#wal_ack_timeout_ms) (5 s) and
   [`gossip_room_timeout_ms`](../reference/configuration.md#gossip_room_timeout_ms) (2 s): how long a write waits for its own
