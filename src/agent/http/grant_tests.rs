@@ -958,10 +958,14 @@ async fn two_revocations_at_once_are_one() {
     assert!(ended(&said), "{said}");
 }
 
+/// How long a revocation may take to the provider under a member that writes without a pause: 1.6 s was the most seen, on slow cores.
+const FLOODED: Duration = Duration::from_secs(30);
+
 /// **A member that never stops writing hides no revocation** (#1167, the reviewer's probe): every 0.2 ms it writes the grant's genuine first
 /// checkpoint back, and at the revocation key nothing, something, or a deletion; from the issuing node's store or from the provider's.
-/// The call is refused at the provider while it writes and after. The issuing node answers `200` only where its record stood when it
-/// read it back. Seen failing first: `200`, the revocation never seen at the provider, and the call ran.
+/// The revocation arrives at the provider while it writes, behind what it writes, within [`FLOODED`]; from then on no call begins, while it
+/// writes and after. The issuing node answers `200` only where its record stood when it read it back. Seen failing first: `200`, the
+/// revocation never seen at the provider, and the call ran.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_member_that_never_stops_writing_hides_no_revocation() {
     for (from_a, at_key) in [(true, None), (false, None), (true, Some(JUNK)), (false, Some(DELETED))] {
@@ -982,15 +986,17 @@ async fn a_member_that_never_stops_writing_hides_no_revocation() {
         });
         tokio::time::sleep(Duration::from_millis(200)).await;
         let (status, body) = f.revoke().await;
-        tokio::time::sleep(Duration::from_millis(1_000)).await;
+        let arrived = until(|| crate::agent::grant_revocations::is_barred(&f.b.task_ctx, &f.key), FLOODED).await;
         let during = f.call().await;
         stop.store(true, Ordering::Relaxed);
         hammer.await.unwrap();
-        let put_right = until(|| f.revoked_at(&f.b, "revoked") && f.revoked_at(&f.b, "checkpoint"), Duration::from_secs(20)).await;
+        // Its next turn is at most 30 s away by then.
+        let put_right = until(|| f.revoked_at(&f.b, "revoked") && f.revoked_at(&f.b, "checkpoint"), Duration::from_secs(45)).await;
         let after = f.call().await;
         f.down().await;
         let case = format!("from the issuer {from_a}, at the key {at_key:?}: {status} {body}");
         assert!(status == 200 || (status == 503 && body["error"] == "superseded"), "{case}");
+        assert!(arrived, "it arrives while the member writes: {case}");
         assert!(ended(&during) && ended(&after), "{case}; {during}; {after}");
         assert!(put_right, "the issuing node writes both again: {case}");
     }

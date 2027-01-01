@@ -335,7 +335,7 @@ async fn a_frame_naming_this_node_as_its_sender_is_decided_as_the_node() {
         scope: SignalScope::Individual(d.a.node_id().clone()),
         payload: wire.freeze(),
         sender: d.a.node_id().clone(),
-        nonce: 0x0bad_cafe,
+        nonce: 0x0bad_cafe, process: 0, named: 0
     });
     let node = node_principal(d.a.node_id());
     let resource = format!("tool:clientonly@{me}");

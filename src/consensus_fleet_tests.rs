@@ -37,16 +37,16 @@ async fn node(port: u16, dir: &Path, peers: Vec<NodeId>) -> GossipAgent {
 }
 
 /// What `signer` answers, under its own fleet, to a request `asked`: a promise, or a vote for the value proposed.
-fn answer(signer: &GossipAgent, asked: &Bytes) -> Option<Bytes> {
+fn answer(signer: &GossipAgent, asked: &Bytes, asked_by: u64) -> Option<Bytes> {
     let signed: SignedConsensusMsg = mycelium_core::serde_fixint::from_slice(asked).ok()?;
     let voter = signer.node_id().clone();
     let msg = match decode_consensus_msg(&signed.msg_bytes)? {
         ConsensusMsg::PrepareTerm { slot, ballot, .. } => ConsensusMsg::PrepareAckTerm {
             slot, ballot, voter, accepted_ballot: 0, accepted_digest: None, accepted: None, accepted_is_envelope: false,
-            committed_digest: None,
+            committed_digest: None, asked_by,
         },
         ConsensusMsg::ProposeTerm { slot, ballot, envelope, .. } => ConsensusMsg::VoteForValue {
-            slot, ballot, voter, value_digest: value_digest(&envelope), locality: None,
+            slot, ballot, voter, value_digest: value_digest(&envelope), locality: None, asked_by,
         },
         _ => return None,
     };
@@ -94,7 +94,7 @@ async fn a_vote_from_another_fleet_is_refused_whatever_its_key_and_address() {
                         let signed: SignedConsensusMsg = mycelium_core::serde_fixint::from_slice(&sig.payload).unwrap();
                         let proposal = matches!(decode_consensus_msg(&signed.msg_bytes), Some(ConsensusMsg::ProposeTerm { .. }));
                         let from = if (if proposal { votes } else { promises }) == "a" { in_a } else { in_b };
-                        if let Some(payload) = answer(from, &sig.payload) {
+                        if let Some(payload) = answer(from, &sig.payload, sig.process ^ u64::from(slot == if proposal { "fleets/vote-for-another" } else { "fleets/promise-to-another" })) {
                             mycelium_core::ops::emit_signal(&p.task_ctx, Arc::from(consensus_kind::VOTE),
                                 SignalScope::Individual(p.node_id().clone()), payload);
                         }
@@ -105,6 +105,11 @@ async fn a_vote_from_another_fleet_is_refused_whatever_its_key_and_address() {
     };
     let r = run("fleets/both-b", "b", "b").await;
     assert!(matches!(r, ConsensusResult::Committed { .. }), "the control: V's answers as a node of this fleet decide: {r:?}");
+    // V's own promises and votes, for another process of P than the one that asks now: P's last one, or what a relay made of the name, which is in no signature.
+    for slot in ["fleets/vote-for-another", "fleets/promise-to-another"] {
+        let r = run(slot, "b", "b").await;
+        assert!(!matches!(r, ConsensusResult::Committed { .. }), "{slot} was counted: {r:?}");
+    }
     let before = p.task_ctx.consensus_refused.unverified.load(std::sync::atomic::Ordering::Relaxed);
     let mut decided = Vec::new();
     for (slot, promises, votes) in [("fleets/vote-a", "b", "a"), ("fleets/promise-a", "a", "b"), ("fleets/both-a", "a", "a")] {
@@ -134,7 +139,7 @@ async fn a_kept_key_follows_what_is_trusted_now() {
     let raw = |seed: u8| key(seed).verifying_key().to_bytes();
     let vote = |seed: u8| {
         let msg_bytes = encode_consensus_msg(&ConsensusMsg::VoteForValue {
-            slot: Arc::from("s"), ballot: 1, voter: voter.clone(), value_digest: [1; 32], locality: None,
+            slot: Arc::from("s"), ballot: 1, voter: voter.clone(), value_digest: [1; 32], locality: None, asked_by: 1,
         });
         let secret = sig::SecretKey::ed25519(&key(seed));
         let signature = sig::sign(&sig::domain::CONSENSUS_MESSAGE, p.fleet_id().unwrap(), &secret, &msg_bytes).unwrap();

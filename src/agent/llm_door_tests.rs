@@ -15,7 +15,7 @@
 //! CI's `tls,metrics,a2a,llm,test-frame-filter` lib line. The tests in [`with_member_keys`] also need `compliance`:
 //! a `call:` mandate is issued by a gateway **node**, and a node's key is verified only through the member-key view
 //! `compliance` builds (`gateway_member_keys`); so is a client named by a gateway token. No lib line builds
-//! `compliance` with `llm`, so CI's `test` job runs them in a step of their own
+//! `compliance` with `llm`, so CI's `test-single` job runs them in a step of their own
 //! (`--lib --features compliance,llm llm_door_tests`).
 
 use super::action_evaluator::{AeEvidence, DecisionKind, Execution, RecordKind};

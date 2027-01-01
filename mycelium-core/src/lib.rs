@@ -59,6 +59,7 @@ pub mod erasure;
 pub mod node_id;
 pub mod ops;
 pub mod persistence;
+pub mod process;
 pub mod rate;
 pub mod receipt;
 pub mod outbound;
