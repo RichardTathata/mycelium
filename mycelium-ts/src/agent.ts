@@ -311,7 +311,7 @@ export class ProtectedStreamError extends Error {
  * The gateway refused a **protected consensus slot** (HTTP 403 `protected_slot`, 0.2.10): `crossGroupPropose`
  * proposes on application slots only. A slot in a family a component or one of the substrate's own verbs
  * proposes in — `cn/` (a commitment's award), `clog/` (a consumer group's claim), `electorate/`, `ae-seat/`,
- * `capauthz/`, `lock/`, `leader/`, `consistent/` — is refused before anything is proposed; `message` names the
+ * `lock/`, `leader/`, `consistent/` — is refused before anything is proposed; `message` names the
  * route or the component that proposes in it (`distributedLock`, `electLeader`, `consistentSet` for the last
  * three).
  */
@@ -1583,7 +1583,7 @@ export class MyceliumAgent {
    * @param groups - Per-group quorum requirements.
    * @returns a {@link CommitResult} (`.localDurability` — on the gateway node's own disk).
    * @throws {@link ProtectedSlotError} for a slot in a family a component or one of the substrate's own verbs
-   *   proposes in (`cn/`, `clog/`, `electorate/`, `ae-seat/`, `capauthz/`, `lock/`, `leader/`, `consistent/`):
+   *   proposes in (`cn/`, `clog/`, `electorate/`, `ae-seat/`, `lock/`, `leader/`, `consistent/`):
    *   the gateway's `403 protected_slot`, whose message names the route to use (0.2.10).
    *
    * @example
