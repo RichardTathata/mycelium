@@ -842,10 +842,10 @@ fn a_store_whose_clock_is_behind_serves_and_is_found() {
     c.kill();
 }
 
-/// A configured primary comes back with a clock that is an hour ahead, and its mirror is started again too. The primary leaves the role to it, and the mirror
-/// has seen nobody since its start: it waits as long as such a one does, and serves then, with every item.
+/// A configured primary comes back with a clock that is an hour ahead, and its mirror is started again too. The primary leaves the role to it and
+/// tells it so, and the mirror serves, with every item.
 #[test]
-fn a_primary_that_comes_back_ahead_leaves_the_role_to_a_mirror_that_waits() {
+fn a_primary_that_comes_back_ahead_leaves_the_role_to_its_mirror() {
     let (disk, mirror_disk) = (Mem::new(), Mem::new());
     let on = mirror_disk.clone();
     let (mut a, mut b) = pair(Start::new(Part::Primary, &[]).disk(&disk).config(empty), move |a| Start::new(Part::Mirror, &[a]).disk(&on));
