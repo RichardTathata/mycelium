@@ -1,6 +1,6 @@
 # Mycelium FAQ — start here
 
-**Learning path:** [six developer tutorials](tutorials/README.md) connect stem declarations,
+**Learning path:** [seven lessons](../develop/README.md#lessons-in-order) connect stem declarations,
 acceptance, authority and runtime evidence with runnable examples.
 
 The rest of this guide is deep reference. This page is the **first read**: short
@@ -120,7 +120,7 @@ don't want that dependency.
   serves only a loopback `http_addr`; a non-loopback one (`0.0.0.0`, a LAN address) refuses to
   start unless you set a credential or the explicit `gateway_allow_unauthenticated` opt-in
   (since 2.32.0). Put mTLS / a proxy in front on untrusted networks — see guide
-  [09-security.md](09-security.md) and [operations](../operations/README.md).
+  [09-security.md](09-security.md) and [operations](../operate/README.md).
 - **Rolling upgrades are wire-version gated.** A node speaks one wire version and refuses the others by name. Two
   releases with the same one can run together while you upgrade; two with different ones cannot, and the fleet is stopped
   in between. See [deployment § Rolling upgrades](../operations/deployment.md#rolling-upgrades).
@@ -176,6 +176,6 @@ the how-to: [agree where only one answer may stand](../develop/agreeing.md#fix-w
 
 ---
 
-*Deeper than this page:* the numbered guide chapters ([README](README.md)) for
-reference, [`docs/operations/`](../operations/README.md) for running it in
+*Deeper than this page:* the [Developer pages](../develop/README.md) for
+reference, [`docs/operations/`](../operate/README.md) for running it in
 production, and [`docs/wiki/`](../wiki/wiki.md) for the maintainer-facing synthesis.

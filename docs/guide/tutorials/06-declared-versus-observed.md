@@ -1,6 +1,6 @@
 # 6 · Declared versus observed
 
-↑ [Tutorials](README.md) · Reference: [Capability lifecycle](../../operate/capability-lifecycle.md)
+↑ [Lessons](../../develop/README.md#lessons-in-order) · Reference: [Capability lifecycle](../../operate/capability-lifecycle.md)
 
 ## Objective
 

@@ -7,7 +7,7 @@ draws the lines, says when to reach for each, and points every term at a
 runnable demo.
 
 Every concept below is, ultimately, **a key in the one gossip KV store** — that
-is the substrate unity the [guide intro](README.md) describes. The differences
+is what the [philosophy](../philosophy.md) calls one substrate. The differences
 are about *what the key means* and *who reads it*, not about separate systems.
 
 ---
@@ -138,7 +138,18 @@ by a `MembershipIntent` the `MembershipGovernor` reconciles toward. →
 [`elastic_intent`](../../examples/coop/src/bin/elastic_intent.rs) (governed).
 That is the split by *governance role*; groups also split by *API* — a **signal group**
 (`mesh().join_group`) vs a **capability group** (`capabilities().define_capability_group`), an
-orthogonal distinction covered in [the group-API note](README.md#groups--two-distinct-concepts).
+orthogonal distinction:
+
+| | Signal groups | Capability groups |
+|---|---|---|
+| **API** | `agent.mesh().join_group(name)` | `agent.capabilities().define_capability_group(name, def, interval)` |
+| **Controls** | **Routing** — `SignalScope::Group(name)` delivers only to members | **Discovery** — nodes self-join when their capabilities match the group's filter |
+| **Membership** | Explicit: you call `join_group` / `leave_group` | Emergent: each node independently evaluates the `CapabilityGroupDef` filter against its own capabilities |
+| **Keys** | `grp/{group}/{node}` | `cap-group/{group}` (definition) + `gcap/{group}/...` (projected capabilities) |
+| **Use case** | Scoping a signal to a runtime-defined subset of nodes | Making a set of nodes with matching capabilities visible as a wiring target |
+
+A node can be in both with the same name; the two are kept and decided separately.
+
 
 **Governed vs. ungoverned.** By default a group is **ungoverned**: it just self-organises — nodes
 join/leave by capability, and the size is whatever it is. A group becomes **governed** only when
@@ -474,10 +485,10 @@ runtime facts it does not read ([`wire_check.rs`](../../src/wire_check.rs)).
 | **II — Signal mesh** | ephemeral scoped events with admission boundaries | Signal, Boundary, opacity | [send an event to the nodes it concerns](../develop/events-and-scopes.md) |
 | **III — Consensus** | opt-in quorum agreement on top of I (supported profile: threat model §7) | quorum, leased commit, consistent_set | [agree where only one answer may stand](../develop/agreeing.md) |
 | **Capability system** | broker-less discovery (cuts across I–III) | Capability, Requirement, Demand, group | [call a service by what it does](../develop/service-calls.md) |
-| **Application / edge** | the patterns + the standards spoken outward | Skill, Artifact · MCP, A2A, AgentFacts | [give agents tools, and let agents call each other](../develop/tools-and-agents.md)–[give agents tools, and let agents call each other](../develop/tools-and-agents.md) |
+| **Application / edge** | the patterns + the standards spoken outward | Skill, Artifact · MCP, A2A, AgentFacts | [tools and agents](../develop/tools-and-agents.md) |
 
 > The substrate (Layers I + II) is the `mycelium-core` crate; everything above
-> is the full `mycelium` crate. See the [guide intro](README.md) for which to
+> is the full `mycelium` crate. See [the library in one picture](../develop/one-picture.md) for which to
 > depend on.
 
 ---

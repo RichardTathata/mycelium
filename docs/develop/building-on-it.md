@@ -39,20 +39,27 @@ fleet, "no answer" is an ordinary ending, and the code that handles it is the co
 | `GossipError` | making or starting a node | no | read the field it names, and mend the configuration. [Why a start is refused](../features/doctor.md#why-a-start-is-refused) |
 | `RpcError::NotSent` | a call | no | try again |
 | `RpcError::Timeout` | a call | **unknown** | try again only if a repeat does no harm |
+| `RpcError::CalleeRestarted` | a call | **unknown**: the process that is gone may have done it | the same |
+| `RpcError::ContextTooLarge` | a call | no | send less with it |
 | `BulkError::Timeout` | a large call | **unknown** | look at the provider first: it may refuse for good, and it logs why |
-| `ScatterError` | asking many | some answered | ask for fewer answers, or wait for more providers |
+| `BulkError::CalleeRestarted` | a large call | **unknown** | try again only if a repeat does no harm |
+| `BulkError::NoHttpPort`, `PayloadTooLarge` | a large call | no | give the node an `http_port`, or send less |
+| `ScatterError` | asking many | some answered; for the others it is **unknown** | ask for fewer answers. Asking again can do the work twice |
 | `ShardError::NoProviders` | sending by key | no | wait for a provider |
-| `ConsistencyError::Superseded` | an agreement | another value was decided | read it |
+| `ShardError::Refused` | sending by key | no | a rule said no: read the reason |
+| `ConsistencyError::Superseded` | an agreement on a value | another value was decided | read it |
 | `ConsistencyError::Timeout` | an agreement | **unknown** | read, then try again |
 | other `ConsistencyError` | an agreement | no | [each refusal, and what to do](../features/consensus-electorates.md#refused-electorate_unavailable) |
 | `ReceiptError::DeliveryUnknown` | a write with a receipt | **unknown** | repeat it with `retry_with_receipt`, not as a new write |
 | `ReceiptError::Conflict` | a write with a receipt | no | the same id was used for two things: a mistake in your program |
+| `ReceiptError::DurabilityNotEstablished` | a write that must be on disk | not here, and not sent on. **But it may appear after a restart,** if the disk failed late | mend the disk, then write again |
+| `ReceiptError::Rejected`, `StoreFull` | a write with a receipt | no | read the reason; make room |
 | `SchemaError` | publishing a schema | no | mend the file |
 
 A refusal by the other side is not an error of the call. It is an answer that says no; read it.
 
-Most of these types can get new members later. End your `match` with a branch for the unknown, and treat it as "not done" for a lock
-and as "unknown" for anything that has an effect.
+Most of these types can get new members later. End your `match` with a branch for the unknown, and treat it as "you do not have it"
+for a lock, and as "unknown" for anything that has an effect.
 
 ### Test with several nodes
 

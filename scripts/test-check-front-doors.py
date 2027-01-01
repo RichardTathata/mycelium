@@ -63,8 +63,8 @@ case('compass-off-map')
 mutated('README.md', '| [Federation](docs/capabilities.md) |', '| [Federation](docs/guide/17-federation.md) |',
         'compass row does not point into docs/capabilities.md')
 case('ops-journey-missing')
-mutated('docs/operations/README.md', '## Operator journey', '## Operator route', 'no "## Operator journey" section')
+mutated('docs/operate/README.md', '## Operator journey', '## Operator route', 'no "## Operator journey" section')
 case('ops-journey-unreached')
-mutated('docs/operations/README.md', '[Observe the fleet](../operate/watching-the-fleet.md)', 'Observe the fleet',
+mutated('docs/operate/README.md', '[Watch the fleet](watching-the-fleet.md)', 'Watch the fleet',
         'the operator journey does not reach watching-the-fleet.md')
 print(f'test-check-front-doors: {len(CASES) - 1} negative mutations rejected; positive baseline passed')

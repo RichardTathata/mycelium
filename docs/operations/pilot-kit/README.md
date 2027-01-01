@@ -1,6 +1,6 @@
 # The pilot kit
 
-↑ [Operations](../README.md) · the runbook that names it: [customer-pilot.md](../customer-pilot.md)
+↑ [Operations](../../operate/README.md) · the runbook that names it: [customer-pilot.md](../customer-pilot.md)
 
 **What it is:** everything a pilot needs on its first day, so that the counterparty is the only piece missing. You
 start two fleets, each its own domain, and call across the edge between them. You run the substrate's fault classes

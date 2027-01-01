@@ -68,7 +68,7 @@ Mycelium gives you the points where something can be checked, and the records. W
 | Approval | a call can be made to wait for a signed grant; a group can be asked to agree | who approves what, and the screen they do it on |
 | Permission | offers and mandates that end, certificates for nodes, rights for callers | who has which job, and where passwords are kept |
 | Records | signed records of decisions, and their export | how long you keep them, and the system that reads them |
-| Mending | a job that was not finished goes to somebody else; a repeat that the receiver can recognise | undoing what was already done in another system |
+| Mending | a job in the queue that was not finished goes to somebody else; a repeat that the receiver can recognise | undoing what was already done in another system |
 | Quality | counters, limits, and a place for your own checks | whether an answer is good |
 
 Most of this does something only when you build it in and set it up. Each [feature page](../features/README.md) says what it

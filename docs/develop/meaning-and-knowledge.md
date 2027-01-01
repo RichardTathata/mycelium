@@ -118,7 +118,9 @@ other reasons, and the reader should look again. Nothing is erased.
 ### Know who said it
 
 A record can be signed: by a node of the fleet with its own key, or by somebody outside whose key you have named as trusted. Take
-records in with `put_signed`, which checks them. Plain `put` does not. What happens to records when a key is replaced or stolen is in
+records in with `put_signed`, which checks them. Plain `put` checks nothing, **and what came in that way still counts as evidence**,
+unless the reader sets `unchecked: UncheckedRule::Exclude`. Set it as soon as records come from anybody but yourself. Evidence does
+not grow old by itself either: set `max_evidence_age_ms`. What happens to records when a key is replaced or stolen is in
 [the reference](../features/knowledge-layer.md#after-a-key-is-stolen).
 
 ### Give an agent what it may read

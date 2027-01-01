@@ -41,7 +41,9 @@ On a running node, `GET /gateway/guarantees` gives the same report, with what yo
 `not_verifiable_here` is yours to check: the network, the clocks, the partner.
 
 **Start production nodes with `profile = "secure-single-domain"`.** The node then does not start until its protections are in place,
-and names each one that is not. Nodes that talk to another organisation use
+and names each one that is not. It needs a
+build with `gateway`, `tls` and `compliance`, and some protections come from your program and not from the file, such as the evaluator.
+`doctor` says which. Nodes that talk to another organisation use
 [`secure-multi-domain`](../features/multi-domain-profile.md). Without a profile, nothing of this is required.
 
 ### Try it with faults
@@ -55,13 +57,14 @@ node, makes one go silent, and loses an answer. It tells you which protections h
 | Practise | You are done when |
 |---|---|
 | restart one node, then all of them | they find each other, and the data is there |
-| [restore a backup](../operations/deployment.md#backup--restore) | the node starts from it, and a mandate that you had revoked **is still refused** |
+| [restore a backup](persistence-and-recovery.md#restore) | the node starts from it, and a mandate that you had revoked **is still refused** |
 | [change a certificate](../operations/cert-rotation.md) | no call failed |
 | [remove a member](../operations/cert-rotation.md) | its connection is refused |
 | [take back a mandate](../guide/21-mandates.md) while work runs | the work stops within the time you expect |
 | form the fleet at its real size, on its real network | every node sees the others |
 
-**Back up everything from one moment:** the data directory, the certificate directory, and the journals your program opened. Stop the
+**Back up everything from one moment:** the data directory, the certificate directory, and the files where your program
+keeps mandates and evidence ([what belongs together](persistence-and-recovery.md#back-up)). Stop the
 node, or take one snapshot of the file system. A copy of a directory that is being written to may not fit together.
 
 ### Go through the list
@@ -86,11 +89,23 @@ node, or take one snapshot of the file system. A copy of a directory that is bei
       [tried it](../features/a2a.md#check-that-nobody-gets-in-without-a-name).
 - [ ] If nodes call out: `egress.allow_hosts` names where to ([confinement](../operations/confined-fleet.md)).
 
+**What agents may do**
+
+- [ ] Work that needs permission is checked **at the node that does it**, with `with_provider_enforcement`, and not only at the gateway
+      ([provider enforcement](../features/provider-enforcement.md)).
+- [ ] `with_durable_epochs` is set. Without it, a restart can bring back a mandate that was revoked
+      ([mandates](../features/mandates.md)).
+- [ ] You have decided whether you need a signed record of what happened ([audit](../operations/audit.md)).
+
 **What must not be lost**
 
 - [ ] [Persistence](../features/persistence.md) is on, and every node has a directory of its own. In Kubernetes, one volume per pod.
 - [ ] Writes that must survive a power cut ask for it, with `set_requiring_sync`. An ordinary write may wait in memory for a moment
       ([receipts](../features/durability-receipts.md)).
+- [ ] You have decided whether the files on disk must be encrypted. Your program brings the cipher
+      ([encryption at rest](../operations/crown-jewel.md)).
+- [ ] Personal data can be deleted everywhere, also in a git mirror of the wiki, which keeps its history
+      ([erasure](../operations/data-erasure.md)).
 - [ ] Nobody is woken up by `DeliveryUnknown` as if it were a failure. It means that nobody knows.
 
 **What only one may do**
@@ -107,6 +122,8 @@ node, or take one snapshot of the file system. A copy of a directory that is bei
       nodes you need it. Its messages are not authenticated, so have it on only where no machine but the fleet's can reach the port,
       and then give locks and leaders a [fixed group of voters](../develop/agreeing.md#fix-who-may-vote).
 - [ ] The sizes fit your number of nodes ([tuning and scaling](tuning-and-scaling.md)).
+- [ ] `max_inbound_frames_per_sec` has a limit, or has none on purpose.
+- [ ] You have chosen the [control profile](stability-and-control.md). A node starts at `legacy`, and is there again after each restart.
 - [ ] `/metrics` is collected, and [the alerts](../operations/metrics.md) are loaded.
 - [ ] The load balancer asks `/ready` and not only `/health` ([watching the fleet](watching-the-fleet.md)).
 - [ ] Somebody has used [`/gateway/diagnose`](diagnosing.md) before the first bad night.

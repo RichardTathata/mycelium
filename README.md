@@ -9,8 +9,8 @@ For teams running fleets of AI agents: generic nodes find and install the capabi
 ## What do you want to do?
 
 <!-- router:start -->
-- **Build a fleet** → the [developer guide](docs/guide/README.md) and its [tutorials](docs/guide/tutorials/README.md), starting with the [five steps below](#build-a-fleet--five-steps); with no toolchain, [the first hour](docs/develop/first-hour.md) — the [published node](docs/features/published-node.md), a [scaffold in your language](docs/features/init.md), a refused call and a [readiness report](docs/features/doctor.md), a grant and a lost acknowledgement recovered.
-- **Run a fleet** → the [operator journey](docs/operations/README.md#operator-journey): deploy, then the [checklist before go-live](docs/operate/before-go-live.md), then [watching the fleet](docs/operate/watching-the-fleet.md).
+- **Build a fleet** → the [Developer pages](docs/develop/README.md) and their [lessons](docs/develop/README.md#lessons-in-order), starting with the [five steps below](#build-a-fleet--five-steps); with no toolchain, [the first hour](docs/develop/first-hour.md) — the [published node](docs/features/published-node.md), a [scaffold in your language](docs/features/init.md), a refused call and a [readiness report](docs/features/doctor.md), a grant and a lost acknowledgement recovered.
+- **Run a fleet** → the [operator journey](docs/operate/README.md#operator-journey): deploy, then the [checklist before go-live](docs/operate/before-go-live.md), then [watching the fleet](docs/operate/watching-the-fleet.md).
 - **See it work** → [four examples](examples/README.md#what-do-you-want-to-see): the mesh ([`conway`](docs/develop/sharing-state.md#examples-that-show-this)) · self-provisioning ([`provisioning_viz`](examples/coop/README.md#browser-showcases)) · governed action ([`procurement_authority`](examples/coop/README.md#13--procurement_authority--the-governed-autonomy-flagship)) · operational insight ([`diagnostics`](examples/coop/README.md#12--diagnostics)).
 - **Check the evidence** → [`what-is-proven.md`](docs/operations/what-is-proven.md): what CI proves on every merge, what is demonstrated with its bound stated, and what is not yet shown.
 <!-- router:end -->
@@ -41,7 +41,7 @@ Every row has a runnable starting point and its limits in the [capability map](d
 5. **[`what-is-proven.md`](docs/operations/what-is-proven.md)** — what CI proves on every merge, what is demonstrated with its bound stated, and what is not yet shown.
 <!-- path:end -->
 
-**Learn the newer surfaces:** [seven developer tutorials](docs/guide/tutorials/README.md) — stem fleets,
+**Learn the newer surfaces:** [seven lessons](docs/develop/README.md#lessons-in-order) — stem fleets,
 declarations, shadow acceptance, authority boundaries, replay, declared versus observed, and the first hour from
 the published node.
 
@@ -87,7 +87,7 @@ Researchers: [research guide](docs/publications/research-guide.md).
 
 > The rest of this page is a **short orientation** — what the system is and a
 > layers-at-a-glance table. Every deep dive lives one link away in the
-> [guide](docs/guide/README.md) and [operations](docs/operations/README.md) docs.
+> [Developer](docs/develop/README.md) and [Operations](docs/operate/README.md) pages.
 
 ## What it is
 
@@ -197,7 +197,7 @@ reference (API surface, observability, design notes) — one home per fact.
 mTLS peer admission (the real data-isolation boundary), Ed25519-signed consensus, RBAC +
 tamper-evident audit (`compliance` feature), hot identity rotation. Posture + threat framing:
 [guide ch. 09](docs/guide/09-security.md) · [threat model](docs/threat-model.md) · operator
-runbooks under [`docs/operations/`](docs/operations/README.md) (rbac, sso, audit,
+runbooks under [`docs/operations/`](docs/operate/README.md) (rbac, sso, audit,
 cert-rotation, crown-jewel). **The default configuration is a development posture, not this one:**
 a `GossipConfig::default()` node gossips in plaintext and trusts every peer, serves an open gateway
 on loopback if `http_port` is set (off loopback it refuses to start without a credential, unless
@@ -209,7 +209,7 @@ on loopback if `http_port` is set (off loopback it refuses to start without a cr
 
 Prometheus `/metrics`, dashboards, readiness, diagnostics, tuning (including the performance
 baselines and the `GossipConfig` reference): start at the
-[operations index](docs/operations/README.md) — notably
+[Operations pages](docs/operate/README.md) — notably
 [watching the fleet](docs/operate/watching-the-fleet.md), the
 [metrics reference](docs/operations/metrics.md), and [tuning and scaling](docs/operate/tuning-and-scaling.md).
 

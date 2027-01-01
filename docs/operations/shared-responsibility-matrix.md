@@ -1,6 +1,6 @@
 # Shared-responsibility matrix (SOC 2 / adopter-facing)
 
-↑ [operations](README.md)
+↑ [operations](../operate/README.md)
 
 > **What this is.** Mycelium is an **embedded library, not a hosted service** — there is no
 > vendor-run control plane. A SOC 2 report is issued to a *service organisation* about an *operated

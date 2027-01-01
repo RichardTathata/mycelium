@@ -62,7 +62,7 @@ A node that comes back contacts its first contacts again and takes over the stat
 Two things must be on a disk that stays:
 
 - its certificate and key. Without them it is another node, or none;
-- its data, if [`persistence`](../operations/deployment.md#persistence-modes) is on.
+- its data, if [`persistence`](persistence-and-recovery.md) is on.
 
 While it was away its offers ran out. Until then, callers could still choose it and wait in vain. It also stays counted as a
 member of its groups while it is away.
