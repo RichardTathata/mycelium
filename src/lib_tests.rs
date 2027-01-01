@@ -17839,6 +17839,7 @@ async fn test_boundary_h_a1_gateway_establishes_mandates_end_to_end() {
     cfg.gateway_identity_issuer = Some("gw".into());
     cfg.gateway_named_tokens =
         vec![GatewayNamedToken::new("agent-1", "s3cret", vec!["*".into()])];
+    cfg.persistence.get_or_insert_with(crate::test_util::memory);
     let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg).with_a2a());
     let me = agent.node_id().clone();
     let resource = format!("skill:depot/dispatch@{me}");
@@ -18041,6 +18042,7 @@ async fn a2a_a_grant_is_given_back_when_the_gateway_refused_before_sending() {
     });
     cfg.gateway_identity_issuer = Some("gw".into());
     cfg.gateway_named_tokens = vec![GatewayNamedToken::new("agent-1", "s3cret", vec!["*".into()])];
+    cfg.persistence.get_or_insert_with(crate::test_util::memory);
     let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg).with_a2a());
     let me = agent.node_id().clone();
     let elsewhere = NodeId::new("127.0.0.1", 9).unwrap();
@@ -18247,6 +18249,7 @@ async fn federation_a_grant_is_given_back_when_the_gateway_refused_before_sendin
         1,
         Duration::from_secs(60),
     ).unwrap());
+    cfg.persistence.get_or_insert_with(crate::test_util::memory);
     let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg).with_federation_clients([client]));
     let resource = "export:demo/x@b.example";
     agent.with_action_evaluator(Arc::new(
@@ -18359,6 +18362,7 @@ async fn raw_doors_give_a_grant_back_when_the_gateway_refused_before_sending() {
     });
     cfg.gateway_identity_issuer = Some("gw".into());
     cfg.gateway_named_tokens = vec![GatewayNamedToken::new("agent-1", "s3cret", vec!["*".into()])];
+    cfg.persistence.get_or_insert_with(crate::test_util::memory);
     let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg));
     let me = agent.node_id().to_string();
     let elsewhere = NodeId::new("127.0.0.1", 9).unwrap().to_string();
@@ -18536,6 +18540,7 @@ impl GrantNode {
         });
         cfg.gateway_identity_issuer = Some("gw".into());
         cfg.gateway_named_tokens = vec![GatewayNamedToken::new("agent-1", "s3cret", vec!["*".into()])];
+        cfg.persistence.get_or_insert_with(crate::test_util::memory);
         let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg));
         let mut evaluator = ReferenceEvaluator::new("rev-grant-node").with_catalogue("cat-grant-node", "1");
         for (op, resource) in rules {
@@ -18741,6 +18746,7 @@ async fn test_c3_provider_enforcement_decides_direct_member_calls() {
         tls
     });
     cfg.protected_rpc_kinds = vec!["depot.custom".into()];
+    cfg.persistence.get_or_insert_with(crate::test_util::memory);
     let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg));
     let me = agent.node_id().clone();
     let tool = format!("tool:count@{me}");
@@ -18907,6 +18913,7 @@ async fn test_c10_running_work_stops_when_its_authority_lapses() {
         tls.auto_cert_dir = cert_dir.clone();
         tls
     });
+    cfg.persistence.get_or_insert_with(crate::test_util::memory);
     let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg));
     let me = agent.node_id().clone();
     let tool = format!("tool:slow@{me}");
@@ -19081,6 +19088,7 @@ async fn test_c11_a_quiet_gateway_still_sees_a_mandate_expire() {
     cfg.gateway_identity_issuer = Some("gw".into());
     cfg.gateway_named_tokens =
         vec![GatewayNamedToken::new("agent-1", "s3cret", vec!["*".into()])];
+    cfg.persistence.get_or_insert_with(crate::test_util::memory);
     let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg).with_a2a());
     let me = agent.node_id().clone();
     let resource = format!("skill:depot/dispatch@{me}");
@@ -19345,6 +19353,7 @@ async fn c7_node(federation: bool) -> C7Node {
         vec![GatewayNamedToken::new("agent-1", "s3cret", vec!["*".into()])];
     cfg.protected_rpc_kinds = vec!["depot.custom".into()];
     let me = NodeId::new("127.0.0.1", gossip_port).unwrap();
+    cfg.persistence.get_or_insert_with(crate::test_util::memory);
     let mut agent = GossipAgent::new(me.clone(), cfg).with_a2a();
     if federation {
         use crate::federation::client::{FederationClient, GatewayEndpoint};
@@ -20221,6 +20230,177 @@ async fn an_exposed_gateway_starts_with_a_credential_on_loopback_or_with_the_opt
     }
 }
 
+/// **A mesh that reaches beyond this host without `[tls]` refuses to start**, whether by the address it listens on or by
+/// a peer it would dial, and the refusal names what reaches out, how to mend it and the opt-in. With the opt-in, and on
+/// loopback with loopback peers, it starts.
+#[tokio::test]
+async fn a_plaintext_mesh_beyond_this_host_refuses_to_start_unless_it_is_named() {
+    use crate::agent::guarantee::{mesh_exposure, MeshExposure};
+    for (bind, peer, out) in [
+        ("0.0.0.0", None, "`0.0.0.0`"),
+        ("::", None, "`::`"),
+        ("192.0.2.7", None, "`192.0.2.7`"),
+        ("127.0.0.1", Some("192.0.2.9"), "`192.0.2.9:7946`"),
+        ("127.0.0.1", Some("::ffff:192.0.2.9"), "192.0.2.9"),
+    ] {
+        let port = alloc_port();
+        let mut cfg = GossipConfig::default();
+        cfg.bind_address = bind.into();
+        cfg.bind_port = port;
+        // A loopback peer first, so the one that reaches out is found wherever it stands.
+        cfg.bootstrap_peers = vec![NodeId::new("127.0.0.1", alloc_port()).unwrap()];
+        cfg.bootstrap_peers.extend(peer.map(|p| NodeId::new(p, 7946).unwrap()));
+        let id = NodeId::new("127.0.0.1", port).unwrap();
+        match GossipAgent::new(id.clone(), cfg.clone()).preflight() {
+            Err(GossipError::InvalidField { field: "tls", reason }) => {
+                for named in [out, "allow_plaintext_mesh", "[tls]", "GOSSIP_ALLOW_PLAINTEXT_MESH"] {
+                    assert!(reason.contains(named), "{bind} {peer:?}: the refusal names `{named}`: {reason}");
+                }
+            }
+            other => panic!("{bind} {peer:?} without [tls] must be refused, got {other:?}"),
+        }
+        cfg.allow_plaintext_mesh = true;
+        assert!(matches!(mesh_exposure(&cfg), MeshExposure::Waived(_)), "{bind} {peer:?}");
+        GossipAgent::new(id, cfg.clone()).preflight().unwrap_or_else(|e| panic!("{bind} {peer:?} named: {e}"));
+        cfg.allow_plaintext_mesh = false;
+        cfg.tls = Some(Default::default());
+        assert_eq!(mesh_exposure(&cfg), MeshExposure::Tls, "{bind} {peer:?}");
+    }
+    // `start()` itself: refused, then started on every address with the opt-in.
+    let port = alloc_port();
+    let mut cfg = GossipConfig::default();
+    cfg.bind_address = "0.0.0.0".into();
+    cfg.bind_port = port;
+    let id = NodeId::new("0.0.0.0", port).unwrap();
+    let err = GossipAgent::new(id.clone(), cfg.clone()).start().await.expect_err("refused");
+    assert!(matches!(err, GossipError::InvalidField { field: "tls", .. }), "{err}");
+    cfg.allow_plaintext_mesh = true;
+    let agent = GossipAgent::new(id, cfg);
+    agent.start().await.expect("named, it starts");
+    agent.shutdown_with_timeout(Duration::from_secs(5)).await;
+    // Loopback, and peers on loopback: nothing to name.
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = alloc_port();
+    cfg.bootstrap_peers = vec![NodeId::new("127.0.0.2", 7946).unwrap(), NodeId::new("::1", 7946).unwrap()];
+    assert_eq!(mesh_exposure(&cfg), MeshExposure::Loopback);
+}
+
+/// **A node with `[tls]` and one without are no members to each other, and each says so of the other** when it is dialled,
+/// whichever of them that is. Seen failing first: the one logged a corrupt message, the other a frame of 369 MB.
+#[cfg(feature = "tls")]
+#[tokio::test]
+async fn a_node_with_tls_and_one_without_say_so_of_each_other() {
+    let dir = std::env::temp_dir().join(format!("other-mode-{}", alloc_port()));
+    let node = |port: u16, peer: u16, tls: bool| {
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = port;
+        cfg.bootstrap_peers = vec![NodeId::new("127.0.0.1", peer).unwrap()];
+        cfg.reconnect_backoff_secs = 1;
+        cfg.health_check_interval_secs = 1;
+        cfg.tls = tls.then(|| {
+            let mut t = crate::config::TlsConfig::default();
+            t.auto_cert_dir = dir.clone();
+            t
+        });
+        GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg)
+    };
+    let (p, q) = (alloc_port(), alloc_port());
+    let (with, without) = (node(p, q, true), node(q, p, false));
+    with.start().await.unwrap();
+    without.start().await.unwrap();
+    let said = |a: &GossipAgent| a.task_ctx.transport_bounds.other_mode();
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while said(&with) == 0 || said(&without) == 0 {
+        assert!(std::time::Instant::now() < deadline, "with TLS {}, without {}", said(&with), said(&without));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    with.kv().set("from-tls", "1").await.ok();
+    without.kv().set("from-plain", "1").await.ok();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(without.kv().get("from-tls").is_none() && with.kv().get("from-plain").is_none(), "neither takes the other's writes");
+    for a in [&with, &without] {
+        a.shutdown_with_timeout(Duration::from_secs(5)).await;
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// **A node whose word others act on after its restart does not start without `[persistence]`**: one that is told which
+/// electorate it votes in, one that issues call mandates, one that decides grants, one whose policy counts across the fleet.
+/// The refusal says which and gives the line that mends it. One whose policy counts for itself alone starts.
+#[cfg(all(feature = "gateway", feature = "tls"))]
+#[tokio::test]
+async fn a_node_that_decides_for_others_does_not_start_without_persistence() {
+    use crate::agent::gateway_authority::tests::{authority, keys};
+    use crate::{HistoryScope, ReferenceEvaluator, Rule};
+    type Tune = fn(&mut GossipConfig);
+    type Attach = fn(&GossipAgent);
+    fn limited(a: &GossipAgent, scope: HistoryScope) {
+        let rule = Rule::new("*", "tools/call", "*").at_most(3, 60_000);
+        let rule = if scope == HistoryScope::EnforcementPoint { rule } else { rule.scoped(scope, "calls") };
+        a.with_action_evaluator(Arc::new(ReferenceEvaluator::new("rev-memory").allow(rule)));
+    }
+    let cases: [(&str, Tune, Attach, Option<&str>); 6] = [
+        ("electorate", |c| c.consensus_electorate = Some("council".into()), |_| {}, Some("consensus_electorate")),
+        ("mandates", |c| c.gateway_mint_call_mandates = true, |_| {}, Some("gateway_mint_call_mandates")),
+        ("grants", |_| {}, |a| { let (ak, hk) = keys(); a.with_execution_authority(Arc::new(authority(&ak, &hk))) }, Some("with_execution_authority")),
+        ("seats", |_| {}, |a| limited(a, HistoryScope::FleetConsensus), Some("across the fleet")),
+        ("tally", |_| {}, |a| limited(a, HistoryScope::FleetTally), Some("across the fleet")),
+        ("own count", |_| {}, |a| limited(a, HistoryScope::EnforcementPoint), None),
+    ];
+    for (name, tune, attach, says) in cases {
+        for remembers in [false, true] {
+            let mut cfg = GossipConfig::default();
+            cfg.bind_port = alloc_port();
+            tune(&mut cfg);
+            if remembers { cfg.persistence = Some(crate::test_util::memory()); }
+            let a = GossipAgent::new(NodeId::new("127.0.0.1", cfg.bind_port).unwrap(), cfg);
+            attach(&a);
+            match (a.preflight(), says) {
+                (Err(GossipError::InvalidField { field: "persistence", reason }), Some(says)) if !remembers => {
+                    assert!(reason.contains(says) && reason.contains("base_path = "), "{name}: {reason}");
+                }
+                (Ok(()), None) => {}
+                (Ok(()), Some(_)) if remembers => {}
+                (other, _) => panic!("{name}, remembers {remembers}: {other:?}"),
+            }
+        }
+    }
+}
+
+/// **`/a2a` beyond loopback with no action evaluator refuses to start**: no credential closes that route, so a token does
+/// not let it through; an evaluator does, and so does the open gateway's opt-in.
+#[cfg(feature = "a2a")]
+#[tokio::test]
+async fn a2a_beyond_loopback_with_no_evaluator_refuses_to_start() {
+    let node = |addr: &str, token: bool, waived: bool| {
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = alloc_port();
+        cfg.http_port = Some(alloc_port());
+        cfg.http_addr = addr.into();
+        cfg.gateway_auth_token = token.then(|| "s3cret".into());
+        cfg.gateway_allow_unauthenticated = waived;
+        GossipAgent::new(NodeId::new("127.0.0.1", cfg.bind_port).unwrap(), cfg).with_a2a()
+    };
+    for addr in ["0.0.0.0", "::", "192.0.2.7"] {
+        match node(addr, true, false).start().await {
+            Err(GossipError::InvalidField { field: "gateway_a2a", reason }) => {
+                for named in [addr, "with_action_evaluator", "gateway_allow_unauthenticated"] {
+                    assert!(reason.contains(named), "the refusal names `{named}`: {reason}");
+                }
+            }
+            other => panic!("/a2a on {addr} with a token and no evaluator must be refused, got {other:?}"),
+        }
+    }
+    node("0.0.0.0", true, true).preflight().expect("the opt-in lets it through");
+    node("127.0.0.1", false, false).preflight().expect("loopback is warned about, not refused");
+    #[cfg(feature = "tls")]
+    {
+        let judged = node("0.0.0.0", true, false);
+        judged.with_action_evaluator(Arc::new(crate::ReferenceEvaluator::new("rev-door")));
+        judged.preflight().expect("an evaluator closes the door");
+    }
+}
+
 // A `[tls]` or `[gateway_tls]` table in a build without `tls` refusing to start: `mycelium-tls-free-tests`, the one
 // test build of `mycelium` without `tls` (this crate's dev-dependencies turn it on, so a test here never ran).
 
@@ -20538,6 +20718,7 @@ async fn a_node_providing_every_requirement_starts_under_the_secure_profile() {
     cfg.consensus_require_electorate = true;
     cfg.profile = Some("secure-single-domain".into());
 
+    cfg.persistence.get_or_insert_with(crate::test_util::memory);
     let a = GossipAgent::new(id, cfg).with_a2a();
     let me = a.node_id().clone();
     let resource = format!("skill:depot/dispatch@{me}");
@@ -20685,6 +20866,7 @@ async fn secure_node_under(profile: &str, tag: &str, federated: bool) -> (Gossip
     cfg.domain_profile = crate::config::DomainProfile::Enforced;
     cfg.swim_failure_detector = false;
 
+    cfg.persistence.get_or_insert_with(crate::test_util::memory);
     let mut a = GossipAgent::new(id, cfg).with_a2a();
     let me = a.node_id().clone();
     let resource = format!("skill:depot/dispatch@{me}");

@@ -567,11 +567,77 @@ impl GossipAgent {
                 });
             }
         }
+        // Plaintext gossip has no identity and no authentication: whoever reaches the port is a member. On one machine
+        // that is a development node, and one line says it; beyond it the node is refused by name unless the
+        // configuration says it is meant.
+        match super::guarantee::mesh_exposure(&self.config) {
+            super::guarantee::MeshExposure::Refused(out) => {
+                return Err(GossipError::InvalidField {
+                    field: "tls",
+                    reason: format!(
+                        "this node's mesh would reach beyond this host in plaintext ({out}): whoever can reach the \
+                         gossip port would be a member, and would read and write what members do. {}, keep \
+                         `bind_address` and every bootstrap peer on loopback, or set `allow_plaintext_mesh = true` \
+                         (GOSSIP_ALLOW_PLAINTEXT_MESH=1) where the network itself is the boundary",
+                        if cfg!(feature = "tls") {
+                            "Make a CA with `mycelium tls ca` and a certificate for each node with `mycelium tls issue`, \
+                             and name the three files in [tls] (in a container: GOSSIP_TLS_CA_CERT_PEM, \
+                             GOSSIP_TLS_CERT_PEM and GOSSIP_TLS_KEY_PEM, and GOSSIP_TLS_AUTO_CERT_DIR for a directory \
+                             the node may write to)"
+                        } else {
+                            "Build with the `tls` feature, which this build lacks, and configure [tls]"
+                        },
+                    ),
+                });
+            }
+            super::guarantee::MeshExposure::Waived(out) => {
+                tracing::warn!(
+                    "start: allow_plaintext_mesh is set — gossip is plaintext and unauthenticated beyond this host \
+                     ({out}), so whoever can reach the gossip port is a member. Use this only where the network itself \
+                     is the boundary; configure [tls] to close it. A node that has [tls] is no member of this mesh: \
+                     each closes the other's connections."
+                );
+            }
+            super::guarantee::MeshExposure::Loopback => {
+                tracing::info!("start: no [tls] — gossip is plaintext and stays on this host (loopback only)");
+            }
+            super::guarantee::MeshExposure::Tls => {}
+        }
+        // A node whose word others act on after it has restarted must remember what it said.
+        if let Some(why) = super::guarantee::needs_memory(&self.task_ctx) {
+            return Err(GossipError::InvalidField {
+                field: "persistence",
+                reason: format!(
+                    "this node needs [persistence]: {why}. Give it a directory of its own that outlives a restart: \
+                     `[persistence]` with `base_path = \"/var/lib/mycelium\"`"
+                ),
+            });
+        }
         // `/a2a` admits an absent bearer as anonymous and drops a present bearer's scopes, so a
         // configured token does not gate it; only an attached evaluator stands between an anonymous
         // caller and skill dispatch. Said here, at start, so attach order cannot make it spurious.
+        // Beyond loopback that is a door for anyone who can reach the port, so it is refused there, and only the open
+        // gateway's own waiver lets it through: a token does not close this route.
         #[cfg(feature = "a2a")]
         for exposed in [self.a2a_dispatch_is_anonymous()] {
+            if exposed
+                && self.config.http_port.is_some()
+                && !super::guarantee::binds_loopback_only(&self.config.http_addr)
+                && !self.config.gateway_allow_unauthenticated
+            {
+                return Err(GossipError::InvalidField {
+                    field: "gateway_a2a",
+                    reason: format!(
+                        "/a2a would be served on `{}`, which is not a loopback address, with no action evaluator: an \
+                         absent bearer is anonymous there and a present one's scopes are dropped, so a token does not \
+                         close it and anyone who can reach the port could run this node's skills. Attach an evaluator \
+                         before the start (`[authority]`, or `with_action_evaluator` in code), bind `http_addr` to \
+                         loopback, do not serve /a2a, or set `gateway_allow_unauthenticated = true` \
+                         (GOSSIP_GATEWAY_ALLOW_UNAUTHENTICATED=1) where something in front of the port is the boundary",
+                        self.config.http_addr,
+                    ),
+                });
+            }
             if exposed {
                 tracing::warn!(
                     "start: /a2a is mounted with NO action evaluator. A gateway bearer does not gate \
@@ -613,6 +679,25 @@ impl GossipAgent {
                 );
             }
             _ => {}
+        }
+        // What is no reason to refuse and is easily not seen: bearers that cross the network in the clear, and credentials on
+        // a node that may send them anywhere.
+        #[cfg(feature = "gateway")]
+        {
+            let c = &self.config;
+            if c.http_port.is_some() && c.gateway_tls.is_none() && !super::guarantee::binds_loopback_only(&c.http_addr) {
+                tracing::warn!(
+                    http_addr = %c.http_addr,
+                    "start: the gateway answers in plaintext HTTP beyond this host, so a bearer token can be read on the way. \
+                     Configure [gateway_tls], or put a proxy that ends TLS in front of it on this host."
+                );
+            }
+            if !c.egress_credentials.is_empty() && c.egress.allow_hosts.is_empty() {
+                tracing::warn!(
+                    "start: credentials are bound for outbound calls and `egress.allow_hosts` is empty, so this node may reach \
+                     any host. Name the hosts it needs."
+                );
+            }
         }
         // Adopter-surface Y5: a provider checks a protected kind under its own name, so a kind named as one of the
         // operations the exposure policy never holds would be exempt from it at the provider.

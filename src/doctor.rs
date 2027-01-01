@@ -994,6 +994,25 @@ mod tests {
         }
     }
 
+    /// What a node exposes and what it must remember, refused by the doctor as by the start, naming the field and the mode
+    /// that waives it. Each is mended, and then the doctor says nothing of it.
+    #[test]
+    fn doctor_refuses_what_start_refuses_of_an_exposed_or_forgetful_node() {
+        let port = crate::test_util::alloc_port();
+        for (name, lines, field, says, mended) in [
+            ("plain-bind", "bind_address = \"0.0.0.0\"", "tls", "allow_plaintext_mesh", "allow_plaintext_mesh = true"),
+            ("plain-peer", "bootstrap_peers = [\"192.0.2.9:7946\"]", "tls", "GOSSIP_TLS_CERT_PEM", "allow_plaintext_mesh = true"),
+            ("forgetful", "consensus_electorate = \"council\"", "persistence", "base_path", "[persistence]\nbase_path = \"/tmp/mycelium-doctor-memory\""),
+        ] {
+            let text = format!("bind_port = {port}\n{lines}\n");
+            let r = run(Some(&write_cfg(name, &text))).refusal.unwrap_or_else(|| panic!("{name}: refused"));
+            assert_eq!((r.stage, r.field.as_str()), ("preflight", field), "{name}: {r:?}");
+            assert!(r.reason.contains(says), "{name}: {}", r.reason);
+            let d = run(Some(&write_cfg(&format!("{name}-mended"), &format!("{text}{mended}\n"))));
+            assert!(d.refusal.is_none(), "{name}, mended: {:?}", d.refusal);
+        }
+    }
+
     /// `gateway_a2a_default_skill` read as `start()` reads it: shown among the effective fields, from the file; refused
     /// at `preflight` naming the field where `/a2a` is not served (an `a2a` build) or cannot be (a build without it);
     /// beside the switch, accepted in an `a2a` build.

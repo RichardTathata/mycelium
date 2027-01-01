@@ -430,7 +430,8 @@ cargo run --example invoke_skill<div class="lang-tag">sh</div></pre>
         <tr><td><code>bootstrap_peers</code></td><td><code>["ip:port"]</code></td><td><code>[]</code></td><td>Known peers for initial cluster discovery. Empty = standalone node</td></tr>
         <tr><td><code>http_port</code></td><td>integer</td><td>—</td><td>Enables the embedded HTTP gateway (MCP bridge, SSE, KV API)</td></tr>
         <tr><td><code>[node.persistence]</code></td><td>section</td><td>—</td><td>Enables WAL + snapshot KV durability</td></tr>
-        <tr><td><code>[node.tls]</code></td><td>section</td><td>—</td><td>Enables mutual TLS. Auto-generates certs if paths omitted</td></tr>
+        <tr><td><code>[node.tls]</code></td><td>section</td><td>—</td><td>Enables mutual TLS. Auto-generates certs if paths omitted. Without it the runner starts only where <code>bind_address</code> and every bootstrap peer are on loopback</td></tr>
+        <tr><td><code>allow_plaintext_mesh</code></td><td>bool</td><td><code>false</code></td><td>Starts a mesh beyond this machine without <code>[node.tls]</code>, for a network that is itself the boundary</td></tr>
       </tbody>
     </table>
   </div>

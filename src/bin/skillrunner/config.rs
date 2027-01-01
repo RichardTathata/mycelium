@@ -17,6 +17,10 @@ pub(crate) struct NodeSection {
     pub http_port:       Option<u16>,
     pub persistence:     Option<PersistenceSection>,
     pub tls:             Option<TlsSection>,
+    /// A mesh beyond this host without `[node.tls]` is refused at the start unless this says it is meant
+    /// (`GossipConfig::allow_plaintext_mesh`).
+    #[serde(default)]
+    pub allow_plaintext_mesh: bool,
 }
 
 fn default_bind_address() -> String { "127.0.0.1".into() }

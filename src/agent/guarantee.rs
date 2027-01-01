@@ -821,6 +821,69 @@ pub(crate) fn binds_loopback_only(http_addr: &str) -> bool {
     http_addr.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.to_canonical().is_loopback())
 }
 
+/// How far this node's gossip reaches, and what `start()` does about it without `[tls]`. Pure over the configuration, as
+/// [`GatewayExposure`] is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum MeshExposure {
+    /// `[tls]` is configured; the address does not matter.
+    Tls,
+    /// Plaintext, listening on loopback, every bootstrap peer on loopback: the mesh is on this host.
+    Loopback,
+    /// Plaintext beyond this host, `allow_plaintext_mesh = true`: starts, warns once. What reaches out.
+    Waived(String),
+    /// Plaintext beyond this host, no opt-in: `start()` refuses, naming `tls`. What reaches out.
+    Refused(String),
+}
+
+/// Loopback is read from addresses alone: an IP in `127.0.0.0/8`, `::1`, or an IPv4-mapped loopback
+/// ([`binds_loopback_only`]). `0.0.0.0` and `::` listen on every interface and are not loopback. A name never comes this
+/// far, since `validate()` refuses a `bind_address` that is not an IP and a [`NodeId`](crate::NodeId) holds one.
+///
+/// A node that listens on loopback and names a peer elsewhere dials it, and the connection it opens carries gossip both
+/// ways, so a bootstrap peer that is not on loopback reaches out as much as a listener does.
+pub(crate) fn mesh_exposure(cfg: &crate::config::GossipConfig) -> MeshExposure {
+    if cfg.tls.is_some() {
+        return MeshExposure::Tls;
+    }
+    let out = if !binds_loopback_only(&cfg.bind_address) {
+        format!("it listens on `{}`", cfg.bind_address)
+    } else if let Some(peer) = cfg.bootstrap_peers.iter().find(|p| !p.to_socket_addr().ip().to_canonical().is_loopback()) {
+        format!("its bootstrap peer `{peer}` is on another host")
+    } else {
+        return MeshExposure::Loopback;
+    };
+    if cfg.allow_plaintext_mesh { MeshExposure::Waived(out) } else { MeshExposure::Refused(out) }
+}
+
+/// What this node promises that it must remember across a restart, if it has no `[persistence]` to remember it in: the
+/// first of them, in words. Over the configuration and what is attached. Membership of an electorate that the
+/// configuration does not name is learnt while the node runs, and refused at each door (`acceptor_guard`). A rights
+/// ledger and an evidence journal are files of their own.
+pub(crate) fn needs_memory(ctx: &super::TaskCtx) -> Option<&'static str> {
+    if ctx.config.persistence.is_some() {
+        return None;
+    }
+    if ctx.config.consensus_electorate.is_some() {
+        return Some("it votes in the electorate that `consensus_electorate` names, and after a restart it could vote again, for another value");
+    }
+    if ctx.config.gateway_mint_call_mandates {
+        return Some("it issues call mandates (`gateway_mint_call_mandates`), and after a restart it would not know which calls it had cancelled");
+    }
+    #[cfg(all(feature = "gateway", feature = "tls"))]
+    {
+        use super::action_evaluator::HistoryScope;
+        if ctx.execution_authority.get().is_some() {
+            return Some("it decides which grants may be used (`with_execution_authority`), and after a restart a grant that was used could be used again");
+        }
+        if let Some(scope) = ctx.action_evaluator.get().and_then(|e| e.counts_at())
+            && scope != HistoryScope::EnforcementPoint
+        {
+            return Some("its policy limits what an actor may do across the fleet, and after a restart it would have forgotten what it had permitted");
+        }
+    }
+    None
+}
+
 /// How a configured gateway is exposed, and what `start()` does about it (plan `post-360-hardening.md`
 /// row P1). Pure over the configuration, so the report, the refusal and the test read one answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -976,10 +1039,10 @@ pub(crate) fn core_guarantees() -> Vec<GuaranteeDescriptor> {
               #[cfg(not(feature = "tls"))]
               { let _ = c; Resolution::NotInBuild { feature: "tls" } }
           })),
-        g("mesh.tls", 1, "transport", Node,
-          "gossip is mTLS: every peer presents a certificate signed by the fleet CA",
+        g("mesh.tls", 2, "transport", Node,
+          "gossip is mTLS: every peer presents a certificate signed by the fleet CA — `start()` refuses a mesh that reaches beyond this host without it, unless `allow_plaintext_mesh` waives that",
           "`tls`; `[tls]`",
-          &["lifecycle::start (tls init)", "connection::handshake"], "docs/guide/09-security.md",
+          &["lifecycle::start (tls init)", "connection::handshake", "guarantee::mesh_exposure"], "docs/guide/09-security.md",
           always,
           |c| {
               #[cfg(feature = "tls")]
@@ -1117,8 +1180,8 @@ pub(crate) fn core_guarantees() -> Vec<GuaranteeDescriptor> {
               #[cfg(not(all(feature = "gateway", feature = "tls")))]
               { let _ = c; Resolution::NotInBuild { feature: "gateway + tls" } }
           }),
-        g("a2a.admission", 1, "authority", Node,
-          "`/a2a` is not anonymous skill dispatch",
+        g("a2a.admission", 2, "authority", Node,
+          "`/a2a` is not anonymous skill dispatch — `start()` refuses it beyond loopback without an evaluator, unless `gateway_allow_unauthenticated` waives that",
           "`a2a`; an evaluator that denies anonymous principals — a bearer does not gate this route",
           &["http::a2a_optional_auth", "a2a preflight"], "docs/operations/production-readiness.md",
           |c| {

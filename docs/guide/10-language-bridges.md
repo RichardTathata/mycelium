@@ -504,7 +504,7 @@ when:
 Use Rust directly when:
 - You need maximum throughput (no HTTP hop, no serialization)
 - You're embedding Mycelium inside a larger Rust service
-- You need the mutually-authenticated gossip transport (`--features tls` — mTLS is the Rust
+- You need the mutually-authenticated gossip transport (`[tls]` — mTLS is the Rust
   binary's; the gateway's server-side TLS is reachable from the SDKs with `scheme="https"`)
 
 **SDK method count.** `mycelium-py` and `mycelium-ts` each mirror 28+ methods

@@ -67,6 +67,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let host = std::env::var("STEM_DRIVER_HOST").unwrap_or_else(|_| "127.0.0.1".into());
     let port: u16 = std::env::var("STEM_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(57000);
     let mut cfg = GossipConfig::default();
+    cfg.apply_env_overrides()?;
     cfg.bind_address = host.clone();
     cfg.bind_port = port;
     let agent = Arc::new(GossipAgent::new(NodeId::new(&host, port)?, cfg));

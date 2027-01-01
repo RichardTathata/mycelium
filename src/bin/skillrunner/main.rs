@@ -179,6 +179,7 @@ fn build_gossip_config(sf: &SkillFile) -> Result<GossipConfig, GossipError> {
     cfg.bind_address = sf.node.bind_address.clone();
     cfg.bind_port    = sf.node.bind_port;
     cfg.http_port    = sf.node.http_port;
+    cfg.allow_plaintext_mesh = sf.node.allow_plaintext_mesh;
 
     cfg.bootstrap_peers = sf.node.bootstrap_peers.iter()
         .filter_map(|addr| {

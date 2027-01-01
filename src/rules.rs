@@ -163,7 +163,7 @@ pub static RULES: &[RuleDescriptor] = &[
         effects: &["a principal whose scopes are dropped; the AE preflight decides the rest"],
         guards: &[], may_trigger: &["ae.preflight"], may_inhibit: &[], depends_on: &[],
         symbol: "http::a2a_optional_auth", docs: "docs/operations/production-readiness.md",
-        tests: &["a2a_is_anonymous_dispatch_whatever_bearer_is_configured"], trace: CatalogueOnly,
+        tests: &["a2a_is_anonymous_dispatch_whatever_bearer_is_configured", "a2a_beyond_loopback_with_no_evaluator_refuses_to_start"], trace: CatalogueOnly,
         summary: "An absent credential is anonymous and a present bearer's scopes are dropped: a bearer does not gate this route, an evaluator does.",
     },
     RuleDescriptor {

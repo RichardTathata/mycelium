@@ -19,8 +19,8 @@ queues each one and goes on to its next frame instead of waiting for that record
 
 ## When to use it, and when not
 
-- **Use it when** a node's data or its votes must survive a restart: an electorate member needs it, and the secure
-  profile requires `Flush`.
+- **Use it when** a node's data or its votes must survive a restart: a node that votes in an electorate, decides
+  grants or counts for the fleet does not start without it, and the secure profile requires `Flush`.
 - **Not when** you need replication to survive the loss of the node's disk: persistence is local, and other nodes
   hold copies only as gossip and anti-entropy deliver them ([durability receipts](durability-receipts.md)).
 
@@ -37,7 +37,13 @@ CI's two-domains job starts, sets `[persistence]` with `sync_mode = "Flush"`.
   log to answer, five seconds by default. Raise it for a large store, whose snapshots
   hold every write behind them ([sizing](../operations/tuning.md#wal-ack-timeout-sizing)), and on a disk known to be slow; raise the
   clients' own timeouts with it.
-- A directory that cannot be created, or one another process owns, refuses the start by name.
+- **A node whose word others act on after it has restarted does not start without the table**: one that `consensus_electorate`
+  tells which electorate it votes in, one that issues call mandates (`gateway_mint_call_mandates`), one with an execution
+  authority, and one whose policy counts across the fleet (`HistoryScope::FleetConsensus`, `FleetTally`). The refusal says
+  which (`a_node_that_decides_for_others_does_not_start_without_persistence`). Attached after the start, it is a warning. An
+  electorate that the node learns of later is refused at each door ([electorates](consensus-electorates.md)).
+- A directory that cannot be created, or one another process owns, refuses the start by name. So does a
+  `<base_path>/<node>/` that holds files and nothing a node writes: it is somebody else's, and nothing in it is touched.
 - **Never start 2.x on a directory that 3.0 has used**: it empties the journals in it. Back the directory up before the upgrade
   ([upgrades](../operations/deployment.md#rolling-upgrades)).
 - `a_torn_wal_tail_is_repaired_at_start_before_the_first_acknowledged_append`, in

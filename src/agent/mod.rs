@@ -2487,6 +2487,17 @@ impl GossipAgent {
             return;
         }
         self.load_history_if_wanted();
+        self.warn_if_it_forgets("with_action_evaluator");
+    }
+
+    /// An attachment made after the start is not before the start's refusal ([`guarantee::needs_memory`]): said here.
+    #[cfg(all(feature = "gateway", feature = "tls"))]
+    fn warn_if_it_forgets(&self, what: &str) {
+        if self.task_ctx.started.load(Ordering::Acquire)
+            && let Some(why) = guarantee::needs_memory(&self.task_ctx)
+        {
+            tracing::warn!("{what}: this node needs [persistence], and its next start with this attached before it is refused: {why}");
+        }
     }
 
     /// Attach the **causal exposure policy** (adopter-surface Y5): the `[[rule]]`s carrying an `exposure` table,
@@ -2760,6 +2771,7 @@ impl GossipAgent {
         } else {
             self.task_ctx.client_key_sinks.pin().insert(sink.id(), sink);
             client_cert::feed_client_keys(&self.task_ctx);
+            self.warn_if_it_forgets("with_execution_authority");
         }
     }
 

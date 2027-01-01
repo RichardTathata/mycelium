@@ -243,10 +243,10 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      # The DEFAULT feature set (cli+gateway+consensus, no tls): an item live only under
-      # `tls` is dead here — the matrix line below and `--no-default-features` both missed
-      # `consensus::signer_authorized` (v2.4.1 release day finding).
+      # The default feature set, and the same without `tls`: an item live only under `tls` is dead in the second, which
+      # neither the matrix line below nor `--no-default-features` sees.
       - run: cargo clippy --lib --tests -- -D warnings
+      - run: cargo clippy --lib --no-default-features --features cli,gateway,consensus -- -D warnings
       - run: cargo clippy --lib --tests --features test-frame-filter -- -D warnings
       # Full feature matrix — `--lib --tests` alone misses code behind
       # #[cfg(feature = "tls")] etc. (same set CLAUDE.md mandates locally).
@@ -1021,6 +1021,29 @@ jobs:
           cat watch.log
           grep -q 'retracting' watch.log
           kill "$NODE"; wait "$NODE" || true
+      - name: LAN template — three nodes under one CA, a fourth added, a stranger kept out
+        run: |
+          set -euo pipefail
+          export MYCELIUM="$PWD/target/debug/mycelium"
+          "$MYCELIUM" init "$RUNNER_TEMP/lan-fleet" --template lan-fleet
+          cd "$RUNNER_TEMP/lan-fleet"
+          trap 'for n in one two three four stranger; do bash fleet.sh stop $n || true; done; for f in fleet/*/node.log; do echo "--- $f"; tail -n 30 "$f"; done' EXIT
+          peers() { for _ in $(seq 1 100); do [ "$(bash fleet.sh peers "$1")" = "$2" ] && return; sleep 0.3; done; echo "$1 knows $(bash fleet.sh peers "$1") others, expected $2"; return 1; }
+          bash fleet.sh setup
+          ! find fleet -name 'ca-key*' | grep .   # no node holds the CA's key
+          test -z "$(find fleet ca -type f -name '*.key.pem' -perm /077 -o -name node.toml -perm /077 -o -name ca-key.pem -perm /077)"
+          for n in one two three; do bash fleet.sh doctor $n > doctor.log || { cat doctor.log; exit 1; }; bash fleet.sh start $n; done
+          for n in one two three; do peers $n 2; done
+          echo 'four 127.0.0.1:7964' >> nodes.conf
+          bash fleet.sh setup; bash fleet.sh start four
+          peers four 3; peers one 3
+          # A node with every address and another CA's certificate is nobody here.
+          mv ca ca-ours; echo 'stranger 127.0.0.1:7965' >> nodes.conf; bash fleet.sh setup; bash fleet.sh start stranger
+          sleep 8; peers stranger 0; peers one 3
+          # Without [tls] a node with a machine's own address does not start.
+          sed -e '/^\[tls\]/,/^key_pem/d' -e 's/^bind_address.*/bind_address = "192.0.2.7"/' fleet/one/node.toml > plain.toml
+          if "$MYCELIUM" doctor plain.toml > plain.log; then cat plain.log; exit 1; fi
+          grep -q allow_plaintext_mesh plain.log
       - name: Two-domain template — four nodes under secure-multi-domain, the cross-edge call and each refusal (Y8)
         # Adopter-surface Y8: two fleets, each its own domain — CAs minted and certificates issued off-node by this
         # job's `mycelium` (`tls ca`, `tls issue`, `tls pin`), named tokens, egress lists naming the partner, a pinned

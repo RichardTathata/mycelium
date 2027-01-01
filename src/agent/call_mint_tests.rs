@@ -154,6 +154,7 @@ pub(super) async fn node(opts: Opts) -> N {
         // #974: an SDK application that provides a tool through its stream.
         crate::config::GatewayNamedToken::new("prov", "prov-secret", vec!["mcp:provide".into()]),
     ];
+    cfg.persistence.get_or_insert_with(crate::test_util::memory);
     let a = GossipAgent::new(id.clone(), cfg);
     #[cfg(feature = "a2a")]
     let a = if opts.more_doors { a.with_a2a().with_federation_edge(crate::federation_call_tests::edge("depot/dispatch")) } else { a };
