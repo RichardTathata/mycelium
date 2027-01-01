@@ -1932,6 +1932,7 @@ pub(crate) fn judge_node(ctx: &TaskCtx, node: &NodeId) {
     let Some(tls) = ctx.tls.get() else { return };
     for _ in 0..3 {
         if judge_under(ctx, tls, node, tls.roots_generation(), None) {
+            ctx.swim_health.certified(node);
             return;
         }
     }
@@ -2091,6 +2092,7 @@ fn refresh_once(ctx: &TaskCtx) -> bool {
             ledger.fold.ask_again();
             return false;
         }
+        ctx.swim_health.certified(node);
     }
     // The roots changed after the last node: nothing is marked judged, and the fold did not answer a ticket. It asks
     // for another pass itself, as the two returns above do (SF-F1 review): before, it relied on the change of roots

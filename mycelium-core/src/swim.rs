@@ -273,6 +273,15 @@ impl SwimState {
         }
     }
 
+    /// [`Self::admit_candidates`] for one node, when its record has come ([`SwimHealth::certified`]).
+    pub(crate) fn admit_if_alive(&self, node: &NodeId) {
+        if self.member.get().is_none() || self.peers.pin().contains_key(node) { return; }
+        let alive = self.lock_membership().alive_members().contains(node);
+        if alive && self.is_member(node) {
+            self.apply_effect(ApplyEffect::BecameAlive(node.clone()), crate::sim_seam::mono_instant());
+        }
+    }
+
     /// Look again at the peers that are listed for their connection alone. One whose record has come is a peer like any other. One that shows a certificate that is no longer good
     /// is a candidate again at once, and its connection is closed; one whose connection has gone, after [`LINK_GONE_FOR`].
     fn judge_linked(&self, now: Instant) {
@@ -1221,6 +1230,34 @@ mod tests {
         assert!(a_peers.pin().is_empty(), "a member held alive changes nothing by being alive");
         a.admit_candidates(now);
         assert!(a_peers.pin().contains_key(&bid) && a.peer_list_tx.borrow().contains(&bid));
+    }
+
+    /// **A candidate is listed when its record has been judged, before any tick.** One that SWIM does not hold alive is not.
+    #[tokio::test]
+    async fn a_candidate_is_listed_when_its_record_has_come() {
+        let (a, _aid, _ash, peers) = spawn_node().await;
+        let known = Arc::new(AtomicBool::new(false));
+        let check = Arc::clone(&known);
+        a.set_member(move |_| check.load(Ordering::SeqCst));
+        a.health().set_table(&a);
+        let [b, c] = [9, 10].map(|p| NodeId::new("127.9.9.9", p).unwrap());
+        a.observe_alive(&b);
+        a.health().certified(&b);
+        assert!(!peers.pin().contains_key(&b), "not of the fleet yet");
+        known.store(true, Ordering::SeqCst);
+        a.health().certified(&b);
+        a.health().certified(&c);
+        assert!(peers.pin().contains_key(&b) && !peers.pin().contains_key(&c));
+
+        // Nor is a removed member, whatever record of it comes.
+        let (d, removed) = (NodeId::new("127.9.9.9", 11).unwrap(), Arc::new(crate::removal::RemovedSet::default()));
+        known.store(false, Ordering::SeqCst);
+        a.set_removed(Arc::clone(&removed));
+        a.observe_alive(&d);
+        removed.remove(&d, []);
+        known.store(true, Ordering::SeqCst);
+        a.health().certified(&d);
+        assert!(!peers.pin().contains_key(&d));
     }
 
     /// **A peer that is listed for its connection alone**: it stays while that stands, and for ten seconds after, so it does not come and go while its record is on its way; then

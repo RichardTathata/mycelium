@@ -1942,6 +1942,7 @@ impl GossipAgent {
             #[cfg(not(feature = "tls"))]
             state.set_member(move |node| !core.trusted_keys(node).is_empty());
         }
+        self.task_ctx.swim_health.set_table(&state);
         // B1, M3: a member SWIM confirms dead loses its control lane with its data writer.
         state.set_control_lane(Arc::clone(&self.task_ctx.control_lane));
         state.set_transport_bounds(Arc::clone(&self.task_ctx.transport_bounds));
