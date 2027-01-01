@@ -41,6 +41,19 @@ jobs:
       - run: python3 scripts/test-check-no-history.py
       - run: python3 scripts/test-check-materials.py
       - run: python3 scripts/test-check-front-doors.py
+      # The documentation site, as far as it needs no package, browser or recording (docs-site.yml has the rest):
+      # every link and anchor of its pages, the code quoted on them, the pages' shape, the map of the refresh, the
+      # scenes' names, and the player, renderer and figures (Node is on the runner).
+      - run: python3 scripts/build-docs-site.py --stage-only
+      - run: python3 scripts/sync-snippets.py --check
+      - run: python3 scripts/check-example-pages.py --base HEAD^1
+      - run: python3 scripts/check-coverage-map.py --base HEAD^1 --summary
+      - run: python3 scripts/check-scene-names.py
+      - run: python3 scripts/test-check-scene-names.py
+      - run: node scripts/scene-to-mermaid.mjs --check
+      - run: node docs/assets/viz/generic.test.mjs
+      - run: node docs/assets/flow-player.test.mjs
+      - run: python3 scripts/test-docs-site-gates.py
       - run: python3 scripts/test-check-feature-pages.py
       - run: python3 scripts/check-lock-order.py
       - run: python3 scripts/test-check-lock-order.py
@@ -1616,6 +1629,7 @@ jobs:
           python3 scripts/test-check-front-doors.py --list
           python3 scripts/test-check-feature-pages.py --list
           python3 scripts/test-check-no-history.py --list
+          python3 scripts/test-docs-site-gates.py --list
           python3 scripts/test-check-lock-order.py --list
           python3 scripts/test-check-identifiers.py --list
           python3 scripts/test-ci-test-coverage.py --list
