@@ -2550,7 +2550,7 @@ async fn an_unsigned_identity_forgery_cannot_make_a_member_sign_as_another() {
 /// Row S: put `node` on a **legacy certificate** — CA-issued, naming its IP and not its node (no URI
 /// SAN, what every certificate before row Q was), so no node gives it standing. `mycelium tls issue` never makes one;
 /// a holder of the CA's key can. Mints the fleet CA into `cfg`'s directory first (the other nodes load it).
-#[cfg(all(feature = "tls", feature = "test-frame-filter"))]
+#[cfg(feature = "tls")]
 fn legacy_certificate_for(cfg: &mut GossipConfig, node: &NodeId) {
     use ed25519_dalek::pkcs8::EncodePrivateKey;
     let dir = cfg.tls.as_ref().expect("a TLS node").auto_cert_dir.clone();
