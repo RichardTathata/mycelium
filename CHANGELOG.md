@@ -115,6 +115,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `POST /gateway/federation/connect` that asked a silent gateway no longer says so because another one was refused here.
 - **Numbers beyond 2^53 in tool calls are exact in `mycelium-ts`**: the arguments a tool is handed and the result a caller reads have them as strings of
   digits, as every other answer does; they were rounded. `callTool` and `requestGrant` take a `bigint`.
+- **`langgraph-checkpoint-mycelium` 1.0.0 and `strands-session-mycelium` 1.0.0** speak to nodes of 3.x, and refuse another generation before the first
+  call with `IncompatibleNodeError`: it is never read as *no checkpoint* or as an absent session.
 - **A2A says why a provider did not take a call's own mandate**: `data.cause` (`revoked`, `barred` …) beside `data.reason`, as `/mcp` does.
 - **A2A `tasks/cancel` says by a reason that a cancel does not stand**: `-32603` with `data.reason` `cancel_not_standing`.
 - **`mycelium dev consent revoke`** (#1167): a person with a consent key ends a grant at the terminal, in the steps of `approve`; what is

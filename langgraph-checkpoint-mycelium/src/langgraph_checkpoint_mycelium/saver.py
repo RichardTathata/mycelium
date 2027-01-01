@@ -22,7 +22,7 @@ so thread ids and namespaces cannot forge ``/`` separators; the **empty**
 ``checkpoint_ns`` (LangGraph's default namespace is ``""``) is encoded as the
 sentinel segment ``__root__`` — which is therefore reserved as a namespace name.
 A blob id read back from a row is encoded the same way when it becomes the blob
-route's path segment (0.3.3; it was interpolated raw — the row is peer-writable).
+route's path segment, since the row is peer-writable.
 
 Latest-checkpoint resolution: LangGraph checkpoint ids are UUID6 — fixed-width
 hex with the timestamp in the most significant bits, so **lexicographic order is
@@ -68,6 +68,8 @@ from langgraph.checkpoint.base import (
 )
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 
+from ._node import AsyncClient, Client
+
 try:  # langgraph-checkpoint 4.x names the order it applies a super-step's writes in
     from langgraph.checkpoint.base import writes_sort_key
 except ImportError:  # an older 4.x without the helper: the same key, written out
@@ -76,7 +78,7 @@ except ImportError:  # an older 4.x without the helper: the same key, written ou
 
 
 class RefusedCheckpointEncoding(ValueError):
-    """A checkpoint payload is tagged with an encoding the default saver does not load (0.3.5).
+    """A checkpoint payload is tagged with an encoding the default saver does not load.
 
     The default serializer (:func:`default_serde`) refuses the ``"json"`` tag. LangGraph's JSON
     reviver rebuilds langchain-core objects from an ``lc: 1`` constructor (its ``allowed_objects="core"``
@@ -107,7 +109,7 @@ class _SaverSerializer(JsonPlusSerializer):
 
 
 def default_serde() -> JsonPlusSerializer:
-    """The serializer the saver loads with when the caller passes none (0.3.5).
+    """The serializer the saver loads with when the caller passes none.
 
     A checkpoint row is an unsigned record in the gossip KV: any admitted member, and any HTTP client
     holding ``kv:write``, can write one, and the row names the type tag its payload is decoded with.
@@ -134,15 +136,14 @@ class IncompleteCheckpoint(Exception):
 
     The index row gossips ahead of the blobs, so a reader on another node can see a checkpoint
     whose skeleton, channel values or pending writes are not yet reachable. That is **neither** a
-    missing checkpoint **nor** a smaller one: returning ``None`` made LangGraph start the thread
-    over, and dropping a pending write made it re-run a task that had already completed (and could
+    missing checkpoint **nor** a smaller one: ``None`` would make LangGraph start the thread
+    over, and a pending write left out would make it re-run a task that had already completed (and could
     lose an ``__error__``/``__interrupt__``/``__resume__`` write). Retry once the blobs propagate.
 
-    ``missing`` lists the content ids that could not be fetched, and ``reasons`` says why for each
-    (0.3.0 — the plan's "absence, temporary unavailability, authorization refusal and corrupt content
-    stay distinguishable"): ``"not_found"`` (no reachable holder has it yet), ``"unavailable"`` (a
+    ``missing`` lists the content ids that could not be fetched, and ``reasons`` says why for each:
+    ``"not_found"`` (no reachable holder has it yet), ``"unavailable"`` (a
     holder could not be reached, the node or a proxy in front of it failed, or the read was throttled),
-    ``"unauthorized"`` (the gateway refused the read — a token or scope problem), ``"refused"`` (0.3.1: the blob
+    ``"unauthorized"`` (the gateway refused the read — a token or scope problem), ``"refused"`` (the blob
     route's own 403 — every holder refused for good, a removed member or a denied action), ``"corrupt"`` (every copy
     currently on offer — the node's own and each advertised provider's — fails the content address),
     ``"unsupported"`` (the node does not serve the blob route — no reason companion). ``retriable`` is
@@ -227,7 +228,7 @@ def _blob_reason(resp: httpx.Response) -> str | None:
 
     The status alone is not enough: a reverse proxy answers 502 with its own page when the node is down,
     and a node without the reason companion answers a bare 404 — so ``corrupt`` and ``not_found`` are
-    read only from the route's own body (``mycelium-reason`` 0.7.0+).
+    read only from the route's own body.
     """
     status = resp.status_code
     if status == 200:
@@ -235,7 +236,7 @@ def _blob_reason(resp: httpx.Response) -> str | None:
     if status == 404:
         return "not_found" if _route_error(resp) == "not_found" else "unsupported"
     if status == 403 and _route_error(resp) == "refused":
-        return "refused"  # the route's own: every holder refused for good (mycelium-reason 0.7.1)
+        return "refused"  # the route's own: every holder refused for good
     if status in (401, 403):
         return "unauthorized"
     if status == 502 and _route_error(resp) == "corrupt":
@@ -264,8 +265,7 @@ SCHEMES = ("http", "https")
 def _base_url(host: str, port: int, scheme: str) -> str:
     """``"{scheme}://{host}:{port}"`` — the Python SDK's rule (``mycelium._pool.base_url``), mirrored
     here because this package depends on httpx only: the scheme case-insensitive, ``None`` or a
-    non-string a ``ValueError``, an IPv6 literal host bracketed once (``::1`` → ``[::1]``).
-    Before 0.3.2 ``http://`` was hard-coded."""
+    non-string a ``ValueError``, an IPv6 literal host bracketed once (``::1`` → ``[::1]``)."""
     if not isinstance(scheme, str) or scheme.lower() not in SCHEMES:
         raise ValueError(f"scheme must be one of {SCHEMES}, not {scheme!r}")
     if ":" in host and not host.startswith("["):
@@ -307,13 +307,13 @@ def _seg(s: str) -> str:
 
 def _blob_key(blob_id: object) -> str:
     """The id as a row names it, or — for a forged row whose ``blob`` is not a string — a string that
-    says so, so ``IncompleteCheckpoint.missing`` and ``.reasons`` stay keyed by strings (0.3.3)."""
+    says so, so ``IncompleteCheckpoint.missing`` and ``.reasons`` stay keyed by strings."""
     return blob_id if isinstance(blob_id, str) else f"<not a blob id: {type(blob_id).__name__}>"
 
 
 def _blob_path(blob_id: object) -> str | None:
     """``/gateway/reason/blob/{id}`` with the id percent-encoded as **one** segment, or ``None`` for an id
-    that cannot be one (0.3.3): not a string; empty (another route); ``.`` or ``..``, which any URL parser
+    that cannot be one: not a string; empty (another route); ``.`` or ``..``, which any URL parser
     resolves to another path, encoded or not; or a string with a lone surrogate (no UTF-8 encoding). No
     content address is any of these, so the loaders read such an id as ``corrupt`` and never fetch it.
 
@@ -349,15 +349,13 @@ class MyceliumCheckpointSaver(BaseCheckpointSaver[int]):
     :param port:    HTTP port of the gateway.
     :param timeout: Default request timeout in seconds.
     :param serde:   Serializer. Defaults to :func:`default_serde`, LangGraph's ``JsonPlusSerializer`` in
-                    its strict mode (0.3.5: a row another member wrote cannot make the loader call a
+                    its strict mode (a row another member wrote cannot make the loader call a
                     type outside LangGraph's safe set). A serializer the caller passes is used as given.
     :param token:   Gateway bearer, sent as ``Authorization: Bearer`` on both clients; when
-                    ``None``, ``MYCELIUM_GATEWAY_TOKEN`` is used, as the Python SDK does (0.3.2 —
-                    before it the saver could not present a bearer at all, so a token-protected
-                    gateway answered 401 to every call).
-    :param scheme:  ``"http"`` (default) or ``"https"`` for a gateway serving TLS (0.3.2).
+                    ``None``, ``MYCELIUM_GATEWAY_TOKEN`` is used, as the Python SDK does.
+    :param scheme:  ``"http"`` (default) or ``"https"`` for a gateway serving TLS.
     :param ca_file: PEM bundle of a private fleet CA to trust instead of the system store
-                    (verification stays on; 0.3.2).
+                    (verification stays on).
 
     Under scoped tokens the saver needs ``kv:read`` and ``kv:write`` (the index rows) and
     ``llm:read`` and ``llm:write`` (the blob tier — every ``put()`` writes blobs through
@@ -381,8 +379,8 @@ class MyceliumCheckpointSaver(BaseCheckpointSaver[int]):
         self._base = _base_url(host, port, scheme)
         verify = _ssl_verify(ca_file)
         headers = _auth_headers(token)
-        self._client  = httpx.Client(base_url=self._base, timeout=timeout, verify=verify, headers=headers)
-        self._aclient = httpx.AsyncClient(base_url=self._base, timeout=timeout, verify=verify, headers=headers)
+        self._client  = Client(self._base, timeout=timeout, verify=verify, headers=headers)
+        self._aclient = AsyncClient(self._base, timeout=timeout, verify=verify, headers=headers)
         #: Refuse (``WriteNotOnDisk``) a write the gateway node did not report ``"on_disk"``; the row is applied
         #: there all the same. Set it only against nodes that persist: one without ``[persistence]`` reports
         #: ``"not_configured"`` on every write.
@@ -610,7 +608,7 @@ class MyceliumCheckpointSaver(BaseCheckpointSaver[int]):
             for ch, data in channel_bytes.items()
         }
         # LangGraph's order: `writes_sort_key(task_path, task_id, idx)`, as its reference saver returns them and as a
-        # super-step applies them. Sorting by `(task_id, idx)` alone (before 0.3.6) gave an order-sensitive reducer a
+        # super-step applies them. Sorting by `(task_id, idx)` alone gave an order-sensitive reducer a
         # different value from the run's wherever two tasks' ids and paths order differently (ER28, R5-01).
         def order(w: tuple[str, int, dict[str, Any], bytes]) -> tuple[str, str, int]:
             path = w[2].get("task_path", "")
