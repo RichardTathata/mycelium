@@ -67,9 +67,10 @@ has no row for this feature. The end-to-end runs are tests in
 - **Contract:** the nine `fleet_*` cases and `PolicyClause::AllowAtMostAcross` in
   [`ae_contract.rs`](../../src/agent/ae_contract.rs), which a replacement evaluator must pass or decline
   ([guide 20 § Checking your evaluator against the contract](../guide/20-authorising-actions.md#checking-your-evaluator-against-the-contract)).
-- **Calls at the same moment, under the exact scope:** they compete for the same seat, and each of the nodes writes its promise and its vote to disk before it answers. A call that loses a ballot waits up to a second
-  and tries again, four times in all; one that then has no seat is refused as *not established*, which admits too few and never too many. Measured with a limit of three, with all nodes on one busy laptop, whose disk took 12 to 26 ms a write and whose other work went on,
-  4 bursts each at 3 and at 5 gateways (nobody has measured it on servers; the time follows the disk's): of 24 calls at once 23 of the 24 seats were taken, of 48 at once 15 of 24. The burst of 24 is answered in about two seconds, that of 48 in four to five. Where more than that come at the same moment,
+- **Calls at the same moment, under the exact scope:** they compete for the same seat, and each of the nodes writes its promise and its vote to disk before it answers. A call that loses a ballot stands back for the one
+  that is ahead, waits up to a second and tries again, four times in all; one that then has no seat is refused as *not established*, which admits too few and never too many. Measured with a limit of three, with all nodes on one busy
+  laptop, whose disk took 10 to 31 ms a write and whose other work went on, 6 bursts each at 3 and at 5 gateways (nobody has measured it on servers; the time follows the disk's): of 12 calls at once every seat was taken, of 24 at
+  once 33 of the 36, of 48 at once 29 of 36, and one of those twelve bursts ended with nobody admitted. A burst is answered in one and a half to three seconds. Where more than that come at the same moment,
   limit them at one gateway, or use the tally.
 - **Bounds:** at most `MAX_FLEET_SEATS` (1 024) and a window of at most `MAX_FLEET_WINDOW_MS` (24 hours), in
   [`action_evaluator.rs`](../../src/agent/action_evaluator.rs); outside them the rule is refused, not clamped
