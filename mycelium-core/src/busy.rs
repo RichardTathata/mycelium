@@ -76,7 +76,8 @@ pub fn refuse(ctx: &Arc<CoreCtx>, sig: &Signal) {
     let caller = (sig.sender.clone(), sig.process);
     let start = {
         let mut w = ctx.busy.waiting.lock().unwrap_or_else(|e| e.into_inner());
-        if w.number >= WAITING_MAX {
+        // No node of this version names no process: one that does not could not read the word, and made-up callers draw no signature.
+        if w.number >= WAITING_MAX || sig.process == 0 {
             drop(w);
             ctx.busy.count(&ctx.busy.untold, "untold", 1);
             return;
