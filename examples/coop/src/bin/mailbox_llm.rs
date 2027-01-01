@@ -51,6 +51,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         router.name, router.gossip_port, router.http_port);
 
     // EchoBackend renders the template and echoes the input — deterministic, CI-safe, no model.
+    // ANCHOR: skill
     let template = PromptTemplate {
         system: "You are the co-op's food-routing assistant.".into(),
         user_template: "Route this donation to the nearest community kitchen: {{input}}".into(),
@@ -62,6 +63,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _skill = router.agent.llm()
         .register_prompt_skill("routing", "suggest", template, backend)
         .await?;
+    // ANCHOR_END: skill
     println!("[{}] registered skill routing/suggest (EchoBackend)", router.name);
 
     // ── depot-triage: the mailbox actor ─────────────────────────────────────────
@@ -77,6 +79,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("[{}] up — gossip :{}", triage.name, triage.gossip_port);
 
     // Triage drains its inbound mailbox: for each ask, consult the router and reply to the sender.
+    // ANCHOR: actor
     let (_ask_mbox, mut ask_rx) = triage.agent.service().open_mailbox("triage.ask", 64);
     let triage_agent = Arc::clone(&triage.agent);
     let processor = tokio::spawn(async move {
@@ -92,6 +95,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             triage_agent.service().deliver_event(&ev.sender, "triage.reply", reply.into_bytes());
         }
     });
+    // ANCHOR_END: actor
 
     // ── depot-intake: receives donations, asks triage, collects replies ─────────
     let intake = spawn_depot(DepotOpts {
@@ -167,14 +171,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (_reply_mbox, mut reply_rx) = intake.agent.service().open_mailbox("triage.reply", 64);
 
     // Deliver N donations to triage's mailbox — each an event addressed by NodeId + kind only.
+    // ANCHOR: ask
     for id in 1..=N_DONATIONS {
         let donation = Donation::new(id, "borough-market", "12 crates mixed veg", "southwark");
         let queued = intake.agent.service().deliver_event(&triage_id, "triage.ask", donation.to_bytes());
         println!("[{}] → asked triage to route {}  (queued={queued})", intake.name, donation.summary());
     }
+    // ANCHOR_END: ask
 
     // Collect the replies — at-least-once within the TTL window, delivered in HLC order.
     let mut replies = Vec::new();
+    // ANCHOR: replies
     for _ in 0..N_DONATIONS {
         match tokio::time::timeout(Duration::from_secs(10), reply_rx.recv()).await {
             Ok(Some(ev)) => {
@@ -182,6 +189,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 println!("[{}] ← triage replied: {text}", intake.name);
                 replies.push((ev.hlc_ts, text));
             }
+    // ANCHOR_END: replies
             Ok(None) => break,
             Err(_)   => return Err("timed out waiting for a triage reply".into()),
         }
@@ -193,9 +201,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         replies.iter().all(|(_, t)| t.contains("12 crates mixed veg")),
         "the skill output echoes the donation it routed"
     );
+    // ANCHOR: in-order
     let mut ordered = replies.clone();
     ordered.sort_by_key(|(ts, _)| *ts);
     assert_eq!(ordered, replies, "replies were delivered in causal (HLC) order");
+    // ANCHOR_END: in-order
     println!("\nAll assertions passed — {N_DONATIONS} donations routed via the mailbox, in order.");
 
     drop(_ask_mbox);

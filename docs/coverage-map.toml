@@ -20,10 +20,13 @@
 "docs/brand/README.md" = { state = "old", fate = "kept" }
 "docs/capabilities.md" = { state = "old", fate = "replaced", into = ["docs/features/README.md", "examples/README.md"] }
 "docs/develop/README.md" = { state = "refreshed", fate = "new" }
+"docs/examples/coordinator-by-accretion.md" = { state = "refreshed", fate = "new" }
 "docs/examples/first-stem-fleet.md" = { state = "refreshed", fate = "new" }
+"docs/examples/mailbox-llm.md" = { state = "refreshed", fate = "new" }
 "docs/examples/microgrid.md" = { state = "old", fate = "new" }
 "docs/examples/reading-the-diagrams.md" = { state = "refreshed", fate = "new" }
 "docs/examples/redistribution-cn.md" = { state = "refreshed", fate = "new" }
+"docs/examples/stigmergy.md" = { state = "refreshed", fate = "new" }
 "docs/examples/traces/FORMAT.md" = { state = "refreshed", fate = "new" }
 "docs/features/README.md" = { state = "old", fate = "kept" }
 "docs/features/a2a.md" = { state = "old", fate = "kept" }

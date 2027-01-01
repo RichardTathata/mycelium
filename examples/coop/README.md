@@ -123,34 +123,13 @@ write-up is [guide chapter 14](../../docs/guide/14-patterns-and-pitfalls.md); th
 
 ### 01 — `mailbox_llm`
 
-```bash
-cargo run -p mycelium-coop-examples --bin mailbox_llm
-```
-
-Three depots: `kitchen-router` hosts a `routing/suggest` Prompt Skill (`EchoBackend`, so no model
-or API key is needed); `depot-intake` receives donations and **delivers an event to triage's
-mailbox** asking where to route each; `depot-triage` is the **actor** — it drains its mailbox in
-**HLC-causal order**, consults the router (a genuine cross-node RPC), and delivers the answer back
-to intake's reply mailbox.
-
-**Philosophy beat** ("would Holland approve?"): actor-style messaging — addressed, ordered, durable
-within the gossip TTL window — emerges from Layer I (KV) + HLC ordering. No broker, no actor
-registry, no explicit lifecycle. Addressing is just the target `NodeId` + a `kind` string.
+[Hand a question to one node, and get the answer back](../../docs/examples/mailbox-llm.md) shows this run as a moving
+diagram, walks through its code, and says what it does not show.
 
 ### 02 — `stigmergy`
 
-```bash
-cargo run -p mycelium-coop-examples --bin stigmergy
-```
-
-Three worker depots advertise `depot/intake` and run an opacity governor over their `work.intake`
-queue; a `depot-dispatch` node decides where intake goes by **reading the pheromone trail the medium
-carries**. When one depot hits a local backlog, its governor writes an `is_opaque` pheromone to
-`sys/load/{depot}/work.intake`; dispatch reads it (`is_node_opaque`) and routes around the busy
-depot. Drain the queue and the pheromone evaporates — the depot rejoins the eligible set on its own.
-
-**Philosophy beat:** load shedding with **no coordinator, no message, no failure detector**. The
-busy node reports only its own saturation; every other node reads the trail and decides locally.
+[Pass over a depot that is full, without asking it](../../docs/examples/stigmergy.md) shows this run as a moving
+diagram, walks through its code, and says what it does not show.
 
 ### 03 — `elastic_intent`
 
