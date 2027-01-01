@@ -188,6 +188,7 @@ async fn a_retained_wal_redelivery_is_still_replayed() {
 async fn an_item_that_comes_back_to_a_stage_is_new_work() {
     let dir = scratch("same-stage");
     let db = dir.join("ledger.sqlite");
+    SqliteDestination::declare_new(&db).unwrap();
     let destination = Arc::new(SqliteDestination::open(&db, "ledger", ledger_handler()).unwrap());
     let (agent, space) = primary(false, &dir.join("unused.wal")).await;
     let consumer = TupleConsumer::new(Arc::clone(&space), Arc::clone(&destination), "orders");

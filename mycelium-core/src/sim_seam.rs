@@ -1095,6 +1095,8 @@ impl Ticker {
                     wait_turn("tick", &self.stream, nominal).await;
                     self.next_due = next_deadline(self.missed, due, now, std::time::Duration::from_millis(self.period_ms.max(1)));
                 } else {
+                    // A loop that is idle a moment sooner than it was in the recording waits here, for a tick that never came.
+                    hold_past_the_last(&self.stream).await;
                     replay_timer("tick", &self.stream, nominal).await;
                 }
             }
@@ -2540,6 +2542,30 @@ mod tests {
             resume_clock_after_replay();
             assert!(ctx.kernel.is_exhausted());
             assert_eq!(waits_not_recorded(), named);
+        }
+    }
+
+    /// **A loop that is idle sooner than it was in the recording waits for its work**, on a running clock too: the tick it would take next was
+    /// never recorded, so that is no choice made out of turn.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_loop_that_is_idle_sooner_is_held_at_the_tick_that_never_came() {
+        async fn run(later: usize) -> u64 {
+            let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+            tokio::spawn(async move {
+                for _ in 0..later { tokio::task::yield_now().await; }
+                let _ = tx.send(()).await;
+            });
+            let mut tick = interval_ms("rare", 3_600_000, tokio::time::MissedTickBehavior::Skip);
+            tick.tick().await;
+            tokio::select! { biased; _ = rx.recv() => wall_now_ms(), _ = tick.tick() => panic!("an hour did not pass") }
+        }
+        install_recording();
+        let was = run(0).await;
+        let text = installed::take().expect("installed").kernel.trace().to_text();
+        for later in [0, 1, 50] {
+            install_replaying(&text);
+            assert_eq!(run(later).await, was);
+            assert!(installed::take().expect("installed").kernel.is_exhausted());
         }
     }
 

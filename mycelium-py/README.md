@@ -892,10 +892,13 @@ that skips everything):
 GOSSIP_HTTP_PORT=9312 mycelium --port 9302 &
 # wait until the node has published its caller-context marker (the gateway is then dispatching)
 until curl -sf "http://127.0.0.1:9312/gateway/kv/keys?prefix=sys/caller-context/" | grep -q caller-context; do sleep 1; done
+# a tuple space and a blackboard behind one gateway, from source
+cargo run --example companions_node --features gateway -- 9322 9323 &
+until curl -sf http://127.0.0.1:9323/gateway/bb/depth > /dev/null && curl -sf http://127.0.0.1:9323/gateway/tuple/depth > /dev/null; do sleep 1; done
 
 cd mycelium-py
 pip install -e ".[dev]"
-MYCELIUM_LIVE_REQUIRED=1 MYCELIUM_TEST_HOST=127.0.0.1 MYCELIUM_TEST_PORT=9312 MYCELIUM_COMPANIONS_PORT=9333 pytest tests/live -v
+MYCELIUM_LIVE_REQUIRED=1 MYCELIUM_TEST_HOST=127.0.0.1 MYCELIUM_TEST_PORT=9312 MYCELIUM_COMPANIONS_PORT=9323 pytest tests/live -v
 ```
 
 Run `tests/live` on its own. A whole-directory `pytest tests/` with `MYCELIUM_TEST_HOST` set also runs the

@@ -3,7 +3,7 @@
 
 use super::driver::*;
 use super::log_tests::{Fault, Left, Mem, Text, try_open};
-use super::role::{Claim, Doors, Part, Stand, Status, Warning, advert};
+use super::role::{Claim, Doors, Part, Reply, Request, Stand, Status, Warning, advert};
 use super::*;
 use crate::{GossipAgent, GossipConfig, NodeId};
 use std::collections::BTreeSet;
@@ -770,6 +770,119 @@ fn a_clock_far_ahead_makes_nobody_blind() {
     std::thread::sleep(LOOK * 6);
     let status = [a.status(), b.status()];
     assert!(status.iter().filter(|s| s.stand == Stand::Serving).count() == 1 && status.iter().all(|s| !s.blind));
+}
+
+/// A node without a store that plays one: it says what it is told to, and hands the test what it is asked.
+struct Played {
+    id: NodeId,
+    runtime: Runtime,
+    agent: Arc<GossipAgent>,
+    asked: std::sync::mpsc::Receiver<crate::RpcRequest>,
+    claim: Claim,
+}
+
+impl Played {
+    fn start(claim: Claim, peers: &[&NodeId]) -> Played {
+        let id = id();
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        let mut config = GossipConfig::default();
+        config.bind_address = "127.0.0.1".into();
+        config.bind_port = id.to_socket_addr().port();
+        config.bootstrap_peers = peers.iter().map(|p| (*p).clone()).collect();
+        config.reconnect_backoff_secs = 1;
+        let agent = Arc::new(GossipAgent::new(id.clone(), config));
+        let (tell, asked) = std::sync::mpsc::channel();
+        let a = Arc::clone(&agent);
+        runtime.block_on(async move {
+            a.start().await.unwrap();
+            let mut requests = a.service().rpc_rx("shop.orders");
+            tokio::spawn(async move {
+                while let Some(request) = requests.recv().await {
+                    let _ = tell.send(request);
+                }
+            });
+        });
+        Played { id, runtime, agent, asked, claim }
+    }
+
+    fn advertise(&self) {
+        let entry = crate::capability::CapEntry { capability: self.claim.to_capability("shop", "orders"), refresh_interval_ms: 60_000 };
+        let key = format!("cap/{}/shop/{}", self.id, advert::name_of("orders", self.claim.term));
+        let _in = self.runtime.enter();
+        let _ = self.agent.kv().set(key, entry.encode());
+    }
+
+    /// Tell `to` what this one is.
+    fn tell(&self, to: &NodeId) {
+        let message = wire::request::<Text>(&Request::State { claim: self.claim.clone(), list: false }).unwrap();
+        let (agent, to) = (Arc::clone(&self.agent), to.clone());
+        self.runtime.spawn(async move { agent.service().rpc_call(to, "shop.orders", message, Duration::from_secs(5)).await });
+    }
+
+    /// The next question what this one is, in less than half a look of the store that asks.
+    fn is_asked(&self, what: &str) -> crate::RpcRequest {
+        let by = Instant::now() + RARE / 2;
+        loop {
+            let request = self.asked.recv_timeout(by.saturating_duration_since(Instant::now())).unwrap_or_else(|_| panic!("not before the next regular look: {what}"));
+            if let Some(Request::State { .. }) = wire::read_request::<Text>(&request.payload()) {
+                return request;
+            }
+        }
+    }
+
+    fn answer(&self, request: &crate::RpcRequest) {
+        let reply = wire::reply::<Text>(&Reply::State { claim: self.claim.clone(), list: None }).unwrap();
+        self.agent.service().rpc_respond(request, reply);
+    }
+}
+
+/// Between two regular looks there is time for everything else.
+const RARE: Duration = Duration::from_secs(20);
+
+/// A store with a history that fills beside a played mirror, which has ended its pass: the last question to that one is out.
+fn asks_for_the_last_yes() -> (One, Played, crate::RpcRequest) {
+    let disk = Mem::new();
+    try_open(&disk).unwrap().0.put(Text("kept".into())).unwrap();
+    let holds = Claim { stand: Stand::Mirror, term: Some(Term::for_test(1_000, None, 1)), accepts: true, empty: false, held: 1, whole: true, ..Claim::opening(false) };
+    let mut mirror = Played::start(holds, &[]);
+    mirror.advertise();
+    let a = One::start(&id(), Start::new(Part::Primary, &[&mirror.id]).disk(&disk.after_a_kill()).config(|c| c.look = RARE));
+    let first = mirror.is_asked("whether its pass is over");
+    mirror.answer(&first);
+    (mirror.claim.follows, mirror.claim.ended) = (Some(a.id.clone()), Some(a.store().read(|_, ids| ids.term())));
+    mirror.advertise();
+    wait("it is seen", || a.sees(&mirror.id).is_some_and(|c| c.ended.is_some()));
+    mirror.tell(&a.id);
+    let last = mirror.is_asked("whether it is still so");
+    (a, mirror, last)
+}
+
+/// The machine asks for a look as the last yes comes, and the driver looks then, and not when the next look is due.
+#[test]
+fn a_store_that_fills_opens_at_the_last_yes_and_not_at_the_next_regular_look() {
+    let (a, mirror, last) = asks_for_the_last_yes();
+    assert_eq!(a.stand(), Stand::Filling);
+    let begun = Instant::now();
+    mirror.answer(&last);
+    wait("it serves", || a.stand() == Stand::Serving);
+    assert!(begun.elapsed() < RARE / 2, "{:?}", begun.elapsed());
+}
+
+/// As the last yes comes, a message lies there unread: another serves, which this node sees no advertisement of. It reads that first, and follows.
+#[test]
+fn what_lies_unread_is_read_before_a_store_opens() {
+    let (a, mirror, last) = asks_for_the_last_yes();
+    let serves = Claim { stand: Stand::Serving, term: Some(Term::for_test(2_000, None, 2)), accepts: true, whole: true, ..Claim::opening(false) };
+    let other = Played::start(serves, &[&a.id]);
+    wait("they have met", || !other.agent.peers().is_empty());
+    let held = a.driver.as_ref().unwrap().hold();
+    other.tell(&a.id);
+    std::thread::sleep(Duration::from_millis(500));
+    mirror.answer(&last);
+    std::thread::sleep(Duration::from_millis(500));
+    drop(held);
+    wait("it follows the other", || a.status().follows == Some(other.id.clone()));
+    assert!(!a.shop.doors.lock().unwrap().contains(&Doors::Open), "it opened beside one that serves");
 }
 
 /// A stop is not a death: what was accepted last goes to the mirror first, and the advertisement is withdrawn.

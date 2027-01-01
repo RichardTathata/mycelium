@@ -3047,6 +3047,48 @@ fn a_shorter_look_shortens_no_time() {
     }
 }
 
+/// One step of node 0 alone; what it asks is answered by hand.
+fn step_alone(net: &mut Net, mut input: Input<Blob>) -> Vec<Effect<Blob>> {
+    loop {
+        let n = &mut net.nodes[0];
+        let here = Here { ledger: &n.ledger, ids: &n.ids, leases: &n.leases, log_accepts: true, incomplete: false, now_ms: net.now, wall_ms: WALL };
+        let out = n.machine.step(&here, input);
+        if !out.iter().any(|e| matches!(e, Effect::NewTerm)) {
+            return out;
+        }
+        net.draw(0);
+        input = Input::Drawn;
+    }
+}
+
+/// Two questions are under way to the mirror: the later has the answer that its pass is over, the earlier then that it is not. Whose answer is
+/// the newer is not known, so the next look opens nothing, and asks again.
+#[test]
+fn a_no_to_an_earlier_question_takes_the_yes_back() {
+    for no_comes in [false, true] {
+        let mut net = Net::new(&[Part::Auto, Part::Mirror], |_, _| {});
+        let at = ItemRef { id: net.nodes[0].ids.issue().unwrap(), hop: 0 };
+        let _ = net.nodes[0].ledger.apply(Change::Live { at, body: Blob(1) });
+        let [me, mirror] = [0, 1].map(|i| net.nodes[i].id.clone());
+        let over = |net: &Net| Claim { stand: Mirrors, term: Some(net.nodes[1].ids.term()), follows: Some(me.clone()), ended: Some(net.nodes[0].ids.term()), logged: false, whole: true, accepts: true, empty: false, held: 1, ..Claim::opening(false) };
+        let look = |net: &mut Net| {
+            net.now += LOOK;
+            let look = Look { others: vec![(mirror.clone(), over(net), 1)], heard: true, alone: false, settle_ms: 1, sees_itself: true };
+            let out = step_alone(net, Input::Look(look));
+            out.iter().rev().find_map(|e| if let Effect::Send { call, to, .. } = e { (*to == mirror).then_some(*call) } else { None }).filter(|_| net.stands()[0] == Filling)
+        };
+        let earlier = (0..40).find_map(|_| look(&mut net)).expect("it fills, and asks for the last yes");
+        let later = look(&mut net).expect("no answer came, so it asks again");
+        let (yes, no) = (over(&net), Claim { ended: None, ..over(&net) });
+        step_alone(&mut net, Input::Reply { call: later, reply: Some(Reply::State { claim: yes, list: None }) });
+        if no_comes {
+            step_alone(&mut net, Input::Reply { call: earlier, reply: Some(Reply::State { claim: no, list: None }) });
+        }
+        let again = look(&mut net);
+        assert_eq!((net.stands()[0], again.is_some()), if no_comes { (Filling, true) } else { (Serving, false) });
+    }
+}
+
 /// A store that fills has asked its mirror for the last "yes", and hears meanwhile that another serves, one that stands after it. It does
 /// not open beside that one when the answer comes: it looks again, and follows.
 #[test]
@@ -3057,20 +3099,6 @@ fn one_that_hears_of_a_primary_before_the_last_answer_does_not_open_beside_it() 
         let _ = net.nodes[0].ledger.apply(Change::Live { at, body: Blob(1) });
         let [me, mirror, other] = [0, 1, 2].map(|i| net.nodes[i].id.clone());
         let other_term = net.nodes[2].ids.term();
-        // one step of node 0 alone; what it asks is answered by hand
-        let step = |net: &mut Net, input: Input<Blob>| {
-            let mut input = input;
-            loop {
-                let n = &mut net.nodes[0];
-                let here = Here { ledger: &n.ledger, ids: &n.ids, leases: &n.leases, log_accepts: true, incomplete: false, now_ms: net.now, wall_ms: WALL };
-                let out = n.machine.step(&here, input);
-                if !out.iter().any(|e| matches!(e, Effect::NewTerm)) {
-                    return out;
-                }
-                net.draw(0);
-                input = Input::Drawn;
-            }
-        };
         let holds = |stand: Stand, term: Term| Claim { stand, term: Some(term), logged: false, whole: true, accepts: true, empty: false, held: 1, ..Claim::opening(false) };
         let mirrors = |net: &Net| Claim { follows: Some(me.clone()), ended: Some(net.nodes[0].ids.term()), ..holds(Mirrors, net.nodes[1].ids.term()) };
         let call = |out: &[Effect<Blob>]| out.iter().rev().find_map(|e| if let Effect::Send { call, to, .. } = e { (*to == mirror).then_some(*call) } else { None });
@@ -3078,7 +3106,7 @@ fn one_that_hears_of_a_primary_before_the_last_answer_does_not_open_beside_it() 
         for _ in 0..40 {
             net.now += LOOK;
             let look = Look { others: vec![(mirror.clone(), mirrors(&net), 1)], heard: true, alone: false, settle_ms: 1, sees_itself: true };
-            asked = call(&step(&mut net, Input::Look(look))).filter(|_| net.stands()[0] == Filling);
+            asked = call(&step_alone(&mut net, Input::Look(look))).filter(|_| net.stands()[0] == Filling);
             if asked.is_some() {
                 break;
             }
@@ -3086,14 +3114,14 @@ fn one_that_hears_of_a_primary_before_the_last_answer_does_not_open_beside_it() 
         let asked = asked.expect("it fills, and asks for the last yes");
         // ranked after node 0 by the ring, or because it holds nothing
         let claim = if better { Claim { configured: true, ..holds(Serving, other_term) } } else { Claim { empty, held: u64::from(!empty), ..holds(Serving, other_term) } };
-        step(&mut net, Input::Request { token: 1, from: other.clone(), request: Request::State { claim: claim.clone(), list: false } });
+        step_alone(&mut net, Input::Request { token: 1, from: other.clone(), request: Request::State { claim: claim.clone(), list: false } });
         let yes = Some(Reply::State { claim: mirrors(&net), list: None });
-        let out = step(&mut net, Input::Reply { call: asked, reply: yes });
+        let out = step_alone(&mut net, Input::Reply { call: asked, reply: yes });
         assert_eq!(out.iter().any(|e| matches!(e, Effect::Look)), !better, "it asks for a look, unless it follows already");
         assert_ne!(net.stands()[0], Serving, "empty {empty}, before it {better}");
         net.now += LOOK;
         let look = Look { others: vec![(mirror.clone(), mirrors(&net), 2), (other.clone(), claim, 1)], heard: true, alone: false, settle_ms: 1, sees_itself: true };
-        step(&mut net, Input::Look(look));
+        step_alone(&mut net, Input::Look(look));
         assert_eq!(net.stands()[0], Mirrors);
     }
 }
