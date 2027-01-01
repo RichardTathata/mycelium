@@ -13411,9 +13411,17 @@ in a fleet of seventeen, and so was the reply to one that called first. For such
 2 s without a frame; 64 at most. It opens one only to a node it has reason to know, so a client of the gateway cannot make it dial an
 address of its choosing.
 
+**With `group_aware_forwarding = false` this is not so.** A call goes to the forwarding set alone there, as every frame does: 17 of 24 first calls to newcomers
+were lost in one test, and no counter names one. Leave the setting at its default, `true`, where nodes call nodes that have just joined.
+
+**The first call to a peer outside the set that has just restarted ends as `CalleeRestarted`**, although nothing ran it, until the name of its new
+process has reached the caller (12 of 12 in a test). The caller cannot tell that from a call that ran: send it again at once if it may run twice, else ask the peer
+first what became of it.
+
 When the last eighth of a node's `max_connections` is taken, it closes the inbound connection idle longest among those that carried
 nothing but calls to it, and a caller that gets one of those slots is served and leaves after its first call. That makes room for a
-member; it does not promise one ([measured](../operations/what-is-proven.md#callers-do-not-crowd-members-out)). The caller loses no call and dials again at its next one.
+member; it does not promise one ([measured](../operations/what-is-proven.md#callers-do-not-crowd-members-out)). The caller loses none that the node reads within a
+second, and dials again at its next one. A member's control lane that carried only calls can be asked to leave too; it opens again.
 `SystemStats::inbound_call_links_closed` and the metric `gossip_inbound_call_links_closed_total` count them.
 
 `shutdown()` returns with the SWIM port free: a probe the node was making for another member held it for 275 ms longer, and an

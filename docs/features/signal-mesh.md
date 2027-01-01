@@ -68,7 +68,9 @@ does not depend on membership).
   when a route can carry the vote (at most `k` members, or a proposer already a forwarding target or pinned); a plain
   group's votes, and an electorate's larger than `k` without a direct route, stay at the group's scope (`ConsensusEngine::phase2_vote_scope`). Only the address changes: a vote with no direct route to its proposer floods and is relayed without
   being admitted, like every `Individual` frame, and `individual_flood_fallbacks` counts it.
-- **A call goes straight to its target, in the forwarding set or not.** For a request or a reply of its own to a node outside the
+- **A call goes straight to its target, in the forwarding set or not**, at the default. With
+  [`group_aware_forwarding`](../reference/configuration.md#group_aware_forwarding)` = false` it goes to the forwarding set alone, and a first call to a node that
+  has just joined can be lost, which no counter names. For a request or a reply of its own to a node outside the
   set, a node opens a link, which closes after 2 s without a frame ([`connect_peer`](../operations/tuning.md#rpc-heavy-pairs--the-topology-pressure-warn)
   keeps one open); 64 at most, beside those that are closing, the one idle longest making room and one used within the last second never. When no link may be
   opened, or the peer turns this node's dial away, the call goes by relay (`left_to_relays`); so it does when the dial has had no answer
@@ -79,7 +81,12 @@ does not depend on membership).
   link to any address would tell the client what listens where this node can reach. A reply also goes straight to whoever has just
   called, if the call came on its own connection: under TLS the connection's certificate names it, in plaintext it came from the
   address it names, which says the host and not the port. A caller behind address translation, in plaintext and not yet a member, has
-  its reply by relay.
+  its reply by relay. **So in plaintext a caller chooses the port on its own host that the reply goes to.** Behind a proxy, or with several nodes on one
+  machine, that host is this node's own: use `[tls]` where callers are not trusted.
+- A former member never expires: a call may open a link to it for as long as this process runs. Only the first 4,096 are remembered; a later one is
+  called by relay until it is a member again.
+- **The first call to a peer outside the set that has just restarted can end as `CalleeRestarted`** though nothing ran it, until the name of its new process has
+  spread ([what a caller does then](service-calls.md#a-request-the-node-could-not-send)).
 - **An `Individual` frame skips a direct route whose writer is backing off** ([deprecations §226](../guide/deprecations.md)):
   a frame to a forwarding target or a pinned peer (`connect_peer`) goes to that peer's writer alone, as before, while
   the writer is connected or still dialling (a first contact does not flood, unless nothing answers its dial for 500 ms), and also when its last try found the peer's
