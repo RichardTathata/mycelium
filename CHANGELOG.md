@@ -422,6 +422,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **`shutdown()` gives back every journal the node opened itself.** The evidence journal and the epochs of an `[authority]` table, and a node's own
+  knowledge heads, stayed owned until the last handle on the agent was dropped, so a node started again over the same directory in the same process was
+  refused. They are closed when their last record is written; what is kept of the old node answers `JournalError::Closed`. A journal the application opened
+  and attached is left to it.
 - **The decision trace says when a signal from another node was refused or shed** (#1250, `deprecations.md` §311). It held only refusals of a node's
   own signals. One record stands for each kind and scope a minute, with a count, and a member cannot fill the trace with them.
 - **A node remembers each frame's nonce for a minute at the least.** The memory that drops a frame's second copy was stamped with a clock that stands still on a

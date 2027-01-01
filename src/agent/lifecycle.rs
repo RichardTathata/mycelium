@@ -148,7 +148,7 @@ impl<'a> StartGuard<'a> {
     /// every ownership lock the start took is free before the state reads `Idle`.
     async fn undo(mut self) {
         let Released { wal, journals } = self.release_sync();
-        if !released_within(wal, journals, "start/refused", Duration::from_secs(5)).await {
+        if !released_within(wal, journals, Vec::new(), "start/refused", Duration::from_secs(5)).await {
             warn!("start: what a refused start opened (its WAL writer, a journal's last append) did not finish within 5 s; its file stays owned until it does");
         }
         self.give_back_state();
@@ -174,10 +174,12 @@ struct Released {
 
 /// Wait — bounded by `bound` on the timer seam, so a recorded run replays it — until `wal`'s writer has exited and each of
 /// `journals` has lost its last other handle and has no write at the disk (an append task holds its own until it settles;
-/// a journal's lock goes with the last handle and the last write). `false` when the bound ran out first. Shared by a refused start and `shutdown()`.
+/// a journal's lock goes with the last handle and the last write), and each of `closed`, a journal closed under a handle somebody
+/// may keep, has written what it was given. `false` when the bound ran out first. Shared by a refused start and `shutdown()`.
 pub(super) async fn released_within(
     wal:      Option<Arc<crate::persistence::WalHandle>>,
     journals: Vec<Arc<super::journal::Journal>>,
+    closed:   Vec<std::sync::Weak<mycelium_core::persistence::OwnershipLock>>,
     stream:   &'static str,
     bound:    Duration,
 ) -> bool {
@@ -187,6 +189,11 @@ pub(super) async fn released_within(
         }
         for j in journals {
             while Arc::strong_count(&j) > 1 || j.writing() {
+                mycelium_core::sim_seam::sleep_ms(stream, 1).await;
+            }
+        }
+        for lock in closed {
+            while lock.strong_count() > 0 {
                 mycelium_core::sim_seam::sleep_ms(stream, 1).await;
             }
         }
@@ -2252,6 +2259,10 @@ impl GossipAgent {
     /// Tasks that have not exited within the timeout are logged as warnings and abandoned. On a node with a consumer of a log group
     /// the wait until its claim is given back, 1.5 s at most and never more than half of `timeout`, is part of it.
     /// Passing `Duration::MAX` replicates the old unbounded-wait behaviour.
+    ///
+    /// The node's files are free when this returns, unless a write at the disk outlasts the wait for it (5 s, or `timeout` if that is
+    /// less; logged): every journal it opened itself is closed, those of an `[authority]` table too, and an agent may start over the same
+    /// directory in this process while this one is still held. A journal you opened and attached is yours: it stays open until you drop it.
     pub async fn shutdown_with_timeout(&self, timeout: Duration) {
         // A test's loaded-runner plant (`test_util::hold_before_shutdown`), never in a build without `test-util`.
         #[cfg(all(feature = "sim", feature = "test-util"))]
@@ -2414,10 +2425,28 @@ impl GossipAgent {
         // journal.
         #[cfg(all(feature = "gateway", feature = "tls"))]
         journals.extend([self.task_ctx.grant_uses.close_journal(), self.task_ctx.grant_decisions_spent.close_journal(), self.task_ctx.call_issuer.journal.close()].into_iter().flatten());
+        // And what this node opened for itself and keeps in reach of whoever has the agent: the two journals of an `[authority]` table,
+        // and the one of its own knowledge heads. Closed under that handle, which answers as closed from here on. A journal the
+        // application opened and attached is the application's, which may have it on another node too: it is left alone.
+        // Last writes: a refusal's record, which nobody waits for, is in the queue with a share in the lock, so the wait below is for
+        // it too. A door whose request outlived the drain gets `Closed` from here on, and a strict profile refuses its call.
+        #[cfg_attr(not(feature = "compliance"), allow(unused_mut))]
+        let mut closed: Vec<std::sync::Weak<mycelium_core::persistence::OwnershipLock>> = Vec::new();
+        #[cfg(feature = "compliance")]
+        {
+            if self.task_ctx.declared_attached.load(Ordering::Acquire) {
+                closed.extend(self.task_ctx.evidence_journal.get().map(|j| j.close()));
+                closed.extend(self.task_ctx.execution_authority.get().and_then(|a| a.close_durable_epochs()));
+            }
+            match time::timeout(timeout.min(Duration::from_secs(5)), self.own_heads.close()).await {
+                Ok(lock) => closed.extend(lock),
+                Err(_) => warn!("shutdown: a knowledge head is still being written; its journal stays owned until this agent is dropped"),
+            }
+        }
         // #1069: an append still in flight (the revocation fold's anchor appends, a client certificate's publish) holds
         // its own handle, and the journal's lock goes only with the last one — waited for, bounded, so a new agent
         // over the same directory in this process is not refused the journal.
-        if !journals.is_empty() && !released_within(None, journals, "shutdown/journal-release", timeout.min(Duration::from_secs(5))).await {
+        if !(journals.is_empty() && closed.is_empty()) && !released_within(None, journals, closed, "shutdown/journal-release", timeout.min(Duration::from_secs(5))).await {
             warn!("shutdown: a journal append still in flight did not settle within {:?}; its file stays owned until it does", timeout.min(Duration::from_secs(5)));
         }
     }

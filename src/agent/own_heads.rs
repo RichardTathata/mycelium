@@ -24,7 +24,11 @@ pub(super) fn path(base: &Path, node: &NodeId) -> PathBuf {
 /// Lock-order row 98: a `tokio` lock because it is held across the append, so that two heads offered at once cannot both continue the
 /// same one.
 #[derive(Default)]
-pub(super) struct OwnHeads(tokio::sync::Mutex<Option<Held>>);
+pub(super) struct OwnHeads {
+    held: tokio::sync::Mutex<Option<Held>>,
+    /// The node has shut down: its journal is not opened any more.
+    closed: std::sync::atomic::AtomicBool,
+}
 
 struct Held {
     newest: BTreeMap<String, Head>,
@@ -59,8 +63,11 @@ impl Held {
 
 impl OwnHeads {
     async fn held(&self, path: Option<PathBuf>) -> Result<tokio::sync::MappedMutexGuard<'_, Held>, SignAsMemberError> {
-        let mut held = self.0.lock().await;
+        let mut held = self.held.lock().await;
         if held.is_none() {
+            if path.is_some() && self.closed.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(not_kept("the node has shut down"));
+            }
             *held = Some(Held::open(path).await?);
         }
         Ok(tokio::sync::MutexGuard::map(held, |held| held.as_mut().expect("opened above")))
@@ -82,6 +89,13 @@ impl OwnHeads {
         }
         held.newest.insert(head.stream.clone(), head.clone());
         Ok(())
+    }
+
+    /// Give the journal's file back, for a node that starts again over the same directory in this process. A head signed from here on is
+    /// refused under `[persistence]`; the ones held are still known. Waits for an append under way.
+    pub(super) async fn close(&self) -> Option<std::sync::Weak<mycelium_core::persistence::OwnershipLock>> {
+        self.closed.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.held.lock().await.as_ref().and_then(|h| h.journal.as_ref()).map(|j| j.close())
     }
 
     /// Every stream's newest head.

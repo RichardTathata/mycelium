@@ -253,6 +253,12 @@ impl EvidenceJournal {
     pub async fn append(&self, bytes: Vec<u8>) -> Result<Appended, JournalError> {
         self.inner.append(bytes).await
     }
+
+    /// Give the file back ([`Journal::close`]): the node that opened it for its `[authority]` table shuts down.
+    #[cfg(feature = "compliance")]
+    pub(crate) fn close(&self) -> std::sync::Weak<mycelium_core::persistence::OwnershipLock> {
+        self.inner.close()
+    }
 }
 
 // Test-only, in its own top-level block (the forbidden-call check's rule, `journal.rs`).

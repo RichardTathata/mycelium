@@ -1152,3 +1152,50 @@ async fn the_a2a_switch_with_an_authority_table_is_not_warned_open() {
     let warned = warnings_during(|| { let _ = crate::doctor::run(Some(&bare)); });
     assert!(warned.iter().any(|w| w.contains(OPEN)), "without an evaluator the doctor warns: {warned:?}");
 }
+
+/// **A node with an `[authority]` table starts again over its directory in the same process, while the program still has the old
+/// agent.** `shutdown()` gives back the journals that `start()` opened for the table. A refusal's record, handed over just before and
+/// waited for by nobody, is in the file, and so is the epoch. What is kept of the old node answers as closed.
+///
+/// Seen failing first: the second start was refused, "evidence.log is owned by another handle or process".
+#[tokio::test]
+async fn a_shutdown_gives_the_tables_journals_back_while_the_old_agent_is_kept() {
+    use crate::agent::journal::JournalError;
+    let dir = scratch("kept");
+    let auth = authority(&dir, units(&dir, &[("purchaser", PURCHASER)]), "purchaser");
+    let file = auth.journal.clone();
+    let (id, cfg) = config(&dir, alloc_port(), Some(auth));
+    let old = Arc::new(GossipAgent::new(id.clone(), cfg.clone()));
+    old.start().await.expect("the first start");
+    let journal = Arc::clone(old.task_ctx.evidence_journal.get().unwrap());
+    let old_authority = Arc::clone(old.task_ctx.execution_authority.get().unwrap());
+    old_authority.install_epoch_durably(7).await.unwrap();
+    let last = journal.append_refusal(b"the last refusal".to_vec());
+    assert!(matches!(last, Some(Ok(_))), "the premise: the record is in the queue");
+    old.shutdown().await;
+
+    let new = Arc::new(GossipAgent::new(id, cfg));
+    new.start().await.expect("the second start, with the old agent still here");
+    let records = crate::read_evidence_journal(&file).unwrap();
+    assert!(records.iter().any(|r| r == b"the last refusal"), "the last record before the shutdown is in the file: {} record(s)", records.len());
+    assert!(!new.task_ctx.execution_authority.get().unwrap().install_epoch(6), "the epoch of the run before is the floor");
+    assert_eq!(journal.append(b"late".to_vec()).await.map(|a| a.seq), Err(JournalError::Closed));
+    assert_eq!(old_authority.install_epoch_durably(8).await, Err(JournalError::Closed));
+    assert!(new.task_ctx.evidence_journal.get().unwrap().append(b"more".to_vec()).await.is_ok(), "the new node records");
+    new.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// **A journal the application opened stays the application's**: another node may have it too, so a shutdown does not close it.
+#[tokio::test]
+async fn a_shutdown_leaves_a_journal_that_the_application_attached() {
+    let dir = scratch("attached");
+    let (id, cfg) = config(&dir, alloc_port(), None);
+    let a = GossipAgent::new(id, cfg);
+    let journal = crate::EvidenceJournal::open(dir.join("evidence.log"), crate::EvidenceProfile::Strict).unwrap();
+    a.with_evidence_journal(Arc::clone(&journal));
+    a.start().await.unwrap();
+    a.shutdown().await;
+    assert!(journal.append(b"of another node".to_vec()).await.is_ok());
+    let _ = std::fs::remove_dir_all(&dir);
+}

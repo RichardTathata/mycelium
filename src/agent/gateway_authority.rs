@@ -1269,6 +1269,12 @@ impl ExecutionAuthority {
         let _ = self.durable.set(durable);
     }
 
+    /// Give the durable epochs' file back, if there are any ([`DurableEpochs::close`](crate::mandate::authority::DurableEpochs)).
+    #[cfg(feature = "compliance")]
+    pub(crate) fn close_durable_epochs(&self) -> Option<std::sync::Weak<mycelium_core::persistence::OwnershipLock>> {
+        self.durable.get().map(|d| d.close())
+    }
+
     /// Install a later epoch, **journalled first** when durable epochs are attached, so a restart
     /// cannot fall back below it. Without them, the same as [`install_epoch`](Self::install_epoch).
     pub async fn install_epoch_durably(&self, epoch: u64) -> Result<bool, crate::agent::journal::JournalError> {
