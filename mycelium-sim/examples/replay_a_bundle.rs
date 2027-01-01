@@ -85,8 +85,8 @@ fn main() {
     let (_, changed) = evening(Kernel::replaying(bundle.trace.clone()), 0);
     let first = changed.expect_err("the log of the evening comes out differently");
     // ANCHOR_END: mistake
-    assert_eq!(first.seq, 2, "the vegetables, after the clock and the bread");
-    println!("a mistake the first decision that differs is number {}, the line about the {}", first.seq, OFFERS[first.seq as usize - 1].what);
+    assert_eq!(first.seq, 3, "the vegetables, after the clock (1) and the bread (2)");
+    println!("a mistake the first decision that differs is number {}, the line about the {}", first.seq, OFFERS[first.seq as usize - 2].what);
 
     // ── and with the mistake mended ─────────────────────────────────────────
     let (_, mended) = evening(Kernel::replaying(bundle.trace), GRACE_MS);
