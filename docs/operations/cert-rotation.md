@@ -162,7 +162,7 @@ call, a grant, a role claim, a published fact or a TLS handshake under it is ref
 |---|---|---|
 | When | whenever a newer key replaces it. The node writes the record itself | when you say so |
 | What it signed before | stays the node's own: its audit records stand, linked by the new key | an audit record stands where a node saw it before that time, or on the node's own word ([audit](audit.md#3-verifying-evidence)); nothing else does |
-| [Knowledge](../guide/23-knowledge.md#after-a-rotation-and-after-a-start) it signed | records dated up to the replacement count; its stream heads count once the application has sent them again | counts once the node has signed it again |
+| [Knowledge](../features/knowledge-layer.md#after-a-rotation-and-after-a-start) it signed | records dated up to the replacement count; its stream heads count once the application has sent them again | counts once the node has signed it again |
 | You give | nothing | **the time**: the last moment the key was certainly safe |
 | `GET /stats` | `kv_retired_key_refused` | `kv_revoked_key_refused` |
 
@@ -435,7 +435,7 @@ such marker it is a **lost certificate** — the key may have issued every node'
 back from any node and never delete the key. A node starting over a lone key refuses, naming the state, rather than
 minting a new CA over the fleet's. For a federation partner, `mycelium tls pin
 <cert.pem>` prints the hex SPKI SHA-256 of a gateway's certificate — the value the partner's client pins
-([federation § Encrypting the link](federation.md#encrypting-the-link-tls-pinning)).
+([federation § Encrypting the link](../features/federation.md#encrypting-the-link-tls-pinning)).
 
 ### Succeeding the fleet CA (identity and lifecycle I2) — what this release has, and what it does not yet
 

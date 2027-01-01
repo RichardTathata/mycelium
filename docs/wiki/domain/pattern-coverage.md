@@ -168,7 +168,7 @@ rungs 0–5 + the ladder README (#135), and guide **chapter 15** + the Ollama-ma
 changes. Home: the **`mycelium-reason`** DX companion —
 [`ROADMAP.md`](../../../ROADMAP.md) → v3.0 · strategy in [`../../plans/mycelium-reason.md`](../../plans/mycelium-reason.md)
 + [`../../plans/mycelium-reason-examples.md`](../../plans/mycelium-reason-examples.md) · guide
-[`../../guide/15-reasoning-and-langgraph.md`](../../guide/15-reasoning-and-langgraph.md). Remaining on
+[SDKs and frameworks](../../develop/sdks-and-frameworks.md). Remaining on
 this axis: conversation memory, run-level evals, and the harder demos (a real LLM backend beyond
 `EchoBackend` — the Ollama variant is compile-verified but unrun; chunked blob transfer past 8 MiB).
 

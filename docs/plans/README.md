@@ -29,7 +29,7 @@ record, not duplicates of those.
 > since 2.0 and entirely additive. **v2.9.0** (2026-09-19) carried the *evidence* that it holds: a whole node
 > replaying deterministically, and a runnable decisive demonstration per item, two of which found real defects.
 > Since then §12's delivery surfaces have landed — the seven how-to guide chapters (18–24), the axis vocabulary,
-> the [federation runbook](../operations/federation.md), and the contracts-axis metrics — and **§12 and item 2's
+> the [federation runbook](../operate/federation-in-operation.md), and the contracts-axis metrics — and **§12 and item 2's
 > row 11 both closed on 2026-09-23** (the SDK receipt narrative, two wiki pages, federation's SDK verbs and a
 > third domain). **The plan's §10 is the state of play**: four things remain and none is blocked on unwritten
 > code — V1's offline nightly runner, AE4's four joint AWS/GCP runs, two open design questions, and §13's

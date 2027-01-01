@@ -46,7 +46,7 @@ The developer's five steps — the same five as the root README's *Build a fleet
 5. **[`what-is-proven.md`](../docs/operations/what-is-proven.md)** — what CI proves on every merge, what is demonstrated with its bound stated, and what is not yet shown.
 <!-- path:end -->
 
-**Without a toolchain,** the path is [the first hour](../docs/guide/tutorials/07-the-first-hour.md): the
+**Without a toolchain,** the path is [the first hour](../docs/develop/first-hour.md): the
 [published node](../docs/features/published-node.md) and the two scaffolds `mycelium init` writes
 ([`governed-call`](../templates/governed-call/README.md) in Rust, [`governed-call-py`](../templates/governed-call-py/README.md)
 in Python; [feature page](../docs/features/init.md)). They are projects of their own, not rows of the matrix below:
@@ -134,7 +134,7 @@ not to raw source. The suite READMEs carry the per-example walkthrough + the exa
 | [`conway`](../docs/develop/sharing-state.md#examples-that-show-this) · [src](conway.rs) | ● | ○ | · | · | Intro | Web | · | · | ✓ | · | · |
 | [`distributed_lock`](../docs/develop/agreeing.md#be-alone-with-something) · [src](distributed_lock.rs) | · | · | ● | · | Intro | CLI | · | · | · | · | · |
 | [`invoke_skill`](../docs/examples/community.md) · [src](invoke_skill.rs) | ○ | · | · | ● | Intro | CLI | · | · | · | · | · |
-| [`semantic_coordination`](../docs/guide/11-semantic-coordination.md#the-problem-type-erased-coordination) · [src](semantic_coordination.rs) | · | ● | · | ○ | Intro | CLI | · | · | · | · | [✓](units/semantic_coordination/) |
+| [`semantic_coordination`](../docs/develop/meaning-and-knowledge.md#examples-that-show-this) · [src](semantic_coordination.rs) | · | ● | · | ○ | Intro | CLI | · | · | · | · | [✓](units/semantic_coordination/) |
 | **Top-level** — beyond the ladder | | | | | | | | | | | |
 | [`llm_agent`](../docs/develop/a-fleet-that-grows.md#examples-that-show-this) · [src](llm_agent.rs) | ○ | ○ | · | ● | Adv | Web | mock | · | ✓ | · | [✓](units/llm_agent/) |
 | [`coordinator_comparison`](../docs/plans/three_arm_workdist.md#outcome-metrics-decision-level-metrics-deliberately-absent) · [src](coordinator_comparison.rs) | ● | · | · | ● | Adv | CLI | · | · | · | · | · |

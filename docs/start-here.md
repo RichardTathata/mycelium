@@ -47,7 +47,7 @@ flowchart LR
 
 Choose one:
 
-- **You have no Rust toolchain.** [The first hour](guide/tutorials/07-the-first-hour.md) uses the published program:
+- **You have no Rust toolchain.** [The first hour](develop/first-hour.md) uses the published program:
   a project in your language, a call that is refused, a grant, and a lost answer that is recovered.
 - **You have Rust.** From a copy of the repository:
 

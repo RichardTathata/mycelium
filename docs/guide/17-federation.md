@@ -19,7 +19,7 @@ So federation adds **no second well-known document**, no registry and no trust-r
 `DomainDescriptor`'s public subset is serialised as an AgentFacts profile through the existing
 serialiser — they are one model, not two.
 
-Operators run part 2 from [operations/federation.md](../operations/federation.md).
+Operators run part 2 from [operations/federation.md](../operate/federation-in-operation.md).
 
 ---
 
@@ -215,7 +215,7 @@ let reply = client.call("invoice.submit", text, Repeatability::AtMostOnce).await
 
 To have `start()` refuse a node whose side of the edge is not set this way — no pins, no slot cap, an open gateway, a partner host off the egress list, or an open domain
 profile — start it under `profile = "secure-multi-domain"`
-([feature page](../features/multi-domain-profile.md), [runbook](../operations/federation.md#starting-under-secure-multi-domain)).
+([feature page](../features/multi-domain-profile.md), [runbook](../features/multi-domain-profile.md#what-each-guarantee-asks-for)).
 
 ### Bounding what a partner sends you
 
@@ -414,13 +414,13 @@ the drift v2.4.1 and v2.4.2 were spent removing.
 
 - [00 · Concepts](00-concepts.md#why-a2a--mcp--agentfacts-are-not-the-same-thing) — the A2A vs MCP
   vs AgentFacts distinction (native mesh call vs external tool call vs cross-domain discovery).
-- [08 · A2A interop](08-a2a-interop.md) — the *call-me* side (LangChain / AutoGen on the mesh).
+- [give agents tools, and let agents call each other](../develop/tools-and-agents.md) — the *call-me* side (LangChain / AutoGen on the mesh).
 - [09 · Security](09-security.md) — the Ed25519 node identity that does the self-certifying.
 - Operators: [watching the fleet](../operate/watching-the-fleet.md#show-the-outside-what-a-node-is).
 
 **Part 2 — federated domains**
 
-- [operations/federation.md](../operations/federation.md) — the runbook: standing a partner up,
+- [operations/federation.md](../operate/federation-in-operation.md) — the runbook: standing a partner up,
   overlapping key rotation, revoking **both** halves, and reading a refusal.
 - [`design/federated-domains.md`](../design/federated-domains.md) — what a domain is, the three
   trust relationships kept apart, and the four things federation refuses to become.

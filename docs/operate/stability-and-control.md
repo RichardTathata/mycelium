@@ -42,8 +42,8 @@ the node sees, and is wrong for the fleet.
 |---|---|
 | `legacy` | the node starts with this. The governors act as if their view were good |
 | `observe` | the same, and the node counts each time it would have waited |
-| `enforce-local` | the node waits |
-| `enforce-allocated` | the node waits, and a stem installs only what it holds a right for |
+| `enforce-local` | the node waits. It also leaves some time between two changes of a setting, and before it says that it is free again |
+| `enforce-allocated` | the same, and a stem installs only what it holds a right for: a number of installs that you gave it beforehand |
 
 What waits when the view is poor, and what does not:
 
@@ -62,6 +62,7 @@ not a fresh one. Two settings say what is enough:
 1. Put the counters on a screen first: `GET /gateway/govern` shows them under `control`.
 2. Go to `observe`, and stay there through your longest cycle, such as a week with its weekend. Over HTTP it is
    `POST /gateway/govern/profile` with `{"profile":"observe"}`. It changes this node only, and lasts until the node restarts.
+   **After a restart the node is back at `legacy`, and says nothing about it.** Set the profile each time a node starts.
 3. Read `would_hold`. If it rises all the time, either the network is that bad, or your two limits are too strict. Loosen them
    because of what you saw, not by feeling.
 4. Go to `enforce-local`. The same counters now count what did wait.

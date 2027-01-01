@@ -36,7 +36,7 @@ certificates, the test node is now in the real fleet, and its test data is on ev
 Read this page when you choose first contacts, when a fleet grows past about twenty nodes, or when it spans several places.
 
 - **To keep two fleets apart,** give each its own authority or its own network, not only another name.
-- **To let two organisations work together,** do not make one fleet of them. [Link them](../operations/federation.md).
+- **To let two organisations work together,** do not make one fleet of them. [Link them](federation-in-operation.md).
 
 ## How
 

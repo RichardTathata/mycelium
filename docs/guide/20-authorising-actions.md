@@ -1046,7 +1046,7 @@ cfg.tls = Some(tls);
 ```
 
 The operator's side — the checklist, the catalogue of every guarantee's state under reference
-configurations, and the issuing runbook — is `operations/production-readiness.md` §2,
+configurations, and the issuing runbook — is [the checklist before go-live](../operate/before-go-live.md),
 `reference/guarantee-catalogue.md` and `operations/cert-rotation.md`.
 
 ## Where to go next

@@ -208,7 +208,7 @@ assert!(events.len() >= 9, "the full run is in the trace (got {})", events.len()
 - [Developer](../develop/README.md): name the model that you need, and let the fleet find it.
 - [Operations](../operate/README.md): switch a model server off without telling the programs that use it.
 - Go deeper: [the reason router](../features/reason-router.md) and
-  [the guide on reasoning](../guide/15-reasoning-and-langgraph.md).
+  [the guide on reasoning](../develop/sdks-and-frameworks.md).
 
 ## Tested by
 

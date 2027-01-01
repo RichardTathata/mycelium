@@ -28,5 +28,5 @@ cd examples/community
 
 While it runs, `http://localhost:9050/mgmt` lists the skills and the last calls.
 
-What a skill file may say is in [the guide on skills](../../docs/guide/05-skills.md#reference--skillrunner) and
+What a skill file may say is in [the guide on skills](../../docs/develop/tools-and-agents.md#make-an-agent-a-node) and
 [the manual](../../docs/reference/skillrunner.html).

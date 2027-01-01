@@ -20233,7 +20233,7 @@ async fn an_exposed_gateway_starts_with_a_credential_on_loopback_or_with_the_opt
 /// `/a2a` is anonymous skill dispatch unless an evaluator is attached — a configured bearer does not
 /// gate it (I1 audit `a2a.admission`, 2026-10-02). The attach-time warning said the opposite: it
 /// fired only with no evaluator **and** no bearer, so a node with a bearer and no evaluator — the
-/// production-readiness §2 case — got no warning, and an evaluator attached after `with_a2a` made
+/// before-go-live page's case — got no warning, and an evaluator attached after `with_a2a` made
 /// it spurious. The predicate is now a start-time fact. This replaces
 /// `a2a_mounted_without_evaluator_or_bearer_is_the_open_configuration` (2026-09-25), which pinned the
 /// wrong condition — *any one bearer is enough to close the anonymous path* — and said to revisit it

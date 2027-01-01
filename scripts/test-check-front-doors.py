@@ -44,9 +44,9 @@ case('broken-route-target')
 mutated('README.md', '(docs/operations/what-is-proven.md):', '(docs/operations/what-was-proven.md):',
         'does not resolve')
 case('retargeted-route')
-mutated('README.md', '[production-readiness checklist](docs/operations/production-readiness.md)',
-        '[production-readiness checklist](docs/operations/deployment.md)',
-        'route "Run a fleet" does not link docs/operations/production-readiness.md')
+mutated('README.md', '[checklist before go-live](docs/operate/before-go-live.md)',
+        '[checklist before go-live](docs/operations/deployment.md)',
+        'route "Run a fleet" does not link docs/operate/before-go-live.md')
 case('missing-route')
 mutated('README.md', '- **Check the evidence** →', 'Check the evidence →', 'the router routes are')
 case('routes-reordered')

@@ -21,6 +21,7 @@ flowchart LR
 
 | You want to | Read | See it |
 |---|---|---|
+| See what is in the library, and what is not | [The library in one picture](one-picture.md) | |
 | Put the library in a program | [Installation](../guide/installation.md), then [the developer guide](../guide/README.md) | [A stem fleet](../examples/first-stem-fleet.md) |
 | Share state between nodes | [Share state](sharing-state.md) | [`hello_mesh`](../../examples/hello_mesh.rs) |
 | Tell other nodes that something happened | [Events and scopes](events-and-scopes.md) | [Food-Rescue Co-op, `stigmergy`](../../examples/coop/README.md) |
@@ -29,8 +30,10 @@ flowchart LR
 | Let the fleet install what it lacks | [A fleet that grows](a-fleet-that-grows.md) | [A stem fleet](../examples/first-stem-fleet.md) |
 | Agree on a leader, a lock or a value | [Agreement](agreeing.md) | [`coordination_integrity`](../../examples/coordination_integrity.rs) |
 | Know what an answer proves | [Contracts and receipts](../guide/18-contracts-and-receipts.md) | [Six food pickups](../examples/redistribution-cn.md#step-4) |
-| Use Python or TypeScript | [Python](../../mycelium-py/README.md), [TypeScript](../../mycelium-ts/README.md) | [The first hour](../guide/tutorials/07-the-first-hour.md) |
-| Connect tools and agents | [MCP](../guide/06-tool-discovery.md), [A2A](../guide/08-a2a-interop.md), [reasoning](../guide/15-reasoning-and-langgraph.md) | [LangGraph](../../examples/langgraph/README.md) |
+| Use Python, TypeScript or a framework | [SDKs and frameworks](sdks-and-frameworks.md) | [The first hour](first-hour.md) |
+| Give agents tools, and connect agents | [Tools and agents](tools-and-agents.md) | [LangGraph](../../examples/langgraph/README.md) |
+| Keep what others say, and judge it | [Meaning and knowledge](meaning-and-knowledge.md) | [`knowledge_layer`](../../examples/knowledge_layer.rs) |
+| Handle errors, and test with several nodes | [Errors, tests and habits](building-on-it.md) | [The co-op's examples](../../examples/coop/README.md) |
 
 ## Which way to share work
 

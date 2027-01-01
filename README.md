@@ -9,8 +9,8 @@ For teams running fleets of AI agents: generic nodes find and install the capabi
 ## What do you want to do?
 
 <!-- router:start -->
-- **Build a fleet** → the [developer guide](docs/guide/README.md) and its [tutorials](docs/guide/tutorials/README.md), starting with the [five steps below](#build-a-fleet--five-steps); with no toolchain, [the first hour](docs/guide/tutorials/07-the-first-hour.md) — the [published node](docs/features/published-node.md), a [scaffold in your language](docs/features/init.md), a refused call and a [readiness report](docs/features/doctor.md) (in 2.37.0), a grant and a lost acknowledgement recovered (in 2.38.0).
-- **Run a fleet** → the [operator journey](docs/operations/README.md#operator-journey): deploy, then the [production-readiness checklist](docs/operations/production-readiness.md), then [watching the fleet](docs/operate/watching-the-fleet.md).
+- **Build a fleet** → the [developer guide](docs/guide/README.md) and its [tutorials](docs/guide/tutorials/README.md), starting with the [five steps below](#build-a-fleet--five-steps); with no toolchain, [the first hour](docs/develop/first-hour.md) — the [published node](docs/features/published-node.md), a [scaffold in your language](docs/features/init.md), a refused call and a [readiness report](docs/features/doctor.md), a grant and a lost acknowledgement recovered.
+- **Run a fleet** → the [operator journey](docs/operations/README.md#operator-journey): deploy, then the [checklist before go-live](docs/operate/before-go-live.md), then [watching the fleet](docs/operate/watching-the-fleet.md).
 - **See it work** → [four examples](examples/README.md#what-do-you-want-to-see): the mesh ([`conway`](docs/develop/sharing-state.md#examples-that-show-this)) · self-provisioning ([`provisioning_viz`](examples/coop/README.md#browser-showcases)) · governed action ([`procurement_authority`](examples/coop/README.md#13--procurement_authority--the-governed-autonomy-flagship)) · operational insight ([`diagnostics`](examples/coop/README.md#12--diagnostics)).
 - **Check the evidence** → [`what-is-proven.md`](docs/operations/what-is-proven.md): what CI proves on every merge, what is demonstrated with its bound stated, and what is not yet shown.
 <!-- router:end -->
@@ -21,12 +21,12 @@ For teams running fleets of AI agents: generic nodes find and install the capabi
 | Area | In one line | Learn it |
 |---|---|---|
 | [Coordination](docs/capabilities.md) | Nodes share state by gossip, find each other by capability, signal, and agree by consensus where you ask for it. | [share state between nodes](docs/develop/sharing-state.md) · [call a service by what it does](docs/develop/service-calls.md) · [agree where only one answer may stand](docs/develop/agreeing.md) |
-| [Tools and reasoning](docs/capabilities.md) | LLM skills and MCP tools are found and called by name across the mesh, outside agents reach them over A2A, and a companion routes inference across the fleet. | [guide 05](docs/guide/05-skills.md) · [06](docs/guide/06-tool-discovery.md) · [15](docs/guide/15-reasoning-and-langgraph.md) |
+| [Tools and reasoning](docs/capabilities.md) | LLM skills and MCP tools are found and called by name across the mesh, outside agents reach them over A2A, and a companion routes inference across the fleet. | [tools and agents](docs/develop/tools-and-agents.md) · [SDKs and frameworks](docs/develop/sdks-and-frameworks.md) |
 | [Adaptive capabilities](docs/capabilities.md) | [Stem hosts](docs/guide/00-concepts.md#fleet-growth) install signed components from a catalogue when demand goes unmet and restore the presence floors they declared. | [first stem fleet](docs/guide/tutorials/01-first-stem-fleet.md) |
 | [Authority](docs/capabilities.md) | Where an enforcement point is configured, mandates and an evaluator decide before work runs; with an evidence journal attached, the decision is recorded. | [guide 20](docs/guide/20-authorising-actions.md) · [21](docs/guide/21-mandates.md) |
 | [Federation](docs/capabilities.md) | Separately admitted meshes exchange explicitly exported services without merging, and trust does not pass through a partner. | [guide 17](docs/guide/17-federation.md) |
-| [Adopt it without a toolchain](docs/capabilities.md) | A published node needs no toolchain; `mycelium init` scaffolds a governed project in Rust or Python; `doctor` says what a node's configuration enforces before it starts; `declare` keeps a declaration current (all in 2.37.0); `test --faults` runs seven fault classes on an in-process fleet built from your declaration (in 2.38.0). | [the first hour](docs/guide/tutorials/07-the-first-hour.md) · [published node](docs/features/published-node.md) · [init](docs/features/init.md) · [doctor](docs/features/doctor.md) · [test --faults](docs/features/test-faults.md) · [declare](docs/features/declare.md) |
-| [Replay and knowledge](docs/capabilities.md) | Receipts name how far a write got, a recorded run replays against its captured inputs, and knowledge keeps its provenance and disagreements. | [guide 18](docs/guide/18-contracts-and-receipts.md) · [19](docs/guide/19-replay-and-simulation.md) · [23](docs/guide/23-knowledge.md) |
+| [Adopt it without a toolchain](docs/capabilities.md) | A published node needs no toolchain; `mycelium init` scaffolds a governed project in Rust or Python; `doctor` says what a node's configuration enforces before it starts; `declare` keeps a declaration current; `test --faults` runs seven fault classes on an in-process fleet built from your declaration. | [the first hour](docs/develop/first-hour.md) · [published node](docs/features/published-node.md) · [init](docs/features/init.md) · [doctor](docs/features/doctor.md) · [test --faults](docs/features/test-faults.md) · [declare](docs/features/declare.md) |
+| [Replay and knowledge](docs/capabilities.md) | Receipts name how far a write got, a recorded run replays against its captured inputs, and knowledge keeps its provenance and disagreements. | [guide 18](docs/guide/18-contracts-and-receipts.md) · [19](docs/guide/19-replay-and-simulation.md) · [meaning and knowledge](docs/develop/meaning-and-knowledge.md) |
 <!-- compass:end -->
 
 Every row has a runnable starting point and its limits in the [capability map](docs/capabilities.md).
@@ -181,16 +181,16 @@ reference (API surface, observability, design notes) — one home per fact.
 | **Layer II — signal mesh** | Ephemeral scoped events: unconditional forwarding, boundary-gated *action*, opacity & inhibition | [send an event to the nodes it concerns](docs/develop/events-and-scopes.md) |
 | **Layer III — consensus** | Opt-in agreement: ballots/quorum, `consistent_set`/`consistent_get`, locks, leader election, durable log + consumer groups | [agree where only one answer may stand](docs/develop/agreeing.md) |
 | **Capabilities** | Discovery by *what a node does*: advertise/resolve, schema registry, requirements & demand pressure, emergent groups, locality | [call a service by what it does](docs/develop/service-calls.md) |
-| **Service layer** | RPC, bulk transfer, scatter-gather, actor mailboxes — on the mesh, no broker | [cookbook](docs/guide/cookbook.md#reference--the-service-layer-rpc-bulk-scatter-gather-mailbox) |
-| **Skills & prompt skills** | LLM agents as mesh nodes (TOML manifests, composition) + LLM-backed capabilities in KV | [ch. 05](docs/guide/05-skills.md) |
+| **Service layer** | RPC, bulk transfer, scatter-gather, actor mailboxes — on the mesh, no broker | [service calls](docs/develop/service-calls.md) |
+| **Skills & prompt skills** | LLM agents as mesh nodes (TOML manifests, composition) + LLM-backed capabilities in KV | [tools and agents](docs/develop/tools-and-agents.md) |
 | **Contracts & receipts** | What an acknowledgement *proves*, by rung: applied here · on this node's disk · persisted by named peers · committed at a destination. A timeout is `DeliveryUnknown`, never a failure; a required-sync write **refuses** rather than applying an undurable one | [ch. 18](docs/guide/18-contracts-and-receipts.md) |
 | **Deterministic replay** | A recorded run as a file you can re-run — because a seed is only reproducible while the code is unchanged, which is when nobody needs it. A replay tells you *where* a changed build first departed | [ch. 19](docs/guide/19-replay-and-simulation.md) · [`mycelium-sim`](mycelium-sim/) |
 | **Authorisation at gateway and provider** | A preflight before dispatch with your own policy engine: permit / deny / **indeterminate**, an evidence journal, and coverage stated as a field rather than implied by silence | [ch. 20](docs/guide/20-authorising-actions.md) |
 | **Scoped mandates** | Is the caller still the one who was appointed? An installed epoch is terminal for work authorised under an earlier one, checked inside the resource's own atomic boundary | [ch. 21](docs/guide/21-mandates.md) |
 | **Adaptive stability** | Deciding when *not* to act on an uncertain view, and budgets backed by durably accounted rights rather than soft state that evaporates | [keep the fleet from overreacting](docs/operate/stability-and-control.md) |
-| **Knowledge** | Keeping disagreement instead of resolving it: claims, observations and *judgements with authors* — where a self-assessment does not count as evidence | [ch. 23](docs/guide/23-knowledge.md) |
-| **Federated domains** | Two independently admitted meshes exchanging *explicitly exported services* — and never joining their transports | [ch. 17](docs/guide/17-federation.md) · [runbook](docs/operations/federation.md) |
-| **Companions** | `mycelium-tuple-space` (pull pipeline by lane *position*) · `mycelium-blackboard` (claims by *content* predicate) · `mycelium-commitment` (the contract net — negotiate, then award) · `mycelium-reason` (fleet inference routing with local reservations + failover, an **OpenAI-compatible endpoint on every node**, fleet-reasoning traces, model-following resume) · `mycelium-effects`, `mycelium-sim`, `mycelium-wiki` | crate docs ([tuple-space](mycelium-tuple-space/) · [blackboard](mycelium-blackboard/) · [commitment](mycelium-commitment/) · [reason](mycelium-reason/)) · [ch. 15](docs/guide/15-reasoning-and-langgraph.md) · [ch. 24](docs/guide/24-commitments.md) |
+| **Knowledge** | Keeping disagreement instead of resolving it: claims, observations and *judgements with authors* — where a self-assessment does not count as evidence | [meaning and knowledge](docs/develop/meaning-and-knowledge.md) |
+| **Federated domains** | Two independently admitted meshes exchanging *explicitly exported services* — and never joining their transports | [ch. 17](docs/guide/17-federation.md) · [runbook](docs/operate/federation-in-operation.md) |
+| **Companions** | `mycelium-tuple-space` (pull pipeline by lane *position*) · `mycelium-blackboard` (claims by *content* predicate) · `mycelium-commitment` (the contract net — negotiate, then award) · `mycelium-reason` (fleet inference routing with local reservations + failover, an **OpenAI-compatible endpoint on every node**, fleet-reasoning traces, model-following resume) · `mycelium-effects`, `mycelium-sim`, `mycelium-wiki` | crate docs ([tuple-space](mycelium-tuple-space/) · [blackboard](mycelium-blackboard/) · [commitment](mycelium-commitment/) · [reason](mycelium-reason/)) · [SDKs and frameworks](docs/develop/sdks-and-frameworks.md) · [ch. 24](docs/guide/24-commitments.md) |
 
 ## Security
 
@@ -203,7 +203,7 @@ a `GossipConfig::default()` node gossips in plaintext and trusts every peer, ser
 on loopback if `http_port` is set (off loopback it refuses to start without a credential, unless
 `gateway_allow_unauthenticated` says otherwise), allows all egress and runs under no profile; `profile =
 "secure-single-domain"` makes `start()` refuse unless the enforced posture holds on the node
-([production readiness](docs/operations/production-readiness.md)).
+([before go-live](docs/operate/before-go-live.md)).
 
 ## Operating it
 
@@ -216,7 +216,7 @@ baselines and the `GossipConfig` reference): start at the
 ## Language bridges
 
 Python (`mycelium-py`) and TypeScript (`mycelium-ts`) clients drive a node through the embedded
-gateway — capabilities, signals, RPC, KV, mailboxes, tuple space. [Guide ch. 10](docs/guide/10-language-bridges.md)
+gateway — capabilities, signals, RPC, KV, mailboxes, tuple space. [SDKs and frameworks](docs/develop/sdks-and-frameworks.md)
 has the API tour; each package README has the quick start.
 
 ## How the project keeps itself honest

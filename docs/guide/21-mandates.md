@@ -177,7 +177,7 @@ reads an **appointment stream** in the knowledge layer — one `(issuer, stream)
 a source of your own.
 
 **A stream that began again vouches for nothing at first.** An authority can call its own key stolen and offer a new first head, and a reader has to take
-it, since after a real theft that is how a stream goes on ([guide 23](23-knowledge.md#after-a-key-is-stolen)). The reader keeps the
+it, since after a real theft that is how a stream goes on ([guide 23](../features/knowledge-layer.md#after-a-key-is-stolen)). The reader keeps the
 checkpoint it held before, over restarts. Until the walk back passes that one, or reaches your `StreamOrigin::Baseline`, every rule reads `Unknown`, so terms
 served before do not drop out of one. After a real theft, give the readers a baseline.
 

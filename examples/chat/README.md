@@ -79,7 +79,7 @@ cd examples/chat
 
 The demo inverts the usual static-MCP model: the planner queries the mesh at
 call time instead of holding a fixed tool list. See the guide chapter
-[`docs/guide/06-tool-discovery.md`](../../docs/guide/06-tool-discovery.md) for
+[`docs/develop/tools-and-agents.md`](../../docs/develop/tools-and-agents.md) for
 the concept. Tools register under `tools/{name}/{node_id}` in the KV store; the
 mechanism is `discover_tools()` — a `scan_prefix("tools/")` local read, no
 network hop — in the example source
@@ -112,7 +112,7 @@ any not grounded in the results. It is filtered from the LLM's visible tool list
 
 For the skills equivalent (LLM agents calling other LLM agents), see
 [`examples/community/`](../community/README.md) and
-[`docs/guide/05-skills.md`](../../docs/guide/05-skills.md).
+[`docs/develop/tools-and-agents.md`](../../docs/develop/tools-and-agents.md).
 
 ## Dev notes
 

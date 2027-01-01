@@ -79,7 +79,7 @@ holds every companion README to its limits section.
 ## Go deeper
 
 - Reference: [the adapter contract](../reference/adapter-contract.md), [the unit file § `runtime`](../reference/unit-file.md#runtime).
-- Guide: [language bridges](../guide/10-language-bridges.md) (the SDKs), [authorising actions](../guide/20-authorising-actions.md) (the doors).
+- Guide: [language bridges](../develop/sdks-and-frameworks.md) (the SDKs), [authorising actions](../guide/20-authorising-actions.md) (the doors).
 - Operations: [companions](../operations/companions.md).
 - No design record; the plan rows are the record.
 - Code: [`src/adapter_contract.rs`](../../src/adapter_contract.rs), [`src/wire_check.rs`](../../src/wire_check.rs),

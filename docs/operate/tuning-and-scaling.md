@@ -20,8 +20,8 @@ some of those you can change while the nodes run.
 
 ## Why it matters
 
-The fleet in Riverside grew from six nodes to eighty over a year. Nobody changed a setting. Then one Monday all nodes came
-back after a power cut and called each other at the same moment, and it took minutes until the news was everywhere.
+The fleet in Riverside grew from six nodes to eighty over a year. Nobody changed a setting. Then one Monday somebody loaded
+ten thousand new keys on one node, and half of the changes were dropped on their way and only arrived with the next repair.
 
 ## When to use it, and when not
 
@@ -38,7 +38,7 @@ back after a power cut and called each other at the same moment, and it took min
 | Nodes | What to set |
 |---|---|
 | up to 20 | nothing |
-| 20 to 100 | `max_active_connections = 16`, `default_ttl = 7` |
+| 20 to 100 | `max_active_connections = 12`, `default_ttl = 7` |
 | 100 to 1000 | the file below |
 
 <!-- snippet: tests/fixtures/pages/hundreds-of-nodes.toml#hundreds -->
@@ -52,7 +52,6 @@ max_active_connections     = 20
 writer_channel_depth       = 4096
 gossip_channel_capacity    = 4096
 max_seen_entries           = 1000000
-health_check_max_jitter_ms = 2000
 ```
 
 `GossipConfig::auto()` works out some of these from the number of first contacts that a node knows. It works for each node
@@ -67,6 +66,7 @@ A node writes a warning for the first two and starts all the same. Nothing check
 | `reconnect_backoff_secs` is at least 3 less than `health_check_interval_secs` | a node that comes back catches up late |
 | `propagation_window_secs` is at least `health_check_interval_secs` × `peer_eviction_intervals` | deleted values can come back |
 | `default_ttl` is the same on every node, and 2 to the power of it is at least the number of nodes | news does not reach the far side; each node passes on with its own limit, so the smallest one counts |
+| `health_check_interval_secs` × `peer_eviction_intervals` is longer than your machines need to restart, 30 seconds as they come | a machine that restarts slowly is treated as a new one. It matters with `swim_failure_detector` off |
 | `swim_failure_detector` is the same on every node | nodes that have it on declare those that have it off dead |
 | time limits of clients are longer than `wal_ack_timeout_ms` and `gossip_room_timeout_ms` together, 7 seconds as they come | the client gives up before the answer |
 
@@ -74,13 +74,13 @@ A node writes a warning for the first two and starts all the same. Nothing check
 
 | You see | Change |
 |---|---|
-| `dropped_frames` rises after many writes | `writer_channel_depth` up, to 4096 |
-| `peers` is well below the number of nodes, for long | `swim_probe_interval_ms` down to 400 |
+| `dropped_frames` rises after many writes | `writer_channel_depth` up, to 4096. If the log says `Gossip shard N full`, `gossip_channel_capacity` too |
+| `dead_shards` above 0 | no setting: restart the node |
+| `peers` is well below the number of nodes, for long | first look for blocked UDP, a wrong address or a certificate. With more than about 150 nodes: `swim_probe_interval_ms` down to 400 and `swim_gossip_updates` up to 15 |
 | nodes are declared dead and come back, on a bad network | `swim_suspicion_timeout_ms` up to 8000 |
-| everybody calls at once after an outage | `health_check_max_jitter_ms` up to 2000 |
 | one node floods the others | `max_inbound_frames_per_sec` to a limit |
-| large payloads are refused, and `active_bulk_handlers` is at its limit | `max_concurrent_bulk_handlers` up |
-| `individual_flood_fallbacks` rises for the same two nodes | no setting: keep a connection with [`connect_peer`](../features/service-calls.md#two-nodes-that-call-each-other-all-the-time) |
+| large calls end in `Timeout`, and the provider's log says `bulk_serve: handler concurrency limit reached` | `max_concurrent_bulk_handlers` up, on the provider |
+| `individual_flood_fallbacks` rises for the same two nodes | no setting: in your program, keep a connection between them with [`connect_peer`](../features/service-calls.md#two-nodes-that-call-each-other-all-the-time) |
 | `electorate_route_floods` rises | no setting: a voter cannot reach the node that proposes ([what to check](../features/consensus-electorates.md#electorate-routes)) |
 
 <a id="wal-ack-timeout-sizing"></a>`local_write_wait_timeouts` above 0 has one more cause than a slow disk. While a node writes

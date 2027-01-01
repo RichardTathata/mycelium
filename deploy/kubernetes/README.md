@@ -85,7 +85,7 @@ To spread deliberately, add a `topologySpreadConstraint` or pod anti-affinity to
 
 ## What this reference does **not** include (adapt before production)
 
-Deliberately minimal — [`docs/operations/production-readiness.md`](../../docs/operations/production-readiness.md)
+Deliberately minimal — [`docs/operate/before-go-live.md`](../../docs/operate/before-go-live.md)
 is the gate. Notably:
 
 - **No TLS.** Nodes gossip unauthenticated (as the scale harness does). Production needs the `tls`

@@ -3,7 +3,7 @@
 **Mycelium is a library, not a platform** — there is no control plane or orchestrator to deploy — **with several deployment modes.** Embed it in a Rust application, run a gateway process for Python/TypeScript clients, or run generic `mycelium-stem` hosts from unit declarations. Each mode operates mesh nodes without an obligatory central coordinator. Choose a mode and pin its source in [installation and integration modes](../guide/installation.md), then follow the port, identity, persistence and recovery guidance below.
 
 > Audience: **DevOps**. The developer-side "how do I embed it" is in the
-> [cookbook](../guide/cookbook.md).
+> [errors, tests and habits](../develop/building-on-it.md).
 
 ## Get the node
 
@@ -23,12 +23,16 @@ off loopback it refuses to start without a credential (`gateway_auth_token`, or 
 [installation § Pin the source](../guide/installation.md); v2.37.0 is the first release with an image:
 
 ```sh
-docker run --rm -p 8080:8080/tcp -p 8080:8080/udp -p 8300:8300 \
+docker run --rm --network host -e GOSSIP_BIND_ADDRESS=10.0.0.12 \
   -v "$PWD/node.toml:/etc/mycelium/node.toml:ro" -v mycelium-data:/var/lib/mycelium \
   "ghcr.io/richardtathata/mycelium:${MYCELIUM_RELEASE_TAG#v}" -c /etc/mycelium/node.toml   # the image tag has no v
 ```
 
-where `node.toml` sets `bind_address = "0.0.0.0"`, `http_port = 8300`, `http_addr = "0.0.0.0"` and a token table.
+**Set `GOSSIP_BIND_ADDRESS` to an address the container has and the other nodes reach.** The program is named after the address it
+binds, so one that is left at the image's `0.0.0.0` has a name nobody can reach it by
+([get a node and start it](../operate/get-and-start-a-node.md#start-it)). `node.toml` sets `http_port = 8300`, and, for a gateway
+others may reach, `http_addr` and a token table.
+
 Linux binaries need glibc 2.36+ and `libssl3`. From the first tag after security-operations SO3 each tarball, the
 sums and the image carry a verified build-provenance attestation; check it with `gh attestation verify`
 ([installation § The published node](../guide/installation.md#the-published-node); [what-is-proven](what-is-proven.md#binary-provenance)).
@@ -36,8 +40,9 @@ sums and the image carry a verified build-provenance attestation; check it with 
 ## The minimum
 
 ```rust
-let node = NodeId::new("0.0.0.0", 7946)?;
+let node = NodeId::new("10.0.0.12", 7946)?;            // the address the other nodes reach this one at
 let mut cfg = GossipConfig::default();
+cfg.bind_address = "10.0.0.12".into();
 cfg.bind_port = 7946;                                  // gossip (TCP)
 cfg.bootstrap_peers = vec![NodeId::new("seed.internal", 7946)?];
 let agent = Arc::new(GossipAgent::new(node, cfg));
@@ -84,7 +89,7 @@ recovery: [who is in the fleet, and who talks to whom](../operate/membership-and
 This snippet sets up the **development posture**: the fleet CA's private key sits in `auto_cert_dir` on every node,
 so one compromised host can mint a certificate for every node, and the node warns at start unless it runs
 `profile = "dev"`. For production, issue node certificates on a separate CA host (`mycelium tls issue`) and give
-each node `[tls] cert_pem` + `key_pem` ([cert-rotation](cert-rotation.md), [production readiness](production-readiness.md)).
+each node `[tls] cert_pem` + `key_pem` ([cert-rotation](cert-rotation.md), [before go-live](../operate/before-go-live.md)).
 
 ```rust
 let mut tls = TlsConfig::default(); // `#[non_exhaustive]`: default() plus assignment
@@ -154,7 +159,7 @@ The manifests in [`deploy/kubernetes/`](../../deploy/kubernetes/) give you the S
 headless Service, probes and scrape annotations — **and stop there**: they mount no volume,
 gossip without TLS, and leave the gateway unauthenticated, so they are the demonstration
 profile, not this section's persistent one. Start from them and add the two requirements
-above plus [production-readiness.md](production-readiness.md)'s gates; and see
+above plus [before go-live](../operate/before-go-live.md)'s gates; and see
 [`deploy/terraform/`](../../deploy/terraform/) to provision the EKS/GKE cluster they run on. **AWS/GCP/bare metal:** an instance/ECS-task
 per node with a stable address (Elastic IP / internal DNS) + a durable disk (EBS /
 PD) for `auto_cert_dir` + WAL; a sample systemd unit is just `ExecStart=mycelium`
@@ -391,7 +396,7 @@ degraded — each was running without the protection it was configured for, so c
 | 2.25.0 | `http_port` or `[gateway_tls]` is set in a build without `gateway` | run no gateway while advertising its port |
 | 2.32.0 | the gateway binds a non-loopback `http_addr` (`0.0.0.0`, `::`, a LAN address) with no credential model and `gateway_allow_unauthenticated` unset | serve every gateway route to anyone who could reach the port |
 
-Each refusal names the setting; the Dev view is [error-handling.md](../guide/error-handling.md) §
+Each refusal names the setting; the Dev view is [errors, tests and habits](../develop/building-on-it.md) §
 *Start refusals*, the persistence ones are [above](#persistence-modes).
 
 ## Backup & restore
