@@ -1544,6 +1544,8 @@ pub(crate) struct TaskCtx {
     pub(crate) caller_replay: gateway_caller::ReplayWindows,
     /// Calls for a client from a node that is not named as a gateway (`GossipConfig::gateways`).
     pub(crate) unnamed_gateways: gateway_caller::UnnamedGateways,
+    /// The calls refused for who calls, by reason.
+    pub(crate) caller_refusals: gateway_caller::CallerRefusals,
     /// #864: this node's own RPC requests, by how each left (`GET /stats` `rpc_requests`).
     pub(crate) request_sends: rpc::RequestSends,
     /// #802's review, M1: providers a choosing door passed over for want of their caller-context marker, by door.
@@ -2339,6 +2341,7 @@ impl GossipAgent {
             client_key_sinks: papaya::HashMap::new(),
             caller_replay: Default::default(),
             unnamed_gateways: Default::default(),
+            caller_refusals: Default::default(),
             request_sends: Default::default(),
             #[cfg(feature = "gateway")]
             passed_over: Default::default(),

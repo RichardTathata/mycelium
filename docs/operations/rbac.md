@@ -507,7 +507,8 @@ the payload — or a current one whose marker has not reached this gateway yet.
 **`gateway_caller_profile` is not a setting.** A node whose file or environment (`GOSSIP_GATEWAY_CALLER_PROFILE`)
 names `legacy`, or any value but `secure`, does not start, and says why; `secure` is what every gateway does, so it is
 accepted and logged as having no effect. Metric:
-`mycelium_gateway_caller_refusals_total{reason}`.
+`mycelium_gateway_caller_refusals_total{reason}` for what a gateway did not send, and
+`mycelium_provider_caller_refusals_total{reason}` for what a provider refused, by the codes above (`calls_refused_by_caller` on `GET /stats`).
 
 **Deployments to re-check:** any provider allowlist that named the *gateway node* to admit HTTP clients of the
 doors in the list above. Replace it with the clients' principals. **Keep the gateway node in a wiki

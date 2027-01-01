@@ -244,6 +244,24 @@ impl UnnamedGateways {
     }
 }
 
+/// The calls this node refused for who calls, by [`CallerError::code`]: `GET /stats` `calls_refused_by_caller`. Each name is one of this
+/// program's own, never a text from the frame, so a member adds none.
+#[derive(Default)]
+pub(crate) struct CallerRefusals(papaya::HashMap<&'static str, std::sync::atomic::AtomicU64>);
+
+impl CallerRefusals {
+    pub(crate) fn note(&self, refused: &CallerError) {
+        self.0.pin().get_or_insert_with(refused.code(), Default::default).fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        #[cfg(feature = "metrics")]
+        metrics::counter!("mycelium_provider_caller_refusals_total", "reason" => refused.code()).increment(1);
+    }
+
+    #[cfg(any(feature = "gateway", test))]
+    pub(crate) fn to_json(&self) -> serde_json::Value {
+        self.0.pin().iter().map(|(why, n)| ((*why).to_string(), n.load(std::sync::atomic::Ordering::Relaxed).into())).collect::<serde_json::Map<_, _>>().into()
+    }
+}
+
 /// What a gateway says at its start, and `mycelium doctor` before it, whose `gateway_identity_issuer` is another node's id: each provider
 /// refuses what it sends for a token.
 #[cfg(feature = "gateway")]
@@ -2175,7 +2193,18 @@ fn exchanged_token_at(
 /// replay window (post-360 row E). Call it exactly once per received frame (`rpc_rx`, the SDK serve
 /// stream, `llm.invoke`, the explain responder); everything that re-reads the request later calls
 /// [`verify`], which keeps no state. [`CallerError::Replayed`] must be dropped without an answer.
+///
+/// Every refusal is counted here by its name ([`CallerRefusals`]), but for the late second copy of a control request, which is none.
 pub(crate) fn verify_received(ctx: &TaskCtx, req: &RpcRequest) -> Result<Option<GatewayCaller>, CallerError> {
+    received(ctx, req).inspect_err(|e| if !late_twin(req, e) { ctx.caller_refusals.note(e) })
+}
+
+/// Is this the slow copy of a control request, which is sent twice?
+fn late_twin(req: &RpcRequest, e: &CallerError) -> bool {
+    matches!(e, CallerError::Replayed { .. }) && mycelium_core::control_lane::is_control_kind(req.kind())
+}
+
+fn received(ctx: &TaskCtx, req: &RpcRequest) -> Result<Option<GatewayCaller>, CallerError> {
     // One instant for the whole boundary: what verified a token unexpired is what the windows prune at (#759's review,
     // M1 — the exchanged token's `exp` was read against the system clock and its window pruned against the HLC, which a
     // peer can push ahead of it, so a token in its last moments was forgotten as it was admitted).
@@ -2183,9 +2212,8 @@ pub(crate) fn verify_received(ctx: &TaskCtx, req: &RpcRequest) -> Result<Option<
     // B1, M2: a control kind's request is sent twice (the control lane and the shared path, one encoded
     // frame), and the shared twin can arrive after the seen-set trimmed its nonce. Its `Replayed` is
     // counted as a late duplicate, so `caller_envelopes_replayed` stays a replay signal.
-    let control = mycelium_core::control_lane::is_control_kind(req.kind());
     let count = |e: &CallerError| {
-        if control && matches!(e, CallerError::Replayed { .. }) {
+        if late_twin(req, e) {
             ctx.control_lane.stats.late_duplicates.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             #[cfg(feature = "metrics")]
             metrics::counter!("gossip_control_late_duplicates_total").increment(1);
@@ -2868,6 +2896,46 @@ mod tests {
             let forged = serde_json::to_vec(&forged).unwrap();
             let req = request_from(a.node_id(), "k", raw_frame(&forged, b"payload"));
             assert_eq!(verify(&a.task_ctx, &req), Err(CallerError::UnknownSigner));
+        }
+        a.shutdown().await;
+    }
+
+    /// Each refusal for who calls is counted once by its own name, a forged statement among them, and a call that is taken counts nothing.
+    #[cfg(feature = "tls")]
+    #[tokio::test]
+    async fn every_refusal_for_who_calls_is_counted_by_its_name() {
+        let a = agent(true);
+        a.start().await.unwrap();
+        let (me, other, now) = (a.node_id().clone(), NodeId::new("127.0.0.1", 1).unwrap(), a.task_ctx.hlc.decision_now_ms());
+        let app = Bytes::from_static(b"payload");
+        let made = |to: &NodeId, who: &str, at: u64| frame_with_context_at(&a.task_ctx, to, "k", who, &[], app.clone(), None, None, at).unwrap();
+        let rogue = |env: &mut serde_json::Value| {
+            let key = sig::SecretKey::ed25519(&ed25519_dalek::SigningKey::from_bytes(&[5u8; 32]));
+            let fleet = a.task_ctx.tls.get().unwrap().fleet();
+            env["sig"] = sig::sign(&sig::domain::CALL_ENVELOPE, fleet, &key, b"anything").unwrap().to_base64().into();
+        };
+        let good = made(&me, "oidc:idp/alice", now);
+        mycelium_core::ops::kv_set(&a.task_ctx, Arc::from(marker_key(&other).as_str()), Bytes::from_static(MARKER_PROMISES_ENVELOPES));
+        let cases = [
+            ("malformed", &me, raw_frame(b"not json", &app)),
+            ("via_mismatch", &other, good.clone()),
+            ("unsigned", &me, without_envelope_fields(&good, &["sig"])),
+            ("unknown_signer", &me, edit_envelope(&good, rogue)),
+            ("bad_signature", &me, edit_envelope(&good, |e| e["p"] = "oidc:idp/mallory".into())),
+            ("missing", &other, app.clone()),
+            ("stale", &me, made(&me, "oidc:idp/alice", now - 2 * 3_600_000 - a.task_ctx.config.max_clock_drift_ms)),
+            ("misaddressed", &me, made(&other, "oidc:idp/alice", now)),
+            (TOKEN_OF_ANOTHER_GATEWAY, &me, made(&me, "token:127.0.0.1:1/ops", now)),
+            (NOT_A_NAMED_GATEWAY, &me, made(&me, "node:127.0.0.1:1", now)),
+        ];
+        assert!(verify_received(&a.task_ctx, &request_from(&me, "k", good.clone())).is_ok());
+        assert_eq!(a.task_ctx.caller_refusals.to_json(), serde_json::json!({}), "a call that is taken");
+        let mut want = serde_json::Map::new();
+        for (why, sender, framed) in cases.into_iter().chain([("replayed", &me, good)]) {
+            let refused = verify_received(&a.task_ctx, &request_from(sender, "k", framed)).expect_err(why);
+            assert_eq!(refused.code(), why);
+            want.insert(why.into(), 1.into());
+            assert_eq!(a.task_ctx.caller_refusals.to_json(), serde_json::Value::from(want.clone()), "after {why}");
         }
         a.shutdown().await;
     }

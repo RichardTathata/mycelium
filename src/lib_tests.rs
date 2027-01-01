@@ -358,6 +358,7 @@ fn spawn_handler_on(
         client_key_sinks: papaya::HashMap::new(),
         caller_replay: Default::default(),
         unnamed_gateways: Default::default(),
+        caller_refusals: Default::default(),
         request_sends: Default::default(),
         #[cfg(feature = "gateway")]
         passed_over: Default::default(),
@@ -6080,6 +6081,7 @@ async fn test_subscribe_notified_via_gossip() {
         client_key_sinks: papaya::HashMap::new(),
         caller_replay: Default::default(),
         unnamed_gateways: Default::default(),
+        caller_refusals: Default::default(),
         request_sends: Default::default(),
         #[cfg(feature = "gateway")]
         passed_over: Default::default(),

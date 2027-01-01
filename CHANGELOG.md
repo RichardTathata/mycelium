@@ -40,6 +40,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Breaking: a token's name counts only from the gateway that checked the token.** A provider refuses a caller context that names
   another node's token, `token_of_another_gateway`. A gateway whose `gateway_identity_issuer` is another
   node's id is told so at its start and by `mycelium doctor`. ***Check:*** `gateway_identity_issuer` on your gateways: a name, and no node's address.
+- **A provider counts each call it refuses for who calls, by the reason** (`mycelium_provider_caller_refusals_total`, `calls_refused_by_caller` on
+  `GET /stats`), a forged or unsigned statement among them. These stood in its log alone; `mycelium_gateway_caller_refusals_total` counts what a gateway
+  did not send.
 - **`consensus_votes_to_proposer` and the unbound second vote** (2026-12-25, #874, `deprecations.md` §262). A
   phase-2 vote always goes where the default since 2.44.0 sent it: to the proposer for a `Cluster` or `Groups` proposal
   and for a verified electorate a route can carry, at the group's scope otherwise. **A configuration file or an

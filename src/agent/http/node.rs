@@ -337,6 +337,7 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
     {
         let r = &ctx.agent_ctx.caller_replay;
         body["caller_envelopes_replayed"] = json!(r.replayed.load(std::sync::atomic::Ordering::Relaxed));
+        body["calls_refused_by_caller"] = ctx.agent_ctx.caller_refusals.to_json();
         body["calls_from_unnamed_gateways"] = ctx.agent_ctx.unnamed_gateways.to_json();
         body["calls_with_another_gateways_token"] = ctx.agent_ctx.unnamed_gateways.other_tokens();
         // #974: gateway-hosted calls dropped unanswered because no dispatcher waits for them.

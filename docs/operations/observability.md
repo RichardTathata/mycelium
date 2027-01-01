@@ -338,7 +338,8 @@ grow with your traffic. That is the cardinality rule, and it is why these are sa
 | `mycelium_ae_preflight_refusals_total` | `reason` ∈ `action_denied` · `authority_not_established` · `evidence_not_recorded` | the refusals, by *kind* |
 | `mycelium_control_decisions_total` | `decision` ∈ `proceed` · `held` · `would-hold`; `class` ∈ the five action classes | the control envelope: what the predicate did, and to which class of action |
 | `mycelium_kv_receipts_total` | `local_durability` ∈ `on_disk` · `buffered` · `not_configured` · `failed` | the durability rung writes actually reached |
-| `mycelium_gateway_caller_refusals_total` | `reason` | a caller context that failed verification — **never** a fall-back to running the call as the node |
+| `mycelium_gateway_caller_refusals_total` | `reason` | at a gateway: a client's call it did not send — **never** a fall-back to running the call as the node |
+| `mycelium_provider_caller_refusals_total` | `reason` | at a provider: a call refused for who calls, a forged statement among them |
 
 **The decision counter is the denominator.** Refusals alone give you a numerator: ten denials could
 be ten out of ten requests or ten out of ten million, and an alert on denial *volume* fires on
