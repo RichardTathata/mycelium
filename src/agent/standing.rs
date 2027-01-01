@@ -90,7 +90,7 @@ impl Standing {
     }
 
     /// A context with no configuration and no identity: what it lists, and its fleet.
-    #[cfg(all(test, feature = "compliance"))]
+    #[cfg(test)]
     pub(crate) fn lists_for_test(&self, fleet: mycelium_core::sig::FleetId, membership: &[KeyId], capability: &[KeyId]) {
         assert!(self.fleet_for_test.set(fleet).is_ok() && self.lists.set(Lists { membership: membership.to_vec(), capability: capability.to_vec() }).is_ok());
     }
