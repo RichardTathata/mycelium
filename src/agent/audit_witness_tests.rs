@@ -190,6 +190,19 @@ fn the_next_witnesses_step_in_later() {
     assert!(nodes(vec![o(7, 6, 8 * hour)]).is_empty());
 }
 
+/// The time of a note is the fleet's: never behind what this node has heard, though its own clock is.
+#[tokio::test]
+async fn a_note_bears_the_fleets_time() {
+    let (dir, port) = fresh("fleet-time");
+    let a = started(&dir, port, false).await;
+    let heard = mycelium_core::sim_seam::wall_now_ms() + 20_000;
+    a.task_ctx.hlc.observe(at(heard));
+    let now = fleet_now(&a.task_ctx);
+    a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(now >= heard, "{} ms behind what it has heard", heard.saturating_sub(now));
+}
+
 /// Records of `a`'s own, sealed as if hours ago: planted under its key where its chain goes on.
 async fn aged(a: &GossipAgent, hours: u64) {
     let id = a.node_id();
@@ -299,6 +312,13 @@ async fn a_note_on_request_and_what_a_small_fleet_has() {
     let ([a, b, c], dir) = three("ask").await;
     let nothing = a.audit_note_now().await;
     seal(&a, "before the work");
+    // A node that is fetching its own log writes no note: it does not know yet what it had noted. It says so, and writes it afterwards.
+    let b_waits = |w: Option<Vec<_>>| b.task_ctx.audit_chain.lock().unwrap().waiting = w;
+    b_waits(Some(Vec::new()));
+    let b_says = a.audit_note_now().await.unwrap().1.into_iter().find(|n| n.witness == *b.node_id()).unwrap().answer;
+    let owed = vec![Owed { node: c.node_id().clone(), tip: (0, [1; 32]), age_ms: u64::MAX, rank: 0 }];
+    let while_waiting = round(&b.task_ctx, owed, &Notes::new(), &mut Notes::new(), &HashMap::new(), 1);
+    b_waits(None);
     let (seq, asked) = a.audit_note_now().await.unwrap();
     let mut answered: Vec<(u16, Result<u64, String>)> = asked.into_iter().map(|n| (port_of(&n.witness), n.answer.map(|(seq, _)| seq))).collect();
     answered.sort();
@@ -306,17 +326,9 @@ async fn a_note_on_request_and_what_a_small_fleet_has() {
     let before = notes_in(&b) + notes_in(&c);
     let again = a.audit_note_now().await.unwrap().1.iter().filter(|n| n.answer.is_ok()).count();
     let after = notes_in(&b) + notes_in(&c);
-    // A node that is fetching its own log writes no note: it does not know yet what it had noted. It says so, and writes it afterwards.
-    let b_waits = |w: Option<Vec<_>>| b.task_ctx.audit_chain.lock().unwrap().waiting = w;
-    let owed = || vec![Owed { node: c.node_id().clone(), tip: (0, [1; 32]), age_ms: u64::MAX, rank: 0 }];
-    let writes = || round(&b.task_ctx, owed(), &Notes::new(), &mut Notes::new(), &HashMap::new(), 1);
-    seal(&a, "more work");
-    b_waits(Some(Vec::new()));
-    let b_says = a.audit_note_now().await.unwrap().1.into_iter().find(|n| n.witness == *b.node_id()).unwrap().answer;
-    let while_waiting = writes();
-    b_waits(None);
-    let then = writes();
-    let own = a.audit_note_now().await.map(|_| ()).is_ok();
+    // What was noted a moment ago is in a file made now, though this node has not looked since.
+    until("the notes are here", || [&b, &c].iter().all(|n| a.audit_stream(n.node_id()).iter().any(|r| is_note(&r.record)))).await;
+    let in_the_file = a.audit_evidence(a.node_id()).lines().filter(|l| l.starts_with("{\"note\"")).count();
     a.task_ctx.audit_chain.lock().unwrap().waiting = Some(Vec::new());
     let asker_waits = a.audit_note_now().await;
     a.task_ctx.audit_chain.lock().unwrap().waiting = None;
@@ -335,7 +347,8 @@ async fn a_note_on_request_and_what_a_small_fleet_has() {
     }
     assert!(nothing.is_err_and(|e| e.to_string().contains("no audit record yet")));
     assert_eq!((seq, answered), (0, others));
-    assert!(b_says.is_err_and(|e| e.contains("fetching its own log")) && !while_waiting && then && own);
+    assert!(b_says.is_err_and(|e| e.contains("fetching its own log")) && !while_waiting);
+    assert_eq!(in_the_file, 2);
     assert!(asker_waits.is_err_and(|e| e.to_string().contains("fetching its audit log")));
     assert_eq!((before, again, after), (2, 2, 2));
     assert_eq!(none, (0, vec![]));

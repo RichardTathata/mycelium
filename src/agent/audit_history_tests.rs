@@ -951,6 +951,15 @@ async fn streams_taken_at_once_are_each_as_read_alone() {
     assert_eq!((sizes, verified), ((3, 1, true, true), true), "two records and the rotation's");
 }
 
+/// A note dated further ahead than clocks may differ does not count yet, and counts when its time has come.
+#[test]
+fn a_note_dated_ahead_waits_for_its_time() {
+    let now = mycelium_core::sim_seam::wall_now_ms();
+    let note = |at_ms| (node(), WitnessNote { witness: NodeId::new("10.0.0.1", 1).unwrap(), seq: 0, content_hash: [1; 32], at_ms, note_seq: 0, key: [1; 32] });
+    let looked = Looked { said: Arc::new(vec![note(now - 1), note(now + THEFT_MARGIN_MS / 2), note(now + 2 * THEFT_MARGIN_MS)]), ..Default::default() };
+    assert_eq!(timely(&looked).len(), 2);
+}
+
 /// A stop in a look keeps what was looked at, and what this node itself sealed is written first.
 #[tokio::test]
 async fn a_stop_in_a_look_loses_only_what_was_not_looked_at() {
