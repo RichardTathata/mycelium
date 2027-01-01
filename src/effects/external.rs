@@ -1496,7 +1496,7 @@ mod tests {
     /// a second retry would have been accepted.
     #[tokio::test]
     async fn a_failed_record_re_prepared_keeps_its_probes_retries_and_first_unknown() {
-        let ledger = Ledger::open(&ledger_file("failed-history")).unwrap();
+        let ledger = Ledger::open(&ledger_file("failed-history"), "nowhere").unwrap();
         let ext = an_effect("op-7", EffectClass::Idempotent { compensation: None });
         let (_, fresh) = ledger.prepare(&ext, "nowhere", 1_000, "h1", Some("run-7".into())).await.unwrap();
         assert!(fresh);
