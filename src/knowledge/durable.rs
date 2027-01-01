@@ -16,7 +16,7 @@
 //! # Persist, then apply — never the other way round
 //!
 //! Each write is two-phase. The in-memory core **decides** what it would do without doing it
-//! ([`KnowledgeStore::verify_signed`], `HeadCheckpoints::evaluate`). The decision is appended to
+//! (`KnowledgeStore::decide`, `HeadCheckpoints::evaluate`). The decision is appended to
 //! the journal and **awaited until it is fsynced**. Only then is it applied in memory. A journal
 //! that refuses, fails or loses its acknowledgement leaves memory unchanged, and the caller is told
 //! ([`PutRefusal::NotPersisted`], [`HeadVerdict::CheckpointNotPersisted`]).
@@ -50,13 +50,14 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
+use mycelium_core::sig;
 use serde::{Deserialize, Serialize};
 
 use super::heads::{
-    Checkpoint, CheckpointStore, Evaluation, ForkRecord, HeadCheckpoints, HeadVerdict, SignedHead,
+    Checkpoint, CheckpointStore, Evaluation, ForkRecord, Held, HeadCheckpoints, HeadVerdict, Replaced, SignedHead,
 };
 use super::issuer::{IssuerPath, MemberKeySource, TrustedExternalIssuers};
-use super::store::{Attribution, KnowledgeStore, PutRefusal, SignedRecord};
+use super::store::{Attribution, Decided, KnowledgeStore, PutRefusal, SignedRecord};
 use super::IssuerId;
 use crate::agent::journal::{read_journal, Journal};
 
@@ -66,7 +67,9 @@ pub const RECORDS_STREAM: &str = "knowledge/records";
 /// The replay-seam stream for the durable head-checkpoint journal.
 pub const HEADS_STREAM: &str = "knowledge/heads";
 
-const ENTRY_VERSION: u32 = 1;
+/// The version of an entry, in both journals. Version 1 is 2.x's: signatures nothing reads now, and checkpoints that do not say what key
+/// signed them.
+const ENTRY_VERSION: u32 = 2;
 
 /// Why a durable store refused to open.
 #[non_exhaustive]
@@ -82,6 +85,8 @@ pub enum DurableOpenError {
         /// What was wrong.
         why: String,
     },
+    /// Mycelium 2.x wrote the journal, and this release reads none of its data.
+    Release2x,
 }
 
 impl std::fmt::Display for DurableOpenError {
@@ -91,6 +96,11 @@ impl std::fmt::Display for DurableOpenError {
             Self::Unreadable { entry, why } => {
                 write!(f, "knowledge journal entry {entry} is unreadable: {why}")
             }
+            Self::Release2x => write!(
+                f,
+                "the knowledge journal was written by Mycelium 2.x, whose signatures 3.0 does not read: move the file away. Records \
+                 have to be signed again by their issuers, and the first head of each stream is taken anew"
+            ),
         }
     }
 }
@@ -110,6 +120,19 @@ fn decode<T: for<'de> Deserialize<'de>>(entry: usize, bytes: &[u8]) -> Result<T,
     serde_json::from_slice(bytes).map_err(|e| DurableOpenError::Unreadable { entry, why: e.to_string() })
 }
 
+/// Refuses an entry of another version, before it is decoded: an older one does not decode, and that alone would not say what it is.
+fn of_this_form(entry: usize, bytes: &[u8]) -> Result<(), DurableOpenError> {
+    #[derive(Deserialize)]
+    struct Version {
+        version: u32,
+    }
+    match decode::<Version>(entry, bytes)?.version {
+        ENTRY_VERSION => Ok(()),
+        1 => Err(DurableOpenError::Release2x),
+        other => Err(DurableOpenError::Unreadable { entry, why: format!("version {other}") }),
+    }
+}
+
 // ── heads ────────────────────────────────────────────────────────────────────────────────────
 
 /// One journal entry: a stream's checkpoint moved to here.
@@ -118,7 +141,7 @@ struct HeadEntry {
     version: u32,
     issuer: IssuerId,
     stream: String,
-    checkpoint: Checkpoint,
+    held: Held,
 }
 
 /// A [`CheckpointStore`] that is never asked to persist: the durable wrapper persists through the
@@ -146,17 +169,15 @@ impl DurableHeadCheckpoints {
     /// journal. Must run inside a Tokio runtime: the journal spawns its writer.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, DurableOpenError> {
         let path = path.as_ref();
-        let mut checkpoints: BTreeMap<(IssuerId, String), Checkpoint> = BTreeMap::new();
+        let mut streams: BTreeMap<(IssuerId, String), Held> = BTreeMap::new();
         for (i, bytes) in existing_entries(path)?.iter().enumerate() {
+            of_this_form(i, bytes)?;
             let e: HeadEntry = decode(i, bytes)?;
-            if e.version != ENTRY_VERSION {
-                return Err(DurableOpenError::Unreadable { entry: i, why: format!("version {}", e.version) });
-            }
             // Later entries are later advances: the fold keeps the last one per stream.
-            checkpoints.insert((e.issuer, e.stream), e.checkpoint);
+            streams.insert((e.issuer, e.stream), e.held);
         }
         let journal = Journal::open(path, HEADS_STREAM).map_err(DurableOpenError::Io)?;
-        Ok(Self { inner: HeadCheckpoints::from_checkpoints(JournalBacked, checkpoints), journal })
+        Ok(Self { inner: HeadCheckpoints::from_checkpoints(JournalBacked, streams), journal })
     }
 
     /// Offer a head (see `HeadCheckpoints::offer`). An advance is fsynced before it is reported.
@@ -164,13 +185,14 @@ impl DurableHeadCheckpoints {
         &mut self,
         offered: &SignedHead,
         intermediates: &[SignedHead],
+        fleet: Option<sig::FleetId>,
         members: &impl MemberKeySource,
         external: &TrustedExternalIssuers,
     ) -> HeadVerdict {
-        match self.inner.evaluate(offered, intermediates, members, external) {
+        match self.inner.evaluate(offered, intermediates, fleet, members, external) {
             Evaluation::Final(verdict) => verdict,
             Evaluation::Fork(fork, verdict) => {
-                self.inner.record_fork(fork);
+                self.inner.record_fork(*fork);
                 verdict
             }
             Evaluation::Advance(pending) => {
@@ -178,7 +200,7 @@ impl DurableHeadCheckpoints {
                     version: ENTRY_VERSION,
                     issuer: pending.key.0.clone(),
                     stream: pending.key.1.clone(),
-                    checkpoint: pending.next,
+                    held: pending.next.clone(),
                 };
                 let bytes = match serde_json::to_vec(&entry) {
                     Ok(b) => b,
@@ -195,6 +217,16 @@ impl DurableHeadCheckpoints {
     /// The checkpoint held for `(issuer, stream)`.
     pub fn checkpoint(&self, issuer: &IssuerId, stream: &str) -> Option<Checkpoint> {
         self.inner.checkpoint(issuer, stream)
+    }
+
+    /// [`HeadCheckpoints::replaced`].
+    pub fn replaced(&self, issuer: &IssuerId, stream: &str) -> &[Replaced] {
+        self.inner.replaced(issuer, stream)
+    }
+
+    /// [`HeadCheckpoints::replaced_after_theft`].
+    pub fn replaced_after_theft(&self) -> u64 {
+        self.inner.replaced_after_theft()
     }
 
     /// Forks seen since this store was opened. Held in memory only.
@@ -264,11 +296,10 @@ impl DurableKnowledgeStore {
         let path = path.as_ref();
         let mut store = KnowledgeStore::new();
         for (i, bytes) in existing_entries(path)?.iter().enumerate() {
+            of_this_form(i, bytes)?;
             let e: RecordEntry = decode(i, bytes)?;
-            if e.version != ENTRY_VERSION {
-                return Err(DurableOpenError::Unreadable { entry: i, why: format!("version {}", e.version) });
-            }
             let attribution = restore_attribution(i, e.attribution)?;
+            // A later entry for a record is its issuer's newer signature: the last one stands.
             store.insert_verified(e.signed, attribution);
         }
         let journal = Journal::open(path, RECORDS_STREAM).map_err(DurableOpenError::Io)?;
@@ -279,22 +310,21 @@ impl DurableKnowledgeStore {
     pub async fn put_signed(
         &mut self,
         signed: SignedRecord,
+        fleet: Option<sig::FleetId>,
         members: &impl MemberKeySource,
         external: &TrustedExternalIssuers,
     ) -> Result<Attribution, PutRefusal> {
-        let attribution = match self.store.verify_signed(&signed, members, external) {
-            Ok(a) => a,
+        let attribution = match self.store.decide(&signed, fleet, members, external) {
+            Ok(Decided::Store(a)) => a,
+            // Held already, by a signature that counts at least as much: nothing new to persist.
+            Ok(Decided::Held(a)) => return Ok(a),
             Err(refusal) => {
                 self.store.note_refusal(&refusal);
                 return Err(refusal);
             }
         };
-        // Already held and verified: nothing new to persist.
-        if self.store.attribution(signed.record.id()).is_some_and(Attribution::is_verified) {
-            return Ok(attribution);
-        }
         let Some(persisted) = persist_attribution(&attribution) else {
-            // verify_signed only ever returns Verified; refuse rather than write something else.
+            // `decide` only ever says to store a Verified one; refuse rather than write something else.
             let refusal = PutRefusal::NotPersisted("not a verified attribution".to_string());
             self.store.note_refusal(&refusal);
             return Err(refusal);
@@ -309,7 +339,8 @@ impl DurableKnowledgeStore {
             self.store.note_refusal(&refusal);
             return Err(refusal);
         }
-        Ok(self.store.insert_verified(signed, attribution))
+        self.store.insert_verified(signed, attribution.clone());
+        Ok(attribution)
     }
 
     /// The store, for reading and resolution.
@@ -326,6 +357,7 @@ mod tests {
     use crate::knowledge::store::Head;
     use crate::knowledge::{KnowledgeRecord, Link, LinkKind, RecordId, RecordKind};
     use crate::node_id::NodeId;
+    use crate::mandate::test_sign::FLEET;
     use ed25519_dalek::SigningKey;
     use std::collections::HashMap;
     use std::path::PathBuf;
@@ -367,8 +399,7 @@ mod tests {
                 seq,
                 prev: prev.map(|p| p.head.digest()),
             };
-            let signature = mycelium_core::tls::sign_bytes(&self.sk, &head.canonical_bytes()).to_vec();
-            SignedHead { head, signature }
+            SignedHead::sign(head, &sig::SecretKey::ed25519(&self.sk), Some(FLEET)).unwrap()
         }
 
         fn support(&self, release: &ReleaseId) -> SignedRecord {
@@ -384,8 +415,7 @@ mod tests {
                 }],
             )
             .unwrap();
-            let signature = mycelium_core::tls::sign_bytes(&self.sk, &record.canonical_bytes()).to_vec();
-            SignedRecord { record, signature }
+            SignedRecord::sign(record, &sig::SecretKey::ed25519(&self.sk), Some(FLEET)).unwrap()
         }
     }
 
@@ -399,13 +429,13 @@ mod tests {
         let h2 = f.head(2, Some(&h1));
         {
             let mut r = DurableHeadCheckpoints::open(&path).unwrap();
-            assert_eq!(r.offer(&h1, &[], &f.members, &f.ext).await, HeadVerdict::Advanced { from: None, to: 1 });
-            assert_eq!(r.offer(&h2, &[], &f.members, &f.ext).await, HeadVerdict::Advanced { from: Some(1), to: 2 });
+            assert_eq!(r.offer(&h1, &[], Some(FLEET), &f.members, &f.ext).await, HeadVerdict::Advanced { from: None, to: 1 });
+            assert_eq!(r.offer(&h2, &[], Some(FLEET), &f.members, &f.ext).await, HeadVerdict::Advanced { from: Some(1), to: 2 });
         }
         let mut reopened = DurableHeadCheckpoints::open(&path).unwrap();
         assert_eq!(reopened.checkpoint(&f.issuer(), "s").unwrap().seq, 2);
         assert_eq!(
-            reopened.offer(&h1, &[], &f.members, &f.ext).await,
+            reopened.offer(&h1, &[], Some(FLEET), &f.members, &f.ext).await,
             HeadVerdict::StaleHead { held: 2, offered: 1 }
         );
     }
@@ -421,7 +451,7 @@ mod tests {
         let id = signed.record.id().clone();
         {
             let mut s = DurableKnowledgeStore::open(&path).unwrap();
-            assert!(s.put_signed(signed, &f.members, &f.ext).await.unwrap().is_verified());
+            assert!(s.put_signed(signed, Some(FLEET), &f.members, &f.ext).await.unwrap().is_verified());
         }
         let reopened = DurableKnowledgeStore::open(&path).unwrap();
         assert!(reopened.store().attribution(&id).unwrap().is_verified());
@@ -433,6 +463,7 @@ mod tests {
             &IssuerId::new("provider").unwrap(),
             &strict,
             2_000,
+            Some(FLEET),
             &f.members,
             &f.ext,
         );
@@ -445,11 +476,13 @@ mod tests {
         let f = fixture();
         let path = temp_path("refused");
         let mut forged = f.support(&ReleaseId::new("svc", "1.0"));
-        forged.signature[0] ^= 0xff;
+        let mut bytes = forged.signature.to_bytes();
+        bytes[40] ^= 0xff;
+        forged.signature = sig::Signature::from_bytes(&bytes).unwrap();
         let id = forged.record.id().clone();
         {
             let mut s = DurableKnowledgeStore::open(&path).unwrap();
-            assert!(s.put_signed(forged, &f.members, &f.ext).await.is_err());
+            assert!(s.put_signed(forged, Some(FLEET), &f.members, &f.ext).await.is_err());
         }
         assert!(DurableKnowledgeStore::open(&path).unwrap().store().get(&id).is_none());
     }
@@ -479,5 +512,58 @@ mod tests {
         let path = temp_path("fresh");
         let r = DurableHeadCheckpoints::open(&path).unwrap();
         assert!(r.checkpoint(&IssuerId::new("x").unwrap(), "s").is_none());
+    }
+
+    /// **A journal of 2.x is named, and refuses the open.** Its entry is the one 2.41 to 2.46 wrote: `version` 1, and a signature as a
+    /// list of 64 numbers. So is a journal of checkpoints, which did not say what key had signed one.
+    #[tokio::test]
+    async fn a_record_journal_of_2_x_is_named_and_not_opened() {
+        let f = fixture();
+        let signed = f.support(&ReleaseId::new("svc", "1.0"));
+        let path = temp_path("two-x");
+        let entry = serde_json::json!({
+            "version": 1,
+            "signed": { "record": signed.record, "signature": vec![7u8; 64] },
+            "attribution": { "member": f.node.to_string(), "key": vec![4u8; 32], "revoked_at_storage": false },
+        });
+        {
+            let j = Journal::open(&path, "knowledge/test-two-x").unwrap();
+            j.append(serde_json::to_vec(&entry).unwrap()).await.unwrap();
+        }
+        let heads = temp_path("two-x-heads");
+        {
+            let j = Journal::open(&heads, "knowledge/test-two-x-heads").unwrap();
+            let entry = serde_json::json!({ "version": 1, "issuer": "node:127.0.0.1:7401", "stream": "s", "checkpoint": { "seq": 3, "digest": vec![1u8; 32] } });
+            j.append(serde_json::to_vec(&entry).unwrap()).await.unwrap();
+        }
+        assert!(matches!(DurableHeadCheckpoints::open(&heads).err(), Some(DurableOpenError::Release2x)));
+        let refused = DurableKnowledgeStore::open(&path).err().expect("refused");
+        assert!(matches!(refused, DurableOpenError::Release2x), "{refused:?}");
+        let said = refused.to_string();
+        assert!(said.contains("Mycelium 2.x") && said.contains("move the file away"), "{said}");
+    }
+
+    /// A record its issuer signed again is written down as such: after a reopen the new signature stands.
+    #[tokio::test]
+    async fn a_record_signed_again_survives_a_reopen_with_its_new_signature() {
+        let f = fixture();
+        let path = temp_path("again");
+        let old = f.support(&ReleaseId::new("svc", "1.0"));
+        let new_sk = SigningKey::from_bytes(&[6; 32]);
+        let new = SignedRecord::sign(old.record.clone(), &sig::SecretKey::ed25519(&new_sk), Some(FLEET)).unwrap();
+        let old_pk = f.sk.verifying_key().to_bytes();
+        let stolen = HashMap::from([(
+            f.node.clone(),
+            MemberKeys { retained: vec![new_sk.verifying_key().to_bytes(), old_pk], revoked: [old_pk].into_iter().collect(), ..Default::default() },
+        )]);
+        {
+            let mut s = DurableKnowledgeStore::open(&path).unwrap();
+            s.put_signed(old.clone(), Some(FLEET), &f.members, &f.ext).await.unwrap();
+            s.put_signed(new.clone(), Some(FLEET), &stolen, &f.ext).await.unwrap();
+            s.put_signed(old, Some(FLEET), &stolen, &f.ext).await.unwrap();
+        }
+        assert_eq!(read_journal(&path).unwrap().len(), 2, "the last one was not news");
+        let reopened = DurableKnowledgeStore::open(&path).unwrap();
+        assert_eq!(reopened.store().signature(new.record.id()), Some(&new.signature));
     }
 }

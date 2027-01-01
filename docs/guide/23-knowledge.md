@@ -143,11 +143,21 @@ verified against a key the reader trusts. Two kinds of issuer, two key sources:
   external key can never impersonate a member.
 
 ```rust
-let signature = agent.sign_knowledge_record(&record)?;       // this node, as a member
-let signed = SignedRecord { record, signature: signature.to_vec() };
-let attribution = store.put_signed(signed, &members, &external)?;  // verified, or a PutRefusal
+let signature = agent.sign_knowledge_record(&record)?;       // this node, as a member, for its fleet
+let signed = SignedRecord { record, signature };
+
+// At a reader: its own fleet, and its own view of whose key is whose.
+let (fleet, members) = (reader.fleet_id(), reader.knowledge_member_keys());
+let attribution = store.put_signed(signed, fleet, &members, &external)?;  // verified, or a PutRefusal
 // `store.refusal_counts()` tells you what was refused and why, by class.
+
+// An outside issuer, with its own key. It is in no fleet, and signs once for every reader.
+let signed = SignedRecord::sign(record, &SecretKey::ed25519(&key), None)?;
 ```
+
+A member's record is signed for its fleet and counts in no other. `sign_knowledge_head(head).await` does the same for the head of the node's own
+stream, and refuses one that does not continue the head it signed last there: a node makes no fork of its own. What exactly is signed, and how to check it without Mycelium, is in the
+[signature reference](../reference/signatures.md#what-a-knowledge-record-signs).
 
 `put_signed` is the verified path; the legacy `put` accepts an unsigned record and `classify_eligible`
 reports which records may be *presented* to a reader under the configured rules. The strength of the
@@ -155,10 +165,95 @@ member path rests on the fleet CA: a member's keys are the ones its certificate 
 can add one. Design records: [`knowledge-issuer-binding.md`](../design/knowledge-issuer-binding.md),
 [`knowledge-validity.md`](../design/knowledge-validity.md).
 
+### After a rotation, and after a start
+
+A record says what was so when it was made. A head says how a stream stands **now**, and somebody who has left cannot say that. So:
+
+| Under a key its node has replaced | A reader |
+|---|---|
+| a record dated up to the replacement | counts it |
+| a record dated later | refuses it, `after_key_ended`, when it is stored and in `classify_eligible` |
+| a head | refuses it, `SignedUnderRetiredKey`. The records it points at are not affected |
+| a head below one under the present key | takes it as a link: the newer head names it by digest |
+| a member's cohort declaration | refuses it |
+
+A node holds the newest head of each of its streams, on its disk where it has `[persistence]`, and gives them all under its present key.
+**It does not send them**: Mycelium has no transport for heads, and the application that sent them first sends them again at two moments.
+
+```rust
+agent.rotate_identity(propagation).await?;
+for head in agent.own_knowledge_heads().await? { publish(head); }     // after a rotation
+
+agent.start().await?;
+for head in agent.own_knowledge_heads().await? { publish(head); }     // after a start, which can take a new key too
+```
+
+**Where keys are asked again:** `classify_eligible` asks of each record whether its key counts now. `classify`, `standing` and the context selector
+go by what was found when the record was stored, and `put_signed` answers `Ok` for a record it holds, whatever has become of its key.
+
+Until then readers keep the checkpoint they had and do not move on. The node gives only heads it made and held, never one it finds in the
+shared store: somebody with its old key could have put one there. Without `[persistence]` a restarted node holds none; the
+application signs its newest heads anew. **After a loss take the last head from your own records, never from the shared store.** A node
+cannot see from inside that its file `knowledge/own-heads.journal` is gone, or that an older backup was put back: it would sign a head
+that forks its stream. An outside issuer's heads count under the keys its readers are configured with.
+
+**A back-dated record under a replaced key counts.** Its date is its signer's word, and nothing in it shows that it was made later. A
+replaced key is not a stolen one: whoever fears that somebody kept a copy calls the key stolen, as below, and then nothing it signed
+counts.
+
+### After a key is stolen
+
+A record under a key its node [called stolen](../operations/cert-rotation.md) counts for nothing, also one dated long before the theft.
+It is kept, and is still that node's as history. The date cannot help: the signer writes it, and a thief would write an
+earlier one. Nor can its neighbours, as in a chain: each knowledge record stands alone, so nothing shows that it was there before
+the theft.
+
+So an honest node signs again, under its new key, what should still count:
+
+1. **Take the records from what you know you made**, not from a shared store: the thief's may lie there under your name. That is why
+   there is no call that signs everything again.
+2. **Sign first your withdrawals and replacements**: the records with a `Retracts` or `Supersedes` link. They fall with the stolen key like
+   any other, and what they had withdrawn would count again.
+3. **Sign each of the others and send it as before.** It is the same record, with the same id, so links to it stand.
+
+   ```rust
+   for record in made_by_me {
+       let signature = agent.sign_knowledge_record(&record)?;
+       publish(SignedRecord { record, signature });             // however you sent it the first time
+   }
+   ```
+
+   A reader that holds it puts it through `put_signed` again. The new signature takes the place of the one that no longer counts,
+   on disk too in a `DurableKnowledgeStore`.
+4. **Send your streams' heads again**: `own_knowledge_heads()` gives the newest of each under the new key, and it names the older ones by
+   digest.
+
+**What readers do until then.** Support you had withdrawn stays out at a reader that held the withdrawal before it learned of the theft, with
+the reason `WithdrawnUnderStolenKey`: the withdrawal may be yours or the thief's, and the reader takes the more careful reading. A thief can
+withdraw good support of yours this way before the theft is known: `WithdrawnUnderStolenKey { by }` names its record, and you lift it, or
+publish the support anew in a new record. By the same reading a
+challenge, or a provider's word against its own release, counts again, whoever withdrew it. A withdrawal that arrives after the theft is
+known does nothing. Two readers can therefore differ, by what each held before. To lift one the thief made, withdraw it: a record of
+yours with a `Retracts` link to the thief's. Signing the withdrawn record again does not lift it. A lift lasts over your next planned
+rotation, unless the withdrawal is dated later than the lift: a thief can date one far ahead. Then
+publish a new lift under the new key. To take a lift back, sign the first withdrawal again.
+
+**A stream the thief moved goes on.** A reader that took the thief's head holds it as its checkpoint. Once the key is called stolen, your
+head under the new key takes its place, whatever the two numbers; the reader answers `ReplacedAfterTheft` and counts it. The records the thief's
+head pointed at were signed with the stolen key, so they count for nothing there. They stay as history.
+
+**Your readers remember that it happened.** An issuer could do the same to its own stream: call its key stolen and offer a new first head, so that
+what it published before seems not to exist. So a reader keeps what it held before, over restarts (`replaced`), and marks a fork it had noted there as
+from before the theft. [Tenure rules](21-mandates.md) decide nothing from such a stream until its heads pass the earlier checkpoint
+again, or the reader is given a baseline.
+
+An outside issuer does the same after a change of key; its readers `untrust` the name and `trust` the new key. After a
+planned replacement of a node's key only its newest heads are sent again.
+
 ## Cohorts and budgets
 
 A **cohort** is a population declared *at admission* by an operator — `CohortDeclaration { operator,
-cohort, seq, members, valid_from_ms, valid_until_ms }`, signed — and read through a
+cohort, seq, members, valid_from_ms, valid_until_ms }`, signed for one fleet (`SignedCohortDeclaration::sign`) — and read through a
 `CohortView::trusting([operator])`. Two things use it: challenge admission (a threshold *by group*,
 not by member, so a colluding population inside every member's own cap is still one population) and
 the **cohort budget** at a provider: `CohortBudget::new(per_cohort, undeclared)` returns an `Arc`;
@@ -170,7 +265,8 @@ watch `cohort_budget_refusals()`. Design record: [`knowledge-cohorts.md`](../des
 
 `DurableKnowledgeStore::open(path)` and `DurableHeadCheckpoints::open(path)` persist through the
 node-local journal — **persist, then apply** — so a restart does not forget a verified record or a
-signed stream head. Both are files an operator backs up beside `auto_cert_dir`; neither is gossiped.
+signed stream head. Both are files an operator backs up beside `auto_cert_dir`; neither is gossiped. A record journal that a 2.x
+release wrote does not open, and the error says so: move the file away, and have its issuers sign their records again.
 
 ## Selecting context for a run (adopter-surface Y1)
 

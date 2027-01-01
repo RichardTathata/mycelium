@@ -293,7 +293,7 @@ impl KnowledgeRecord {
         &self.links
     }
 
-    /// The exact bytes a signature is taken over, and which the id hashes.
+    /// The exact bytes a signature covers, as the payload of the signing envelope, and which the id hashes.
     ///
     /// Begins with the **kind's** tag, so an observation's signature can never authenticate an
     /// assessment. Length-prefixed throughout for the same reason the federation objects are: two
@@ -320,12 +320,6 @@ impl KnowledgeRecord {
         let mut h = Sha256::new();
         h.update(self.canonical_bytes());
         h.finalize().into()
-    }
-
-    /// Does `signature` verify over this record under `key`?
-    #[cfg(feature = "tls")]
-    pub fn verify(&self, key: &[u8; 32], signature: &[u8]) -> bool {
-        mycelium_core::tls::verify_bytes(key, &self.canonical_bytes(), signature)
     }
 }
 
@@ -483,25 +477,5 @@ mod tests {
         ).unwrap();
         assert_ne!(a.canonical_bytes(), b.canonical_bytes());
         assert_ne!(a.id(), b.id(), "a concatenation-ambiguous encoding would collide identities");
-    }
-
-    // ── signing ─────────────────────────────────────────────────────────────────────────────
-
-    #[test]
-    fn a_signed_record_verifies_and_a_re_signed_variant_does_not_pass_as_it() {
-        use ed25519_dalek::SigningKey;
-        let sk = SigningKey::from_bytes(&[5u8; 32]);
-        let pk = sk.verifying_key().to_bytes();
-
-        let r = record("node-a", RecordKind::Assessment, "svc/health");
-        let sig = mycelium_core::tls::sign_bytes(&sk, &r.canonical_bytes());
-        assert!(r.verify(&pk, &sig));
-
-        // Same issuer, same subject, different kind — the signature must not carry over.
-        let other = record("node-a", RecordKind::Observation, "svc/health");
-        assert!(
-            !other.verify(&pk, &sig),
-            "an assessment's signature must not authenticate an observation"
-        );
     }
 }

@@ -168,6 +168,16 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Breaking: knowledge records, stream heads, cohort declarations and rights heads are signed in the signing envelope**
+  (`deprecations.md` §289). A member's are for its fleet and count in no other, also under the same name and key; an outside
+  issuer's name no fleet and read everywhere. The form follows from the issuer's name. Every reader takes its own fleet's id.
+  `sign_knowledge_head` is new: a node had no call to sign its own stream's head. A record under a key its member replaced counts up
+  to the replacement; a head and a cohort declaration need the present key, and `own_knowledge_heads` gives a node's heads under it after
+  a rotation or a start. A record journal of 2.x does not open, and says so.
+  `mycelium-wasm-host` turns on `mycelium`'s `tls` feature; `PublishedRightsHead::verify` answers why where
+  `verify_published_head` answered `false`.
+- **A knowledge record its issuer signed again counts again** (§289). A reader kept the first signature for good, so after a
+  key was called stolen its owner could not bring back a record that a reader held.
 - **A flood of refusals no longer refuses other callers' permits** (2026-12-27, #1079, `docs/guide/deprecations.md` §254). A refusal is
   answered at once and its record follows; while 32 refusals wait for the disk, a further one is counted and not recorded. New on
   `/stats`: `evidence_refusals_not_recorded`. The guarantee `ae.recorded_before_dispatch` (rev 3) speaks of the decisions that let
@@ -304,6 +314,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Rights whose allocation is in doubt are not given out twice** (#1191). When the disk did not answer in time, `RightsLedger` told
+  the allocator `DeliveryUnknown` and went on. If the record landed after all, the next open counted it as live, beside the right the
+  allocator had given to somebody else instead. The ledger now refuses every further change of rights as `LedgerRefusal::Unsettled`
+  until it is opened again and has read what is on the disk. A full queue wrote nothing and stops nothing. `LedgerRefusal` has one
+  variant more.
 - **`mycelium-artifact publish` refuses a name every node refuses** (#1128): one of the shadow lane's or of the substrate's. It signed
   and stored the line, and no node took it. The gateway's publish route refuses a shadow-lane name too.
 - **A silent holder no longer holds up a stem's installs** (2026-12-27). A stem fetched artifacts inside its provisioning round, one after

@@ -162,6 +162,7 @@ call, a grant, a role claim, a published fact or a TLS handshake under it is ref
 |---|---|---|
 | When | whenever a newer key replaces it. The node writes the record itself | when you say so |
 | What it signed before | stays the node's own: its audit records still verify | no longer verifies |
+| [Knowledge](../guide/23-knowledge.md#after-a-rotation-and-after-a-start) it signed | records dated up to the replacement count; its stream heads count once the application has sent them again | counts once the node has signed it again |
 | You give | nothing | **the time**: the last moment the key was certainly safe |
 | `GET /stats` | `kv_retired_key_refused` | `kv_revoked_key_refused` |
 
@@ -169,7 +170,7 @@ A few frames in `kv_retired_key_refused` after a rotation are its last writes, o
 state pull. A number that goes on rising is somebody still using the old key.
 
 **A node retires a replaced key at two moments:** at the end of `rotate_identity`, and at its first start with a new key, such as
-after `tls issue --force`. Nothing is asked of you.
+after `tls issue --force`. Nothing is asked of you, unless an application of yours publishes knowledge streams (the table above).
 
 - **With `[persistence]`** the node keeps the old key's certificate and the highest stamp it signed, in
   `{persistence.base_path}/identity/signed-stamps.jsonl`, and needs no peer to retire it. It is written a few times a minute while the

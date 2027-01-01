@@ -19,11 +19,11 @@
 //! multi-GB pull never blocks the provision tick and a round never double-starts an artifact.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use mycelium::control::ledger::{PublishedRightsHead, RightsLedger};
+use mycelium::control::ledger::RightsLedger;
 use mycelium::mandate::PrincipalId;
 use mycelium::decision::{DecisionSink, InputSnapshot, OutcomeKind, Provenance};
 use mycelium::sig::KeyId;
@@ -188,8 +188,8 @@ struct Hosted {
 /// allocator's record; the provisioner never allocates to itself.
 ///
 /// The head (`rights/head/{holder}`) is republished after every ledger event the provisioner
-/// causes, signed with `signing_key` when one was given — without a key the head goes out
-/// unsigned, and a reader must treat it as a claim without proof.
+/// causes, signed with `signing_key` for the node's fleet when one was given — without a key, or on a node with no `[tls]`,
+/// which is in no fleet, the head goes out unsigned, and a reader must treat it as a claim without proof.
 pub struct InstallRights {
     /// Shared with the tasks that record refusals and publish the head. Lock-order table row 37:
     /// `try_lock` on the admission path (never blocking `provision_round`), `lock().await` in
@@ -197,7 +197,9 @@ pub struct InstallRights {
     pub(crate) ledger: Arc<tokio::sync::Mutex<RightsLedger>>,
     pub(crate) holder: PrincipalId,
     pub(crate) resource: String,
-    signing_key: Option<ed25519_dalek::SigningKey>,
+    signing_key: Option<mycelium::sig::SecretKey>,
+    /// Whether it was said that a head goes out unsigned although a key was given.
+    said_unsigned: AtomicBool,
     /// Tripwire: installs refused because the node held too few units (or the ledger was busy) —
     /// under `EnforceAllocated`, the only profile that enforces a rights-backed bound (ADR §7).
     refusals: AtomicU64,
@@ -209,25 +211,23 @@ pub struct InstallRights {
 impl InstallRights {
     /// Publish the holder's current head into `rights/head/{holder}`, signed when a key is held.
     fn publish_head(&self, agent: &GossipAgent, ledger: &RightsLedger) {
-        use ed25519_dalek::Signer;
         let head = ledger.head(&self.holder);
-        let signature = self
-            .signing_key
-            .as_ref()
-            .map(|k| k.sign(&head.canonical_bytes()).to_bytes().to_vec())
-            .unwrap_or_default();
+        let signed = match (&self.signing_key, agent.fleet_id()) {
+            (Some(key), Some(fleet)) => head.clone().sign(key, fleet).ok(),
+            (Some(_), None) => {
+                if !self.said_unsigned.swap(true, Ordering::Relaxed) {
+                    tracing::warn!(
+                        holder = %self.holder,
+                        "the rights head goes out unsigned: this node has no [tls] identity, so it is in no fleet to sign for"
+                    );
+                }
+                None
+            }
+            (None, _) => None,
+        };
         let key = format!("{}{}", mycelium::signal::kv_ns::RIGHTS_HEAD, self.holder);
-        let _ = agent.kv().set(key.as_str(), PublishedRightsHead { head, signature }.encode());
+        let _ = agent.kv().set(key.as_str(), signed.unwrap_or_else(|| head.unsigned()).encode());
     }
-}
-
-/// Verify a published head against the holder's Ed25519 public key. `false` for an unsigned
-/// head: unsigned means unproven, and a reader that wanted proof did not get it.
-pub fn verify_published_head(published: &PublishedRightsHead, key: &[u8; 32]) -> bool {
-    use ed25519_dalek::{Signature, Verifier, VerifyingKey};
-    let Ok(vk) = VerifyingKey::from_bytes(key) else { return false };
-    let Ok(sig) = Signature::from_slice(&published.signature) else { return false };
-    vk.verify(&published.head.canonical_bytes(), &sig).is_ok()
 }
 
 /// A capability this node has provisioned and is now hosting: the advertisement registration
@@ -650,8 +650,8 @@ impl Provisioner {
     /// Bound concurrent installs by the rights this node **holds** in `ledger` for `resource`
     /// (item 4 PR 4c): a round starts an install only while `reserved + live + 1 ≤ held units`,
     /// and refuses — recording `admission.rejected` in the ledger — otherwise. The head is
-    /// published into `rights/head/{holder}` now and after every refusal, signed when
-    /// `signing_key` is given. The ledger is the allocator's record: allocate the node's rights
+    /// published into `rights/head/{holder}` now and after every refusal, signed for the node's fleet when
+    /// `signing_key` is given and the node has a `[tls]` identity. The ledger is the allocator's record: allocate the node's rights
     /// there before attaching it, or every install is refused (a refused install is not a
     /// silent skip — see [`rights_refusals`](Self::rights_refusals)).
     pub fn with_install_rights(
@@ -665,7 +665,8 @@ impl Provisioner {
             ledger: Arc::new(tokio::sync::Mutex::new(ledger)),
             holder,
             resource: resource.into(),
-            signing_key,
+            signing_key: signing_key.as_ref().map(mycelium::sig::SecretKey::ed25519),
+            said_unsigned: AtomicBool::new(false),
             refusals: AtomicU64::new(0),
             would_refuse: AtomicU64::new(0),
         });
@@ -2679,11 +2680,29 @@ mod tests {
     }
 
     async fn live_agent() -> Arc<GossipAgent> {
+        live_agent_with(|_| {}).await
+    }
+
+    /// The same, with a `[tls]` identity, so in a fleet; its certificates' directory, for the test to remove.
+    async fn live_agent_in_a_fleet() -> (Arc<GossipAgent>, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("prov-fleet-{}-{}", std::process::id(), alloc_port()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let agent = live_agent_with(|cfg| {
+            let mut tls = mycelium::TlsConfig::default();
+            tls.auto_cert_dir = dir.clone();
+            cfg.tls = Some(tls);
+        })
+        .await;
+        (agent, dir)
+    }
+
+    async fn live_agent_with(tune: impl Fn(&mut mycelium::GossipConfig)) -> Arc<GossipAgent> {
         for _ in 0..16 {
             let port = alloc_port();
             let id = mycelium::NodeId::new("127.0.0.1", port).unwrap();
             let mut cfg = mycelium::GossipConfig::default();
             cfg.bind_port = port;
+            tune(&mut cfg);
             let agent = Arc::new(GossipAgent::new(id, cfg));
             if agent.start().await.is_ok() {
                 return agent;
@@ -3055,6 +3074,7 @@ mod tests {
     /// head says the holder holds nothing.
     #[tokio::test]
     async fn an_install_is_refused_and_recorded_when_the_node_holds_no_rights() {
+        use mycelium::control::ledger::PublishedRightsHead;
         let agent = live_agent().await;
         let host = Arc::new(WasmHost::new().expect("engine"));
         let mut source = InMemorySource::new();
@@ -3062,7 +3082,9 @@ mod tests {
         let mut catalog = InstallableCatalog::new();
         catalog.add(InstallableEntry::new(Capability::new("text", "echo"), id));
         let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
-        prov.with_install_rights(rights_ledger("none"), principal("node-a"), "installs", None);
+        // A key, on a node of no fleet: there is nothing to sign for.
+        let key = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
+        prov.with_install_rights(rights_ledger("none"), principal("node-a"), "installs", Some(key));
         agent.set_control_profile(mycelium::control::Profile::EnforceAllocated);
 
         let _req = declare_and_await_demand(&agent, "text", "echo").await;
@@ -3078,8 +3100,7 @@ mod tests {
             .expect("head decodes");
         assert_eq!(published.head.holder, principal("node-a"));
         assert!(published.head.totals.is_empty(), "nothing held: {:?}", published.head.totals);
-        assert!(!published.is_signed(), "no key was given, so the head is a claim without proof");
-        assert!(!verify_published_head(&published, &[0u8; 32]), "unsigned never verifies");
+        assert!(!published.is_signed(), "the node is in no fleet, so the head is a claim without proof");
     }
 
     /// ADR §7, shadow before enforcement: with no rights allocated and the node's profile left at
@@ -3111,10 +3132,11 @@ mod tests {
     /// install is as consumed as one in flight.
     #[tokio::test]
     async fn installs_are_bounded_by_the_allocated_units_and_the_head_is_signed() {
-        use mycelium::control::ledger::{Right, RightState};
+        use ed25519_dalek::SigningKey;
+        use mycelium::control::ledger::{PublishedRightsHead, Right, RightState};
         use mycelium::mandate::TermId;
 
-        let agent = live_agent().await;
+        let (agent, dir) = live_agent_in_a_fleet().await;
         let host = Arc::new(WasmHost::new().expect("engine"));
         let mut source = InMemorySource::new();
         let id_a = source.insert(ECHO_COMPONENT.to_vec());
@@ -3138,8 +3160,9 @@ mod tests {
             })
             .await
             .expect("allocated");
-        let signing = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
-        let public = signing.verifying_key().to_bytes();
+        let signing = SigningKey::from_bytes(&[7u8; 32]);
+        let public = |sk: &SigningKey| mycelium::sig::SecretKey::ed25519(sk).public().clone();
+        let (holders, anothers) = (public(&signing), public(&SigningKey::from_bytes(&[9u8; 32])));
 
         let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
         prov.with_install_rights(ledger, principal("node-b"), "installs", Some(signing));
@@ -3157,14 +3180,16 @@ mod tests {
             .expect("head decodes");
         assert_eq!(published.head.totals, vec![("installs".to_string(), 1)]);
         assert!(published.is_signed());
-        assert!(verify_published_head(&published, &public), "signed by the holder's key");
-        assert!(!verify_published_head(&published, &[9u8; 32]), "and by no other");
+        let fleet = agent.fleet_id().expect("the node's fleet");
+        assert_eq!(published.verify(&principal("node-b"), fleet, &[holders]), Ok(()), "signed by the holder's key, for its fleet");
+        assert!(published.verify(&principal("node-b"), fleet, &[anothers]).is_err(), "and by no other");
 
         // A live install still consumes the unit: a later round refuses again rather than
         // starting the second artifact once the first is serving.
         wait_live(&prov, 1).await;
         assert_eq!(prov.provision_round(), 0, "the one unit is consumed by the live install");
         assert_eq!(prov.rights_refusals(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
