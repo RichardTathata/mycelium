@@ -35,10 +35,10 @@ This feature is turned on in code: every node has it, from `agent.kv()`.
 
 ## See it work
 
-The [example index](../../examples/README.md#the-capability-matrix) lists
-[`three_node_demo`](../../examples/README.md#the-capability-matrix), whose `overlay` node serves the log routes to the
-Python SDK and to the overlay scenarios under `tests/overlay/` (S11 the group consumer's failover, S13 a shared
-reasoning log).
+[Keep one log that everybody writes into](../examples/harvest-log.md) shows it as a moving diagram and walks through the
+code of [`harvest_log`](../../examples/README.md#the-capability-matrix), which CI runs on every change. The overlay
+scenarios under `tests/overlay/` drive the log routes of the gateway from the Python SDK (S11 the group consumer's
+failover, S13 a shared reasoning log).
 
 ## What it guarantees, and what it does not
 

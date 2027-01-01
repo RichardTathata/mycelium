@@ -41,8 +41,11 @@ This feature is turned on in code.
 
 ## See it work
 
-No runnable example exists: the [example index's capability matrix](../../examples/README.md#the-capability-matrix)
-has no row for this feature. The CI job `Scaffold` runs it against the Python scaffold's node: declare, watch, an
+[Compare the fleet with its files](../examples/bike-depots.md) shows it as a moving diagram and walks through the
+code of [`bike_depots`](../../examples/README.md#the-capability-matrix), which CI runs on every change. It uses
+`Watch` from the program, not the command: a changed file, and a refused one.
+
+The CI job `Scaffold` runs it against the Python scaffold's node: declare, watch, an
 edit reaching the fleet, a refused unit leaving the previous declaration, Ctrl-C retracting. The tests are in
 [`src/declare.rs`](../../src/declare.rs): `a_unit_edit_is_redeclared_and_the_old_handle_retracted`,
 `a_unit_wire_check_refuses_keeps_the_previous_declaration`,

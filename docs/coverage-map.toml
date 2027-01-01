@@ -20,6 +20,7 @@
 "docs/brand/README.md" = { state = "old", fate = "kept" }
 "docs/capabilities.md" = { state = "old", fate = "replaced", into = ["docs/features/README.md", "examples/README.md"] }
 "docs/develop/README.md" = { state = "refreshed", fate = "new" }
+"docs/examples/bike-depots.md" = { state = "refreshed", fate = "new" }
 "docs/examples/card-feed.md" = { state = "refreshed", fate = "new" }
 "docs/examples/catalog.md" = { state = "refreshed", fate = "new" }
 "docs/examples/community.md" = { state = "refreshed", fate = "new" }
@@ -31,12 +32,14 @@
 "docs/examples/first-stem-fleet.md" = { state = "refreshed", fate = "new" }
 "docs/examples/fleet-reasoning.md" = { state = "refreshed", fate = "new" }
 "docs/examples/guardrail-fleet.md" = { state = "refreshed", fate = "new" }
+"docs/examples/harvest-log.md" = { state = "refreshed", fate = "new" }
 "docs/examples/langgraph.md" = { state = "refreshed", fate = "new" }
 "docs/examples/mailbox-llm.md" = { state = "refreshed", fate = "new" }
 "docs/examples/microgrid.md" = { state = "old", fate = "new" }
 "docs/examples/procurement-authority.md" = { state = "refreshed", fate = "new" }
 "docs/examples/reading-the-diagrams.md" = { state = "refreshed", fate = "new" }
 "docs/examples/redistribution-cn.md" = { state = "refreshed", fate = "new" }
+"docs/examples/repair-manuals.md" = { state = "refreshed", fate = "new" }
 "docs/examples/stigmergy.md" = { state = "refreshed", fate = "new" }
 "docs/examples/strands-fleet.md" = { state = "refreshed", fate = "new" }
 "docs/examples/strict-eligibility.md" = { state = "refreshed", fate = "new" }

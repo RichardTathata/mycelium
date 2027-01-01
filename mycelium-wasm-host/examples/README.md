@@ -12,6 +12,7 @@ From the repository root, with the pinned Rust toolchain and loopback sockets:
 
 ```sh
 cargo run -p mycelium-wasm-host --example first_stem_fleet
+cargo run -p mycelium-wasm-host --example repair_manuals
 ```
 
 ## What it demonstrates
@@ -19,6 +20,10 @@ cargo run -p mycelium-wasm-host --example first_stem_fleet
 Three generic hosts, a signed echo component, a declared floor of two providers,
 a useful invocation, and replacement after graceful removal. Four `PASS:` lines
 confirm the assertions. This is not a crash or partition recovery benchmark.
+
+`repair_manuals`: a signed file installed with a confined set-up command, and a publisher kept to the names it may
+provide. [Its page](../../docs/examples/repair-manuals.md) walks through the code. It needs `python3`, and macOS or
+Linux 6.7 or later with Landlock.
 
 ## Dev notes
 

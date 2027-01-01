@@ -129,6 +129,7 @@ not to raw source. The suite READMEs carry the per-example walkthrough + the exa
 | **Start here** — the zero-setup ladder, one file each | | | | | | | | | | | |
 | [`hello_mesh`](../docs/guide/01-gossip-kv.md#the-example) · [src](hello_mesh.rs) | ● | · | · | · | Intro | CLI | · | · | · | · | · |
 | [`hello_capability`](../docs/guide/02-capabilities.md#02--capabilities-find-nodes-by-what-they-do) · [src](hello_capability.rs) | · | · | · | ● | Intro | CLI | · | · | · | · | [✓](units/hello_capability/) |
+| [`repair_manuals`](../docs/examples/repair-manuals.md) · [src](../mycelium-wasm-host/examples/repair_manuals.rs) | ○ | · | · | ● | Adv | CLI | · | · | · | ✓ | · |
 | [`first_stem_fleet`](../docs/guide/tutorials/01-first-stem-fleet.md) · [src](../mycelium-wasm-host/examples/first_stem_fleet.rs) | ○ | · | · | ● | Intro | CLI | · | · | · | ✓ | · |
 | [`compare_stem_observations`](../docs/guide/tutorials/06-declared-versus-observed.md) · [src](compare_stem_observations.rs) | · | · | · | · | Intro | CLI | · | · | · | ✓ | · |
 | [`conway`](../docs/guide/01-gossip-kv.md#the-example) · [src](conway.rs) | ● | ○ | · | · | Intro | Web | · | · | ✓ | · | · |
@@ -136,6 +137,8 @@ not to raw source. The suite READMEs carry the per-example walkthrough + the exa
 | [`invoke_skill`](../docs/examples/community.md) · [src](invoke_skill.rs) | ○ | · | · | ● | Intro | CLI | · | · | · | · | · |
 | [`semantic_coordination`](../docs/guide/11-semantic-coordination.md#the-problem-type-erased-coordination) · [src](semantic_coordination.rs) | · | ● | · | ○ | Intro | CLI | · | · | · | · | [✓](units/semantic_coordination/) |
 | **Top-level** — beyond the ladder | | | | | | | | | | | |
+| [`harvest_log`](../docs/examples/harvest-log.md) · [src](harvest_log.rs) | ● | · | · | ○ | Adv | CLI | · | · | · | ✓ | · |
+| [`bike_depots`](../docs/examples/bike-depots.md) · [src](bike_depots.rs) | ● | ○ | · | ● | Adv | CLI | · | · | · | ✓ | [✓](units/bike_depots/) |
 | [`llm_agent`](../docs/guide/02-capabilities.md#the-example) · [src](llm_agent.rs) | ○ | ○ | · | ● | Adv | Web | mock | · | ✓ | · | [✓](units/llm_agent/) |
 | [`coordinator_comparison`](../docs/plans/three_arm_workdist.md#outcome-metrics-decision-level-metrics-deliberately-absent) · [src](coordinator_comparison.rs) | ● | · | · | ● | Adv | CLI | · | · | · | · | · |
 | [`three_arm_workdist`](../docs/plans/three_arm_workdist.md#run-it) · [src](three_arm_workdist.rs) | ● | · | · | ● | Adv | CLI | · | · | · | · | · |

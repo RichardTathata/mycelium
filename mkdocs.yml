@@ -33,6 +33,7 @@ nav:
       - Installation: docs/guide/installation.md
   - The journey:
       - Ten chapters: docs/journey/README.md
+      - Share · One log that everybody writes into: docs/examples/harvest-log.md
       - Signal · Pass over a depot that is full: docs/examples/stigmergy.md
       - Signal · Hand a question to one node: docs/examples/mailbox-llm.md
       - Signal · A pool keeps its size: docs/examples/elastic-intent.md
@@ -41,12 +42,14 @@ nav:
       - Grow · A fleet that grows what it lacks: docs/examples/first-stem-fleet.md
       - Grow · Install after the library is gone: docs/examples/catalog.md
       - Grow · An agent asks two others for help: docs/examples/community.md
+      - Grow · A file and its set-up command: docs/examples/repair-manuals.md
       - Govern · An agent buys, up to a limit: docs/examples/procurement-authority.md
       - Govern · Who may coordinate next: docs/examples/strict-eligibility.md
       - Govern · Hand over a job: docs/examples/curator-handover.md
       - Govern · Which limits hold: docs/examples/guardrail-fleet.md
       - Operate · Ask any node what is wrong: docs/examples/diagnostics.md
       - Operate · Which card an agent runs under: docs/examples/card-feed.md
+      - Operate · Compare the fleet with its files: docs/examples/bike-depots.md
       - Extend · A microgrid with no dispatcher: docs/examples/microgrid.md
       - Extend · Ask for a model by name: docs/examples/fleet-reasoning.md
       - Extend · Answers from a wiki: docs/examples/wiki-chat.md

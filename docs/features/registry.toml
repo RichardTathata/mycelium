@@ -36,8 +36,7 @@
 [[feature]]
 name = "Activation egress proxy"
 page = "activation-egress-proxy.md"
-example = "none"
-example_watch = ["activation_egress", "egress_proxy"]
+example = "repair_manuals"
 ids = ["unit:[activation.confine.egress]", "rule:prov.activation_egress", "guarantee:stem.activation_egress"]
 links = ["concept:activation", "concept:stem", "concept:credential-binding", "unit:[activation.confine]",
          "rule:prov.activation", "guarantee:egress.credentials", "guarantee:egress.allow_list",
@@ -108,8 +107,7 @@ links = ["guarantee:ae.recorded_before_dispatch"]
 [[feature]]
 name = "Declare"
 page = "declare.md"
-example = "none"
-example_watch = ["declare_watch", "declaration_watch"]
+example = "bike_depots"
 ids = ["concept:declaration-watch"]
 
 [[feature]]
@@ -141,8 +139,7 @@ links = ["concept:doctor", "concept:unit-file", "concept:grant", "rule:membershi
 [[feature]]
 name = "Recurring work"
 page = "recurring-work.md"
-example = "none"
-example_watch = ["recurring_work", "schedule"]
+example = "bike_depots"
 ids = ["concept:recurring-work", "unit:[[schedule]]", "rule:sched.run", "rule:sched.missed"]
 links = ["concept:unit-file", "concept:side-effect-contract", "concept:decision-trace"]
 
@@ -165,7 +162,7 @@ links = ["concept:decision-trace", "concept:causal-records", "cargo:mycelium/ote
 [[feature]]
 name = "Log overlay"
 page = "log-overlay.md"
-example = "three_node_demo"
+example = "harvest_log"
 ids = []
 links = []
 
@@ -473,8 +470,7 @@ ids = ["unit:[[activation]]", "concept:activation", "rule:prov.activation", "rul
 [[feature]]
 name = "Confined activations"
 page = "confined-activations.md"
-example = "none"
-example_watch = ["confined_activation", "activation_confine"]
+example = "repair_manuals"
 ids = ["unit:[activation.confine]", "guarantee:stem.activation_confined"]
 
 [[feature]]
