@@ -17,7 +17,7 @@ import asyncio
 import os
 import pytest
 
-from mycelium import MyceliumAgent, DemandStatus, RpcRequest, MailboxEvent, ProtectedSlotError, ProtectedStreamError
+from mycelium import API, MyceliumAgent, DemandStatus, RpcRequest, MailboxEvent, ProtectedSlotError, ProtectedStreamError
 
 # A live suite: it runs only when MYCELIUM_TEST_HOST names a node, and skips itself otherwise, so a
 # directory-wide `pytest mycelium-py/tests` collects it without a node (verification policy rule 3).
@@ -42,6 +42,8 @@ class TestHealth:
         data = agent.health()
         assert data["status"] == "ok"
         assert "node_id" in data
+        assert data["api"] == API, "the generation this SDK speaks, which its first call reads here"
+        assert "version" not in data
 
     def test_stats_responds(self, agent: MyceliumAgent) -> None:
         data = agent.stats()

@@ -1,7 +1,9 @@
 import { refusal } from "./refusal";
-import { DEFAULT_TIMEOUT_MS, authHeaders, baseUrl, resolveToken, type ClientOptions } from "./auth";
+import { DEFAULT_TIMEOUT_MS, baseUrl, resolveToken, type ClientOptions } from "./auth";
+import { nodeFetch, requestHeaders } from "./version";
 import type { CausalOptions } from "./types";
 import { withCausal } from "./wire";
+import { readJson } from "./json";
 /**
  * mycelium/blackboard — TypeScript client for the Mycelium Blackboard.
  *
@@ -61,32 +63,32 @@ export class Blackboard {
     opts: ClientOptions = {},
   ) {
     this.baseUrl = baseUrl(host, port, opts.scheme);
-    this.auth = authHeaders(resolveToken(opts.token));
+    this.auth = requestHeaders(resolveToken(opts.token));
     this.timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   }
 
   /** Post a fact (Linda `out`) — non-destructive. Returns the fact id. */
   async post(attributes: Record<string, string>, payload: Uint8Array): Promise<string> {
-    const r = await fetch(`${this.baseUrl}/gateway/bb/post`, {
+    const r = await nodeFetch(this.baseUrl, "/gateway/bb/post", {
       method: "POST",
       headers: { "Content-Type": "application/json", ...this.auth },
       signal: AbortSignal.timeout(this.timeoutMs),
       body: JSON.stringify({ ns: this.ns, attributes, payload_b64: toB64(payload) }),
     });
     if (!r.ok) throw await refusal("blackboard post", r);
-    return ((await r.json()) as { id: string }).id;
+    return ((await readJson(r)) as { id: string }).id;
   }
 
   /** Non-destructive read (Linda `rd`): all facts matching the predicate. */
   async read(eq: Record<string, string> = {}, present: string[] = []): Promise<Fact[]> {
-    const r = await fetch(`${this.baseUrl}/gateway/bb/read`, {
+    const r = await nodeFetch(this.baseUrl, "/gateway/bb/read", {
       method: "POST",
       headers: { "Content-Type": "application/json", ...this.auth },
       signal: AbortSignal.timeout(this.timeoutMs),
       body: JSON.stringify({ ns: this.ns, eq, present }),
     });
     if (!r.ok) throw await refusal("blackboard read", r);
-    const body = (await r.json()) as { facts: { id: string; attributes: Record<string, string>; payload_b64: string }[] };
+    const body = (await readJson(r)) as { facts: { id: string; attributes: Record<string, string>; payload_b64: string }[] };
     return body.facts.map(decodeFact);
   }
 
@@ -97,14 +99,14 @@ export class Blackboard {
    * selects this door, onto its decision record — work naming an unresolved effect as its parent is then held (403).
    */
   async claim(eq: Record<string, string> = {}, present: string[] = [], causal?: CausalOptions): Promise<Claimed | null> {
-    const r = await fetch(`${this.baseUrl}/gateway/bb/claim`, {
+    const r = await nodeFetch(this.baseUrl, "/gateway/bb/claim", {
       method: "POST",
       headers: { "Content-Type": "application/json", ...this.auth },
       signal: AbortSignal.timeout(this.timeoutMs),
       body: JSON.stringify(withCausal({ ns: this.ns, eq, present }, causal)),
     });
     if (!r.ok) throw await refusal("blackboard claim", r);
-    const body = (await r.json()) as { claimed: boolean; claim?: string; fact?: { id: string; attributes: Record<string, string>; payload_b64: string } };
+    const body = (await readJson(r)) as { claimed: boolean; claim?: string; fact?: { id: string; attributes: Record<string, string>; payload_b64: string } };
     if (!body.claimed || !body.fact || !body.claim) return null;
     const [, attributes, payload] = decodeFact(body.fact);
     return [body.claim, attributes, payload];
@@ -115,7 +117,7 @@ export class Blackboard {
    * throws {@link BlackboardNotFoundError}: both did the work, and the first ack counts.
    */
   async ack(claim: string): Promise<void> {
-    const r = await fetch(`${this.baseUrl}/gateway/bb/ack`, {
+    const r = await nodeFetch(this.baseUrl, "/gateway/bb/ack", {
       method: "POST",
       headers: { "Content-Type": "application/json", ...this.auth },
       signal: AbortSignal.timeout(this.timeoutMs),
@@ -127,7 +129,7 @@ export class Blackboard {
 
   /** Release a claim: the fact returns to claimable. */
   async release(claim: string): Promise<void> {
-    const r = await fetch(`${this.baseUrl}/gateway/bb/release`, {
+    const r = await nodeFetch(this.baseUrl, "/gateway/bb/release", {
       method: "POST",
       headers: { "Content-Type": "application/json", ...this.auth },
       signal: AbortSignal.timeout(this.timeoutMs),
@@ -139,9 +141,9 @@ export class Blackboard {
 
   /** Live `[available, inflight]` counts for the board. */
   async depth(): Promise<[number, number]> {
-    const r = await fetch(`${this.baseUrl}/gateway/bb/depth?ns=${encodeURIComponent(this.ns)}`, { headers: this.auth, signal: AbortSignal.timeout(this.timeoutMs) });
+    const r = await nodeFetch(this.baseUrl, `/gateway/bb/depth?ns=${encodeURIComponent(this.ns)}`, { headers: this.auth, signal: AbortSignal.timeout(this.timeoutMs) });
     if (!r.ok) throw await refusal("blackboard depth", r);
-    const body = (await r.json()) as { available: number; inflight: number };
+    const body = (await readJson(r)) as { available: number; inflight: number };
     return [body.available, body.inflight];
   }
 }

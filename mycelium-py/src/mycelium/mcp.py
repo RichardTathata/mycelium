@@ -39,7 +39,7 @@ class McpError(A2aError):
 
 
 class GrantNotIssuedError(Exception):
-    """A grant request ended without a grant: ``state`` is ``refused``, ``revoked`` or ``expired`` (or ``pending``
+    """A grant request ended without a grant: ``state`` is ``refused``, ``revoked``, ``barred`` or ``expired`` (or ``pending``
     when :meth:`McpClient.wait_for_grant` timed out); ``answer`` is the door's whole answer."""
 
     def __init__(self, state: str, answer: Dict[str, Any]) -> None:
@@ -183,7 +183,8 @@ class McpClient:
     def grant_status(self, request: str, *, timeout_secs: Optional[float] = None) -> Dict[str, Any]:
         """``GET /gateway/grants/request/{request}`` (``mcp:invoke``): the caller's own request and its answer —
         ``state`` is ``pending``, ``issued`` (with ``grant``, to pass to :meth:`call_tool`), ``refused`` (with
-        ``refusal``), ``revoked`` or ``expired``. Another principal's request is ``404 unknown_request``."""
+        ``refusal``), ``revoked`` (with ``revocation``), ``barred`` (something that is not the issuer's revocation stands where only
+        that may, and no door takes the grant: ask again) or ``expired``. Another principal's request is ``404 unknown_request``."""
         kwargs = {} if timeout_secs is None else {"timeout": timeout_secs}
         with self._pool.sync(**kwargs) as c:
             resp = c.get(f"/gateway/grants/request/{path_segment(request)}")

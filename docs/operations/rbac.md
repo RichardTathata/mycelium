@@ -79,7 +79,7 @@ scope **or** `"*"`. Unmapped routes require `admin` (deny-by-default).
 | `mcp:invoke` | `POST /mcp` — the MCP JSON-RPC bridge (`initialize`, `tools/list`, `tools/call`); `POST /gateway/grants/request` and `GET /gateway/grants/request/{request}` — a client principal asking for a grant and reading its answer (identity-and-lifecycle I1) |
 | `llm:read` / `llm:write` / `llm:invoke` | prompt get/list / prompt put,delete / llm call,stream |
 | `audit:read` / `transparency:read` | audit-trail query, and a record by its hash (`GET /gateway/records/{decision,evidence}/{sha256}` — the record a span names, its bytes and its verification, `audit.md` §3a) / revocation transparency log, and the list of keys nodes have ended (`GET /gateway/identity/revoked`) |
-| `identity:write` | calling one of this node's earlier keys stolen (`POST /gateway/identity/revoke`); carrying in a revocation the fleet's CA made (`POST /gateway/identity/carry`: it counts by the CA's signature, not by this scope); carrying in what an authority signed, a member's removal or a policy over a capability (`POST /gateway/authority/carry`: the same, by the authority's); publishing a service's client certificate (`POST /gateway/identity/client-cert`, since I1) |
+| `identity:write` | calling one of this node's earlier keys stolen (`POST /gateway/identity/revoke`; `GET` lists this node's keys and which one is in use); carrying in a revocation the fleet's CA made (`POST /gateway/identity/carry`: it counts by the CA's signature, not by this scope); carrying in what an authority signed, a member's removal or a policy over a capability (`POST /gateway/authority/carry`: the same, by the authority's); publishing a service's client certificate (`POST /gateway/identity/client-cert`, since I1) |
 | `federation:read` / `federation:invoke` | federation's **consumer** side (item 2 row 11): `GET /gateway/federation/domain`, `/partners`, `/catalog/{domain}` / `POST /gateway/federation/connect`, `/call`. Split because they are different powers — reading which partners exist is operator information; `connect` and `call` spend this domain's credential on a partner's gateway, under the caller's own name |
 | `*` | everything (the legacy `gateway_auth_token` is equivalent) |
 | `llm:read` / `llm:write` / `llm:invoke` (companion) | `mycelium-reason`: trace, blob GET, `/v1/models` / blob PUT / `/reason/route`, `/reason/v1/chat/completions` — both routed **as the client** since 0.8.0 (the provider's `request_principal` is the bearer's principal under the secure profile) and behind the action evaluator (`403 policy`), as `/gateway/llm/call` is |
@@ -296,8 +296,8 @@ call waits for a supervisor's grant and is refused on silence. Running it needs:
 - **Answering.** `POST /gateway/grants/{agent}/{request}` with `{"decision": "issue" | "refuse", "ttl_secs": …,
   "reason": …, "signed": {…}}` — the decider's signature, over the terms and over what it read from the pending row
   (`signed.shown`: the tool, resource, arguments digest and expiry). The SDKs build it from the row, given a signer.
-  Without `signed` the answer is `403 decision_unsigned`; signed naming nothing, `403 decision_names_nothing` by
-  default. `ttl_secs` defaults to 300 and is capped at 3 600. The door's own refusals: `404 unknown_request`,
+  Without `signed` the answer is `403 decision_unsigned`; signed naming nothing, `403 decision_names_nothing`.
+  `ttl_secs` defaults to 300 and is capped at 3 600. The door's own refusals: `404 unknown_request`,
   `409 already_answered`, `409 not_a_member` (an agent on no member node this gateway knows), `410 expired`.
 - **Signed decisions.** A supervisor with a client certificate signs its answer (`"signed": {...}`, the SDKs'
   `signer=`), and the node records the signer as the actor; a client carrying it needs only `grant:relay`. The
@@ -308,9 +308,7 @@ call waits for a supervisor's grant and is refused on silence. Running it needs:
 - **A decision names what it was made on** (identity-and-lifecycle I7-S, 2.41.0). An issue or refusal names the
   request record's tool, resource, digest and expiry — inside `signed` (the
   SDKs' `grant_decide(record, …)` with a `signer`) — and the node refuses one its own record contradicts (`409
-  decision_names_another_request`) or one naming nothing (`403 decision_names_nothing`); for one release
-  [`gateway_accept_unnamed_decisions`](../reference/configuration.md#gateway_accept_unnamed_decisions) admits the
-  latter, counted (`grant_decisions_unnamed`). Upgrade the gateways before the deciders ([grants](../features/grants.md)).
+  decision_names_another_request`) or one naming nothing (`403 decision_names_nothing`; [grants](../features/grants.md)).
 - **A person's consent** (identity-and-lifecycle I7; in every build since the registered IANA PEN 67762, `deprecations.md` §196). A developer's
   [consent principal](../features/consent-certificates.md), `consent:{issuer}/{name}`, signs decisions with a P-256
   key and holds `grant:issue` only through
@@ -601,11 +599,18 @@ mycelium authority capability-policy --authority authority/ --capability grid/fo
 | At a node | What it does |
 |---|---|
 | a listed authority's policy is known | applies the latest one, whatever is written over it in the shared store, and keeps it over a restart (`[persistence]`) |
-| only a record that no listed authority signed is there | **nobody qualifies**: a member can block a capability so, which is counted (`cap_authz_unsigned_policies`) and logged, and cannot open one. **A policy of a listed authority ends it, also one with `--open`**: sign one for each capability that must not be blocked |
+| the store holds something there that no listed authority signed | reads it **as absent**, and counts it (`cap_authz_unsigned_policies`) and logs it: no member can close a capability |
+| it once counted a policy by a key that is no longer on its list, and no key on its list has spoken of the capability | **nobody qualifies**, over a restart too. It is so after [an authority's key was stolen](cert-rotation.md#the-authoritys-key-was-stolen): sign a policy with the new key, with `--open` if anybody may provide it |
+| a listed authority's policy is there, dated ahead of this node's clock, and no other is in force | **nobody qualifies** until that time; the log names it. Set the clock that is wrong, here or where the authority signs |
 | no record | everybody may provide it |
 | the node lists no authority | **ignores every policy**, and counts those it meets. Otherwise any member could close every capability of a fleet that never used policies |
 
 A node applies a policy once it has read it from the shared store: the **first** one for a capability leaves it open there until then, as
 long as gossip takes and a few hundredths of a second more. At the node you carry it to it is in force when the command returns.
 
-The guarantee `cap.provider_policy` says which of the last two a node is: `enforced`, or `not_configured`.
+**What a member can do** is delete the policy from the shared store. Nodes that have read it keep to it. A node that joins is open until a
+node that knows has written the policy back, up to a minute. **For as long as the member goes on deleting, a newcomer may stay open.** So carry
+each policy to every node you add, at its own gateway (`mycelium authority carry <file> --gateway <its url>`), before anything relies on it, and
+keep the files. With `[persistence]` the node then has it over its restarts as well. And [remove the member](cert-rotation.md#removing-a-member).
+
+The guarantee `cap.provider_policy` is `enforced` at a node that lists an authority, `not_configured` at one that lists none.

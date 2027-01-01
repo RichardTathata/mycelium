@@ -68,7 +68,10 @@ its own, and many of its examples run on a TLS mesh. The end-to-end run is a tes
 - **Guarantees:** [`mesh.tls`](../reference/guarantee-catalogue.md#mesh.tls) — every peer presents a certificate the
   fleet CA signed, and a mesh beyond one machine does not start without it unless that is waived by name;
   [`mesh.signed_writes`](../reference/guarantee-catalogue.md#mesh.signed_writes) — an unsigned or
-  bare-signed KV write frame is refused.
+  bare-signed KV write frame is refused. No setting changes that: with `[tls]` a node refuses every unsigned write that is
+  gossiped to it, without it none, and a node whose file names
+  the removed `kv_require_signed_frames` does not start
+  (`a_removed_setting_is_refused_by_name_from_the_file_and_from_the_environment`, [`mycelium-core/src/config.rs`](../../mycelium-core/src/config.rs)).
 - **A node with `[tls]` and one that runs in the open mode are no members to each other**, whichever dials. The one that is
   dialled closes the connection and says in its log, once a minute, which of the two lacks `[tls]` and what mends it
   (`a_node_with_tls_and_one_without_say_so_of_each_other`).

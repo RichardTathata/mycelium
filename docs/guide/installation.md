@@ -37,9 +37,9 @@ pins rather than assuming every tag is interchangeable.
 
 Every `v*` tag publishes the node ([feature page](../features/published-node.md)): three binaries per platform
 (`mycelium`, `mycelium-stem`, `mycelium-artifact`) for Linux x86_64, Linux aarch64 and macOS aarch64, with a
-`SHA256SUMS`, and a multi-arch image. The Linux binaries are built on Debian bookworm and need glibc 2.36 or newer
+`SHA256SUMS`, a small sample component to install (`seeds-lookup.wasm`, unsigned: you sign it), and a multi-arch image. The Linux binaries are built on Debian bookworm and need glibc 2.36 or newer
 and `libssl3`; the macOS binary is arm64. From the first tag after security-operations SO3, every tarball, the sums
-and the image also carry a GitHub artifact attestation (SLSA v1 provenance, Sigstore) that the release workflow
+and the image, and the component where there is one, also carry a GitHub artifact attestation (SLSA v1 provenance, Sigstore) that the release workflow
 verified before attaching it; check it with `gh attestation verify` (below). Earlier tags carry sums only.
 
 ```sh

@@ -70,12 +70,12 @@ use mycelium_core::tls::ca_revocation::CA_REVOCATION_PREFIX;
 use mycelium_core::removal::{KeyEnd, NodeStanding};
 use mycelium_core::tls::{sha256, CertSpan, EndorsementVerdict, NodeRecord};
 use mycelium_core::CoreCtx;
-use super::record_memory::{Pass, RecordMemory};
+use super::record_memory::{turns, Pass, RecordMemory};
 use super::revocation_record::{Ending, RevocationKind, SignedRevocation, MAX_REVOCATION};
 use super::TaskCtx;
 
 /// KV namespace owned by the revocation log: `sys/revocation/{node}/{revoked-key-hex}[/{revoker-hex}]`.
-pub const REVOCATION_PREFIX: &str = "sys/revocation/";
+pub const REVOCATION_PREFIX: &str = mycelium_core::signal::kv_ns::REVOCATION;
 /// KV namespace of certificate records: `sys/identity-cert/{node}/{key-hex}`.
 pub const CERT_PREFIX: &str = mycelium_core::signal::kv_ns::IDENTITY_CERT;
 
@@ -1408,6 +1408,34 @@ fn check_record(ctx: &TaskCtx, tls: &mycelium_core::tls::NodeTls, c: &Candidate,
     Verdict { generation, again_ms, said: Some(Checked { revoker_first, revoked_first }) }
 }
 
+/// **Whether the revocation at `path` proves itself**, and whose it is ([`mycelium_core::tls::RevocationProof`]): every check a fold makes of a record
+/// before it counts it, from the record alone. What the CA has said of the key that signs is not looked at: the fold that follows does. What is found
+/// genuine is remembered for that fold, which then does not set it behind whatever others have written there.
+pub(crate) fn proves_itself(ctx: &TaskCtx, path: &str, bytes: &[u8], may_check: &mut dyn FnMut() -> bool) -> Option<NodeId> {
+    let node: NodeId = path.strip_prefix(REVOCATION_PREFIX)?.split('/').next()?.parse().ok()?;
+    let tls = ctx.tls.get()?;
+    if ctx.removed.is_node_removed(&node) {
+        return None;
+    }
+    let c = candidate(&node, path, bytes)?;
+    let ledger = &ctx.identity_ledger;
+    let digest = sha256(&[path.as_bytes(), &[0], bytes].concat());
+    let known = ledger.judged_records.known(&node, &digest).filter(|v| v.holds(tls.roots_generation(), mycelium_core::sim_seam::wall_now_ms()));
+    let verdict = match known {
+        Some(v) => v,
+        None if may_check() => check_record(ctx, tls, &c, false, &ledger.endorsed.pass(&node)),
+        None => return None,
+    };
+    let Checked { revoker_first, revoked_first } = verdict.said?;
+    if revoker_first? <= revoked_first? {
+        return None;
+    }
+    if known.is_none() {
+        ledger.judged_records.pass(&node).learn(digest, verdict);
+    }
+    Some(node)
+}
+
 /// One node's fold: its anchored keys (with first issuance) and the revocations that count.
 struct Folded {
     anchors: HashMap<[u8; 32], u64>,
@@ -1797,7 +1825,7 @@ struct Ahead {
 /// the lock then finds the answers.
 fn check_ahead(ctx: &TaskCtx, tls: &mycelium_core::tls::NodeTls, node: &NodeId, rows: &NodeRows) -> Ahead {
     let ledger = &ctx.identity_ledger;
-    let own = match super::ca_ended::slice(ledger.judged_records.held(node)) {
+    let own = match super::ca_ended::slice(rows.revocations.len()) {
         0 => HashMap::new(),
         most => {
             let anchors = ledger.anchors_seen.pin().get(node).map(|m| m.keys().map(|k| (*k, 0)).collect()).unwrap_or_default();
@@ -1828,7 +1856,7 @@ fn checked_records(
 type Looked = (Vec<(Candidate, Checked)>, Verdicts, usize);
 
 /// Go through `rows`, the store's revocations of `node`, and then the ones this node remembers and the store no longer holds. At most `most` are
-/// checked for the first time, those signed by a key among `anchors` before the others. One that is no record of this node, or lies at
+/// checked for the first time: half of them as drawn ([`turns`]), the others those that name a key among `anchors` first. One that is no record of this node, or lies at
 /// another path than its own, is passed over and takes the place of none.
 fn look(
     ctx: &TaskCtx, tls: &mycelium_core::tls::NodeTls, node: &NodeId, rows: &Rows, anchors: &HashMap<[u8; 32], u64>,
@@ -1836,7 +1864,7 @@ fn look(
 ) -> Looked {
     let ledger = &ctx.identity_ledger;
     let mut found: Vec<(String, Vec<u8>)> = rows
-        .iter().map(|(path, bytes)| (path.to_string(), bytes.to_vec())).collect();
+        .iter().filter(|(_, bytes)| bytes.len() <= MAX_REVOCATION).map(|(path, bytes)| (path.to_string(), bytes.to_vec())).collect();
     for c in ledger.ended.records(node) {
         if !found.iter().any(|(path, bytes)| *path == c.path && **bytes == *c.bytes) {
             found.push((c.path, c.bytes.to_vec()));
@@ -1861,9 +1889,14 @@ fn look(
             (None, Some(c)) => fresh.push((digest, c, before.is_some())),
         }
     }
-    fresh.sort_by_key(|(_, c, _)| !anchors.contains_key(&c.signed.revoker()));
+    fresh.sort_by(|(_, a, _), (_, b, _)| a.path.cmp(&b.path));
+    turns(&mut fresh, most);
     let waiting = fresh.len().saturating_sub(most);
-    for (digest, c, known_signed) in fresh.into_iter().take(most) {
+    // Half the turns as drawn; the others for those that name an anchored key.
+    let mut rest = fresh.split_off(fresh.len().min(most.div_ceil(2)));
+    rest.sort_by_key(|(_, c, _)| !anchors.contains_key(&c.signed.revoker()));
+    rest.truncate(most - fresh.len());
+    for (digest, c, known_signed) in fresh.into_iter().chain(rest) {
         #[cfg(test)]
         ledger.certs_asked.fetch_add(2, Ordering::Relaxed);
         let v = check_record(ctx, tls, &c, known_signed, endorsed);
@@ -2522,6 +2555,50 @@ pub(crate) fn revoke_key(ctx: &TaskCtx, revoked_key: [u8; 32], stolen_since_ms: 
     // written has run before this returns, even while the watcher's fold, woken by the write, holds the fold.
     refresh_through(ctx);
     Ok(mycelium_core::hlc::physical_ms(holds.unwrap_or(since)))
+}
+
+/// One of this node's keys, as an operator about to call one stolen is shown it.
+#[cfg(feature = "compliance")]
+#[derive(Debug, serde::Serialize)]
+pub(crate) struct OwnKey {
+    /// The Ed25519 half, 64 hex digits: what a revocation names.
+    revoked_key: String,
+    /// The pair's id, as `mycelium tls show` has it.
+    key_id: Option<String>,
+    /// When the CA first certified it, ms since 1970.
+    first_issued_ms: u64,
+    /// This node signs with it now, so it does not revoke it ([`revoke_key`]).
+    in_use: bool,
+    /// The last moment it may have signed, ms since 1970, where it was replaced or called stolen.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cut_off_ms: Option<u64>,
+    /// Since when it is called stolen, ms since 1970.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stolen_since_ms: Option<u64>,
+}
+
+/// Every key this node holds a certificate of, its fleet's CA made for it: the one in use, and the earlier ones, the newest first.
+#[cfg(feature = "compliance")]
+pub(crate) fn own_keys(ctx: &TaskCtx) -> Vec<OwnKey> {
+    let Some(tls) = ctx.tls.get() else { return Vec::new() };
+    let ended = ctx.identity_ledger.ended.of(&ctx.node_id);
+    let in_use = tls.node_record();
+    let mut keys: Vec<OwnKey> = own_earlier_records(ctx, tls).into_values().map(|(record, _)| (record, false)).chain([(in_use, true)])
+        .filter_map(|(record, in_use)| {
+            let read = NodeRecord::parse(&record).ok()?;
+            let end = ended.get(&read.identity.key);
+            Some(OwnKey {
+                revoked_key: hex32(&read.identity.key),
+                key_id: read.pair().map(|k| k.id().to_string()),
+                first_issued_ms: read.first_issued_ms,
+                in_use,
+                cut_off_ms: end.map(|e| mycelium_core::hlc::physical_ms(e.cut_off)),
+                stolen_since_ms: end.and_then(|e| e.stolen).map(mycelium_core::hlc::physical_ms),
+            })
+        })
+        .collect();
+    keys.sort_by_key(|k| std::cmp::Reverse((k.in_use, k.first_issued_ms)));
+    keys
 }
 
 /// A theft is in the past. Checked before a rotation starts, too.

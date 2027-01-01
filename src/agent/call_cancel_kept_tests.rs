@@ -284,3 +284,32 @@ async fn the_gateway_writes_a_cancel_again_at_a_slowing_pace() {
     cleared(&[&n.dir]);
     assert!((230..=260).contains(&written), "{written}");
 }
+
+/// **At `/a2a` a cancel that does not stand is told by its reason**, and not by the sentence alone: a member holds both records by the latest
+/// stamp there is, `tasks/cancel` is answered `-32603` with `data.reason` `cancel_not_standing`, and the call has stopped all the same.
+#[cfg(feature = "a2a")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cancel_that_does_not_stand_has_a_reason_at_a2a() {
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, more_doors: true, ..Opts::default() }).await;
+    let _bound = super::call_cancel_tests::bound(&g, super::call_cancel_tests::NOT_THIS_TESTS_BOUND_MS);
+    assert!(until(|| crate::store::scan_kv_prefix(&g.ctx().kv_state, "cap/").iter().any(|(k, _)| k.contains("depot")), Duration::from_secs(20)).await);
+    let g = Arc::new(g);
+    let send = serde_json::json!({"id": "t-1", "skillId": "depot/dispatch", "message": {"role": "user", "parts": [{"type": "text", "text": "go"}]}});
+    let g2 = Arc::clone(&g);
+    let answered = tokio::spawn(async move { super::call_cancel_tests::a2a(&g2, "alice-secret", "tasks/send", send).await });
+    p.running(1).await;
+    let term = g.ctx().call_issuer.issued_terms().pop().expect("minted");
+    let member = NodeId::new("127.0.0.1", 1).unwrap();
+    for (key, value) in [(call_checkpoint_key(&g.gateway(), &term), Some(Bytes::from_static(b"~"))), (call_issuer::revocation_key(g.ctx(), &term).unwrap(), None)] {
+        let update = crate::framing::make_gossip_update_stamped(&member, 5, Arc::from(key), value.clone().unwrap_or_default(), value.is_none(), u64::MAX);
+        crate::store::apply_and_notify(&g.ctx().kv_state, &update);
+    }
+    let v = super::call_cancel_tests::a2a(&g, "alice-secret", "tasks/cancel", serde_json::json!({"id": "t-1"})).await;
+    let stopped = until(|| p.authority.running_count() == 0, Duration::from_secs(20)).await;
+    answered.abort();
+    g.a.shutdown().await;
+    p.a.shutdown().await;
+    cleared(&[&cert_dir]);
+    assert_eq!((v["error"]["code"].as_i64(), v["error"]["data"]["reason"].as_str()), (Some(-32603), Some("cancel_not_standing")), "{v}");
+    assert!(stopped, "the provider was told");
+}

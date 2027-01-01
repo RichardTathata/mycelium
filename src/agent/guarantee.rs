@@ -1155,7 +1155,7 @@ pub(crate) fn core_guarantees() -> Vec<GuaranteeDescriptor> {
               else { Resolution::Enforced }
           }),
         g("cap.provider_policy", 1, "authorization", Node,
-          "who may provide a capability is decided by the latest policy that a key on this node's list signed; where only a policy stands that none did, nobody qualifies",
+          "who may provide a capability is decided by the latest policy that a key on this node's list signed; what no such key signed is read as absent and counted",
           "`compliance`; `capability_authorities`",
           &["capability_ops::AuthzRead"], "docs/operations/rbac.md",
           always,

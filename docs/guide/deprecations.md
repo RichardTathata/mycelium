@@ -207,7 +207,7 @@ the notice.
 | 258 | code that calls `publish_field` or `signed_agent_facts`, or builds a `SignedFacts` or `SignedField` by struct expression; a publisher of a field, or a capability schema, holding a number of 2^53 or more; a tool joining `claim` records by id | 2.46.0 (#1104) | call `try_publish_field` and `try_signed_agent_facts`; build with `SignedFacts::from_served` or `SignedField::new`; send such a number as a string; upgrade every AgentFacts signer, every node that serves a domain board and every fetcher before the release that refuses the legacy form | **Partly** — the struct expressions and, under `-D warnings`, the deprecated calls; not the refusal or the record ids ([§258](#258-agentfacts-are-signed-over-rfc-8785-beside-the-legacy-form-a-number-of-253-or-more-is-refused-by-name-2460-1104)) |
 | 259 | every supervisor that issues, refuses or revokes a grant with a bearer alone; a gateway without `[tls]` or `gateway_identity_issuer` whose supervisors decide grants; a supervisor known only through OIDC or a positional token; a gateway that restarts without `[persistence]` and decides requests other nodes created; a dashboard on `grant_decisions_unsigned` | 2.46.0 (#1068) | before upgrading, read `grant_decisions_unsigned` (flat while decisions are answered), give every supervisor a client certificate and pass the SDK's `signer`; run the gateway with `[persistence]`; alert on `grant_decisions_refused.decision_unsigned` | **No** — a refusal at run time ([§259](#259-a-grant-decision-without-its-deciders-signature-is-refused-whichever-scope-the-bearer-holds-2460-1068)) |
 | 247 | an application whose agent asks a grant (`AgentPolicy::require_grant_for`, `transition_invoking`) for a tool name over 1 KiB; a dashboard on `/stats` | 2.45.0 (#1089) | nothing: such a request could never be answered; keep a tool that needs a grant under 1 KiB; read the new `grant_requests_refused` counter | **No** — a refusal at once instead of a wait that ended in the same `GrantNotPresented`, and a new counter ([§247](#247-an-agents-grant-request-for-a-tool-name-over-1-kib-is-refused-at-once-tool_name_too_long-2450-1089)) |
-| 260 | code that calls an item §260 lists; an HTTP client that emits with `"scope": "system"` | 3.0.0 | each item's named replacement ([§260](#260-what-2x-deprecated-is-removed-the-plain-items-300)); `"cluster"` | **Yes** for Rust; no for the scope string (HTTP 400) |
+| 260 | code that calls an item §260 lists; an HTTP client that emits with `"scope": "system"`; **a node whose file or environment names `kv_require_signed_frames`** | 3.0.0 | each item's named replacement ([§260](#260-what-2x-deprecated-is-removed-the-plain-items-300)); `"cluster"`; take the line out | **Yes** for Rust; no for the scope string (HTTP 400); the setting refuses the start |
 | 261 | a node whose file or environment sets `gateway_caller_profile`; Rust code naming `GatewayCallerProfile` or the field; a provider whose allow-list names the gateway node to admit HTTP clients | 3.0.0 | delete the setting; delete the line of code; list the clients' principals | **Yes** for Rust code; for a configuration, `legacy` refuses the start by name |
 | 262 | a node whose configuration file names `consensus_votes_to_proposer`, or whose environment sets `GOSSIP_CONSENSUS_VOTES_TO_PROPOSER`, at any value; code that sets or reads `GossipConfig::consensus_votes_to_proposer`; an operator who opted out because an electorate's voters cannot dial its proposer; a dashboard on the rate of `consensus.vote` signals | 3.0.0 (#874) | delete the key and the variable before upgrading; make an electorate's proposer reachable from its voters; re-baseline `gossip_signals_delivered_total{kind="consensus.vote"}` (a third to a half less) | **Yes** for the field; **no** for the file and the environment, which refuse the start by name ([§262](#262-consensus_votes_to_proposer-is-removed-a-vote-always-goes-where-2440s-default-sent-it-and-there-is-one-vote-form-300-874)) |
 | 263 | Rust code that names `persisted` in a `ConsensusResult::Committed` pattern or builds the variant; an HTTP client of `POST /gateway/overlay/consistent/set` or `POST /gateway/consensus/cross_group_propose` that reads `"persisted"`; a Python caller of `CommitResult.persisted` or `if result:`; a TypeScript caller of `CommitResult.persisted` | 3.0.0 | the receipt: `cluster_propose_receipt`, `group_propose_receipt`, `cross_group_propose_receipt`, `exclusive_propose_receipt`; `"local_durability"`; `local_durability` / `on_disk`; `localDurability` | **Yes** in Rust and TypeScript; Python raises where the old name or the truth value is used; **no** for a raw HTTP client or plain JavaScript, where the field is absent ([§263](#263-a-commits-durability-is-on-its-receipt-alone-persisted-is-removed-300)) |
@@ -235,7 +235,7 @@ the notice.
 | 287 | **code that calls `audit_verify`, `verify_chain`, `verify_chain_keys`, `verify_linked` or `verify_stream_from_genesis`, builds or verifies a `SignedAuditRecord` or a `SignedAuditCheckpoint`, matches `AuditVerifyError`, or uses `prove_denials`**; a reader of `verified` in `GET /gateway/audit`; whoever prunes the audit log; a fleet that will drop an old CA | 3.0.0 | read a record's `standing` with its basis; keep the certificates the sink is given; make a checkpoint before pruning ([§287](#287-an-audit-record-is-shown-with-what-its-standing-rests-on-300)) | **Yes** for Rust; **no** for the route, the pruning and the CA |
 | 288 | an alert or a dashboard on the reading `legacy` of `GET /stats` `grant_use` or `mycelium_grant_use_reads_total`, or on `GET /stats` `grant_markers_without_window` | 3.0.0 | remove it; watch `unverifiable` | **No** — the names are no longer there ([§288](#288-the-reading-legacy-of-a-grants-use-marker-and-the-counter-of-markers-without-a-window-are-gone-300)) |
 | 289 | Rust code that signs, checks or stores knowledge records, stream heads, cohort declarations or rights heads; **an application that publishes stream heads, at each rotation and start**; **an operator that signs cohort declarations, for each fleet**; **a program with a `DurableKnowledgeStore` that 2.x wrote**; a tool that signs or checks these outside Mycelium; a node that publishes a signed rights head without `[tls]` | 3.0.0 | sign with `SignedRecord::sign`, `sign_knowledge_head`, `SignedCohortDeclaration::sign`; pass `GossipAgent::fleet_id()` to each reader; move the old record journal away and have the records signed again; send `own_knowledge_heads()` again after each rotation and start; sign cohorts for the fleet's id (`mycelium tls show`) | **Yes** for Rust; **no** for the journal, which refuses to open and says why, nor for the rights head without `[tls]`, which goes out unsigned with a warning ([§289](#289-knowledge-records-cohort-declarations-and-rights-heads-are-signed-in-the-signing-envelope-300)) |
-| 290 | **a fleet that removes members or sets policies over capabilities**: code that calls `with_membership_authorities`, `offer_member_removal`, `with_capauthz_authorities`, `set_capability_authz`, `set_capability_authz_signed` or `set_capability_authz_via_consensus`, or names `mycelium::membership`; whoever holds such an authority's key | 3.0.0 | make a key with `mycelium authority keygen`, list it on every node, sign the removals and policies again ([§290](#290-an-authority-over-the-fleet-is-a-key-of-its-own-and-never-a-nodes-300)) | **Yes** for the calls; no for a policy that nobody signed: at a node that lists an authority for policies it closes its capability, at any other it is ignored |
+| 290 | **a fleet that removes members or sets policies over capabilities**: code that calls `with_membership_authorities`, `offer_member_removal`, `with_capauthz_authorities`, `set_capability_authz`, `set_capability_authz_signed` or `set_capability_authz_via_consensus`, or names `mycelium::membership`; whoever holds such an authority's key | 3.0.0 | make a key with `mycelium authority keygen`, list it on every node, sign the removals and policies again ([§290](#290-an-authority-over-the-fleet-is-a-key-of-its-own-and-never-a-nodes-300)) | **Yes** for the calls; no for a policy that nobody signed: it is read as absent, and counted |
 | 291 | an operator of a fleet with `[tls]` and `compliance`: every node writes a few audit records of its own a day; code that matches `AuditBasis` or counts the records of a stream; a token with a list of scopes | 3.0.0 | nothing, or set `audit_witness_secs`; count by `target`; give `audit:write` to whoever may ask for a note ([§291](#291-other-nodes-note-each-audit-stream-and-a-stream-can-be-checked-from-a-file-300)) | **No** |
 | 292 | Rust code that builds a `SystemStats` literal; an alert on `inbound_signal_silent_rounds` | 3.0.0 (#922) | add `inbound_route_asked`, `inbound_route_helped` and `inbound_route_holds`; read them beside the alert | **Yes** for the literal; no for the alert ([§292](#292-a-node-that-nobody-forwards-to-asks-for-a-route-300)) |
 | 293 | a capability of your own whose name ends in `.store` | 3.0.0 | rename it, at its provider and its callers ([§293](#293-a-capability-name-that-ends-in-store-is-reserved-300-1176)) | no |
@@ -255,6 +255,7 @@ the notice.
 | 307 | who reads `is_node_opaque` or `peer_load`, or sets `count_opaque_as_absent`; who relied on a node's stop to retract a group definition | 3.0.0 | give `max_age` ten seconds or more; drop the group's handle to retract it ([§307](#307-a-full-node-stays-full-at-its-peers-and-a-group-definition-outlives-its-definer-300)) | no |
 | 309 | an application that signs or checks data of its own with `GossipAgent::sign_with_identity`, `verify_signed_by`, `tls::sign_bytes` or `tls::verify_bytes` | 3.0.0 | sign with `GossipAgent::sign_app`, check with `sig::verify_app`, and sign stored data again | the compiler, for the first two; search for the `tls` ones |
 | 310 | **a node with `on_unreadable = "quarantine"` that takes part in decisions** | 3.0.0 (#1246) | leave `refuse` on a node that votes; after a quarantine retire the node and take in a new one under a new name ([§310](#310-a-node-that-set-its-files-aside-votes-no-more-300)) | no |
+| 315 | an exporter that refuses a field it does not know in an evidence record; code that names `mandate::LifecycleEvent` | 3.0.0 | let the exporter read `errors`; drop the type, nothing wrote one ([§315](#315-an-evidence-record-says-what-could-not-be-established-300)) | **Yes** for the type; **no** for the field |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -1502,7 +1503,7 @@ receipt as the `SignedData` arm verifies — a wire change with its own window, 
 (pre-existing, unchanged): a receiver records a `Data` frame's nonce in the early-dedup path and a `SignedData` frame's
 before it checks the signature, so a member relaying an unsigned or badly signed copy of another's frame ahead of the
 genuine one makes that receiver drop the genuine frame as a duplicate — one hop suppressed until the next anti-entropy
-exchange, not a forged write.
+exchange, not a forged write. (3.0 closes this for writes: one counts as seen only once its signature is good.)
 Role claims, audit records and revocation events are still signed over untagged canonical bytes
 (`what-is-proven.md`).
 
@@ -5807,6 +5808,8 @@ as before. Then move the deciders to the record form:
 
 Revocations are unchanged.
 
+**Removed in 3.0:** the setting below is gone, and `true` in a file refuses the start.
+
 **The one-release opt-out.** Until every decider names the block, set `gateway_accept_unnamed_decisions = true` on the
 gateways: an unnamed decision is then admitted, counted (`/stats` `grant_decisions_unnamed`,
 `mycelium_gateway_decisions_unnamed_total{decision}`) and warned about. **The field is removed in the release after
@@ -5828,7 +5831,7 @@ fresh — up to 900 s of node time at the default `max_clock_drift_ms`. I7-S's s
   `the_shown_decision_vector_is_the_same_in_every_language` (Rust, jest, pytest).
 
 *Check:* `curl -s $GATEWAY/stats | jq '.grant_decisions_unnamed, .grant_decisions_naming_another'` — the first stays
-`0` once the deciders name the block (then leave `gateway_accept_unnamed_decisions` unset); the second rising is a
+`0` once the deciders name the block (then leave `gateway_accept_unnamed_decisions` unset; both are gone in 3.0); the second rising is a
 member rewriting grant requests after they were read.
 
 ## 124. A gateway's cancel is forwarded to the provider at once; only the caller's acknowledgement waits for the disk, and a cancel the disk refuses has still been forwarded (2.41.0, identity-and-lifecycle §9 O10, the maintainer's decision of 2026-11-20)
@@ -12057,8 +12060,10 @@ entry or is still in place:
 **Who is affected.** Code that calls one of them; an HTTP client that sends `"scope": "system"`. The Python and
 TypeScript `set_with_min_acks` / `setWithMinAcks` methods and `POST /gateway/kv/quorum` stay as they are.
 
-**Will the compiler tell me?** **Yes**, for the Rust items. **No** for the scope string (HTTP 400). A configuration that
-still sets `kv_require_signed_frames` starts, with the warning any unknown key gets (§221).
+**Will the compiler tell me?** **Yes**, for the Rust items. **No** for the scope string (HTTP 400). **A node does not start** while its file names
+`kv_require_signed_frames`, or its environment `GOSSIP_KV_REQUIRE_SIGNED_FRAMES`, at any value: whoever set it to `true` without `[tls]` believed that writes
+are checked, and none is. With `[tls]` a node refuses every unsigned write that is gossiped to it. Entries it takes over when two nodes compare their stores carry no
+signature and [are not covered](../operations/what-is-proven.md#anti-entropy-entries-authenticated). Take the line out.
 
 - ***Check:*** `cargo test --lib --features tls -- regression_gateway_rejects_hostile_inputs_without_crashing
   an_unsigned_data_frame_is_refused`.
@@ -12956,7 +12961,8 @@ in the start log, is the same on nodes that agree; `wire_unreadable` counts what
 - `GET /gateway/identity/revoked` and `mycelium identity revocations` list them.
 - **The fleet's CA can end any key it certified**: `mycelium tls revoke` on its host makes a file, and `mycelium identity carry` hands
   it to a member. It is for what a node cannot end itself: the key it signs with now, or one certified later
-  ([the steps](../operations/cert-rotation.md#when-the-node-cannot-the-ca-revokes)).
+  ([the steps](../operations/cert-rotation.md#when-the-node-cannot-the-ca-revokes)). For the newest key on the CA's list for a node it asks first, and a
+  script gives `--yes`; an older key takes one command.
 
 **What to do.** For the upgrade itself, nothing: §268's steps found the fleet anew. Then:
 
@@ -13637,8 +13643,9 @@ from a node without `[tls]`.
 - **`mycelium authority`** makes the key and signs, offline; it had no command. The file it writes is text that a person can read, and a
   node takes it only when the text is what the record says. `mycelium authority carry` (`POST /gateway/authority/carry`,
   `GossipAgent::carry_standing_record`) hands it to a member.
-- **A policy that no listed authority signed closes the capability**: nobody qualifies. It was applied at `resolve` alone. On a node that
-  lists no authority every policy is ignored; it was applied at `resolve`.
+- **A policy that no listed authority signed is read as absent, and counted.** It was applied at `resolve`. A policy whose key has gone off
+  the list keeps the capability closed at a node that had counted it, until a listed key has spoken of it. So does one of a listed key
+  that is dated ahead of the node's clock, until then, where no other is in force.
 - **What a node has counted it keeps**, one for each key that signed, in the identity journal and against a deletion in the shared store.
 - **In the store a record lies under its own digest**: `sys/membership/removed/{node}/{digest}`, `sys/capauthz/{ns}/{name}/{digest}`.
   Nobody can occupy that before it is made.
@@ -14332,3 +14339,19 @@ They are not part of `DecisionSink::dropped`.
 
 - ***Check:*** with a sink attached, a signal to a group this node is not in leaves one `signal.admission` record, `scope_not_admitted`.
 - **Code:** `mycelium-core/src/decision.rs` (`record_repeating`), `mycelium-core/src/ops.rs` (`note_not_delivered`).
+
+## 315. An evidence record says what could not be established (3.0.0)
+
+A caller whose mandate was revoked was told so, and the record of that refusal said only that the evaluator could not establish what the rule needs:
+the same as for a missing number. The record has the lines now that the caller is told ([what a record says](../features/evidence-journal.md)).
+
+| Before | Now |
+|---|---|
+| a refusal's `errors` were in the answer alone | `errors` is in the evidence record too: at most 16 lines of 256 bytes, and one that says how many were left out; characters that do not show are written as numbers |
+| an evaluator's errors were read by the caller | they are kept in the journal as well: an evaluator of yours puts no argument's value and no policy text in them |
+| `mandate::LifecycleEvent` | gone: no code wrote one. [Where each end is seen](21-mandates.md#three-ways-an-appointment-ends-and-where-each-is-seen) |
+
+A record without errors, and so every permit's, has the bytes and the hash it had before. The schema's name is unchanged, `mycelium.ae/evidence/1`, and a
+record without the field reads as one with none.
+
+- **Code:** `src/agent/action_evaluator.rs` (`AeEvidence::errors`, `for_decision`), `src/mandate.rs`.

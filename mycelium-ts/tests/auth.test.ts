@@ -30,7 +30,7 @@ beforeEach(() => {
     const url = typeof input === "string" ? input : input.toString();
     calls.push({ url, headers: headerMap(init) });
     const body = url.includes("/gateway/kv/keys") ? { keys: [] }
-      : url.includes("/gateway/kv") ? { value_b64: null, ok: true }
+      : url.includes("/gateway/kv") ? { found: false, ok: true }
       : url.includes("/gateway/wiki/read") ? { page: null }
       : url.includes("/gateway/tuple/depth") ? { stages: [] }
       : url.includes("/gateway/bb/depth") ? { depth: 0 }

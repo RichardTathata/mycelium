@@ -567,7 +567,7 @@ pub(super) fn build_gateway(
     // SOC 2 WS-B: operator-facing key revocation (compromise remediation). The crypto +
     // cluster-wide exclusion already exist; this is the missing trigger surface.
     #[cfg(feature = "compliance")]
-    let gateway = gateway.route("/identity/revoke", post(gw_identity_revoke));
+    let gateway = gateway.route("/identity/revoke", get(gw_identity_own_keys).post(gw_identity_revoke));
     #[cfg(feature = "tls")]
     let gateway = gateway.route("/identity/revoked", get(gw_identity_revoked)).route("/identity/carry", post(gw_identity_carry)).route("/authority/carry", post(gw_authority_carry));
     // Identity-and-lifecycle I1: publish a service's client certificate (its principal's newest key).

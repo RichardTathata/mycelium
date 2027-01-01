@@ -1,6 +1,6 @@
 """The tuple space's and the blackboard's clients against a node that serves both.
 
-    cargo run --example companions_node --features gateway -- 9331 9332
+    cargo run --example companions_node --features gateway,compliance -- 9331 9332
     MYCELIUM_COMPANIONS_PORT=9332 pytest mycelium-py/tests/live/test_companions.py
 
 What only a node can show: that an id and a claim come back as the node reads them, and what it refuses. Skips itself without
@@ -14,7 +14,7 @@ import uuid
 import httpx
 import pytest
 
-from mycelium import TupleSpace
+from mycelium import MyceliumAgent, TupleSpace, audit_stands
 from mycelium.blackboard import Blackboard, BlackboardNotFoundError
 from mycelium.tuple import TupleNotFoundError
 
@@ -99,3 +99,17 @@ def test_a_2x_id_is_refused_by_name(route, body):
     answer = httpx.post(f"http://127.0.0.1:{PORT}/gateway/{route}", json={"ns": "live", "id": 1_734_000_000_000_123, **body})
     assert answer.status_code == 400
     assert "2.x" in answer.json()["error"] and "update the client" in answer.json()["error"]
+
+
+def test_the_nodes_audit_record_stands_on_its_current_key() -> None:
+    answer = MyceliumAgent("127.0.0.1", int(PORT or 0)).audit(limit=100)
+    [stream] = answer["streams"]
+    record = next(r for r in stream["records"] if (r["principal"], r["target"]) == ("node:companions", "live"))
+    assert audit_stands(record), record
+    assert (record["standing"]["basis"], record["standing"]["key"]) == ("current_key", "current")
+    assert stream["standing"] == {"attested:current_key": stream["count"]}
+    assert answer["refusals_not_recorded"]["presenters"] == 0
+
+
+def test_a_request_nobody_made_has_no_rows() -> None:
+    assert MyceliumAgent("127.0.0.1", int(PORT or 0)).grants_issued("no-such-request") == []

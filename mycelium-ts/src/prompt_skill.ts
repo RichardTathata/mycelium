@@ -1,5 +1,7 @@
-import { authHeaders, baseUrl, resolveToken, type AuthOptions } from "./auth";
+import { baseUrl, resolveToken, type AuthOptions } from "./auth";
+import { nodeFetch, requestHeaders } from "./version";
 import { pathSegment } from "./wire";
+import { readJson } from "./json";
 /**
  * mycelium/prompt_skill — TypeScript client for LLM Prompt Skills.
  *
@@ -117,7 +119,7 @@ export class PromptSkillClient {
   ) {
     this.baseUrl = baseUrl(host, port, opts.scheme);
     this.defaultTimeoutMs = timeoutMs;
-    this.auth = authHeaders(resolveToken(opts.token));
+    this.auth = requestHeaders(resolveToken(opts.token));
   }
 
   // ── Template management ────────────────────────────────────────────────────
@@ -129,7 +131,7 @@ export class PromptSkillClient {
    */
   async list(): Promise<PromptListEntry[]> {
     const resp = await this.fetch("/gateway/prompts");
-    const raw = (await resp.json()) as ListEntryWire[];
+    const raw = (await readJson(resp)) as ListEntryWire[];
     return (Array.isArray(raw) ? raw : []).map((w) => ({
       ns:          w.ns,
       name:        w.name,
@@ -149,7 +151,7 @@ export class PromptSkillClient {
       ignoreNotFound: true,
     });
     if (resp.status === 404) return null;
-    const w = (await resp.json()) as TemplateWire;
+    const w = (await readJson(resp)) as TemplateWire;
     return templateFromWire(w);
   }
 
@@ -219,7 +221,7 @@ export class PromptSkillClient {
       // client's default, which cut a long call short (review round 2 of ER27).
       signal: AbortSignal.timeout(timeoutMs + 5_000),
     });
-    const data = (await resp.json()) as {
+    const data = (await readJson(resp)) as {
       error?: string;
       detail?: string;
       output?: string;
@@ -241,13 +243,13 @@ export class PromptSkillClient {
     opts: RequestInit & { ignoreNotFound?: boolean } = {},
   ): Promise<Response> {
     const { ignoreNotFound, headers, ...rest } = opts;
-    const fetchOpts: RequestInit = {
+    const fetchOpts = {
       ...rest,
       headers: { ...this.auth, ...((headers as Record<string, string> | undefined) ?? {}) },
       // Every request has a deadline (review round 1 of ER27): the client's timeout unless the call set its own.
       signal: rest.signal ?? AbortSignal.timeout(this.defaultTimeoutMs),
     };
-    const resp = await globalThis.fetch(`${this.baseUrl}${path}`, fetchOpts);
+    const resp = await nodeFetch(this.baseUrl, path, fetchOpts);
     if (!resp.ok && !(ignoreNotFound && resp.status === 404)) {
       const text = await resp.text().catch(() => "");
       throw new Error(`Mycelium gateway error ${resp.status}: ${text}`);

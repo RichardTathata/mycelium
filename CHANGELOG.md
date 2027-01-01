@@ -16,11 +16,13 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   that decides for others, and a data directory that is somebody else's. `tls` is a default feature, and `[tls]` can come from the
   environment. Under `[tls]` SWIM takes only nodes of the fleet among the peers. New: `mycelium init --template lan-fleet`. ***Check:***
   `mycelium doctor` on each node before the upgrade.
+- **Breaking: `mandate::LifecycleEvent`** (`deprecations.md` §315). Nothing wrote one.
 - **The plain items 2.x deprecated** (`deprecations.md` §260): `system_propose` and the `"system"` scope, `KvQuorumExt` /
   `set_with_min_acks`, `kv_require_signed_frames`, `publish_field`, `signed_agent_facts`, `provision_for`,
   `resolve_trusted`, `artifact_router`, `unbound_installs`, `ApprovalTimedOut`, and the unused
   items of §37 but `with_credential_lifetime`, which is kept. **Source breaks**, each named by the compiler; the scope
   string answers HTTP 400.
+  A file or an environment that still names `kv_require_signed_frames` refuses the start, at any value: with `[tls]` a node refuses every unsigned write that is gossiped to it, without it none.
 - **Breaking: an audit record is shown with what its standing rests on** (2026-12-27, `deprecations.md` §287), never as *verified*: signed by the
   node's current key, linked by it, seen here while its key was good, or the node's own word after a theft. A thief with an old key can no longer write a
   past that counts, and what an honest node signed before its key was stolen no longer stops counting. Records and checkpoints are signed in the
@@ -117,6 +119,28 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   verify <file> --ca <ca-cert.pem>` checks it with no node and no network. The report names the CA of each signer, and says what the file does not show.
 - **Other nodes note each audit stream in their own**, every six hours (`audit_witness_secs`) or when asked (`mycelium audit note`), so that after a theft a record
   can stand on more than the robbed node's word.
+- **The SDKs know a 3.0 node's answers, and refuse a node of another generation**. `GET /health` names the generation of the
+  HTTP API, `"api": 3`, and `mycelium-py` and `mycelium-ts` read it before their first call: another one is `IncompatibleNodeError`, with both versions,
+  and nothing is sent. New in both: `audit` and `audit_stands`, `grants_issued`, `attempted_via` on every federated refusal, `partner_status`,
+  `partner_code`, and `reason` and `mandate_cause` on an A2A or MCP error. Python exports `A2aError`, `ActionRefusedError` and `Blackboard` at its top, as
+  TypeScript does, and a test compares the two packages' names. Each request says `User-Agent: mycelium-py/…` or `mycelium-ts/…`.
+- **Breaking: no grant decision is admitted that names nothing of what its decider saw.** The setting `gateway_accept_unnamed_decisions` is gone: `true` in a
+  file is refused at load, and the refusal of such a decision (`decision_names_nothing`) says what is missing. Gone with it: the counters
+  `grant_decisions_unnamed` and `mycelium_gateway_decisions_unnamed_total`, and in both SDKs `grant_decide(agent, request, decision)`. Pass the pending
+  request: `grant_decide(record, decision)`.
+- **A federated call that your own gateway refuses says that nothing was sent**, whatever refused it: `sent: false` and `delivery: none` now come with a
+  missing bearer or scope, a body it cannot read, a missing field and an unknown partner too. An SDK raised `DeliveryUnknown` for these. And a
+  `POST /gateway/federation/connect` that asked a silent gateway no longer says so because another one was refused here.
+- **Numbers beyond 2^53 in tool calls are exact in `mycelium-ts`**: the arguments a tool is handed and the result a caller reads have them as strings of
+  digits, as every other answer does; they were rounded. `callTool` and `requestGrant` take a `bigint`.
+- **`langgraph-checkpoint-mycelium` 1.0.0 and `strands-session-mycelium` 1.0.0** speak to nodes of 3.x, and refuse another generation before the first
+  call with `IncompatibleNodeError`: it is never read as *no checkpoint* or as an absent session.
+- **A2A says why a provider did not take a call's own mandate**: `data.cause` (`revoked`, `barred` …) beside `data.reason`, as `/mcp` does.
+- **A2A `tasks/cancel` says by a reason that a cancel does not stand**: `-32603` with `data.reason` `cancel_not_standing`.
+- **Each release publishes `seeds-lookup.wasm`**, the sample component that the first example installs. It is unsigned on
+  purpose: its reader compares it with its line in `SHA256SUMS`, reads its source and the
+  dependencies in its lock file, and signs it with a key of their own. It is attested as the tarballs are. CI builds it
+  from its source on every change, and the release does so again on its tag, and both compare the bytes.
 - **`mycelium dev consent revoke`** (#1167): a person with a consent key ends a grant at the terminal, in the steps of `approve`; what is
   revoked is shown before it is signed. New: `GET /gateway/grants/issued/{request}` (`grant:read`), which serves the grant.
   `dev_consent::serve` takes `Asked::Requests { ttl_secs }` where it took `ttl_secs`.
@@ -148,8 +172,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (`membership_authorities`, `capability_authorities`). Guarantees `id.removal_authority` and `cap.provider_policy`.
 - **Breaking: a CA's commitment to its successor is signed with both of its keys** (`deprecations.md` §294), for its fleet. What 2.x wrote is refused
   by name. **Source breaks:** `CaCommitment::sign` and its field `sig`.
-- **Breaking: a node's own key is no authority over the fleet** (§290), and a policy that no listed authority signed closes its
-  capability. `with_membership_authorities`, `offer_member_removal` and the `set_capability_authz` family are gone.
+- **Breaking: a node's own key is no authority over the fleet** (§290), and a policy that no listed authority signed is read
+  as absent and counted. `with_membership_authorities`, `offer_member_removal` and the `set_capability_authz` family are gone.
 - **A removal and a policy outlive a restart and a deletion from the shared store** (§290), at every node that has counted them.
 - **The fleet's CA can revoke a key** (§277): `mycelium tls revoke` on the CA's host, for a key its node cannot end itself, such as
   the one it signs with now, or a stolen one certified later. `mycelium identity carry <file>` (`POST /gateway/identity/carry`) hands
@@ -429,6 +453,13 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **The decision trace says when a signal from another node was refused or shed** (#1250, `deprecations.md` §311). It held only refusals of a node's
   own signals. One record stands for each kind and scope a minute, with a count, and a member cannot fill the trace with them.
+- **The end of a key counts at a peer that has not the new key's certificate yet.** A node says under its new key that the old one has ended. A peer without
+  the certificate of the new key dropped that, and trusted the old key until its next state pull: 1 to 10 s in six runs at the default settings, and longer without SWIM. The record
+  proves itself, and is taken for that. [What `propagation` must cover](docs/operations/cert-rotation.md#what-propagation-must-cover) is written down, and after a
+  theft it should be short.
+- **A write counts as seen only once its signature is good, and by that signature.** A frame of somebody else's under the same number, a good one of its own too, made a receiver drop the write itself, and a write that came
+  before its key's certificate was dropped again when it came by another path. Both came back with the next state pull. **Source break:**
+  `NodeTls::set_record_hooks` takes a third argument.
 - **A node remembers each frame's nonce for a minute at the least.** The memory that drops a frame's second copy was stamped with a clock that stands still on a
   quiet node and judged by the wall clock, so a nonce could be forgotten at the next tick, and a late copy of a signal was taken again. A flood, a
   small `default_ttl` or a wall clock set forward could do the same. It has a monotonic clock now, and nothing goes within 60 s. What bounds it instead: past 4,194,304 nonces, or twice
@@ -452,6 +483,14 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   written over the file.
 - **A cancel reaches a provider that has restarted.** It was signed for the process that the gateway knew, and sent again as the same bytes, which the provider's new process refused each time: the receipt
   said `DeliveryUnknown` after five seconds, and a call that the new process ran went on until the cancel came by the KV. It is signed anew for the process that answers, and sent at once.
+- **An evidence record says what could not be established** (`deprecations.md` §315): `errors`, as the caller is told them, bounded. The record of a
+  refusal for a revoked mandate said only that the evaluator could not establish what the rule needs.
+- **`mycelium identity revoke` takes what `mycelium tls show` prints.** Its message sent the operator of a stolen key there, and `tls show` printed the key's id
+  alone, which the gateway refused. `tls show` prints a node certificate's `public key` too, and `--key` takes either. Before it asks, `revoke` says whose key it
+  is, since when it stands and which key the node signs with now, and sends nothing for that one; without `--key` it lists the node's keys
+  (`GET /gateway/identity/revoke`, new, scope `identity:write`). `tls issue --force` prints the key it replaces, and `tls revoke` asks before it
+  notes the newest key on the CA's list for a node, which the node may sign with now (`--yes` in a script). JSON: `public_key` in `tls show`, `replaced_key` in `tls issue --force`, `node` in `identity revoke`.
+- **A revocation of an identity key is counted within a few passes, whatever else members write**: the CA's, and a node's own.
 - **A federated call that the partner does not know the end of is no longer recorded as failed** (#1226, `deprecations.md`
   §296). Every error a partner answered was `ClientError::Refused`: a provider that did not answer in time, or a call
   stopped while it ran, was recorded `failed` and answered `delivery: "refused"`, and a caller could send it again. It is

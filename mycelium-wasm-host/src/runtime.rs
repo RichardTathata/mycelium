@@ -1773,6 +1773,38 @@ mod tests {
         agent.shutdown().await;
     }
 
+    /// The sample component the release publishes answers as the first example asks it: an MCP `tools/call` with a seed's
+    /// name. Its answer's text is what `templates/seed-library/ask.sh` prints, and it describes its own arguments.
+    #[cfg(feature = "gateway")]
+    #[tokio::test]
+    async fn the_sample_component_answers_as_a_tool() {
+        let agent = started_agent().await;
+        let runtime = WasmComponentRuntime::new(Arc::new(WasmHost::new().expect("engine")));
+        let mut source = crate::InMemorySource::new();
+        let id = source.insert(include_bytes!("../tests/fixtures/seeds_lookup_component.wasm").to_vec());
+        let source: Arc<dyn ArtifactSource + Send + Sync> = Arc::new(source);
+        let ctx = RuntimeCtx { agent: Arc::clone(&agent), trace: None, install_token: 1, shadow: false };
+        let mut installed = runtime.install(InstallableEntry::new(Capability::new("tool", "seeds-lookup"), id), source, ctx, Arc::new(|_, _| {}))
+            .await.expect("the sample installs");
+        installed.activate();
+        let schema = agent.kv().get(&format!("tools/seeds-lookup/{}", agent.node_id())).expect("the tool is registered");
+        let schema: serde_json::Value = serde_json::from_slice(&schema).expect("a JSON schema");
+        assert_eq!(schema["required"], serde_json::json!(["seed"]), "the component describes its arguments: {schema}");
+        let ask = async |arguments: serde_json::Value| {
+            let call = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": "seeds-lookup", "arguments": arguments}});
+            let reply = agent.service()
+                .rpc_call(agent.node_id().clone(), mycelium::signal_kind::MCP_INVOKE, call.to_string().into_bytes(), std::time::Duration::from_secs(10))
+                .await.expect("the sample answers");
+            serde_json::from_slice::<serde_json::Value>(&reply).expect("a JSON-RPC answer")
+        };
+        let found = ask(serde_json::json!({"seed": "Tomato"})).await;
+        assert_eq!(found["result"]["content"][0]["text"], "\"tomato: shelf 3, sow indoors from March\"", "{found}");
+        let unnamed = ask(serde_json::json!({})).await;
+        assert!(unnamed["error"]["message"].as_str().is_some_and(|m| m.contains("name a seed")), "{unnamed}");
+        agent.shutdown().await;
+    }
+
     /// Resolves once `name` has exactly `n` ids recorded in `record` — awaited on its forgetting's notification, never a
     /// window; bounded, so a withdrawal that never comes fails the test rather than hanging it.
     #[cfg(feature = "gateway")]

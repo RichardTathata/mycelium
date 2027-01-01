@@ -17,9 +17,11 @@
  * ```
  */
 import { A2aError, ActionRefusedError, type PresentedMandate } from "./a2a";
-import { authHeaders, resolveToken, type AuthOptions } from "./auth";
+import { resolveToken, type AuthOptions } from "./auth";
+import { nodeFetch, requestHeaders } from "./version";
 import type { ClientSigner, SignedMandateGrant } from "./client_sig";
 import { pathSegment } from "./wire";
+import { readJson, stringifyLossless } from "./json";
 
 /**
  * A JSON-RPC error from `/mcp`: the numeric `code`, its message and `data`. The action evaluator's three refusals throw
@@ -34,7 +36,7 @@ export class McpError extends A2aError {
 }
 
 /**
- * A grant request ended without a grant: `state` is `refused`, `revoked` or `expired` (or `pending` when
+ * A grant request ended without a grant: `state` is `refused`, `revoked`, `barred` or `expired` (or `pending` when
  * {@link McpClient.waitForGrant} timed out); `answer` is the door's whole answer.
  */
 export class GrantNotIssuedError extends Error {
@@ -96,20 +98,20 @@ export class McpClient {
   constructor(baseUrl: string, { timeoutMs = 30_000, token, signer }: { timeoutMs?: number; signer?: ClientSigner } & Pick<AuthOptions, "token"> = {}) {
     this.baseUrl = baseUrl.replace(/\/$/, "");
     this.timeoutMs = timeoutMs;
-    this.auth = authHeaders(resolveToken(token));
+    this.auth = requestHeaders(resolveToken(token));
     this.signer = signer;
   }
 
   private async rpc(method: string, params: Record<string, unknown>): Promise<unknown> {
     this.nextId += 1;
-    const resp = await fetch(`${this.baseUrl}/mcp`, {
+    const resp = await nodeFetch(this.baseUrl, "/mcp", {
       method: "POST",
       headers: { "Content-Type": "application/json", ...this.auth },
-      body: JSON.stringify({ jsonrpc: "2.0", id: this.nextId, method, params }),
+      body: stringifyLossless({ jsonrpc: "2.0", id: this.nextId, method, params }),
       signal: AbortSignal.timeout(this.timeoutMs + 5_000),
     });
     if (!resp.ok) throw new Error(`/mcp responded ${resp.status}`);
-    const body = (await resp.json()) as { result?: unknown; error?: { code: number; message: string; data?: Record<string, unknown> } };
+    const body = (await readJson(resp)) as { result?: unknown; error?: { code: number; message: string; data?: Record<string, unknown> } };
     if (body.error) {
       if (body.error.code in ActionRefusedError.CODES) throw new ActionRefusedError(body.error.code, body.error.message, body.error.data ?? {});
       throw new McpError(body.error.code, body.error.message, body.error.data ?? {});
@@ -118,13 +120,13 @@ export class McpClient {
   }
 
   private async gateway<T>(method: "GET" | "POST", path: string, body?: unknown, timeoutMs = this.timeoutMs): Promise<T> {
-    const resp = await fetch(`${this.baseUrl}${path}`, {
+    const resp = await nodeFetch(this.baseUrl, path, {
       method,
       headers: body === undefined ? this.auth : { "Content-Type": "application/json", ...this.auth },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: body === undefined ? undefined : stringifyLossless(body),
       signal: AbortSignal.timeout(timeoutMs),
     });
-    const data = (await resp.json().catch(() => ({}))) as T & { error?: string; detail?: string };
+    const data = (await readJson(resp).catch(() => ({}))) as T & { error?: string; detail?: string };
     if (!resp.ok) throw new Error(`${path} responded ${resp.status}: ${data.error ?? ""} ${data.detail ?? ""}`.trim());
     return data;
   }

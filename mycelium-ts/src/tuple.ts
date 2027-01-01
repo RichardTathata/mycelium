@@ -1,7 +1,9 @@
 import { refusal } from "./refusal";
-import { DEFAULT_TIMEOUT_MS, authHeaders, baseUrl, resolveToken, type ClientOptions } from "./auth";
+import { DEFAULT_TIMEOUT_MS, baseUrl, resolveToken, type ClientOptions } from "./auth";
+import { nodeFetch, requestHeaders } from "./version";
 import { wholeSeconds, withCausal } from "./wire";
 import type { CausalOptions } from "./types";
+import { readJson } from "./json";
 /**
  * mycelium/tuple — TypeScript client for the Mycelium TupleSpace.
  *
@@ -76,7 +78,7 @@ export class TupleSpace {
     opts: ClientOptions = {},
   ) {
     this.baseUrl = baseUrl(host, port, opts.scheme);
-    this.auth = authHeaders(resolveToken(opts.token));
+    this.auth = requestHeaders(resolveToken(opts.token));
     this.timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   }
 
@@ -112,7 +114,7 @@ export class TupleSpace {
   }
 
   private async putOnce(stage: string, payload: Uint8Array): Promise<string> {
-    const r = await fetch(`${this.baseUrl}/gateway/tuple/put`, {
+    const r = await nodeFetch(this.baseUrl, "/gateway/tuple/put", {
       method: "POST",
       headers: { "Content-Type": "application/json", ...this.auth },
       body: JSON.stringify({
@@ -127,7 +129,7 @@ export class TupleSpace {
       throw new TupleBackpressureError(retryAfter * 1000);
     }
     if (!r.ok) throw await refusal("tuple put", r);
-    const body = (await r.json()) as { id: string };
+    const body = (await readJson(r)) as { id: string };
     return body.id;
   }
 
@@ -144,7 +146,7 @@ export class TupleSpace {
     timeoutSecs: number = 30,
     causal?: CausalOptions,
   ): Promise<[string, Uint8Array]> {
-    const r = await fetch(`${this.baseUrl}/gateway/tuple/take`, {
+    const r = await nodeFetch(this.baseUrl, "/gateway/tuple/take", {
       method: "POST",
       headers: { "Content-Type": "application/json", ...this.auth },
       body: JSON.stringify(withCausal({ ns: this.ns, stage, timeout_secs: wholeSeconds(timeoutSecs, 0) }, causal)),
@@ -154,7 +156,7 @@ export class TupleSpace {
       throw new Error(`no item on stage "${stage}" within ${timeoutSecs}s`);
     }
     if (!r.ok) throw await refusal("tuple take", r);
-    const body = (await r.json()) as { id: string; payload_b64: string };
+    const body = (await readJson(r)) as { id: string; payload_b64: string };
     return [body.id, fromB64(body.payload_b64)];
   }
 
@@ -166,7 +168,7 @@ export class TupleSpace {
    * matching purchase order"). Returns the item id.
    */
   async putKeyed(stage: string, key: string, payload: Uint8Array): Promise<string> {
-    const r = await fetch(`${this.baseUrl}/gateway/tuple/put`, {
+    const r = await nodeFetch(this.baseUrl, "/gateway/tuple/put", {
       method: "POST",
       headers: { "Content-Type": "application/json", ...this.auth },
       body: JSON.stringify({ ns: this.ns, stage, key, payload_b64: toB64(payload) }),
@@ -177,7 +179,7 @@ export class TupleSpace {
       throw new TupleBackpressureError(retryAfter * 1000);
     }
     if (!r.ok) throw await refusal("tuple putKeyed", r);
-    const body = (await r.json()) as { id: string };
+    const body = (await readJson(r)) as { id: string };
     return body.id;
   }
 
@@ -194,7 +196,7 @@ export class TupleSpace {
     timeoutSecs: number = 30,
     causal?: CausalOptions,
   ): Promise<[string, Uint8Array]> {
-    const r = await fetch(`${this.baseUrl}/gateway/tuple/take_by_key`, {
+    const r = await nodeFetch(this.baseUrl, "/gateway/tuple/take_by_key", {
       method: "POST",
       headers: { "Content-Type": "application/json", ...this.auth },
       body: JSON.stringify(withCausal({ ns: this.ns, stage, key, timeout_secs: wholeSeconds(timeoutSecs, 0) }, causal)),
@@ -204,7 +206,7 @@ export class TupleSpace {
       throw new Error(`no item keyed "${key}" on stage "${stage}" within ${timeoutSecs}s`);
     }
     if (!r.ok) throw await refusal("tuple takeByKey", r);
-    const body = (await r.json()) as { id: string; payload_b64: string };
+    const body = (await readJson(r)) as { id: string; payload_b64: string };
     return [body.id, fromB64(body.payload_b64)];
   }
 
@@ -222,7 +224,7 @@ export class TupleSpace {
     nextStage: string,
     payload: Uint8Array,
   ): Promise<string> {
-    const r = await fetch(`${this.baseUrl}/gateway/tuple/complete`, {
+    const r = await nodeFetch(this.baseUrl, "/gateway/tuple/complete", {
       method: "POST",
       headers: { "Content-Type": "application/json", ...this.auth },
       body: JSON.stringify({
@@ -235,13 +237,13 @@ export class TupleSpace {
     });
     if (r.status === 404) throw new TupleNotFoundError(itemId);
     if (!r.ok) throw await refusal("tuple complete", r);
-    const body = (await r.json()) as { next_id: string };
+    const body = (await readJson(r)) as { next_id: string };
     return body.next_id;
   }
 
   /** Terminal ack: last stage of a pipeline or explicit abandonment. */
   async ack(itemId: string): Promise<void> {
-    const r = await fetch(`${this.baseUrl}/gateway/tuple/ack`, {
+    const r = await nodeFetch(this.baseUrl, "/gateway/tuple/ack", {
       method: "POST",
       headers: { "Content-Type": "application/json", ...this.auth },
       body: JSON.stringify({ ns: this.ns, id: itemId }),
@@ -255,12 +257,13 @@ export class TupleSpace {
   async depth(stage?: string): Promise<Record<string, StageDepth>> {
     const params = new URLSearchParams({ ns: this.ns });
     if (stage !== undefined) params.set("stage", stage);
-    const r = await fetch(
-      `${this.baseUrl}/gateway/tuple/depth?${params.toString()}`,
+    const r = await nodeFetch(
+      this.baseUrl,
+      `/gateway/tuple/depth?${params.toString()}`,
       { headers: this.auth, signal: AbortSignal.timeout(this.timeoutMs) },
     );
     if (!r.ok) throw await refusal("tuple depth", r);
-    const body = (await r.json()) as {
+    const body = (await readJson(r)) as {
       stages: Array<{
         stage: string;
         depth: number;

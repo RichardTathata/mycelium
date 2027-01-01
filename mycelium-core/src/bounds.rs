@@ -998,6 +998,57 @@ impl WarnGate {
     }
 }
 
+/// **How many revocations one connection may have checked**: so many at once, and then one more each [`EVERY_NS`](Self::EVERY_NS). What a peer
+/// sends in the shape of one costs up to five signature checks, and nobody vouches for it before. A record found genuine is remembered, and costs
+/// none the next time. Each connection has its own, so junk on one takes nothing from a genuine record on another.
+#[cfg(feature = "tls")]
+#[derive(Debug)]
+pub(crate) struct ProofAllowance {
+    left: u32,
+    since_ns: Option<u64>,
+}
+
+#[cfg(feature = "tls")]
+impl Default for ProofAllowance {
+    fn default() -> Self {
+        Self { left: Self::AT_ONCE, since_ns: None }
+    }
+}
+
+#[cfg(feature = "tls")]
+impl ProofAllowance {
+    /// As many as a node keeps of one peer's ended keys.
+    pub(crate) const AT_ONCE: u32 = 64;
+    pub(crate) const EVERY_NS: u64 = 250_000_000;
+
+    /// Take one, if one is left at `now_ns`.
+    pub(crate) fn take(&mut self, now_ns: u64) -> bool {
+        let since = *self.since_ns.get_or_insert(now_ns);
+        let due = now_ns.saturating_sub(since) / Self::EVERY_NS;
+        self.left = self.left.saturating_add(u32::try_from(due).unwrap_or(u32::MAX)).min(Self::AT_ONCE);
+        self.since_ns = Some(since.saturating_add(due.saturating_mul(Self::EVERY_NS)));
+        if self.left == 0 {
+            return false;
+        }
+        self.left -= 1;
+        true
+    }
+}
+
+#[cfg(all(test, feature = "tls"))]
+mod proof_allowance_tests {
+    use super::ProofAllowance;
+
+    /// So many at once, one more for each interval, and never more than so many saved up.
+    #[test]
+    fn a_connection_has_so_many_checks_and_then_one_an_interval() {
+        let (mut a, t) = (ProofAllowance::default(), ProofAllowance::EVERY_NS);
+        let mut taken = |now: u64| (0..1_000).filter(|_| a.take(now)).count();
+        assert_eq!((taken(7), taken(7 + t - 1), taken(7 + t), taken(7 + 4 * t)), (64, 0, 1, 3));
+        assert_eq!(taken(7 + 4_000 * t), 64);
+    }
+}
+
 /// A [`WarnGate`] several tasks share, for what a peer can repeat on a new connection each time. Two that find it open at
 /// once leave one warning.
 #[derive(Default, Debug)]

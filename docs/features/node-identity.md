@@ -37,6 +37,10 @@ certificate where the CA key is. The two-domain scaffold's
   `mycelium identity revoke --key <old> --stolen-since <time>` ([`revoke_identity_key`](../../src/agent/mod.rs), or
   `POST /gateway/identity/revoke`, in a build with `compliance`), signed by the new current key pair. `rotate_identity` is for the development posture, where the CA key is on the node
   ([cert rotation § Compromise remediation](../operations/cert-rotation.md#compromise-remediation--replace-the-key-then-say-when-it-was-stolen-soc-2-ws-b)).
+  `--key` is the `public key` that `mycelium tls show` prints for the old certificate, or its key id; `tls issue --force` prints the key it replaces,
+  and without `--key` the command lists the node's keys. Before it asks, `revoke` says whose key it is, since when it stands and which key
+  the node signs with now, and it sends nothing for that one (`a_stolen_key_is_replaced_and_revoked_by_what_the_commands_print`,
+  [`tests/cli_json.rs`](../../tests/cli_json.rs)).
 - **A replaced key retires by itself**, at a rotation and at the first start under a new key: there is nothing to turn on.
   `mycelium identity revocations` (`GET /gateway/identity/revoked`) lists the keys that have ended.
 - **A certificate is renewed without a new key or a restart**: `mycelium tls renew` on the CA's host, for one file or a directory; a node
@@ -44,7 +48,8 @@ certificate where the CA key is. The two-domain scaffold's
   days before the end the log, `/health`, `/stats` and `doctor` say so ([the steps](../operations/cert-rotation.md#renewing-a-certificate)).
 - **The fleet's CA can end any key it certified**, also the one a node signs with now, or one a thief holds that ranks higher:
   `mycelium tls revoke` on the CA's host, then `mycelium identity carry <file>` to any member
-  ([the steps](../operations/cert-rotation.md#when-the-node-cannot-the-ca-revokes)).
+  ([the steps](../operations/cert-rotation.md#when-the-node-cannot-the-ca-revokes)). It asks before it notes the newest key on its list for a node, and without a
+  terminal it needs `--yes` (`a_key_is_ended_from_the_cas_directory_and_carried_in`, [`tests/cli_json.rs`](../../tests/cli_json.rs)).
 - **A member is removed by an authority**, a key pair the nodes list (`membership_authorities`) and nobody's node key: `mycelium authority
   remove-member`, then `mycelium authority carry <file>` to any member ([the steps](../operations/cert-rotation.md#removing-a-member)). It
   cannot be undone. The node is refused at the handshake once seen. Each refused handshake is counted by
@@ -84,6 +89,10 @@ which needs two processes and lives in the Docker suites.
   `a_start_under_a_new_key_retires_the_old_one_no_earlier_than_its_last_write`, in
   [`src/agent/revocation_tests.rs`](../../src/agent/revocation_tests.rs). **Not** where the record has not arrived, or was never
   written because the node found no certificate of the old key: there the old key is good until its certificate ends.
+- **The end of a key needs nothing else to arrive first:** the record proves itself, so a peer that has not the new key's certificate takes it, stops trusting the
+  old key and trusts the new one: `a_revocation_counts_at_a_peer_without_the_new_keys_certificate`. What does not prove itself is refused
+  (`a_revocation_that_does_not_prove_itself_is_refused_like_any_other_write`), and a connection has a bounded number of such checks
+  (`junk_revocations_cost_a_bounded_number_of_checks_and_hold_up_no_genuine_one`), all in [`src/lib_tests.rs`](../../src/lib_tests.rs).
 - **An ended key stays ended:** `a_revocation_counts_after_its_signers_certificate_has_ended` and
   `the_earliest_cut_off_holds_in_any_order_and_after_a_restart`, in the same file.
 - **A renewed node keeps its trust:** `a_renewed_node_is_trusted_when_its_old_certificate_ends`,

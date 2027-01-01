@@ -25,12 +25,13 @@ A `Swarm` or `Graph` takes the same `session_manager=`; its state is one row und
 pip install ./mycelium-py ./strands-session-mycelium     # from source, both: mycelium-py is not on PyPI
 ```
 
+Version 1.x speaks to nodes of Mycelium 3.x. The Python SDK under it asks the node before the first call and refuses another generation with
+`mycelium.IncompatibleNodeError` ([which nodes it speaks to](../mycelium-py/README.md#which-nodes-it-speaks-to)).
+
 Requires Python ≥ 3.10 and a Mycelium node with an HTTP gateway (`http_port`). The package is
 pinned to **`strands-agents` 1.65.0**, the release whose `SessionRepository` it implements;
 `tests/test_interface.py` records that interface and fails when a release changes it, which is
-when the pin moves. 0.1.1 moved it from 1.61.1, whose `mcp<2.2` cap kept every install on an `mcp`
-with GHSA-qx49-fqc8-xw99 and four other advisories; 1.65.0 allows `mcp<2.4`, and the interface is unchanged.
-Because 1.65.0's range still admits a vulnerable `mcp`, the package also requires `mcp>=2.2.0`, so an
+when the pin moves. Strands' own range admits an `mcp` with GHSA-qx49-fqc8-xw99 and four other advisories, so the package also requires `mcp>=2.2.0`, so an
 install upgrades an older one it finds.
 
 On your own machine the node needs nothing more. Beyond it, and in a container, a node starts only with a certificate and an address of
@@ -143,8 +144,7 @@ is removed. A reader that finds a claimed index or version whose row has not arr
 pending copy, and writes nothing: a write from its view would carry a newer clock than whatever the
 claimant wrote since (a newer version, a redaction) and bury it. So a writer that claims and then dies before writing leaves no hole
 and blocks no one: whoever resumes the agent next reads that message. A retry reuses its token and is
-recognised as the same write — a message's, and (since this release) a record version's, whose retry
-a fresh token had fenced as another writer's. A recognised retry — of a message or of a record version —
+recognised as the same write — a message's and a record version's. A recognised retry — of a message or of a record version —
 **rewrites only its own pending copy**, the one its claim already names, and neither the shared row nor the
 copy's removal: between the attempts another writer may have served that write from the pending copy and moved
 the row on (a newer version, a redaction), and a row written now would carry the later clock and bury it on every
@@ -153,7 +153,7 @@ next write moves the row on (and is fenced if the record has moved past it), and
 pending copies the retries below it left. A retried message's pending copy is never removed before
 `delete_session`: it is the message. **So the text of a message as first written stays readable through
 the raw KV, under `pending/`, until `delete_session`** — after a redaction too, for a message whose write
-was retried or whose claimant died before writing its row (pre-existing; a reader of the session's rows sees
+was retried or whose claimant died before writing its row (a reader of the session's rows sees
 the redaction). Any other write to a claimed index or version is refused, whoever
 makes it. One read-side window follows from writing nothing: a node that holds a message's pending copy
 but neither its row nor the copy's removal serves the message as first written, without a redaction
@@ -164,7 +164,7 @@ update (tens of milliseconds on a local mesh), and **a quorum of the fleet for e
 majority is unreachable, writes raise and are held, as any failed write is. A node that is behind
 still *reads* an older conversation without error; what it can no longer do is write over the newer
 one. The fleet must vote: an embedder starts `start_consensus_listener` on its nodes; the `mycelium`
-binary does in the release after 2.34.0. **Voters should persist** (`[persistence]`): an acceptor
+binary does it itself. **Voters should persist** (`[persistence]`): an acceptor
 without it forgets its promises when it restarts, and a quorum counting it can then decide a second
 value for a claim (`src/agent/acceptor_guard.rs`; guide 04 requires it of an electorate member). A fleet that requires a declared
 electorate needs an `exclusive_default` group, or every claim is refused, which the store reports as a

@@ -729,6 +729,9 @@ jobs:
           # --record: the docs page's flow trace, and the recorder's outcome checks (docs-examples prototype B).
           scripts/example-case.sh cargo run -p mycelium-wasm-host --example first_stem_fleet -- --record "$RUNNER_TEMP/first-stem-fleet.flow.jsonl" "$export_dir"
           python3 scripts/check-stem-observations.py "$export_dir"
+      # The sample component the Release publishes (docs/examples/first-fleet.md) is the one its source builds: a reader
+      # reads that source and the dependencies in its lock file, and signs these bytes.
+      - run: bash mycelium-wasm-host/tests/fixtures/seeds-lookup-component/build.sh --check
       # S1's resident-memory gate owns the process (it measures RSS), so it runs alone.
       - run: cargo test -p mycelium-wasm-host --lib a_large_blob_stages_to_disk_within_a_memory_bound -- --ignored
       # The stem node binary (design-time-tooling.md §13): opt-in feature, so check it explicitly.
@@ -1457,7 +1460,7 @@ jobs:
       # the reason nodes above are built without the binary's default features.
       - run: cargo build --bin mycelium
       # The node for the companions' clients (PR 6 of #1176): a tuple space and a blackboard behind one gateway.
-      - run: cargo build --example companions_node --features gateway
+      - run: cargo build --example companions_node --features gateway,compliance
       - name: mycelium-py live gateway suite
         run: |
           GOSSIP_HTTP_PORT=9312 ./target/debug/mycelium --port 9302 > "$RUNNER_TEMP/py-node.log" 2>&1 &
@@ -1710,7 +1713,7 @@ jobs:
           save-if: "false"
       - run: cargo build --bin mycelium
         working-directory: .
-      - run: cargo build --example companions_node --features gateway
+      - run: cargo build --example companions_node --features gateway,compliance
         working-directory: .
       - name: Start a node for the live suite
         working-directory: .

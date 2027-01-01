@@ -1,14 +1,14 @@
 /**
  * The tuple space's and the blackboard's clients against a node that serves both.
  *
- *   cargo run --example companions_node --features gateway -- 9331 9332
+ *   cargo run --example companions_node --features gateway,compliance -- 9331 9332
  *   MYCELIUM_COMPANIONS_PORT=9332 npx jest tests/live/companions
  *
  * What only a node can show: that an id and a claim come back as the node reads them, and what it refuses. Skips itself without
  * MYCELIUM_COMPANIONS_PORT; with MYCELIUM_LIVE_REQUIRED set that is an error instead.
  */
 import { randomUUID } from "crypto";
-import { Blackboard, BlackboardNotFoundError, TupleNotFoundError, TupleSpace } from "../../src/index";
+import { auditStands, Blackboard, BlackboardNotFoundError, MyceliumAgent, TupleNotFoundError, TupleSpace } from "../../src/index";
 
 const PORT = process.env.MYCELIUM_COMPANIONS_PORT;
 if (process.env.MYCELIUM_LIVE_REQUIRED && !PORT) {
@@ -67,8 +67,25 @@ describeLive("the companions on a node", () => {
 
   test("a 2.x id is refused by name", async () => {
     const old = 1734000000000123 as unknown as string;
-    for (const refused of [space.ack(old), board.ack(old), board.release(old)]) {
-      await expect(refused).rejects.toThrow("2.x");
+    for (const refused of [() => space.ack(old), () => board.ack(old), () => board.release(old)]) {
+      await expect(refused()).rejects.toThrow("2.x");
     }
+  });
+});
+
+describeLive("a node with an identity", () => {
+  it("a request nobody made has no rows", async () => {
+    expect(await new MyceliumAgent("127.0.0.1", Number(PORT)).grantsIssued("no-such-request")).toEqual([]);
+  });
+
+  it("the node's record stands on its current key", async () => {
+    const answer = await new MyceliumAgent("127.0.0.1", Number(PORT)).audit({ limit: 100 });
+    expect(answer.streams).toHaveLength(1);
+    const [stream] = answer.streams;
+    const record = stream.records.find((r) => r.principal === "node:companions" && r.target === "live")!;
+    expect(auditStands(record)).toBe(true);
+    expect([record.standing.basis, record.standing.key]).toEqual(["current_key", "current"]);
+    expect(stream.standing).toEqual({ "attested:current_key": stream.count });
+    expect(answer.refusals_not_recorded.presenters).toBe(0);
   });
 });

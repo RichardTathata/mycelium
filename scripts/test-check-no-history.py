@@ -19,7 +19,7 @@ SCRIPT = Path(__file__).resolve().with_name('check-no-history.py')
 IN_SCOPE = {
     'guide': 'docs/guide/planted.md', 'operations': 'docs/operations/planted.md',
     'reference': 'docs/reference/planted.md', 'examples-docs': 'docs/examples/planted.md',
-    'themes': 'docs/develop/planted.md', 'journey': 'docs/journey/planted.md', 'docs-top-level': 'docs/philosophy.md',
+    'themes': 'docs/develop/planted.md', 'brand': 'docs/brand/planted.md', 'journey': 'docs/journey/planted.md', 'docs-top-level': 'docs/philosophy.md',
     'docs-map': 'docs/README.md', 'research-guide': 'docs/publications/research-guide.md',
     'root-readme': 'README.md', 'security-md': 'SECURITY.md', 'contributing': 'CONTRIBUTING.md',
     'agents-md': 'AGENTS.md', 'py-readme': 'mycelium-py/README.md', 'ts-readme': 'mycelium-ts/README.md',
@@ -53,6 +53,9 @@ CASES = (['clean-page-passes']
              'ledger-ref', 'ledger-ref-after-ledger-name', 'ledger-ref-in-ledger-link', 'plan-link', 'wiki-history-link',
              'code-span-plan-path', 'paren-version', 'paren-version-in-ledger-link', 'unreleased-marker',
              'version-subject', 'two-part-with-version-word', 'letter-only-row', 'plan-named-row',
+             'two-part-before-it-hung', 'two-part-in-the-gateway', 'two-part-after-a-sentence', 'two-part-in-a-heading',
+             'refused-from-two-part', 'table-row-version-stamps', 'plans-id-in-parentheses', 'letter-row-of-a-plans-table',
+             'struck-out', 'last-updated-banner',
              # what the strict patterns must not read as history
              'plan-row-without-plan-word', 'non-row-tokens-beside-plan-word', 'k8s-not-a-row',
              'table-rows-not-plan-vocabulary', 'numbering-not-an-issue', 'markdown-heading-anchor', 'code-span',
@@ -60,11 +63,14 @@ CASES = (['clean-page-passes']
              'date-in-link-target', 'ledger-link-named-upgrade-note', 'section-with-decimals-not-ledger',
              'section-of-another-document-not-ledger', 'dashboard-section-marker', 'external-plans-url',
              'quantity-not-a-version', 'range-not-a-version', 'step-not-a-version', 'licence-not-a-version',
+             'quantity-opens-a-clause', 'quantity-in-a-heading', 'refuses-a-version-is-compatibility', 'letter-row-of-the-readers-table',
+             'control-ids-in-parentheses', 'tilde-not-struck-out', 'last-updated-in-prose',
              # the escape
              'history-ok-escape', 'history-ok-needs-reason', 'history-ok-short-reason', 'history-ok-not-at-line-end',
              'history-ok-covers-its-line-only',
              # the narrative words: reported, never failing
-             'narrative-words-reported', 'is-used-to-not-reported',
+             'narrative-words-reported', 'is-used-to-not-reported', 'upgrade-section-words-not-reported',
+             'upgrade-section-ends', 'upgrade-section-stamps-still-fail',
              # the three allowed version forms
              'compat-requires-version', 'compat-refuses-other-versions', 'compat-requires-block',
              'compat-requirements-table', 'compat-supports-added-in', 'compat-needs-landed-in',
@@ -270,6 +276,28 @@ case('letter-only-row')
 fails('plan-row', page('The companion boundary is row S.'))
 case('plan-named-row')
 fails('plan-row', page('The fleet guide is adopter-surface X3 in full.'))
+case('two-part-before-it-hung')
+fails('version-stamp', page('Before 2.44 it hung.'))
+case('two-part-in-the-gateway')
+fails('version-stamp', page('- In 2.44 the gateway refuses it.'))
+case('two-part-after-a-sentence')
+fails('version-stamp', page('The call is signed. Before 3.0, a node trusted it unsigned.'))
+case('two-part-in-a-heading')
+fails('version-stamp', page('## Changes in 2.44'))
+case('refused-from-two-part')
+fails('version-stamp', page('Refused from 2.45.'))
+case('table-row-version-stamps')  # two real ones, of 2027-01-01
+fails('version-stamp', page('| Verb | What it does |', '|---|---|', '| `get` | reads a key (since 0.2.16) |'))
+fails('version-stamp', page('| Verb | What it does |', '|---|---|', '| `get` | reads a key (0.2.10) |'))
+case('plans-id-in-parentheses')
+fails('plan-row', page('The disk cipher (WS2) is a hook.'))
+case('letter-row-of-a-plans-table')
+fails('plan-row', page('The boundary is row B of the post-360 table.'))
+case('struck-out')
+fails('struck-out', page('The door ~~accepts~~ refuses it.'))
+case('last-updated-banner')
+for banner in ('Last updated: spring', '*Last reviewed for the third release*', '> **Last updated** 3.0', 'The door (last verified on a Mac).'):
+    fails('updated-banner', page(banner))
 case('plan-link')
 fails('plan-link', page('The [plan](../plans/identity-and-lifecycle.md) has the reasons.'))
 case('wiki-history-link')
@@ -323,6 +351,20 @@ case('step-not-a-version')
 silent(page('Multiply by 1.5 each round; values move in 0.1 steps.'))
 case('licence-not-a-version')
 silent(page('The figures are licensed CC BY 4.0.'))
+case('quantity-opens-a-clause')
+silent(page('From 1.5 the curve flattens. In 0.25 the rest is taken. From 2.25 to 3.50 the weight falls.', 'After 2.25 s the call ends.'))
+case('quantity-in-a-heading')
+silent(page('## A weight from 0.5 to 1.0', '## Migrating from 0.1.x', '## Retried after 2.5 s'))
+case('refuses-a-version-is-compatibility')
+silent(page('It refuses a node from 2.44. A node refused before 2.44.0 is upgraded first.'))
+case('letter-row-of-the-readers-table')
+silent(page('In row B of the matrix the node signs.', 'The first row A holds the header.'))
+case('control-ids-in-parentheses')
+silent(page('Gateway access control (CC6) and the two halves (A1) and (B2).'))
+case('tilde-not-struck-out')
+silent(page('It takes ~5 s, or ~~ for none, and ~10 s at most.'))
+case('last-updated-in-prose')
+silent(page('The last updated entry wins. A record is last verified by the reader.', '| Last updated? | Yes |'))
 
 # The escape.
 case('history-ok-escape')
@@ -345,6 +387,15 @@ for sentence in ('The door used to accept it.', 'It was previously unsigned.', '
     noted('narrative', page(sentence))
 case('is-used-to-not-reported')
 silent(page('The key is used to sign the record.'))
+UPGRADE = ('## Upgrading from 2.x', '', 'The field is renamed, and a bare call is no longer accepted.', '', '### Renamed routes', '',
+           'Two routes are renamed.')
+case('upgrade-section-words-not-reported')
+silent(page(*UPGRADE))
+case('upgrade-section-ends')
+out = noted('narrative', page(*UPGRADE, '', '## Use', '', 'It no longer accepts a bare call.'))
+assert out.count('[narrative]') == 1, out
+case('upgrade-section-stamps-still-fail')
+fails('version-stamp', page(*UPGRADE, 'They are refused since 2.44.0.'))
 
 # The three allowed version forms: a compatibility requirement, a Scheduled change box, an install command.
 case('compat-requires-version')
