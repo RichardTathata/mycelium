@@ -325,7 +325,7 @@ impl SwimHealth {
     }
 
     /// `node` is no longer a member: declared dead, or silent for too long. Remembered, so that a call may still open a link to it
-    /// when it is back and not yet a member again; at most [`FORMER_MAX`] of them, the first ones.
+    /// when it is back and not yet a member again; at most `FORMER_MAX` of them, the first ones.
     pub fn left(&self, node: &NodeId) {
         let map = self.former.pin();
         if map.len() < FORMER_MAX { map.insert(node.clone(), ()); }
