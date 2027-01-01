@@ -72,6 +72,7 @@ cargo run -p mycelium-coop-examples --bin elastic_intent
 **You should see** a few lines for each of three phases, with the number of members each time. The run takes about half
 a minute, and ends with this line:
 
+<!-- output: examples/coop/ci_smoke.sh::elastic_intent -->
 ```text
 All assertions passed — elastic band held by intent + local self-election, no coordinator.
 ```

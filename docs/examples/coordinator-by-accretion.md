@@ -67,6 +67,7 @@ cargo run --example coordinator_by_accretion
 
 **You should see** this first part, and after it a few lines that say what the run does not claim:
 
+<!-- output: examples::coordinator_by_accretion -->
 ```text
 Three nodes, all equally capable, each running every companion:
    127.0.0.1:57400

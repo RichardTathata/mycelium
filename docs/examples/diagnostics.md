@@ -61,6 +61,7 @@ cargo run -p mycelium-coop-examples --bin diagnostics
 **You should see** the wish, the count, and then a box with the answer. These lines come from the run. The box, which
 comes before the last line, is not shown here:
 
+<!-- output: examples/coop/ci_smoke.sh::diagnostics -->
 ```text
 [reality] 4 depots are actually serving 'rush-pool' — over the cap of 2
 [on-call @ depot-b] asking depot-b to diagnose the fleet (its local view only) …

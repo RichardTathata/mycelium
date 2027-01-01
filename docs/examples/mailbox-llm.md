@@ -64,6 +64,7 @@ cargo run -p mycelium-coop-examples --bin mailbox_llm
 
 **You should see** the three depots start, three questions and three answers. These are the last lines:
 
+<!-- output: examples/coop/ci_smoke.sh::mailbox_llm -->
 ```text
 [depot-intake] ← triage replied: [2] echo: Route this donation to the nearest community kitchen: donation #2 — 12 crates mixed veg from borough-market (origin: southwark)
 [depot-intake] ← triage replied: [3] echo: Route this donation to the nearest community kitchen: donation #3 — 12 crates mixed veg from borough-market (origin: southwark)

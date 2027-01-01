@@ -64,11 +64,12 @@ cargo run --example strict_eligibility --features tls
 
 **You should see** seven numbered parts. Here are parts 2 and 3, and the beginning of part 4, shortened at `…`:
 
+<!-- output: examples::strict_eligibility -->
 ```text
 2. bea, who coordinated terms 2–3 and has rested since, is eligible
    bea: consecutive terms → Eligible
         cumulative tenure → Eligible
-   …
+…
 
 3. dana, who coordinated terms 5 and 6, is not eligible for a third in a row
    dana: consecutive terms → Ineligible(ConsecutiveTerms { served: 2, limit: 2 })

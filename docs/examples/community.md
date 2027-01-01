@@ -68,6 +68,7 @@ cargo build --bin skillrunner --features a2a
 
 **You should see**, after a line that names the test case:
 
+<!-- output: examples/community/ci_smoke.sh::community-demo -->
 ```text
 ✓ mock LLM serving on :14434
 ✓ 4 skills + 8 schemas converged on the mesh

@@ -64,6 +64,7 @@ cargo run -p mycelium-coop-examples --bin procurement_authority
 
 **You should see** six numbered parts, each with the answer and the reason for it. The run ends with this line:
 
+<!-- output: examples/coop/ci_smoke.sh::procurement_authority -->
 ```text
 All assertions passed — a remit enforced at one route, and the gap where it is not.
 ```

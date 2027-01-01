@@ -62,6 +62,7 @@ cargo run -p mycelium-coop-examples --bin card_feed
 
 **You should see** the reports in two formats, each with its size and its fingerprint. The run ends with this line:
 
+<!-- output: examples/coop/ci_smoke.sh::card_feed -->
 ```text
 All assertions passed — one card from many copies, signed by the fleet, never applied by a report.
 ```

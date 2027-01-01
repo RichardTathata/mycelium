@@ -65,6 +65,7 @@ cargo run -p mycelium-coop-examples --bin stigmergy
 
 **You should see** the run go through three phases. These are its last lines:
 
+<!-- output: examples/coop/ci_smoke.sh::stigmergy -->
 ```text
 [phase 3] draining depot-camden's queue …
 [phase 3] camden recovered; eligible again: 3 depots

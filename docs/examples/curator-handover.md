@@ -61,10 +61,11 @@ cargo run -p mycelium-wiki --example curator_handover --features git-store
 
 **You should see** seven numbered parts. This is from part 4, where the old curator writes again, shortened at `…`:
 
+<!-- output: examples::curator_handover -->
 ```text
 4. curator A writes again — refused, and nothing is written
    refused: write refused by the mandate fence: refs/mycelium/mandate/norfolk holds d1322c5e165b…, this writer was appointed under 7f0f3cdc4b59…
-   …
+…
      content before : "Agreed: repair café on Saturdays."
      content after  : "Agreed: repair café on Saturdays."
      HEAD before    : d1322c5e165b

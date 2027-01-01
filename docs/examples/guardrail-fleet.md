@@ -72,6 +72,7 @@ cargo run -p mycelium-guardrails --features compliance --example guardrail_fleet
 **You should see** one line for each limit, and after the third one the record of the refusal. Here it is shortened at
 `…`:
 
+<!-- output: mycelium-guardrails/ci_smoke.sh::guardrail_fleet -->
 ```text
 mesh: 6 tls nodes formed (coordinator, north, south, planner, settlement, rogue)
 ✓ Tier A: region-north agent structurally ignored a region-south signal (boundary drop)
