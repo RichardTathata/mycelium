@@ -4,7 +4,7 @@
 //! loses to a newer one, or finds no room.
 //!
 //! It is an observation and decides nothing: what is applied is the same with and without it, and an arrival is what somebody wrote, for the
-//! observer to verify. Nothing on the apply path waits: a queue that is full drops the arrival and counts it ([`Arrivals::missed`]), and the
+//! observer to verify. Nothing on the apply path waits: a queue that is full drops the arrival and counts it ([`missed`](crate::arrivals::Arrivals::missed)), and the
 //! observer goes by the store for those.
 
 use crate::framing::GossipUpdate;
