@@ -63,26 +63,27 @@ You need a Rust toolchain (the repository pins it in `rust-toolchain.toml`) and 
 cargo run -p mycelium-reason --features llm --example fleet_reasoning
 ```
 
-**You should see** this. The long number in front of each event, its time stamp, is shortened to `…`:
+**You should see** this. The time stamps and the ports are shortened to
+`…`, because they differ in each run:
 
 <!-- output: mycelium-reason/ci_smoke.sh::fleet_reasoning -->
 ```text
 coordinator: model not ready (timed out awaiting a model provider (no install in progress))
 coordinator: model ready — fable-mini served by 2 provider(s)
-coordinator: routed call → 127.0.0.1:24704 (attempt 1)
-coordinator: routed call → 127.0.0.1:24704 (attempt 1)
-coordinator: routed call → 127.0.0.1:24704 (attempt 1)
-coordinator: failover — call routed to 127.0.0.1:24705 (attempt 1)
+coordinator: routed call → 127.0.0.1:… (attempt 1)
+coordinator: routed call → 127.0.0.1:… (attempt 1)
+coordinator: routed call → 127.0.0.1:… (attempt 1)
+coordinator: failover — call routed to 127.0.0.1:… (attempt 1)
 trace replay: 9 events
-  [hlc …] 127.0.0.1:24706 — resumed with fable-mini (waited 400 ms, 2 provider(s))
-  [hlc …] 127.0.0.1:24706 — routed fable-mini → 127.0.0.1:24704 (2 candidate(s))
-  [hlc …] 127.0.0.1:24706 — llm call ok on 127.0.0.1:24704 (0 tokens, 0 ms)
-  [hlc …] 127.0.0.1:24706 — routed fable-mini → 127.0.0.1:24704 (2 candidate(s))
-  [hlc …] 127.0.0.1:24706 — llm call ok on 127.0.0.1:24704 (0 tokens, 0 ms)
-  [hlc …] 127.0.0.1:24706 — routed fable-mini → 127.0.0.1:24704 (2 candidate(s))
-  [hlc …] 127.0.0.1:24706 — llm call ok on 127.0.0.1:24704 (0 tokens, 0 ms)
-  [hlc …] 127.0.0.1:24706 — routed fable-mini → 127.0.0.1:24705 (1 candidate(s))
-  [hlc …] 127.0.0.1:24706 — llm call ok on 127.0.0.1:24705 (0 tokens, 0 ms)
+  [hlc …] 127.0.0.1:… — resumed with fable-mini (waited … ms, 2 provider(s))
+  [hlc …] 127.0.0.1:… — routed fable-mini → 127.0.0.1:… (2 candidate(s))
+  [hlc …] 127.0.0.1:… — llm call ok on 127.0.0.1:… (0 tokens, 0 ms)
+  [hlc …] 127.0.0.1:… — routed fable-mini → 127.0.0.1:… (2 candidate(s))
+  [hlc …] 127.0.0.1:… — llm call ok on 127.0.0.1:… (0 tokens, 0 ms)
+  [hlc …] 127.0.0.1:… — routed fable-mini → 127.0.0.1:… (2 candidate(s))
+  [hlc …] 127.0.0.1:… — llm call ok on 127.0.0.1:… (0 tokens, 0 ms)
+  [hlc …] 127.0.0.1:… — routed fable-mini → 127.0.0.1:… (1 candidate(s))
+  [hlc …] 127.0.0.1:… — llm call ok on 127.0.0.1:… (0 tokens, 0 ms)
 fleet_reasoning: OK
 ```
 

@@ -77,7 +77,17 @@ npm run build --prefix mycelium-ts
 ```
 
 **You should see** a line for each of the five parts, with its number in front, and at the end `PYTHON QUICKSTART OK`
-or `TYPESCRIPT QUICKSTART OK`.
+or `TYPESCRIPT QUICKSTART OK`. This is the one in Python:
+
+<!-- output: examples/sdk_quickstart::python -->
+```text
+1. each program has reached the node next to it
+2. the pantry wrote that it needs bread, and the bakery read it at its own node
+3. the pantry asked for 9 crates and got 6; the bakery saw that the pantry had asked
+4. the bakery said that the bread is ready, and the pantry heard it
+5. the bakery's token may not write, and its node refused
+PYTHON QUICKSTART OK
+```
 
 ## What this run shows, and what it does not
 
