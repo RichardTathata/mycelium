@@ -57,6 +57,8 @@ struct Opts {
     /// The life of the grant that is issued across; and whether the issuing node's clock is moved ahead before it issues.
     ttl_secs: Option<u64>,
     moved: bool,
+    /// The issuing node's own clock was ahead by this, and is right again, before it issues.
+    was_ahead_ms: u64,
 }
 
 const OPERATOR: &str = "operator:acme";
@@ -854,6 +856,7 @@ impl GrantedAcross {
             stamp_ahead(&b, "app/ahead");
             assert!(until(|| ahead_ms(&a) > 0, Duration::from_secs(10)).await);
         }
+        a.task_ctx.hlc.decides().at(mycelium_core::sim_seam::wall_now_ms() + at_a.was_ahead_ms);
         let issued = std::time::Instant::now();
         let request = issue_pending_for(Arc::clone(&a), http[0], agent_b.clone(), at_a.ttl_secs).await;
         let mandate = waiting.await.unwrap().expect("B's agent verified A's grant").expect("a grant");
@@ -2485,4 +2488,16 @@ async fn a_grant_lasts_as_long_as_it_was_given_for_whatever_a_member_stamps() {
     for (moved, ran, ended, took) in lasted {
         assert!(ran && ended && took < Duration::from_secs(9), "moved {moved}: ran {ran}, ended {ended}, after {took:?}");
     }
+}
+
+/// **What a node issues is dated by its clock as it is**, and not by the highest time it has read: that was five seconds ahead, and the grant does not
+/// begin in five seconds, nor last five seconds longer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_a_node_issues_is_dated_by_its_clock_as_it_is() {
+    let f = GrantedAcross::up_as(|a, _| (a.ttl_secs, a.was_ahead_ms) = (Some(6), 5_000)).await;
+    let after = mycelium_core::sim_seam::wall_now_ms();
+    let held = f.a.task_ctx.grant_decisions_spent.issued(&f.key, 0).expect("the issuer remembers it");
+    let (from, until) = (held.mandate.valid_from_ms, held.mandate.valid_until_ms);
+    f.down().await;
+    assert!(from <= after && until == from + 6_000, "from {from}, until {until}, issued before {after}");
 }

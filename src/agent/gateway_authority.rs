@@ -1641,7 +1641,7 @@ impl ExecutionAuthority {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let st = &mut *st;
             // 1. The mandate verifies, or nothing is planted.
-            match crate::mandate::grant::check_call_mandate(&presented.grant, gateway, &request, &proof, now, fleet, members, &external) {
+            match crate::mandate::grant::check_call_mandate(&presented.grant, gateway, &request, &proof, now.allowing(st.gate.clock().skew_ms), fleet, members, &external) {
                 GrantVerdict::Valid => {}
                 GrantVerdict::OutOfWindow => break 'held refused(MandateRefusal::OutOfWindow { now_ms: now.ended_ms, valid_until_ms: m.valid_until_ms }),
                 GrantVerdict::NotEntitled => {
@@ -1827,7 +1827,7 @@ impl ExecutionAuthority {
         let external = self.external.read().clone();
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let st = &mut *st;
-        match st.verifier.check(&p.grant, &possession_request(operation, resource, digest), Some(&proof), now, fleet, members, &external) {
+        match st.verifier.check(&p.grant, &possession_request(operation, resource, digest), Some(&proof), now.allowing(st.gate.clock().skew_ms), fleet, members, &external) {
             GrantVerdict::Valid => {}
             GrantVerdict::Superseded { held } => return refused(MandateRefusal::Superseded { installed: held, presented: m.epoch }),
             GrantVerdict::OutOfWindow => return refused(MandateRefusal::OutOfWindow { now_ms: now.ended_ms, valid_until_ms: m.valid_until_ms }),
@@ -1956,6 +1956,32 @@ pub(crate) mod tests {
         )
         .unwrap();
         ExecutionAuthority::new(gate, GrantVerifier::new(t), external(authority_key, holder))
+    }
+
+    /// **What begins may begin by the skew early, and no more**: a grant is honoured at a provider whose clock is 50 ms behind its issuer's, as soon as
+    /// it arrives. Its end is not moved by that. For a mandate and for a grant made for one call. Seen failing with no allowance.
+    #[test]
+    fn a_fresh_mandate_is_honoured_by_a_clock_that_is_a_little_behind() {
+        const T: u64 = 10_000;
+        let (key, holder) = keys();
+        for scope in ["depot", "grant:r1"] {
+            let mut table = EntitlementTable::new();
+            table.entitle(scope, PrincipalId::new("operator:acme").unwrap());
+            let gate = ExecutionGate::strict(ResourceAuthority::new("depot", 1), ResourceTier::Serialised, ClockModel { skew_ms: 100 }, FreshnessPolicy { freshness_ms: 60_000, interval_ms: 20_000, delivery_ms: 5_000 }).unwrap();
+            let p = ExecutionAuthority::new(gate, GrantVerifier::new(table), external(&key, &holder));
+            let digest = arguments_digest(&serde_json::json!({}));
+            let mut m = Mandate { scope: scope.into(), valid_from_ms: T, ..mandate(1, T + 1_000) };
+            if scope != "depot" {
+                (m.term, m.operations) = (TermId::new("r1").unwrap(), Mandate::grant_operations_on(mandate_operation(OP, RES), &crate::agent::action_evaluator::hex32(&digest), None, RES));
+            }
+            let first = RevocationCheckpoint { authority: m.established_by.clone(), scope: scope.into(), seq: 1, issued_at_ms: T, revoked: Default::default() };
+            let members = HashMap::<NodeId, MemberKeys>::new();
+            let _ = p.offer_checkpoint(&crate::mandate::test_sign::checkpoint(&key, first, FLEET), T, Some(FLEET), &members);
+            let proof = crate::mandate::test_sign::possession(&holder, &m, &possession_request(OP, RES, &digest), FLEET);
+            let presented = PresentedMandate::new(crate::mandate::test_sign::grant(&key, m, FLEET), &proof);
+            let counts = |now: u64| matches!(p.assess(CALLER, OP, RES, &digest, Some(&presented), now, Some(FLEET), &members).binding.unwrap().state, MandateState::Established);
+            assert_eq!([T - 101, T - 100, T - 50, T, T + 1_000, T + 1_001].map(counts), [false, true, true, true, true, false], "{scope}");
+        }
     }
 
     /// **A clock that is wrong for a moment takes no memory with it**: a grant used once stays used, after a sweep by a clock that was a day ahead.

@@ -667,7 +667,7 @@ async fn admit_after(ctx: &Arc<TaskCtx>, principal: &str, call: Option<&Admitted
     // C4: a place in every cohort the verified principal belongs to, or a refusal. Taken only after
     // the policy admitted the call, so a refused call never holds budget.
     let slot = match ctx.cohort_budget.get() {
-        Some(b) => match b.admit(principal, ctx.hlc.decision_now_ms()) {
+        Some(b) => match b.admit(principal, ctx.hlc.moment().wall_ms) {
             Ok(slot) => Some(slot),
             Err(refusal) => {
                 // After a permit, the permit's record says `Attempted`; this one says nothing ran.
@@ -879,7 +879,7 @@ pub(crate) fn test_undeclared_in_flight(ctx: &TaskCtx) -> Option<usize> {
 /// Test hook: take one place in the cohort budget for `principal`, as an in-flight call would (`grant_tests`).
 #[cfg(all(test, feature = "compliance"))]
 pub(crate) fn test_hold_place(ctx: &TaskCtx, principal: &str) -> Option<CohortSlot> {
-    ctx.cohort_budget.get()?.admit(principal, ctx.hlc.decision_now_ms()).ok()
+    ctx.cohort_budget.get()?.admit(principal, ctx.hlc.moment().wall_ms).ok()
 }
 
 /// How many deferred checks a serve loop holds at once (#642's review, N2). Full, it stops draining its channel, so

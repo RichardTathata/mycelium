@@ -586,7 +586,7 @@ pub(crate) fn begin_revoke(ctx: &TaskCtx, term: &str) -> Result<PendingRevoke, R
             issued
         }
     };
-    let now = ctx.hlc.decision_now_ms();
+    let now = ctx.hlc.moment().wall_ms;
     // Only a checkpoint signed under this node's present key can stand at the last number, and there is none after it.
     let Some(seq) = issued.seq.checked_add(1) else { return Err(RevokeRefusal::NotDurable("the call's checkpoint has the last sequence number there is".into())) };
     let next = Issued { seq, at_ms: now, revoked: true, until_ms: issued.until_ms, durable_seq: issued.durable_seq, target: issued.target.clone(), tag: issued.tag };

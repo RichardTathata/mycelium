@@ -652,7 +652,7 @@ pub(crate) fn publish_permit(ctx: &Arc<TaskCtx>, c: &FleetCounter, point: &str, 
 }
 
 fn write_heartbeat(ctx: &Arc<TaskCtx>) {
-    let hb = Heartbeat { as_of: ctx.hlc.decision_now_ms(), enforces: ctx.action_evaluator.get().is_some(), departed: false };
+    let hb = Heartbeat { as_of: ctx.hlc.moment().wall_ms, enforces: ctx.action_evaluator.get().is_some(), departed: false };
     if let Ok(bytes) = serde_json::to_vec(&hb) {
         ctx.soft_state_gate.write(|| {
             let _ = mycelium_core::ops::kv_set(ctx, Arc::from(heartbeat_key(&ctx.node_id.to_string()).as_str()), Bytes::from(bytes));
@@ -850,14 +850,15 @@ pub(crate) fn collect_residue(ctx: &Arc<TaskCtx>, now_ms: u64) -> usize {
 /// wrote at the stamp of its old records while it was away, so those tombstones are not applied here and its `sys/`
 /// tripwire does not count them (#642's review, round 4, finding 1).
 pub(crate) fn reassert_own(ctx: &TaskCtx) {
-    let now = ctx.hlc.decision_now_ms();
+    let moment = ctx.hlc.moment();
+    let now = moment.wall_ms;
     let hb = Heartbeat { as_of: now, enforces: ctx.action_evaluator.get().is_some(), departed: false };
     if let Ok(bytes) = serde_json::to_vec(&hb) {
         mycelium_core::ops::kv_write_local(ctx, Arc::from(heartbeat_key(&ctx.node_id.to_string()).as_str()), Some(Bytes::from(bytes)));
     }
     let prefix = format!("{TALLY_PREFIX}{}/c/", ctx.node_id);
     for (key, value) in mycelium_core::ops::kv_scan_prefix(ctx, &prefix) {
-        if aged(&value, now, ctx.config.max_clock_drift_ms) {
+        if moment.may_forget() && aged(&value, now, ctx.config.max_clock_drift_ms) {
             mycelium_core::ops::kv_write_local(ctx, key, None);
         }
     }
@@ -881,7 +882,7 @@ pub(crate) fn reassert_own(ctx: &TaskCtx) {
 /// is no more than a forged `enforces: false` does, which stops peers counting the node at all. Both are detection
 /// only — the `sys/` tripwire counts the foreign write at the owner — as every unsigned tally key is.
 pub(crate) fn depart(ctx: &TaskCtx) {
-    let hb = Heartbeat { as_of: ctx.hlc.decision_now_ms(), enforces: ctx.action_evaluator.get().is_some(), departed: true };
+    let hb = Heartbeat { as_of: ctx.hlc.moment().wall_ms, enforces: ctx.action_evaluator.get().is_some(), departed: true };
     if let Ok(bytes) = serde_json::to_vec(&hb) {
         let _ = mycelium_core::ops::kv_set(ctx, Arc::from(heartbeat_key(&ctx.node_id.to_string()).as_str()), Bytes::from(bytes));
     }
@@ -928,7 +929,7 @@ pub(crate) fn start_heartbeat(ctx: &Arc<TaskCtx>) {
             }
             write_heartbeat(&task_ctx);
             let moment = task_ctx.hlc.moment();
-            let now = moment.ended_ms;
+            let now = moment.wall_ms;
             // Adopter-surface Y5: the exposure summary rides the same tick and the same staleness bound.
             crate::agent::exposure::publish_summary(&task_ctx, now);
             // Nothing is taken for aged by a clock that may be wrong for a moment.

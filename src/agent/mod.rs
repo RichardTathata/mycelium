@@ -2563,7 +2563,7 @@ impl GossipAgent {
             .flatten()
             .is_some();
         if wants {
-            index.start_loading(self.task_ctx.hlc.decision_now_ms());
+            index.start_loading(self.task_ctx.hlc.moment().wall_ms);
         }
     }
 

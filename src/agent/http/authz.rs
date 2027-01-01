@@ -1261,10 +1261,9 @@ async fn ae_decide_verified(
     // Canonical arguments: RFC 8785 (JCS) since identity-and-lifecycle I3 (§9 O1), the form Rust, Python and
     // TypeScript reproduce byte for byte. A presented mandate was also tried against the pre-I3 form for I3's window;
     // since §9 O5 it is not (`deprecations.md` §241).
-    // `decision_now_ms`, not `current()`: this value decides whether a mandate has expired and
-    // whether a checkpoint is stale. `current()` never reads the wall clock, so on a node whose
-    // gossip has gone quiet — the partition case — it freezes and both checks fail OPEN.
-    let now_ms = ctx.hlc.decision_now_ms();
+    // For the mandate's end and its beginning; what this writes, and counts an actor's history back from, is dated by the wall clock.
+    let now = ctx.hlc.moment();
+    let now_ms = now.wall_ms;
     let arguments_digest = super::gateway_authority::arguments_digest(arguments);
 
     // Boundary H A1: with an execution authority attached, a presented grant
@@ -1274,14 +1273,14 @@ async fn ae_decide_verified(
         Some(authority) => {
             let assess = |presented: Option<&super::gateway_authority::PresentedMandate>| {
                 let fleet = super::super::fleet_of(ctx);
-                authority.assess_arguments(&actor, operation, resource, arguments, presented, now_ms, fleet, &super::gateway_member_keys(ctx))
+                authority.assess_arguments(&actor, operation, resource, arguments, presented, now, fleet, &super::gateway_member_keys(ctx))
             };
             match super::gateway_authority::Presented::read(params, &actor) {
                 super::gateway_authority::Presented::None => assess(None),
                 super::gateway_authority::Presented::Unread(finding) => finding,
                 super::gateway_authority::Presented::Mandate(p) => {
                     // A presented grant's checkpoint, from the KV, before it is assessed (adopter-surface X3, second PR).
-                    super::gateway_authority::feed_grant_checkpoint(ctx, authority, &p.grant.mandate, now_ms);
+                    super::gateway_authority::feed_grant_checkpoint(ctx, authority, &p.grant.mandate, now);
                     super::gateway_authority::unless_barred(ctx, &p.grant.mandate, assess(Some(&p)))
                 }
             }
@@ -1374,7 +1373,7 @@ async fn ae_decide_verified(
     };
     // The clock the history is read at is read *under* the gate: a call that read its clock before another
     // decided would otherwise count from an earlier instant than the permits admitted meanwhile.
-    let history_now = ctx.hlc.decision_now_ms().max(now_ms);
+    let history_now = ctx.hlc.moment().wall_ms.max(now_ms);
     let mut tries = 0;
     // Y5: whether the final decision is the evaluator's permit with the exposure gate applied — the gate is counted
     // once, for it; a decision that ends refused for another reason after the history retries counts nothing.

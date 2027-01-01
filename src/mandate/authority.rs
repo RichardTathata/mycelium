@@ -554,7 +554,7 @@ impl ExecutionGate {
         if now.ended_ms > work.not_after_ms {
             return Err(ExecutionDenial::WorkExpired);
         }
-        self.resource.check(m, &work.operation, now).map_err(ExecutionDenial::Refused)?;
+        self.resource.check(m, &work.operation, now.allowing(self.clock.skew_ms)).map_err(ExecutionDenial::Refused)?;
         match revocations.standing(&m.established_by, &m.scope, &m.term, &self.freshness, self.clock, now) {
             RevocationStanding::NotRevoked => Ok(()),
             RevocationStanding::Revoked => Err(ExecutionDenial::Revoked),

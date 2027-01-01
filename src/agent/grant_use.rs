@@ -125,7 +125,7 @@ impl UseRecord {
             door: door.to_string(),
             node: ctx.node_id.to_string(),
             use_id: use_id.to_string(),
-            at_ms: ctx.hlc.decision_now_ms(),
+            at_ms: ctx.hlc.moment().wall_ms,
             until_ms,
             sig: None,
         };
@@ -334,11 +334,13 @@ impl GrantUseLedger {
     /// returns** on a node that persists, then in memory. `Err` names why it is not on disk; nothing is remembered
     /// then, and the caller refuses the call. A node with no `[persistence]` has no journal: the use is in memory,
     /// as everything there is.
-    pub(crate) async fn record_use(&self, key: &str, use_id: &str, at_ms: u64, until_ms: u64) -> Result<(), String> {
+    pub(crate) async fn record_use(&self, key: &str, use_id: &str, now: impl Into<crate::mandate::Moment>, until_ms: u64) -> Result<(), String> {
+        let now = now.into();
+        let at_ms = now.wall_ms;
         self.append(&Entry::Used { key: key.to_string(), use_id: use_id.to_string(), at_ms, until_ms }).await?;
         let mut uses = self.uses.lock().unwrap_or_else(|e| e.into_inner());
         if uses.len() as u64 >= self.prune_at.load(Ordering::Relaxed) {
-            uses.retain(|_, u| held(u, at_ms));
+            uses.retain(|_, u| held(u, now.forget_ms));
             self.prune_at.store((uses.len() as u64).saturating_mul(2).max(1_024), Ordering::Relaxed);
         }
         uses.insert(key.to_string(), OwnUse { use_id: use_id.to_string(), released: false, at_ms, until_ms });
@@ -467,8 +469,8 @@ pub(crate) fn new_use_id(ctx: &TaskCtx, marker_key: &str, attempt_id: &str) -> S
 ///   claim back, and nothing is spent.
 pub(crate) async fn record_use(ctx: &Arc<TaskCtx>, marker_key: &str, use_id: &str, until_ms: u64) -> Result<MarkerWrite, String> {
     use mycelium_core::receipt::LocalApplication;
-    let now_ms = ctx.hlc.decision_now_ms();
-    ctx.grant_uses.record_use(marker_key, use_id, now_ms, until_ms).await?;
+    let now = ctx.hlc.moment();
+    ctx.grant_uses.record_use(marker_key, use_id, now, until_ms).await?;
     let Some(rec) = UseRecord::signed(ctx, UseKind::Use, marker_key, use_id, until_ms) else { return Err(format!("{marker_key} is not a marker key")) };
     #[cfg(test)]
     {
@@ -491,7 +493,7 @@ pub(crate) async fn record_use(ctx: &Arc<TaskCtx>, marker_key: &str, use_id: &st
         Err(reason) => {
             // The marker is not on disk, so the call does not run and the use is given back — in the journal too,
             // or a restart would read a use that admitted nothing.
-            if let Err(e) = ctx.grant_uses.record_release(marker_key, use_id, now_ms).await {
+            if let Err(e) = ctx.grant_uses.record_release(marker_key, use_id, now.wall_ms).await {
                 tracing::warn!(key = marker_key, error = %e, "grant use: the marker was not written and the journal did not take the release; the grant stays spent at this door");
             }
             Err(reason)
@@ -544,7 +546,7 @@ pub(crate) async fn release_use(ctx: &Arc<TaskCtx>, marker_key: &str, use_id: &s
             return false;
         }
     }
-    if let Err(e) = ctx.grant_uses.record_release(marker_key, use_id, ctx.hlc.decision_now_ms()).await {
+    if let Err(e) = ctx.grant_uses.record_release(marker_key, use_id, ctx.hlc.moment().wall_ms).await {
         tracing::warn!(key = marker_key, error = %e, "grant use: the release was written and not journaled; the grant stays spent at this door");
         return false;
     }

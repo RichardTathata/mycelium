@@ -53,6 +53,7 @@
 //! not this process's and stays fenced for the drift bound after this gateway's start, where it cannot remember
 //! (#1068).
 
+use crate::mandate::Moment;
 use super::grant_decision::Shown;
 use super::journal::{Journal, KeepRecord, RewriteOutcome};
 use crate::mandate::grant::SignedMandateGrant;
@@ -516,38 +517,40 @@ impl SpentDecisions {
     /// then, and the caller writes no answer. Run under the route's claim on `key`, before the answer's KV write.
     ///
     /// For a refusal or a revocation; an issue says what it issued ([`record_issue`](Self::record_issue)).
-    pub(crate) async fn record(&self, key: &str, answer: Answer, until_ms: u64, now_ms: u64) -> Result<(), String> {
+    pub(crate) async fn record(&self, key: &str, answer: Answer, until_ms: u64, now: impl Into<Moment>) -> Result<(), String> {
+        let now = now.into();
         debug_assert_ne!(answer, Answer::Issued);
-        let until_ms = until_ms.min(now_ms.saturating_add(self.hold_cap_ms()));
-        self.keep(Entry::Answered { key: key.to_string(), answer, until_ms, at_ms: now_ms }, (key, answer, until_ms, None), now_ms).await
+        let until_ms = until_ms.min(now.ended_ms.saturating_add(self.hold_cap_ms()));
+        self.keep(Entry::Answered { key: key.to_string(), answer, until_ms, at_ms: now.wall_ms }, (key, answer, until_ms, None), now).await
     }
 
     /// [`record`](Self::record), for the issue of `grant` at `key`.
-    pub(crate) async fn record_issue(&self, key: &str, grant: &SignedMandateGrant, until_ms: u64, now_ms: u64) -> Result<(), String> {
-        let until_ms = until_ms.min(now_ms.saturating_add(self.hold_cap_ms()));
-        let entry = Entry::Issued { key: key.to_string(), grant: Box::new(grant.clone()), until_ms, at_ms: now_ms };
-        self.keep(entry, (key, Answer::Issued, until_ms, Some(Arc::new(grant.clone()))), now_ms).await
+    pub(crate) async fn record_issue(&self, key: &str, grant: &SignedMandateGrant, until_ms: u64, now: impl Into<Moment>) -> Result<(), String> {
+        let now = now.into();
+        let until_ms = until_ms.min(now.ended_ms.saturating_add(self.hold_cap_ms()));
+        let entry = Entry::Issued { key: key.to_string(), grant: Box::new(grant.clone()), until_ms, at_ms: now.wall_ms };
+        self.keep(entry, (key, Answer::Issued, until_ms, Some(Arc::new(grant.clone()))), now).await
     }
 
-    async fn keep(&self, entry: Entry, (key, answer, until_ms, grant): (&str, Answer, u64, Option<Arc<SignedMandateGrant>>), now_ms: u64) -> Result<(), String> {
+    async fn keep(&self, entry: Entry, (key, answer, until_ms, grant): (&str, Answer, u64, Option<Arc<SignedMandateGrant>>), now: Moment) -> Result<(), String> {
         self.append(&entry).await?;
         let pruned = {
             let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
-            merge(&mut held, key.to_string(), answer, until_ms, now_ms, grant);
+            merge(&mut held, key.to_string(), answer, until_ms, now.wall_ms, grant);
             let kept = |held: &HashMap<String, Held>| (held.len() + self.unestablished.len()) as u64;
             let due = kept(&held) >= self.prune_at.load(Ordering::Relaxed).max(PRUNE_FLOOR);
             if due {
-                held.retain(|_, h| h.until_ms > now_ms);
+                held.retain(|_, h| h.until_ms > now.forget_ms);
                 // A key past its bound names a request that has expired too, so none is noted again between the two steps.
                 let late = self.unestablished.pin();
-                let past: Vec<String> = late.iter().filter(|(_, until_ms)| **until_ms <= now_ms).map(|(k, _)| k.clone()).collect();
+                let past: Vec<String> = late.iter().filter(|(_, until_ms)| **until_ms <= now.forget_ms).map(|(k, _)| k.clone()).collect();
                 past.iter().for_each(|k| { late.remove(k); });
                 self.prune_at.store(kept(&held).saturating_mul(2).max(PRUNE_FLOOR), Ordering::Relaxed);
             }
             due
         };
         if pruned {
-            self.compact(now_ms).await;
+            self.compact(now.forget_ms).await;
         }
         Ok(())
     }

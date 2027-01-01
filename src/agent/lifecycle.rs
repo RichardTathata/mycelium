@@ -945,7 +945,7 @@ impl GossipAgent {
             #[cfg(all(feature = "gateway", feature = "tls"))]
             {
                 let path = super::grant_journals::uses_path(&pcfg.base_path, &self.node_id);
-                if let Err(e) = self.task_ctx.grant_uses.open_journal(&path, self.task_ctx.hlc.decision_now_ms()) {
+                if let Err(e) = self.task_ctx.grant_uses.open_journal(&path, self.task_ctx.hlc.moment().forget_ms) {
                     return Err(GossipError::InvalidField {
                         field: "persistence",
                         reason: format!("the grant-use journal {} cannot be opened: {e}", path.display()),
@@ -955,7 +955,7 @@ impl GossipAgent {
                 // any decision route serves — a request it answered before the restart stays answered whatever the
                 // gossip KV now holds at its answer's key.
                 let path = super::grant_journals::decisions_path(&pcfg.base_path, &self.node_id);
-                if let Err(e) = self.task_ctx.grant_decisions_spent.open_journal(&path, self.task_ctx.hlc.decision_now_ms()) {
+                if let Err(e) = self.task_ctx.grant_decisions_spent.open_journal(&path, self.task_ctx.hlc.moment().forget_ms) {
                     return Err(GossipError::InvalidField {
                         field: "persistence",
                         reason: format!("the grant-decision journal {} cannot be opened: {e}", path.display()),

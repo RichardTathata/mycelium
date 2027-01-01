@@ -617,7 +617,8 @@ impl AgentStateMachine {
         }
         let digest = arguments_digest(arguments);
         let digest_hex = super::action_evaluator::hex32(&digest);
-        let now_ms = self.ctx.hlc.decision_now_ms();
+        let now = self.ctx.hlc.moment();
+        let now_ms = now.ended_ms;
         let prefix = format!("grant/{agent}/");
         // A pending request for the same tool and digest is waited on, not asked again (a restart does not ask twice)
         // — unless its grant was already consumed here, in which case this is a new call and a new request.
@@ -637,13 +638,13 @@ impl AgentStateMachine {
         let (request, expires_at_ms) = match existing {
             Some(r) => {
                 let v: serde_json::Value = serde_json::from_slice(&mycelium_core::ops::kv_get(&self.ctx, &self.grant_key(&r)).unwrap_or_default()).unwrap_or_default();
-                (r, v["expires_at_ms"].as_u64().unwrap_or(now_ms + window_ms))
+                (r, v["expires_at_ms"].as_u64().unwrap_or(now.wall_ms + window_ms))
             }
             None => {
                 // The id ends with this start's tag (#1068, PR 1): one no earlier process minted, nor had a decision
                 // signed for.
                 let request = format!("{:016x}-{}", self.ctx.hlc.tick(), self.ctx.grant_decisions_spent.start_tag());
-                let expires_at_ms = now_ms + window_ms;
+                let expires_at_ms = now.wall_ms + window_ms;
                 let (class, renderable) = {
                     let p = self.policy.read();
                     (p.grant_arguments_class.clone(), p.grant_renderable_classes.clone())
@@ -657,14 +658,14 @@ impl AgentStateMachine {
                     digest_hex: &digest_hex,
                     class: class.as_deref(),
                     renderable: &renderable,
-                    now_ms,
+                    now_ms: now.wall_ms,
                     expires_at_ms,
                 });
                 // #1068, PR 1: remembered as this process's before the write, so the start fence is lifted for a
                 // decision naming it; forgotten if the store refuses it.
                 let key = self.grant_key(&request);
                 if let Some(shown) = super::grant_decision::Shown::from_record(&record) {
-                    self.ctx.grant_decisions_spent.note_minted(&key, shown, now_ms);
+                    self.ctx.grant_decisions_spent.note_minted(&key, shown, now.wall_ms);
                 }
                 // ER43's review, M2: a request the store refused stands nowhere for a supervisor to answer; waiting out
                 // the window for it would only end in "no grant presented". Refused at once, by name.

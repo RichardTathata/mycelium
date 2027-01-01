@@ -904,7 +904,7 @@ pub(crate) async fn gateway_rpc_call_with_mandate(
             return Err(GatewayDispatchError::Exchange(reason));
         }
     };
-    let now = ctx.hlc.decision_now_ms();
+    let now = ctx.hlc.moment().wall_ms;
     // I4, PR 2: under `gateway_mint_call_mandates`, a protected call carries the gateway's `call:` mandate for
     // it, minted once the envelope's id is drawn (the term is `c{n}`); its two records are on disk before the
     // envelope is sent, or nothing is sent.
@@ -1293,9 +1293,8 @@ pub(crate) fn frame_with_context_and_mandate(
     mandate: Option<&serde_json::Value>,
     resource: Option<&str>,
 ) -> Option<Bytes> {
-    // A caller envelope's issue time is checked against a lifetime by whoever receives it, so it
-    // must come from a clock that moves. See `Hlc::decision_now_ms`.
-    frame_with_context_at(ctx, target, kind, principal, scopes, app, mandate, resource, ctx.hlc.decision_now_ms())
+    // Dated by the wall clock: whoever receives it checks that against a lifetime, by a clock of its own.
+    frame_with_context_at(ctx, target, kind, principal, scopes, app, mandate, resource, ctx.hlc.moment().wall_ms)
 }
 
 /// [`frame_with_context_and_mandate`] at a given issue time — the one place an envelope is built.
