@@ -86,7 +86,7 @@ Its memory is limited, and each call has a time limit. [Installing code safely](
 Some things need more than a component, for example loading a model into a local server. The unit file then names a command, and the stem runs it
 after the install. **Without more, that command may do what the stem may.** Add a table `[activation.confine]`:
 
-- an empty one is the strictest: it reads the place where the files were put, and nothing else, and has no network;
+- an empty one is the strictest: it reads the place where the files were put and the programs and libraries of the system, and has no network;
 - `read`, `write` and `connect` name what it gets besides;
 - `[activation.confine.egress]` names outside hosts. The stem runs a small proxy for them, which also puts in keys.
 

@@ -39,9 +39,12 @@ day. Had the dashboard had one of its own, with the right to look and nothing el
 <!-- snippet: tests/fixtures/pages/secure/gateway.toml#gateway -->
 ```toml title="tests/fixtures/pages/secure/gateway.toml"
 http_port = 8300
-http_addr = "0.0.0.0"                    # others can reach it, so it needs the two tables below
+http_addr = "0.0.0.0"                    # others can reach it, so it needs HTTPS and tokens
 
-[gateway_tls]                            # HTTPS with the node's own certificate
+[tls]
+auto_cert_dir = "tls"                    # the node's own certificate, which the next line uses too
+
+[gateway_tls]                            # HTTPS
 
 [[gateway_named_tokens]]
 name   = "orders"
@@ -129,6 +132,7 @@ let the gateways speak HTTPS themselves.
 | `/health`, `/ready`, `/stats`, `/metrics` | how the node is, and many numbers about it |
 | the agent card, `/.well-known/agent-card.json` | the skills that the node offers |
 | `/bulk/{id}` | one large payload, for whoever knows its random address |
+| the pages of [AgentFacts](../features/agentfacts.md), if your program offers them | what the nodes say of themselves in public |
 | `/a2a`, if you turned it on | **calls without a token.** Only [a rule](../guide/20-authorising-actions.md) closes it |
 
 If nobody outside needs the first four, close them in your proxy or firewall. Everything else asks for a token, also addresses that you add in your own program, unless you

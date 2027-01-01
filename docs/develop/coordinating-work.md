@@ -151,7 +151,7 @@ A queue or a board lives on one node, its primary. Others can keep a copy, and o
 | What happens | What you notice |
 |---|---|
 | the primary is stopped in order | less than a second, and another one serves |
-| the primary dies | about 13 seconds, and calls wait that long |
+| the primary dies | about 13 seconds, on a busy machine up to 20. A `put` or `complete` waits for the next one. A `take` waits only as long as you told it, and `depth` not at all |
 | the network was cut, and there were two | they become one again. Nothing that was finished comes back |
 
 Set `persist` with a `wal_path` too, a folder for this alone. A copy and a disk protect from different things.

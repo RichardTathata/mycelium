@@ -27,7 +27,7 @@ smaller. Whether that was the workshop or a bored guest must not depend on who w
 
 ## When to use it, and when not
 
-- **Use it** on every host that installs. Without a list of trusted keys, a stem does not start.
+- **Use it** on every host that installs. Without a list of trusted keys, a stem does not start, unless its file says `accept_unsigned = true`.
 - **If an agent writes components,** all four questions matter, and the third most.
 - **Not** for the steps of publishing and renewing: [the life of a component](../operate/capability-lifecycle.md).
 
@@ -103,6 +103,8 @@ If something was not installed, the host knows why. Start it with `--trace-dir`,
 1. Take the key out of `trusted_publishers` on **every** host, and start the stems again. There is no central switch.
 2. Publish what you still need with a new key.
 3. A line that the thief has signed stays in the catalogue until it expires, and no host of yours takes it any more.
+
+If it was the key of somebody who accepts proposals, do the same with `trusted_reviewers`.
 
 ### Code that is installed is not code that is right
 

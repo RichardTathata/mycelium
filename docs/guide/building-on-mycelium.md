@@ -59,7 +59,7 @@ All programs of a fleet share one state, and nothing stops a program from writin
 
 - `ui/` is yours, but only for `ui/viz` and `ui/label`, the address and the name of a page that your node offers. Pages in a browser may be able to read it.
 - The library puts your logs under `log/`. So give each log a name that begins with your program's.
-- Over HTTP, keys under these names can be neither written nor read. The answer is `403 protected_key`.
+- Over HTTP, keys under most of these names can be neither written nor read. The answer is `403 protected_key`. `schemas/`, `manifest/`, `ckpt/`, `ckptw/` and `strands/` are open to whoever holds `kv:read` and `kv:write`.
 
 ## 4. What you must not get wrong
 

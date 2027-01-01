@@ -73,18 +73,19 @@ for n in &receipt.replica_sync.persisted_by {
 
 ### Give the thing you do a name
 
-An operation has an id, `OperationId`. You choose it, and it stays the same when you try again. Take it from the thing itself: `"pickup-2027-01-04-school"`. Then a repeat is recognised as a
-repeat, by other nodes, by another worker, and by a program that was started anew.
+An operation has an id, `OperationId`. You choose it, and it stays the same when you try again. Take it from the thing itself: `"pickup-2027-01-04-school"`. `OperationId::generate` makes one for you. It is different each time,
+so keep it if you may want to try again later.
 
-`OperationId::generate` makes one for you. It is different each time, so keep it if you may want to try again later.
+**The id is for the place where the work takes effect.** That place remembers the ids, recognises a repeat, and refuses the same id with another content as a `Conflict`.
 
-The same id with another content is a `Conflict`, and nothing is done. That is nearly always a mistake in the program.
+**The shared state does not remember ids.** If you call `set_with_receipt` twice with one id, these are two writes. To write the same thing again, hand over what you got the first time, as the next section says. Only then is another content
+noticed, as a `Conflict`.
 
 ### When no answer comes
 
 **A timeout is not a no.** The work may have been done, and only the answer was lost. So there are two questions, and no third one:
 
-- **Does a repeat do no harm?** Then repeat it, with the same id.
+- **Does a repeat do no harm?** Then repeat it: an effect with the same id, a write as below.
 - **Would it do harm?** Then ask first. Read the value, or ask the one who should have done it.
 
 Repeat a write with `retry_with_receipt`, and give it the receipt you have. Do not simply call `set_with_receipt` again: that is a new write with a new time, and could win over something that

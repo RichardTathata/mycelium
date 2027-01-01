@@ -1,8 +1,11 @@
 # ANCHOR: gateway
 http_port = 8300
-http_addr = "0.0.0.0"                    # others can reach it, so it needs the two tables below
+http_addr = "0.0.0.0"                    # others can reach it, so it needs HTTPS and tokens
 
-[gateway_tls]                            # HTTPS with the node's own certificate
+[tls]
+auto_cert_dir = "tls"                    # the node's own certificate, which the next line uses too
+
+[gateway_tls]                            # HTTPS
 
 [[gateway_named_tokens]]
 name   = "orders"
@@ -14,6 +17,3 @@ name   = "dashboard"
 token  = "another-long-random-text"
 scopes = ["fleet:read"]
 # ANCHOR_END: gateway
-
-[tls]
-auto_cert_dir = "tls"

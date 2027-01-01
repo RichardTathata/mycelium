@@ -28,7 +28,7 @@ make sure that they are spread, add a `topologySpreadConstraint` to `worker.yaml
 
 ## Before you use it for work
 
-- **Certificates.** Every node needs its own, and the nodes do not start without them on a network that others can reach ([certificates](../../docs/operations/cert-rotation.md)).
+- **Certificates.** Without them, whoever reaches a node is a member. Every node needs its own ([certificates](../../docs/operations/cert-rotation.md)).
 - **A disk for each pod,** with a `volumeClaimTemplates`. Otherwise a pod forgets its state and its name ([persistence](../../docs/operate/persistence-and-recovery.md)).
 - **Tokens and HTTPS at the gateway.** This image sets `gateway_allow_unauthenticated`, so that it starts without ([secure the gateway](../../docs/secure/securing-the-gateway.md)).
 - **Sizes.** The numbers in the files are placeholders ([tuning and scaling](../../docs/operate/tuning-and-scaling.md)).

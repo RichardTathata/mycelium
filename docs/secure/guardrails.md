@@ -74,7 +74,7 @@ let _guard = guarded_rpc_serve(&settle_applied, SETTLE, move |agent, req| async 
 Who may call is in the provider's own policy, in `authorized_callers`. Everybody else gets an error at once, and the refusal goes into
 [the audit log](../audit/the-audit-trail.md), with the checked name of the caller. This needs a build with `compliance`, and certificates.
 
-`authorized_callers` names nodes. To decide by person, by amount or by time, use [a rule](../guide/20-authorising-actions.md) in place of a list.
+`authorized_callers` names nodes, and for calls that come in through a gateway the one behind them, such as `token:shop/orders`. So write that name, and not the gateway's node. To decide by person, by amount or by time, use [a rule](../guide/20-authorising-actions.md) in place of a list.
 
 ### Prove that a limit held
 

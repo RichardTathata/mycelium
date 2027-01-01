@@ -35,7 +35,7 @@ office never wrote it. If the cold store only looked at the place, the door woul
 
 ### What the library checks by itself
 
-Each of these is signed, and read only if the signature is right:
+In a fleet with certificates, each of these is signed, and read only if the signature is right. **Without `[tls]` there is none of this.**
 
 | Record | Who has to have signed it |
 |---|---|
@@ -46,20 +46,29 @@ Each of these is signed, and read only if the signature is right:
 | a right, and the list of rights taken back | the issuer that the guarding node names |
 | a component that may be installed | a key in the host's [`trusted_publishers`](installing-code-safely.md) |
 | the audit log of a node | the node itself |
-| a statement in the knowledge layer | the one who makes it |
+
+Statements in the knowledge layer can be signed too. There **you have to ask for it:** a reader also counts statements that nobody checked, until you set `UncheckedRule::Exclude`
+([work with what others say](../develop/meaning-and-knowledge.md)).
 
 Note the last words in several lines: **the list of whom to believe is in the file of the node that reads.** A record can never say of itself whom you should trust.
 
 ### What it does not check
 
-These can be changed by any member, and are meant for work that survives that:
+These carry no signature that is checked when they are read, and any member can write them. With some, little can go wrong:
 
-- ordinary entries that your program writes with `set`;
 - offers: a member can offer any service, unless a policy says who may ([next section](#say-who-may-provide-a-service));
-- marks such as "I am busy", wishes for the size of a group, and suggested settings;
-- entries in a shared log: any member can write any name into one.
+- marks such as "I am busy", wishes for the size of a group, and suggested settings.
 
-The worst that should come of a wrong entry here is work at the wrong place, a delay, or a repeated try. If something worse could come of it in your program, sign it.
+**With these, more can go wrong:**
+
+| Record | What a member could do with it | What helps |
+|---|---|---|
+| the result of a vote: who has the lock, who leads, which value was decided | claim a lock that it does not have | the place that the lock protects checks the number that comes with it ([agreement](../develop/agreeing.md)) |
+| the text of a prompt skill | change what the skill does, at every node | compare the text with your own copy, and keep nothing in it that decides who may do what |
+| who is in a group, and the exception to where voters must stand | add itself, or lift the rule | [a fixed list of voters](../develop/agreeing.md#fix-who-may-vote) |
+| the saved state of a LangGraph or Strands agent | change what the agent remembers | let only members in whom you trust, and check what matters again |
+| the sender of an event in a mailbox, the author of an entry in a log | write another's name | decide nothing by that name |
+| entries that your program writes with `set` | anything | sign them, if something depends on it ([below](#do-the-same-in-your-own-program)) |
 
 ### Say who may provide a service
 
@@ -86,7 +95,7 @@ If an entry decides something, follow these four steps. The library does the sam
 4. **"Not there" must be the safe answer.** If a missing entry opens the door, whoever can delete opens it.
 
 `agent.sign_app("seed-orders", bytes)` signs with the node's identity under a name of your own, so that the signature is good for nothing
-else. `sig::verify_app` checks it. Ask `agent.trusted_identity_keys(node)` for the keys at each check, and do not keep them: a key can be taken back.
+else. `sig::verify_app` checks it, and wants the id of your fleet, from `agent.fleet_id()`. Ask `agent.trusted_identity_keys(node)` for the keys at each check, and do not keep them: a key can be taken back.
 
 ### See that somebody tries
 
