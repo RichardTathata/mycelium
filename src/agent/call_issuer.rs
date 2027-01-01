@@ -1129,6 +1129,7 @@ pub(crate) fn start_reassertion(ctx: &Arc<TaskCtx>) {
         let mut again: Option<u64> = None;
         loop {
             tokio::select! {
+                biased;
                 _ = super::capability_ops::await_shutdown(&mut shutdown) => break,
                 changed = wake.changed() => { if changed.is_err() { break; } }
                 _ = mycelium_core::sim_seam::sleep_ms("authority/call-reassert-again", again.unwrap_or_default()), if again.is_some() => {}
