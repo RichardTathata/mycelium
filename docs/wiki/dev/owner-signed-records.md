@@ -35,30 +35,11 @@ every row below depends on them:
   (`sys_namespace_violations`); the write is still applied, and a node that *reads* the forged record sees no
   count. An anti-entropy forgery that arrives before the owner holds its own record is not counted
   (`mycelium-core/src/connection.rs:82`).
-- **A far-future stamp holds its key, at all three doors.** An anti-entropy entry, a live `Data` frame and a live
-  `SignedData` frame each clamp the receiver's clock and store the entry at its own stamp
-  (`hlc.observe_reporting`, `mycelium-core/src/connection.rs:976`, `:1198`, `:1373`; `mycelium-core/src/hlc.rs`
-  § *Remote drift bound*), so it wins LWW against every later write until the wall clock passes it — for `u64::MAX`,
-  never. A live frame is then forwarded by its TTL as any other; an anti-entropy entry is applied at TTL 1 and not
-  re-gossiped, though the node offers it at every later round in which its bucket differs. Two ways it serves a forger of
-  `cap/{victim}/…`, both through `CapEntry::is_fresh` (`src/capability.rs:626`–`636`), whose window is three times the
-  `refresh_interval_ms` **the entry itself carries**:
-  - **de-advertise:** with an ordinary interval, the far-future entry is quarantined as stale (it is more than three
-    intervals ahead), and no refresh by the owner out-stamps it, so the victim is not advertised until the wall clock
-    passes the stamp;
-  - **hold fresh:** with a huge interval (about `u64::MAX / 3`, where `3 × interval` saturates) the window never closes,
-    so the forged advertisement reads fresh for good — the forger takes over the victim's key with content of its own,
-    not only removes it.
-
-  It is **detected, not prevented**, and only in part: such an entry is counted at the door it came through
-  (`kv_future_stamps`, critique plan CR13 step 1, released in v2.41.0) and still applied. Not counted: anything on a
-  node with `max_clock_drift_ms = 0`; a stamp *inside* the bound (five minutes ahead by default), which is neither
-  counted nor stopped yet can still de-advertise for up to that long; and an entry replayed from the node's own WAL or
-  snapshot. Nothing bounds the interval an entry carries or checks its writer, the refusal (CR13 step 2) is not
-  buildable yet, and nothing removes such an entry a fleet already holds — *not built*
-  ([`docs/plans/external-critique-2026-11-12.md`](../../plans/external-critique-2026-11-12.md) §1 *What the verification
-  found that the critique did not*, §2.2 row L2, row CR13; [`what-is-proven.md`](../../operations/what-is-proven.md#far-future-stamp-holds-its-key)). A
-  signature on the record does not answer it: a reader that rejects a forged body still reads the key as absent.
+- **A stamp from ahead holds its key, for at most twice the drift bound** (ten minutes by default). An entry further ahead is not applied
+  ([runtime-invariants](architecture/runtime-invariants.md)). Inside that, a member that keeps writing `cap/{victim}/…` de-advertises the victim (the entry reads as not
+  fresh, `CapEntry::is_fresh`, and out-stamps each refresh), or takes its key with content of its own, for as long as it goes on and ten minutes more. Nothing
+  checks its writer. A node with `max_clock_drift_ms = 0` takes every stamp. A signature on the record does not answer it: a reader that rejects a forged body
+  still reads the key as absent.
 
 So a record whose content decides authority, admission, cancellation, retention or audit cannot be trusted because
 of where it sits. It must carry its own proof.

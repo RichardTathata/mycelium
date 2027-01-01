@@ -37,9 +37,11 @@ graph LR
 
 **What the clock does, and what it does not.** Of two writes to one key the later one counts. A node's clock follows the times it
 receives, so what it writes after seeing a value is later than that value, also where the clocks of two machines differ a little.
-That orders honest writes. **It does not protect against a false time:** an entry that is dated far ahead, by a member or by a machine
-with a wrong clock, holds its key until that date. It is applied, and counted as `kv_future_stamps` on `/stats`
-([what is proven](../operations/what-is-proven.md#far-future-stamp-holds-its-key)).
+That orders honest writes. **Against a false time it protects in part:** an entry dated more than twice `max_clock_drift_ms` ahead, ten minutes by
+default, is applied by no node, whoever sent it, and is counted as `kv_stamps_refused` on `/stats`. An entry less far ahead is applied. So a
+member can hold any key against its owner for as long as it goes on writing it, and for ten minutes after
+([what is proven](../operations/what-is-proven.md#far-future-stamp-holds-its-key)). Who may write a key at all is another question:
+any member may.
 
 **Audit trail.** Every SkillRunner invocation writes an audit record. Under the
 `compliance` feature this is a signed, hash-chained record at

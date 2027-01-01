@@ -76,12 +76,10 @@
 //!
 //!   **Documented trade-off:** for a stamp *beyond* the bound, the usual
 //!   "local write after observe beats the remote" guarantee is deliberately
-//!   waived — the poisoned entry would win LWW against local rewrites until
-//!   the wall clock catches up. The capability layer independently
-//!   quarantines such entries (its freshness check rejects stamps too far
-//!   in the future), so failure detection no longer depends on this. Full
-//!   inbound rejection of out-of-bound updates (store-level quarantine) is
-//!   a candidate for the next wire-policy pass.
+//!   waived: the entry wins LWW against local rewrites until the wall clock
+//!   catches up. So an entry stamped more than [`REFUSED_AT_BOUNDS`] bounds
+//!   ahead is not applied at all ([`Hlc::admit`]), and what holds a key from
+//!   ahead holds it for two bounds at most after its writer stops.
 
 use crate::decision_clock::{DecisionClock, Moment};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -146,6 +144,9 @@ fn wall_now_ms() -> u64 {
     crate::sim_seam::wall_now_ms()
 }
 
+/// How many drift bounds ahead of the wall clock an entry's stamp may be for the store to take it ([`Hlc::admit`]).
+pub const REFUSED_AT_BOUNDS: u64 = 2;
+
 /// Hybrid Logical Clock. Internal state is a single `AtomicU64` storing the
 /// packed `(phys_ms << 16) | logical` value, so both `tick` and `observe`
 /// are lock-free CAS loops.
@@ -156,6 +157,8 @@ pub struct Hlc {
     max_drift_ms: u64,
     /// Wall-ms of the last drift-clamp warning (rate limiting).
     last_drift_warn_ms: AtomicU64,
+    /// See [`dated_again_past`](Self::dated_again_past); `0`: none.
+    dated_again_past: AtomicU64,
     /// The time this node decides by, in which no remote stamp has a part.
     decides: DecisionClock,
     /// A remote stamp further ahead of the wall clock than this is worth a word; and when the last was said.
@@ -178,6 +181,7 @@ impl Hlc {
             state:              AtomicU64::new(pack(wall_ms, 0)),
             max_drift_ms,
             last_drift_warn_ms: AtomicU64::new(0),
+            dated_again_past:   AtomicU64::new(0),
             decides:            DecisionClock::new(wall_ms),
             skew_ms:            AtomicU64::new(0),
             last_behind_warn_ms: AtomicU64::new(0),
@@ -337,11 +341,57 @@ impl Hlc {
     /// read that could disagree with the first, and no extra recorded decision under replay. Always
     /// `false` when the bound is `0`.
     pub fn observe_reporting(&self, remote: u64) -> (u64, bool) {
+        self.observe_up_to(remote, u64::MAX).unwrap_or_else(|| (self.current(), true))
+    }
+
+    /// **For an entry that wants into the store: [`observe_reporting`](Self::observe_reporting), or `None` where its stamp is more than
+    /// [`REFUSED_AT_BOUNDS`] times the drift bound ahead of this node's wall clock.** Then it is not applied, and moves no clock. In the order of
+    /// writes it would stand over every later one until that time.
+    ///
+    /// Twice the bound, and not the bound: a stamp of an honest node can be a whole bound ahead of its own clock, since a remote one may
+    /// pull it that far, and a second bound is left for the two clocks to differ by. With a bound of `0` every stamp is taken.
+    pub fn admit(&self, remote: u64) -> Option<(u64, bool)> {
+        self.observe_up_to(remote, self.max_drift_ms.saturating_mul(REFUSED_AT_BOUNDS))
+    }
+
+    /// Whether `stamp` is less than a drift bound older than the newest one this clock has given or taken. No look at the wall clock.
+    pub(crate) fn about_now(&self, stamp: u64) -> bool {
+        physical_ms(stamp).saturating_add(self.max_drift_ms) >= physical_ms(self.current()) // C11: the clock was moved by the entry just now
+    }
+
+    /// At the start: what this node's own files hold with a stamp past `wall_ms` was written by a clock that ran ahead, and has been dated again. The
+    /// log on disk still has it under the old stamp until the first snapshot, which must leave those out: they would stand over the new ones.
+    pub fn date_again_past(&self, wall_ms: u64) {
+        self.dated_again_past.store(wall_ms, Ordering::Release);
+    }
+
+    /// The wall time past which a record of the log is one that was dated again, until [`snapshot_done`](Self::snapshot_done).
+    pub(crate) fn dated_again_past(&self) -> Option<u64> {
+        match self.dated_again_past.load(Ordering::Acquire) { 0 => None, ms => Some(ms) }
+    }
+
+    /// The log holds nothing any more from before the first snapshot.
+    pub(crate) fn snapshot_done(&self) {
+        self.dated_again_past.store(0, Ordering::Release);
+    }
+
+    /// The wall time past which [`admit`](Self::admit) refuses a stamp at the wall time `wall_ms`; `None` without a bound.
+    pub fn refuses_past(&self, wall_ms: u64) -> Option<u64> {
+        (self.max_drift_ms > 0).then(|| wall_ms.saturating_add(self.max_drift_ms.saturating_mul(REFUSED_AT_BOUNDS)))
+    }
+
+    /// `None`, with nothing moved, for a stamp more than `refuse_ms` ahead.
+    fn observe_up_to(&self, remote: u64, refuse_ms: u64) -> Option<(u64, bool)> {
         let mut remote_phys = physical_ms(remote);
         let remote_log      = remote & LOGICAL_MASK;
         let mut beyond      = false;
         if self.max_drift_ms > 0 {
-            let limit = wall_now_ms().saturating_add(self.max_drift_ms);
+            let wall_ms = wall_now_ms();
+            let limit = wall_ms.saturating_add(self.max_drift_ms);
+            if beyond_drift_bound(remote, wall_ms.saturating_add(refuse_ms)) {
+                self.look_behind(remote_phys, wall_ms);
+                return None;
+            }
             if beyond_drift_bound(remote, limit) {
                 beyond = true;
                 let now = wall_now_ms();
@@ -357,9 +407,7 @@ impl Hlc {
                         ahead_ms = remote_phys.saturating_sub(now), // wall may advance past remote between the two reads (pass 4)
                         max_drift_ms = self.max_drift_ms,
                         "remote HLC stamp exceeds the clock-drift bound; clamping — \
-                         a peer's clock is far ahead (check NTP on the sending node). \
-                         Entries carrying such stamps are quarantined by read-side \
-                         freshness checks until the sender's clock is fixed.",
+                         a peer's clock is ahead, or this one is behind (check NTP on both)",
                     );
                 }
                 remote_phys = limit;
@@ -387,7 +435,7 @@ impl Hlc {
                 .compare_exchange(prev, new_ts, Ordering::Release, Ordering::Acquire)
                 .is_ok()
             {
-                return (new_ts, beyond);
+                return Some((new_ts, beyond));
             }
         }
     }

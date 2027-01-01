@@ -14355,8 +14355,8 @@ that. Stamps of other nodes have no part in it now. They order writes, as before
 
 **When the clock goes back by more than two hours**, the node takes it for right from then on, says so in the log and counts it in `/stats`
 `clock_set_back`. Otherwise one wrong reading, hours ahead, would end everything until time had caught up.
-**That is so for what the node decides, and not for what it wrote while it was ahead**: those records are stamped with that time, and stand at every node
-over its later ones until then, its capabilities among them. A restart does not change that.
+**That is so for what the node decides, and not for what it writes**: its stamps stay ahead until it is restarted, and no peer applies what is stamped
+[too far ahead](../features/gossip-kv.md). Restart it once its clock is right.
 
 A clock that jumps ahead in steps of less than two hours is believed at each step. If it then goes back by more than two hours in all, what the node
 forgot meanwhile, as that a grant was used, is gone.

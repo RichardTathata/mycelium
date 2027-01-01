@@ -66,9 +66,10 @@ fn operator_key() -> ed25519_dalek::SigningKey {
     ed25519_dalek::SigningKey::from_bytes(&[91u8; 32])
 }
 
-/// What any member can send: a write stamped as far ahead as a stamp goes. `from` does not apply it.
-fn stamp_ahead(from: &GossipAgent, key: &str) {
-    let u = crate::framing::make_gossip_update_stamped(from.node_id(), 5, Arc::from(key), bytes::Bytes::from_static(b"x"), false, u64::MAX);
+/// What any member can send: a write stamped one and a half drift bounds of `to` ahead, which moves its clock and which it does not refuse. `from` does not apply it.
+fn stamp_ahead(from: &GossipAgent, key: &str, to: &GossipAgent) {
+    let ahead = to.task_ctx.config.max_clock_drift_ms * 3 / 2;
+    let u = crate::framing::make_gossip_update_stamped(from.node_id(), 5, Arc::from(key), bytes::Bytes::from_static(b"x"), false, mycelium_core::hlc::pack(mycelium_core::sim_seam::wall_now_ms() + ahead, 0));
     let msg = crate::framing::local_kv_wire_msg(&from.task_ctx, u);
     crate::framing::dispatch_gossip_try_send(&from.task_ctx.gossip_txs, msg, from.node_id().id_hash(), crate::framing::ForwardHint::All, &from.task_ctx.kv_state.dropped_frames);
 }
@@ -854,7 +855,7 @@ impl GrantedAcross {
         assert!(until(|| !crate::store::scan_kv_prefix(&a.task_ctx.kv_state, &format!("grant/{agent_b}/")).is_empty(), Duration::from_secs(10)).await, "B's request reached A");
         crate::agent::grant_test_signer::past_the_start_fence(http[0]);
         if at_a.moved {
-            stamp_ahead(&b, "app/ahead");
+            stamp_ahead(&b, "app/ahead", &a);
             assert!(until(|| ahead_ms(&a) > 0, Duration::from_secs(10)).await);
         }
         a.task_ctx.hlc.decides().at(mycelium_core::sim_seam::wall_now_ms() + at_a.was_ahead_ms);
@@ -2436,9 +2437,9 @@ async fn a_members_stamp_does_not_stop_work_under_a_standing_mandate() {
     let work = authority.begin(AuthorizedWork::new(of_work, Some(m), u64::MAX), Arc::new(move || ctx.hlc.decision_now_ms()));
     tokio::time::sleep(Duration::from_millis(1_500)).await;
     let before = (stands(), work.is_cancelled(), ahead_ms(&n));
-    let writer = tokio::spawn({ let (member, stop) = (Arc::clone(&member), Arc::clone(&stop)); async move { let mut i = 0; while !stop.load(Ordering::Relaxed) {
+    let writer = tokio::spawn({ let (member, stop, to) = (Arc::clone(&member), Arc::clone(&stop), Arc::clone(&n)); async move { let mut i = 0; while !stop.load(Ordering::Relaxed) {
         i += 1;
-        stamp_ahead(&member, &format!("app/ahead-{i}"));
+        stamp_ahead(&member, &format!("app/ahead-{i}"), &to);
         tokio::time::sleep(Duration::from_millis(500)).await;
     } } });
     assert!(until(|| ahead_ms(&n) > 0 || work.is_cancelled(), Duration::from_secs(5)).await || ahead_ms(&n) == 0);

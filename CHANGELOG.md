@@ -266,6 +266,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Breaking: a certificate lasts a year** (2027-01-01, `docs/guide/deprecations.md` §304): a node's, a service's and a consent key's, and never longer than the
   fleet's CA, which lasts ten. Renew them once a year with `mycelium tls renew`; no key changes and no node restarts. A node does not start under a certificate
   that has ended, and says whether to look at the clock or to renew. What a member signed before its certificate ended goes on counting.
+- **An entry that is stamped far ahead is not applied**: more than twice `max_clock_drift_ms` ahead of the receiver's clock, ten minutes by default. Before, one
+  write from a clock that was a year ahead held its key for a year, and a node whose clock had leapt for seconds was lost to the fleet, its capabilities with it.
+  The frame is passed on and counted (`/stats` `kv_stamps_refused`, `clock_behind_fleet`; `mycelium_kv_stamps_refused_total`). What a node finds on its own disk
+  from such a time it dates again at its start (`kv_dated_again`). With `max_clock_drift_ms = 0` every stamp is taken, as before. New in `mycelium-core`:
+  `Hlc::admit`.
 - **Breaking: a capability name that ends in `.store` is reserved** (`deprecations.md` §293, #1176) for the state of a companion's
   store: every door that advertises for a client refuses it, and no catalogue line may provide it.
 - **Breaking: knowledge records, stream heads, cohort declarations and rights heads are signed in the signing envelope**

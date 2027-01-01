@@ -219,8 +219,7 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
             .load(std::sync::atomic::Ordering::Relaxed),
         "sys_namespace_violations": ctx.agent_ctx.sys_namespace_violations
             .load(std::sync::atomic::Ordering::Relaxed),
-        // CR13, step 1: inbound KV entries stamped beyond `max_clock_drift_ms`, counted and still
-        // applied — the total, and the door each came through. Zero when the bound is 0.
+        // Inbound KV entries stamped beyond `max_clock_drift_ms`, and the door each came through. Zero when the bound is 0.
         "kv_future_stamps": ctx.agent_ctx.transport_bounds.kv_future_stamps(),
         "kv_future_stamps_by_door": mycelium_core::bounds::StampDoor::ALL.iter()
             .map(|d| (d.name().to_string(), json!(ctx.agent_ctx.transport_bounds.kv_future_stamps_at(*d))))
@@ -283,6 +282,14 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
         "view_confidence": ctx.agent_ctx.config.emergent_detectors_enabled
             .then(|| super::emergent::compute_view_confidence(&ctx.agent_ctx)),
     });
+    // Those of them that were not applied, being beyond twice that; whether two other nodes agree that this one's clock is behind; and what it dated again
+    // at its start.
+    let stamps = &ctx.agent_ctx.transport_bounds;
+    body["kv_stamps_refused"] = json!(stamps.kv_stamps_refused());
+    body["kv_stamps_refused_by_door"] = mycelium_core::bounds::StampDoor::ALL.iter()
+        .map(|d| (d.name().to_string(), json!(stamps.kv_stamps_refused_at(*d)))).collect::<serde_json::Map<String, serde_json::Value>>().into();
+    body["clock_behind_fleet"] = json!(stamps.clock_behind());
+    body["kv_dated_again"] = json!(stamps.kv_dated_again.load(std::sync::atomic::Ordering::Relaxed));
     // How often this node's clock went back by so much that what has ended is judged by it again from there.
     body["clock_set_back"] = json!(ctx.agent_ctx.hlc.decides().set_back());
     for (name, value) in feature_gated_counters() {

@@ -319,6 +319,8 @@ mod call_journal_tests;
 /// A cancel against a member that hides it, before and after the gateway's restart (#1225).
 #[cfg(all(test, feature = "compliance"))]
 mod call_cancel_kept_tests;
+#[cfg(all(test, not(feature = "sim")))]
+mod far_ahead_tests;
 /// B1, PR 2: the cancel-forward and its reply on the control lane.
 #[cfg(all(test, feature = "compliance"))]
 mod call_cancel_lane_tests;
@@ -875,9 +877,9 @@ pub struct SystemStats {
     /// plan CR13, step 1; the per-door figures are on `GET /stats` `kv_future_stamps_by_door` and the
     /// `door` label of `mycelium_kv_future_stamps_total`). Always `0` when the bound is `0`.
     ///
-    /// **Detection, not prevention**: the entry is applied, forwarded and persisted as before, and
-    /// under last-writer-wins it holds its key until the wall clock passes its stamp. The node's own
-    /// clock is clamped (`hlc.rs`, "Remote drift bound"); this counts the entries the clamp caught.
+    /// The node's own clock is clamped (`hlc.rs`, "Remote drift bound"); this counts the entries the clamp caught. One beyond **twice** the bound is
+    /// among them and is not applied, only passed on (`GET /stats` `kv_stamps_refused`); one below that is applied, and holds its key under
+    /// last-writer-wins until the wall clock passes its stamp.
     ///
     /// **Evidence that a far-future stamp is in circulation, not of who sent it.** Three causes: a
     /// **peer's** clock is ahead; **this node's** clock is behind (by the bound minus the furthest

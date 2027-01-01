@@ -162,40 +162,22 @@ curl -s http://node:8080/stats | jq
 - `clock_set_back` — how often this node's clock went back by more than two hours, or was that far behind what its journals say at a start. From there
   on the node judges by it what has ended, so a grant that had run out may count again if the clock is wrong now. `0` on a node whose clock
   is kept in step; the log says by how much it was.
-- `kv_future_stamps` — inbound KV entries whose stamp was **beyond this node's drift bound**: physical
-  time past this node's wall clock plus `max_clock_drift_ms` (300 s by default). **Counted and still
-  applied**: under last-writer-wins such an entry holds its key until the wall clock passes its stamp, and
-  nothing refuses it. `kv_future_stamps_by_door` splits the count by where the entry came in —
-  `anti_entropy`, `data` (a live unsigned frame), `signed_data`. Always `0` with
-  `max_clock_drift_ms = 0`.
+- `kv_stamps_refused` — inbound KV entries that were **not applied**, because they are stamped more than twice `max_clock_drift_ms` ahead of this node's
+  clock (ten minutes by default). `kv_stamps_refused_by_door` splits them by where they came in: `anti_entropy`, `data` (a live unsigned frame),
+  `signed_data`. Either a sender's clock is ahead, or this node's is behind.
+  - **It rises on every node, for one sender:** look at the sender's clock. Set it right, and restart that node: its stamps do not go back before.
+  - **It rises on one node:** look at that node's clock. `clock_behind_fleet` is `true` when two other nodes were refused one after the other, and the log
+    says `THIS NODE'S CLOCK IS BEHIND`. It takes what it missed about one pull after the clock is right.
+  - A member can raise it at will. An entry that a peer still holds is counted again at each pull.
+- `kv_dated_again` — entries that this node found on its own disk at its start, dated that far ahead, and dated again. Above `0`: its clock ran ahead
+  before it stopped, or is behind now. The log says how many and by how much.
+- `kv_future_stamps` — inbound KV entries stamped beyond this node's clock plus `max_clock_drift_ms` (300 s by default), refused or not, and
+  `kv_future_stamps_by_door`. Between once and twice the bound an entry is applied, and holds its key until its time comes. `0` with `max_clock_drift_ms = 0`.
 
-  **What it is evidence of: that a far-future stamp is in circulation, not who sent it.** Three causes:
-  1. **A sender's clock is ahead** by more than the bound: every receiver counts that sender's writes
-     (each logs `remote HLC stamp exceeds the clock-drift bound` at most once every ten seconds).
-  2. **This node's clock is behind**: this node counts the fleet's ordinary writes. Not only when it is
-     more than the bound behind — the margin is the bound *minus* the furthest any member's stamps run
-     ahead, so with one peer four minutes ahead (inside the bound, uncounted) a node 61 s behind counts.
-  3. **Honest senders with good clocks, after any node has heard a stamp at or past the bound.** A node
-     that hears such a stamp keeps its own clock at its limit. When the stamp's logical counter is full
-     (`u64::MAX`, or a member's choice) its **next local write is stamped a millisecond past that
-     limit**, so every peer whose clock is not ahead of it counts it; with a lower counter its next
-     writes are *on* the limit, which a peer with the same clock does not count and a peer even a
-     millisecond behind does. One far-future
-     frame therefore makes many nodes count many senders; and a member can cause it with frames stamped
-     exactly *on* the bound with a full logical counter, which are themselves never counted
-     (`an_honest_write_after_an_observed_future_stamp_is_reported_by_a_peer`, `mycelium-core/src/hlc.rs`).
-     "Every node counts, for many senders" is this case, not a fleet of bad clocks.
-
-  **What the figure is not.** It is entries, not keys, senders or incidents, and **a member can raise
-  it at will**: any number of frames stamped `u64::MAX`, or unsolicited `StateResponse` entries, which
-  are unsigned and applied even by a `[tls]` node (existing behaviour, the
-  [mesh mTLS](../features/mesh-mtls.md) page's limit). An entry the fleet **already holds** is counted
-  again at `anti_entropy` on every round in which its bucket differs from a peer's — anti-entropy
-  sends a differing bucket whole — so with ordinary churn the count keeps rising, on every node, after
-  the sender's clock is fixed: the rate then reflects churn, not arrivals. A frame refused **before**
-  the clamp — unsigned on a `[tls]` node, a removed member's, a repeated nonce, a failed or unknown
-  signature — is not counted: it was not applied and moved no clock. Entries a node reads back from its
-  own WAL or snapshot at start are not counted.
+  **It says that a stamp from ahead is in circulation, not who sent it.** A sender's clock can be ahead; this node's can be behind, by less than the bound if another
+  member's stamps run ahead; and a node that heard a stamp at or past its bound keeps its own stamps at that bound, so that one such frame makes many
+  nodes count many honest senders. It counts entries, not incidents: one that the fleet holds is counted again whenever its bucket differs from a peer's. A frame refused
+  before its stamp is read (unsigned on a `[tls]` node, a removed member's, a repeated nonce, a bad signature) is not counted, nor is an entry read back from disk.
 - `commit_conflicts` / `sys_namespace_violations` — the **detection-not-prevention
   tripwires**. A non-zero value means someone wrote to a `consensus/` slot or a
   `sys/{identity,identity-signed,identity-proof,load,role,tuple,caller-context,consensus-accepted}/{node}`

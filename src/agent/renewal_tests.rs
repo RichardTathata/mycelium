@@ -177,8 +177,9 @@ async fn a_running_node_takes_a_renewed_certificate_and_no_other() {
     let after = trusts(&b, &n);
     let write = n.kv().set("renewed/write".to_string(), b"v".to_vec());
     let _ = write;
-    step(0);
+    // While both clocks say so: set back, they would refuse what was stamped two hours ahead.
     let wrote = within(10, || b.kv().get("renewed/write").is_some()).await;
+    step(0);
     let now_held = sessions();
     n.shutdown().await;
     b.shutdown().await;

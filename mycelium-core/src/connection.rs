@@ -1200,11 +1200,8 @@ pub async fn handle_connection(
                     // Absorb the remote HLC stamp so our clock dominates anything
                     // anti-entropy hands us, even on a fresh restart where the
                     // local clock is otherwise far behind any prior cluster state.
-                    // Counted when the stamp is beyond the drift bound, and applied all the same
-                    // (CR13, step 1: detection only — the clamp's own verdict, no second clock read).
-                    if hlc.observe_reporting(entry.timestamp).1 {
-                        task_ctx.transport_bounds.count_future_stamp(crate::bounds::StampDoor::AntiEntropy);
-                    }
+                    // Not applied where the stamp is too far ahead ([`admitted`]): the peer that holds it offers it again.
+                    if !admitted(&task_ctx, &hlc, crate::bounds::StampDoor::AntiEntropy, entry.timestamp, None) { continue; }
                     // Intern keys from anti-entropy the same way as Data messages so
                     // both paths share the same Arc<str> allocation for the same key.
                     let key = if intern_keys { intern_key(entry.key, intern_max_keys) } else { entry.key };
@@ -1526,10 +1523,11 @@ pub async fn handle_connection(
                 // Absorb the remote HLC stamp so any locally-originated update we
                 // emit afterwards strictly dominates this one — preserves causal
                 // happens-before across the cluster even under wall-clock skew.
-                // Counted when the stamp is beyond the drift bound, and applied and forwarded all
-                // the same (CR13, step 1: detection only).
-                if hlc.observe_reporting(update.timestamp).1 {
-                    task_ctx.transport_bounds.count_future_stamp(crate::bounds::StampDoor::Data);
+                if !admitted(&task_ctx, &hlc, crate::bounds::StampDoor::Data, update.timestamp, Some(update.sender)) {
+                    // Passed on as any other: another node's clock may say otherwise, and this one may be the slow one.
+                    stamp_alive(&task_ctx, update.sender);
+                    forward_data(&mut recv_buf, &update, max_ttl, n_shards, &gossip_txs, &kv_state.dropped_frames, &peer_addr);
+                    continue;
                 }
                 if intern_keys { update.key = intern_key(update.key, intern_max_keys); }
                 // Apply (running the `sys/` tripwire), then persist (persistence.rs durability
@@ -1585,15 +1583,7 @@ pub async fn handle_connection(
                     }
                 }
 
-                // Clamp inbound TTL to config.default_ttl before forwarding.
-                let fwd_ttl = update.ttl.min(max_ttl);
-                if fwd_ttl > 1 {
-                    let shard = shard_for_key(&update.key, n_shards);
-                    // Zero-copy forward: TTL decremented in-place at TTL_OFFSET. split().freeze() is O(1).
-                    recv_buf[TTL_OFFSET] = fwd_ttl - 1;
-                    let data = recv_buf.split().freeze();
-                    forward_kv_frame(&gossip_txs, &kv_state.dropped_frames, shard, (data, update.sender, ForwardHint::All), "Data", &peer_addr);
-                }
+                forward_data(&mut recv_buf, &update, max_ttl, n_shards, &gossip_txs, &kv_state.dropped_frames, &peer_addr);
             }
 
             WireMessage::SignedData { mut update, signer, signature } => {
@@ -1737,29 +1727,29 @@ pub async fn handle_connection(
                     }
                 }
 
-                // Absorb HLC and apply to local store. Counted when the stamp is beyond the drift
-                // bound, and applied and forwarded all the same (CR13, step 1: detection only).
-                if hlc.observe_reporting(update.timestamp).1 {
-                    task_ctx.transport_bounds.count_future_stamp(crate::bounds::StampDoor::SignedData);
-                }
-                if intern_keys { update.key = intern_key(update.key, intern_max_keys); }
-                // Apply (running the `sys/` tripwire), then persist (persistence.rs durability
-                // invariant 1). A gossip frame carries its originator's hash.
-                // A record that proves itself says nothing of who sent the frame, or when: whoever holds the record can send it.
-                #[cfg(feature = "tls")]
-                let judging = by_own_proof.as_ref().map(|node| task_ctx.key_standing.judging(node.id_hash()));
+                // A gossip frame carries its originator's hash. But a record that proves itself says nothing of who sent the frame, or when: whoever holds
+                // the record can send it.
                 #[cfg(feature = "tls")]
                 let proven_sender = by_own_proof.is_none();
                 #[cfg(not(feature = "tls"))]
                 let proven_sender = true;
                 if proven_sender { stamp_alive(&task_ctx, update.sender); }
-                apply_inbound_then_append(wal.as_ref(), &kv_state, &update, Origin::Sender(update.sender), &node_id_str, self_hash, &sys_violations, inbound_observer.as_ref()).await;
-                #[cfg(feature = "tls")]
-                if let Some(node) = &by_own_proof { judge_applied_revocation(&task_ctx, node, &update); }
-                #[cfg(feature = "tls")]
-                drop(judging);
-                #[cfg(feature = "metrics")]
-                metrics::counter!("gossip_messages_received_total").increment(1);
+                // Absorb HLC and apply to local store, unless the stamp is too far ahead ([`admitted`]): then the frame is only passed on.
+                let taken = admitted(&task_ctx, &hlc, crate::bounds::StampDoor::SignedData, update.timestamp, proven_sender.then_some(update.sender));
+                if taken {
+                    if intern_keys { update.key = intern_key(update.key, intern_max_keys); }
+                    #[cfg(feature = "tls")]
+                    let judging = by_own_proof.as_ref().map(|node| task_ctx.key_standing.judging(node.id_hash()));
+                    // Apply (running the `sys/` tripwire), then persist (persistence.rs durability
+                    // invariant 1).
+                    apply_inbound_then_append(wal.as_ref(), &kv_state, &update, Origin::Sender(update.sender), &node_id_str, self_hash, &sys_violations, inbound_observer.as_ref()).await;
+                    #[cfg(feature = "tls")]
+                    if let Some(node) = &by_own_proof { judge_applied_revocation(&task_ctx, node, &update); }
+                    #[cfg(feature = "tls")]
+                    drop(judging);
+                    #[cfg(feature = "metrics")]
+                    metrics::counter!("gossip_messages_received_total").increment(1);
+                }
 
                 // Forward with TTL-1, preserving the originator's signature.
                 // TTL is excluded from the signed bytes so the signature is still valid
@@ -1811,6 +1801,42 @@ fn relay_signal(
             signal_handlers.count_drop(kind, crate::signal::SignalDropDoor::ForwardClosed);
             error!("Gossip shard {} dead, dropping signal forward from {}", shard, peer_addr);
         }
+    }
+}
+
+/// **Does an entry with this stamp enter the store?** Not where the stamp is more than twice `max_clock_drift_ms` ahead of this node's wall clock
+/// ([`Hlc::admit`](crate::hlc::Hlc::admit)): in the order of writes it would stand over every later one until that time, its owner's own among them. The one
+/// question for all three doors by which another node's entry comes in.
+///
+/// Layer I keeps to *detection, not prevention* for the laws of the layers above it: it does not ask whose key this is or what the value means.
+/// This is no such law. The order of writes is Layer I's own, it rests on clocks that agree to within a bound, and a stamp outside it says nothing about
+/// what came first.
+fn admitted(task_ctx: &CoreCtx, hlc: &crate::hlc::Hlc, door: crate::bounds::StampDoor, stamp: u64, from: Option<u64>) -> bool {
+    let bounds = &task_ctx.transport_bounds;
+    match hlc.admit(stamp) {
+        None => { bounds.count_refused_stamp(door, from); false }
+        Some((_, beyond)) => {
+            if beyond { bounds.count_future_stamp(door); }
+            // A live entry of about now. An old one says nothing about whose clock is right.
+            if from.is_some() && hlc.about_now(stamp) { bounds.stamp_taken(); }
+            true
+        }
+    }
+}
+
+/// Passes a received `Data` frame on, one hop less, in the buffer it came in.
+fn forward_data(
+    recv_buf: &mut BytesMut, update: &GossipUpdate, max_ttl: u8, n_shards: usize,
+    gossip_txs: &crate::outbound::GossipTxs, dropped: &std::sync::atomic::AtomicU64, peer_addr: &impl std::fmt::Display,
+) {
+    // Clamp inbound TTL to config.default_ttl before forwarding.
+    let fwd_ttl = update.ttl.min(max_ttl);
+    if fwd_ttl > 1 {
+        let shard = shard_for_key(&update.key, n_shards);
+        // Zero-copy forward: TTL decremented in-place at TTL_OFFSET. split().freeze() is O(1).
+        recv_buf[TTL_OFFSET] = fwd_ttl - 1;
+        let data = recv_buf.split().freeze();
+        forward_kv_frame(gossip_txs, dropped, shard, (data, update.sender, ForwardHint::All), "Data", peer_addr);
     }
 }
 
