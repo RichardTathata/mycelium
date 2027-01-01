@@ -500,7 +500,12 @@ has no row for this feature. The tests: in [`src/mandate/grant.rs`](../../src/ma
     later stamp, or fills the provider's store, does not keep the work going. **What it still can:** fill the queue of 1,024 before its one reader, by
     sending records in the form of a revocation faster than that verifies them, about 25,000 a second, or in the moment in which a busy machine does not let it run.
     That is counted (`/stats` `kv_arrivals_missed`), and the provider then reads the signature from the store, if it still stands there, or
-    when the issuing node writes it again.
+    when the issuing node writes it again. Where a member holds the key with a later stamp it never stands there, and without this reader nothing
+    stops the work but the grant's own end.
+    It reads the revocations of grants this node has heard of, by a node it takes grants from; one that comes before its grant waits in the store
+    and is read there. **Not bounded:** what a node it takes grants from has revoked, and this one has read in the store, it remembers until it
+    restarts, one entry a grant; where every member may issue, any member can add to that, at keys that fit. Such a node can also fill the queue. The
+    reader is one task: if it ended by a defect it would not be started again before the node is, and the store alone would be read.
   - **Under such a member a revocation may also be refused late**: it travels behind what the member writes. 1.6 s after the `200` is the most
     seen, on slow cores; no limit is promised. A call that begins in that time may run.
   - **What can still hide a revocation**, until an honest answer comes or the grant ends, an hour after its issue at most. *Not built.*

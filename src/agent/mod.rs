@@ -2742,7 +2742,10 @@ impl GossipAgent {
         // Woken by a checkpoint's or a revocation's write only, not by every key under the prefix (#678's review, finding 4).
         grant_revocations::feed(&self.task_ctx, Arc::clone(&authority));
         // And each revocation as it arrives, for a member may write over it before the store is read.
-        grant_revocations::read_on_arrival(&self.task_ctx, Arc::clone(&authority), "authority/grant-arrivals", "grant/", grant_revocations::holds_revocations, |_, _, _| true);
+        grant_revocations::read_on_arrival(&self.task_ctx, Arc::clone(&authority), "authority/grant-arrivals", "grant/", grant_revocations::holds_revocations, |authority, key, c| {
+            // Of a grant this node has heard of, as it has of every one it ran work under.
+            grant_revocations::concerns_a_grant(authority, key, c) && authority.holds_checkpoint(&c.authority, &c.scope, 0)
+        });
         // The same of a call's cancel, where this node holds that call's window.
         grant_revocations::read_on_arrival(&self.task_ctx, Arc::clone(&authority), "authority/call-arrivals", gateway_authority::CALL_KEY_PREFIX, gateway_authority::holds_call_checkpoints, |authority, key, c| {
             gateway_authority::call_key_scope(key).is_some_and(|(by, scope)| by == c.authority && scope == c.scope && authority.holds_call_window(&by, &scope))

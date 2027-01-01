@@ -305,6 +305,13 @@ pub(crate) fn start(ctx: &Arc<TaskCtx>) {
     });
 }
 
+/// Is `c`, found at `key`, a checkpoint for the grant that key names, by a node this one takes grants from? Asked before the signature is checked: what
+/// is verified is kept by the authority's view for good, and any member can sign a record of its own about a grant nobody issued.
+pub(crate) fn concerns_a_grant(authority: &super::gateway_authority::ExecutionAuthority, key: &str, c: &RevocationCheckpoint) -> bool {
+    let Some(request) = key.rsplit_once('/').and_then(|(base, _)| base.rsplit('/').next()) else { return false };
+    c.scope.strip_prefix(GRANT_SCOPE_PREFIX) == Some(request) && authority.takes_grants_from(request, &c.authority)
+}
+
 /// How many arrived records wait to be read, and how long one may be: a signed checkpoint that names one term is under 1 KiB.
 const ARRIVALS_QUEUE: usize = 1_024;
 const LONGEST_REVOCATION: usize = 4_096;
@@ -341,10 +348,12 @@ pub(crate) fn read_on_arrival(
                 let signed = a.value.and_then(|v| serde_json::from_slice::<SignedRevocationCheckpoint>(&v).ok());
                 if let Some(s) = signed.filter(|s| {
                     let c = &s.checkpoint;
-                    !c.revoked.is_empty() && !authority.holds_checkpoint(&c.authority, &c.scope, c.seq) && concerns(&authority, &a.key, c)
+                    !c.revoked.is_empty() && !authority.knows_revoked(c) && concerns(&authority, &a.key, c)
                 }) {
                     let members = members.get_or_insert_with(|| super::gateway_member_keys(&ctx2));
                     let _ = authority.offer_checkpoint(&s, ctx2.hlc.decision_now_ms(), super::fleet_of(&ctx2), members);
+                    #[cfg(test)]
+                    authority.told_on_arrival.fetch_add(u64::from(authority.knows_revoked(&s.checkpoint)), Ordering::Relaxed);
                 }
                 arrived = if n < FEED_AT_ONCE { arrivals.try_next() } else { None };
             }
@@ -384,10 +393,15 @@ async fn feed_all(ctx: &TaskCtx, authority: &super::gateway_authority::Execution
         let Some((stamp, Some(bytes))) = entry(ctx, &key) else { continue };
         if seen.stamps.get(&key) != Some(&stamp) {
             // One the view holds already is not verified again (#678's review, finding 4).
-            let Some(signed) = serde_json::from_slice::<SignedRevocationCheckpoint>(&bytes).ok().filter(|s| !authority.holds_checkpoint(&s.checkpoint.authority, &s.checkpoint.scope, s.checkpoint.seq)) else { continue };
-            let _ = authority.offer_checkpoint(&signed, ctx.hlc.decision_now_ms(), super::fleet_of(ctx), &seen.checked_with);
-            offered += 1;
-            if offered.is_multiple_of(FEED_AT_ONCE) {
+            let Some(signed) = serde_json::from_slice::<SignedRevocationCheckpoint>(&bytes).ok().filter(|s| {
+                let c = &s.checkpoint;
+                !authority.holds_checkpoint(&c.authority, &c.scope, c.seq)
+            }) else { continue };
+            if concerns_a_grant(authority, &key, &signed.checkpoint) {
+                let _ = authority.offer_checkpoint(&signed, ctx.hlc.decision_now_ms(), super::fleet_of(ctx), &seen.checked_with);
+                offered += 1;
+            }
+            if offered > 0 && offered.is_multiple_of(FEED_AT_ONCE) {
                 tokio::task::yield_now().await;
                 super::gateway_authority::feed_running_grants(ctx, authority);
             }

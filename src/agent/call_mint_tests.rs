@@ -596,11 +596,15 @@ async fn a_cancel_that_never_stands_at_the_provider_stops_the_call() {
     hold(&key, p.kv(&key).unwrap());
     hold(&call_issuer::revocation_key(g.ctx(), &term).expect("the call's second key"), bytes::Bytes::from_static(b"~"));
     assert_eq!(call_issuer::revoke_call(g.ctx(), &term).await, Ok(true));
+    // At the provider: the gateway answers its client as soon as the cancel is recorded, whatever the provider does.
+    let ended = until(|| p.authority.running_count() == 0, Duration::from_secs(20)).await;
+    let told = p.authority.told_on_arrival.load(Ordering::Relaxed);
     let reply = tokio::time::timeout(Duration::from_secs(10), answered).await.expect("the call stopped").unwrap();
     g.a.shutdown().await;
     p.a.shutdown().await;
     let _ = std::fs::remove_dir_all(&cert_dir);
     assert!(reply.to_string().contains("cancelled"), "{reply}");
+    assert!(ended && told == 1, "the work at the provider ended: {ended}; told of the cancel as it arrived: {told}");
 }
 
 /// A checkpoint for `term`'s scope under `gateway`'s key segment, signed by `key` — what another member could write.

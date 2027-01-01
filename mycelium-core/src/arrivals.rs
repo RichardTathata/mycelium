@@ -24,6 +24,9 @@ pub struct Arrival {
     pub value: Option<Bytes>,
 }
 
+/// Whether a write is wanted, by its key and its value (`None`: a deletion).
+pub type Wants = Arc<dyn Fn(&str, Option<&[u8]>) -> bool + Send + Sync>;
+
 /// What an observer wants to see.
 pub struct Wanted {
     /// The recorded channel's name ([`crate::sim_seam`]).
@@ -32,7 +35,7 @@ pub struct Wanted {
     pub prefix: Arc<str>,
     /// Which of those writes, by the key and the value (`None`: a deletion). Called as a write is applied: it must not wait, and is to cost
     /// little. What it refuses takes no place in the queue, so the closer it looks, the more a member has to send to fill that.
-    pub wants: Arc<dyn Fn(&str, Option<&[u8]>) -> bool + Send + Sync>,
+    pub wants: Wants,
     /// No longer value is handed over, since a member chooses the size. It is not counted as missed: what the observer looks for is shorter.
     pub largest: usize,
     /// How many arrivals wait at once.
