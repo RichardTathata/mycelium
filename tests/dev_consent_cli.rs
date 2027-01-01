@@ -21,6 +21,9 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 
+#[path = "support/ports.rs"]
+mod ports;
+
 const NODE: &str = "127.0.0.1:7946";
 
 /// The fleet of a test that calls the library and reads no file naming one.
@@ -927,8 +930,7 @@ fn the_binary_revokes_a_grant_at_a_node_and_the_tool_refuses_it() {
     const TOOL: &str = "weather.forecast";
     let root = scratch("revoke");
     let (work, home, _) = set_up(&root, "tty", true);
-    let free = || std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    let (port, http) = (free(), free());
+    let (port, http) = (ports::alloc_port(), ports::alloc_port());
     let units = root.join("units");
     std::fs::create_dir_all(&units).unwrap();
     let rule = |actor: &str, operation: &str, rest: &str| format!("[[rule]]\nactor = \"{actor}\"\noperation = \"{operation}\"\nresource = \"tool:{TOOL}\"\n{rest}\n");
