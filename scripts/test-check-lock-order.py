@@ -128,7 +128,7 @@ fails('row 7 names `KvStore::index_stripez`, which no library crate declares',
       {TABLE: [('| 7 | `KvStore::index_stripes` |', '| 7 | `KvStore::index_stripez` |')]})
 case('row-names-renamed-group-member')
 fails('row 26 names `TupleSpace::planted_gone`, which no library crate declares',
-      {TABLE: [('`TupleSpace::{store, primary_reg,', '`TupleSpace::{store, planted_gone, primary_reg,')]})
+      {TABLE: [('`TupleSpace::{local, tasks}`', '`TupleSpace::{local, planted_gone, tasks}`')]})
 case('row-names-nothing')
 fails('row 90 names no lock the library crates declare',
       {TABLE: [('\n\n**Scope: the full workspace**',
