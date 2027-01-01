@@ -1,0 +1,18 @@
+# The depot "north": it has room for 12 bikes, and it can take the evening round.
+principal = "north"
+
+[[capability]]
+ns = "bikes"
+name = "depot"
+ttl_secs = 5
+  [capability.attrs]
+  depot = "north"
+  places = 12
+
+[[schedule]]
+id = "evening-round"
+period_secs = 2
+on_missed = "skip"
+  [schedule.holders]
+  ns = "bikes"
+  name = "depot"
