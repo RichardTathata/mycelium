@@ -206,6 +206,22 @@ async fn a_lease_that_ends_queues_the_item_again() {
     }
 }
 
+/// Whoever put an item, or completed it into a stage, knows its id, and cannot finish it before a worker has had it. Of an item from another store
+/// or from the log nobody here can know, and a worker that had it there may finish it.
+#[tokio::test]
+async fn an_item_that_nobody_had_cannot_be_finished() {
+    let s = space();
+    let at = s.put("s", None, "x");
+    let refused = |r: Option<Miss>| matches!(r, Some(Miss::Error(TupleError::NotFound)));
+    assert!(refused(s.queues.ack(&s.store, at).err()) && refused(s.on("s", "t", at, None).err()));
+    assert_eq!(s.got("s", None).await, at, "and it is still there");
+    let next = s.on("s", "t", at, None).ok().unwrap();
+    assert!(refused(s.queues.ack(&s.store, next).err()));
+    s.queues.doors(&s.store, &Doors::Open); // as after a change of the primary
+    s.ack(next);
+    assert_eq!(s.counts("t"), (0, 0, 0));
+}
+
 #[tokio::test]
 async fn a_full_stage_refuses_a_put_and_not_an_advance() {
     let s = space_with(2, LONG);
@@ -283,6 +299,7 @@ async fn what_comes_from_another_store_is_counted_once() {
     s.queues.arrived(&s.store, taken.tickets, taken.ended);
     assert_eq!(s.counts("s"), (1, 0, 0));
     // the other went on over there: here it moves from one stage to the next
+    assert_eq!([other.got("s", None).await, other.got("s", None).await], [a, b]);
     let gone_on = other.on("s", "t", b, None).ok().unwrap();
     let taken = s.store.carry(vec![live(gone_on)]).unwrap();
     s.queues.arrived(&s.store, taken.tickets, taken.ended);
@@ -297,6 +314,7 @@ async fn a_dropped_result_is_counted() {
     let (s, other) = (space(), space());
     let at = s.put("s", None, "x");
     other.store.carry(vec![Change::Live { at, body: s.store.body(at).unwrap() }]).unwrap();
+    assert_eq!(s.got("s", None).await, at);
     let here = s.on("one", "t", at, None).ok().unwrap();
     let there = other.on("two", "t", at, None).ok().unwrap();
     assert_eq!(here, there, "one item at one hop, with two contents");

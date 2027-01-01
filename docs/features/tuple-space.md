@@ -68,7 +68,8 @@ each pulling from the deepest pending lane. CI runs it. That a secondary promote
   20 s. Calls wait for the next primary: a change for ten `cap_refresh`, a `take` for its own timeout. A call
   that was under way at the one that died ends in `Timeout`: whether it was done is not known, as before.
 - **If two workers had one item, the first finish counts.** A worker whose time was up can still finish its item, also while another has it: both
-  did the work, and the second to finish is told `NotFound` (HTTP 404) and has changed nothing.
+  did the work, and the second to finish is told `NotFound` (HTTP 404) and has changed nothing. An item that no worker has had is refused the same way, to whoever put it. Only after
+  a restart or a change of the primary the node cannot know that, and takes the finish.
 - **The first start of a space among other nodes waits for them**: an empty primary that was given peers, or that a peer has found, first looks
   for a store that holds something, for up to 20 s at the defaults where nobody answers. `start_empty` is for a space that you know to be new.
 - **An item that no message could carry is refused** wherever it is put (`TupleError::ItemTooLarge`, with the limit, about 10.4 MB less

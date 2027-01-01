@@ -112,6 +112,8 @@ struct Place {
     since: Instant,
     /// Somebody has it.
     out: bool,
+    /// Somebody has had it, or this node cannot know: it came from another store or from the log.
+    had: bool,
 }
 
 #[derive(Default)]
@@ -161,7 +163,7 @@ impl Inner {
     }
 
     /// The item of `ticket` is live. Count it, and queue it unless it is there or somebody has it.
-    fn arrive(&mut self, ticket: Ticket, item: &Item, out: bool) {
+    fn arrive(&mut self, ticket: Ticket, item: &Item, out: bool, had: bool) {
         match self.places.get(&ticket.at.id) {
             Some(place) if (place.hop, place.print) == (ticket.at.hop, ticket.print) || place.hop > ticket.at.hop => return,
             _ => self.forget(ticket.at.id),
@@ -171,7 +173,7 @@ impl Inner {
         if !out {
             stage.rows.entry(item.key.clone()).or_default().lane.arrive(ticket);
         }
-        self.places.insert(ticket.at.id, Place { hop: ticket.at.hop, print: ticket.print, stage: Arc::clone(&item.stage), key: item.key.clone(), since: Instant::now(), out });
+        self.places.insert(ticket.at.id, Place { hop: ticket.at.hop, print: ticket.print, stage: Arc::clone(&item.stage), key: item.key.clone(), since: Instant::now(), out, had });
     }
 
     /// Nobody has the item of `ticket` any more: to the back of its lane, or to the front if it was never seen by anyone.
@@ -265,7 +267,7 @@ impl Queues {
                 inner.forget(t.at.id); // done meanwhile, at another store
                 continue;
             };
-            place.out = true;
+            (place.out, place.had) = (true, true);
             (stage.depth, stage.out) = (stage.depth - 1, stage.out + 1);
             stage.take_total += 1;
             if hot == Some(t.at.id) {
@@ -289,7 +291,7 @@ impl Queues {
             return inner.forget(ticket.at.id);
         }
         // live as it was, so somebody has it: a lease that came from the former primary
-        place.out = true;
+        (place.out, place.had) = (true, true);
         if let Some(stage) = inner.stages.get_mut(&place.stage) {
             (stage.depth, stage.out) = (stage.depth - 1, stage.out + 1);
         }
@@ -306,10 +308,10 @@ impl Queues {
             });
         }
         for (ticket, item) in store.handed_out() {
-            inner.arrive(ticket, &item, true);
+            inner.arrive(ticket, &item, true, true);
         }
         for (ticket, item) in store.waiting() {
-            inner.arrive(ticket, &item, false);
+            inner.arrive(ticket, &item, false, true);
         }
     }
 
@@ -330,7 +332,7 @@ impl Queues {
         if let Some(ticket) = placed.ticket
             && store.offer(&ticket, false) != Offer::Drop
         {
-            inner.arrive(ticket, item, false);
+            inner.arrive(ticket, item, false, false);
             self.serve(&mut inner, store, &(Arc::clone(&item.stage), item.key.clone()), Some(ticket.at.id));
         }
     }
@@ -350,12 +352,20 @@ impl Queues {
     }
 
     pub fn complete(&self, store: &Store<Item>, at: ItemRef, next: Item) -> Result<ItemRef, Miss> {
+        self.was_handed_out(at)?;
         let placed = store.advance(at, next.clone()).inspect_err(|_| self.not_finished(store, at))?;
         self.placed(store, Some(at), &placed, &next);
         Ok(placed.at)
     }
 
+    /// An item that nobody has had here is nobody's to finish: its id is known to whoever put it, and to the worker of the stage before.
+    fn was_handed_out(&self, at: ItemRef) -> Result<(), Miss> {
+        let inner = self.inner.lock();
+        if inner.places.get(&at.id).is_some_and(|p| p.hop == at.hop && !p.had) { Err(TupleError::NotFound.into()) } else { Ok(()) }
+    }
+
     pub fn ack(&self, store: &Store<Item>, at: ItemRef) -> Result<(), Miss> {
+        self.was_handed_out(at)?;
         store.finish(at).inspect_err(|_| self.not_finished(store, at))?;
         let mut inner = self.inner.lock();
         if inner.places.get(&at.id).is_some_and(|p| p.hop == at.hop) {
@@ -463,7 +473,7 @@ impl Companion<Item> for Queues {
         for ticket in tickets {
             let Some(item) = store.body(ticket.at).filter(|i| i.print == ticket.print) else { continue };
             let row = (Arc::clone(&item.stage), item.key.clone());
-            inner.arrive(ticket, &item, false);
+            inner.arrive(ticket, &item, false, true);
             self.serve(&mut inner, store, &row, Some(ticket.at.id));
         }
     }
