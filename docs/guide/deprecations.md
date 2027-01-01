@@ -13607,7 +13607,8 @@ one stood the revoke route answered `409 already_revoked` and signed nothing. An
 over with the first one, which says that nothing is revoked: a provider that had not read the revocation, or restarted, took the grant again.
 
 - **The issuing node writes its signed revocation twice**, over the checkpoint and at `grant/…/revoked`, and again whenever a member changed one,
-  while the grant stands. A door refuses a new call on either, and on **anything** at `grant/…/revoked`, a deletion too. How, and what can still hide a
+  while the grant stands. A door refuses a new call on either, and on **anything** at `grant/…/revoked`, a deletion too. Under a member that
+  writes without a pause that may come late, and work under way may go on until it stops or the grant ends. How, and what can still hide a
   revocation, is on [the page](../features/grants.md#what-it-guarantees-and-what-it-does-not).
 - **`POST /gateway/grants/{agent}/{request}/revoke`** answers `already_revoked` only where both stand under a key the node has today, and `200` only
   where the store held them when it was read back; `stands` in the answer names what is at each key. New: `503 superseded`, where a member keeps
