@@ -1418,7 +1418,9 @@ async fn a_streamed_a2a_task_waiting_for_a_grant_reports_input_required_with_the
         assert!(a2.kv().set(format!("{key}/refused"), bytes::Bytes::from_static(br#"{"issuer":"token:gw/alice","reason":"a member's"}"#)));
         tokio::time::sleep(Duration::from_millis(300)).await;
         let after = streamed.lock().unwrap().clone();
-        assert!(before.contains("input-required") && before == after, "the stream says nothing of it: {after}");
+        assert_eq!(before, after, "the stream says nothing of it");
+        let last = after.rsplit("\"state\":\"").next().and_then(|rest| rest.split('"').next());
+        assert_eq!(last, Some("input-required"), "the task waits, and that is the last the stream said: {after}");
         issue_pending(a2, http_port, principal2).await
     });
     let mut stream = reqwest::Client::new()

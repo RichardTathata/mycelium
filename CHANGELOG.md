@@ -311,6 +311,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   unsigned `grant/…/revoked`, and undo one by writing the grant's first checkpoint back. The issuing node writes its signed
   revocation at two keys and keeps it there while the grant stands; a door refuses on anything at the second, a deletion too. New for a holder:
   the state `barred`. A grant record that another member wrote over is no longer answered as written (`503 superseded`).
+- **A streamed A2A task that waits for a grant says so to the end** (2027-01-01). One whose agent asked within its first 100 ms was reported
+  `input-required` and then `working`, while it still waited; one answered in that time was reported `working` twice.
 - **A refusal of a grant request is signed by the node that answered** (#1222, §295), as `grant/refusal`. Any member could write one, which stopped
   the waiting agent and made the request unanswerable. An agent now goes only by the nodes it takes grants from. New in `/stats`:
   `grant_refusals_unverified`; the stream's `grant_answered` names the `node`.
