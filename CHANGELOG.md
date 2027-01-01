@@ -516,7 +516,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   took the other's ballot, and when none had one left every call was told `Indeterminate` with every seat free. A claim waits for the
   others now, up to 2 s in all: of 90 free seats, twelve calls at once on a loaded machine took 80, where they took 64. All can still be
   refused where the machine stands still; trying again is right then. A seat's lease is longer by the same: one whose holder crashed
-  stays held for the window and about 21 s, where it was 19 s. Never more calls than seats in one window, as before.
+  stays held for the window and about 25 s, where it was 19 s. Between its tries a claim pauses up to a second, where it was 50 ms: with `[persistence]` a ballot lasts longer than that. Never more calls than seats in one window, as before.
 - **A node that nobody forwards to asks for a route** (#922, `deprecations.md` §292): three members, each of which forwards to it for a limited time.
   `inbound_route` on `GET /stats` says so. It happened in two ways:
   - **With SWIM, a seed that every node names** could end up in no node's forwarding set. It received no fleet-wide signal and no consensus proposal.

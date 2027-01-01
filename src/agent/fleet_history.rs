@@ -161,8 +161,8 @@ const CLAIM_LOCAL_WORK_MS: u64 = 2_000;
 /// **How much longer than the window a seat is leased: the latency a claim is allowed.** The lease is stamped when the
 /// claim's decision envelope is built, before its first ballot, and the call is admitted only if the lease still covers
 /// a whole window from admission (`seat_admissible`) — so a claim is admitted exactly when it took no longer than this
-/// margin. It is therefore derived from the claim's own bounds: every ballot waiting out both phases and its retry
-/// pause, the waits for other claimants, the convergence poll, and the local work no timeout bounds. Until 2026-10-19 it was 2 s, the
+/// margin. It is therefore derived from the claim's own bounds: every ballot waiting out both phases and a pause
+/// (the last has none: a second to spare), the waits for other claimants, the convergence poll, and the local work no timeout bounds. Until 2026-10-19 it was 2 s, the
 /// length of **one**
 /// phase timeout, so a claim that lost one ballot to its timeout and won the next was always refused *decided too late*
 /// (the K2 flake). A claim slower than this, through local work past its allowance or the wall clock stepping forward,
@@ -395,7 +395,7 @@ pub(crate) async fn claim_seat(
 /// this marker reaching it, and the marker is written at least a window after admission in real time: the timer runs on
 /// this node's own monotonic clock, so the release path needs no clock agreement. The second is the lease lapsing on
 /// that node's own wall clock (`read_slot`). The lease is the window plus [`SEAT_LEASE_MARGIN_MS`] from the stamp, so
-/// that path absorbs a skew of up to about the margin (21 s) before it could read a seat free less than a window after
+/// that path absorbs a skew of up to about the margin (25 s) before it could read a seat free less than a window after
 /// admission. So the guarantee is unchanged: at most `count` per window, to within the nodes' wall-clock skew. It is
 /// never early: a permit whose dispatch
 /// then fails still holds its seat for the whole window, which is all "a failed dispatch does not free its seat" ever
