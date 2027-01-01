@@ -33,6 +33,8 @@ What the check does not see:
     which reads as a property's name;
   * in TypeScript, what a regular expression makes look like a comment: `/^https?:\\/\\//` hides the rest of its line, and
     `/[/*]/` everything to the next `*/` (with none after it, the file is a fault);
+  * a certificate signed with rcgen's `self_signed` or `signed_by` (X.509's form, not a record's);
+  * in Rust, how often: a macro's body counts once, however many places call the macro;
   * a call of an SDK's own signer by a name of its own (`prove_possession`).
 """
 from __future__ import annotations
@@ -56,7 +58,7 @@ PROVISIONAL = '--cfg mycelium_unstable_provisional_oids'
 Sites = Counter  # (path, what) -> count
 
 # A Rust project outside the workspace and `templates/` is not linted, so it may not hold any of these words.
-UNLINTED_WORDS = re.compile(r'ed25519|aws[_-]lc[_-]rs|\bring\s*(?:::|=)|jsonwebtoken|\bp256\b|\bsign_bytes\b|\bverify_bytes\b|\bsign_with_identity\b')
+UNLINTED_WORDS = re.compile(r'ed25519|aws[_-]lc[_-]rs|\bring\s*(?:::|=)|jsonwebtoken|\bp256\b|\bsign_bytes\b|\bverify_bytes\b|\bunenveloped\b')
 
 
 def tracked(root: Path, *patterns: str) -> list[str]:

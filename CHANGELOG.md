@@ -360,6 +360,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   setting, `evidence_ack_timeout_ms` (5 000, unchanged); past it `Strict` refuses and `Lenient` proceeds, as before. A caller
   of an enforcing provider must wait longer than that, which the guide now says. The examples and templates that open a
   `Strict` journal wait 20 s.
+- **Breaking: `GossipAgent::sign_with_identity` is gone** (`deprecations.md` §309). It signed any bytes with the node's key. Sign an application's data with
+  `sign_app` and check it with `sig::verify_app`. No function of a node signs bytes it is handed any more.
 - **Breaking: a federation credential names the domain it is made for, and federated partners upgrade together**
   (`deprecations.md` §270). A credential made for one partner was accepted at any other that trusted the same origin and
   exported the same name. The destination is now in the signed bytes, and an edge refuses every name but its own

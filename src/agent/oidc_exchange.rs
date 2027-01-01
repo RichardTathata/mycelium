@@ -3,7 +3,7 @@
 //!
 //! A gateway whose `[oidc]` table sets `exchange_audience` exchanges an OIDC user's own bearer at the IdP's token
 //! endpoint (RFC 8693) for a token whose audience is `exchange_audience`, under its own client credential, with a
-//! DPoP proof (RFC 9449) signed by its Ed25519 node key ([`dpop_proof`]): the IdP binds the token to that key
+//! DPoP proof (RFC 9449) signed by its Ed25519 node key ([`sign_dpop_proof`](mycelium_core::unenveloped::sign_dpop_proof)): the IdP binds the token to that key
 //! (`cnf.jkt`), and the provider checks the binding against the key that signed the envelope
 //! ([`exchanged_token::check`](super::exchanged_token::check)). It exchanges only for the calls that need one — an
 //! `oidc:` principal's action, the kinds [`needs_exchanged_token`](super::exchanged_token::needs_exchanged_token)
@@ -106,7 +106,7 @@ impl OidcExchanger {
         for attempt in 0..2 {
             let iat = mycelium_core::sim_seam::wall_now_ms() / 1_000;
             let jti = mycelium_core::sim_seam::rng_u64_from("oidc-exchange/dpop-jti", 0);
-            let proof = dpop_proof(key, &htu, iat, jti, nonce.as_deref());
+            let proof = mycelium_core::unenveloped::sign_dpop_proof(key, &htu, iat, jti, nonce.as_deref());
             let response = self
                 .http
                 .post(&self.endpoint)
@@ -161,22 +161,4 @@ pub(crate) fn dpop_htu(endpoint: &str) -> String {
         }
         Err(_) => endpoint.to_string(),
     }
-}
-
-/// A DPoP proof (RFC 9449) for a `POST` to `htu`, signed with `key` (EdDSA), issued at `iat` (seconds) under the id
-/// `jti`, carrying the server's `nonce` when it asked for one: `{"typ":"dpop+jwt","alg":"EdDSA","jwk":{"kty":"OKP",
-/// "crv":"Ed25519","x":…}}` over `{"jti":…,"htm":"POST","htu":…,"iat":…[,"nonce":…]}`. The IdP binds the token it
-/// issues to the JWK's RFC 7638 thumbprint.
-pub(crate) fn dpop_proof(key: &ed25519_dalek::SigningKey, htu: &str, iat: u64, jti: u64, nonce: Option<&str>) -> String {
-    use base64::Engine as _;
-    let b64u = base64::engine::general_purpose::URL_SAFE_NO_PAD;
-    let x = b64u.encode(key.verifying_key().to_bytes());
-    let header = serde_json::json!({ "typ": "dpop+jwt", "alg": "EdDSA", "jwk": { "kty": "OKP", "crv": "Ed25519", "x": x } });
-    let mut payload = serde_json::json!({ "jti": format!("{jti:016x}"), "htm": "POST", "htu": htu, "iat": iat });
-    if let Some(n) = nonce {
-        payload["nonce"] = n.into();
-    }
-    let signing_input = format!("{}.{}", b64u.encode(header.to_string()), b64u.encode(payload.to_string()));
-    let sig = crate::tls::sign_bytes(key, signing_input.as_bytes());
-    format!("{signing_input}.{}", b64u.encode(sig))
 }

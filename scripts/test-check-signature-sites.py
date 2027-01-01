@@ -207,7 +207,7 @@ def projects_no_lint_reaches() -> None:
         })
         subprocess.run(['git', 'init', '-q', root], check=True)
         expect('a project with no signing, unlinted', sites.unlinted_projects(root, []) == [], sites.unlinted_projects(root, []))
-        for line in ('use ed25519_dalek::Signer;', 'ring::signature::x();', 'agent.sign_with_identity(b"x");'):
+        for line in ('use ed25519_dalek::Signer;', 'ring::signature::x();', 'let _ = mycelium_core::unenveloped::sign_dpop_proof(&t.signing_key(), "", 0, 0, None);'):
             write(root, {'fuzz/fuzz_targets/deep/t.rs': line + '\n'})
             faults = sites.unlinted_projects(root, [])
             expect(f'an unlinted project that holds: {line}', len(faults) == 1 and faults[0].startswith('fuzz/fuzz_targets/deep/t.rs:1:'), faults)
@@ -216,9 +216,6 @@ def projects_no_lint_reaches() -> None:
 
 SIGN = '#[allow(clippy::all, clippy::disallowed_methods, dead_code)]\nfn by_hand(k: &ed25519_dalek::SigningKey) { use ed25519_dalek::Signer; let _ = k.sign(b"x"); }\n'
 POINTER = 'pub fn pointer() -> fn(&ed25519_dalek::SigningKey, &[u8]) -> [u8; 64] { mycelium_core::tls::sign_bytes }\n'
-STUB = '''pub struct GossipAgent;
-impl GossipAgent { pub fn sign_with_identity(&self, _m: &[u8]) -> Option<[u8; 64]> { None } }
-'''
 
 
 # One function a line, and the name the lint gives what it holds. Each is a door beside the obvious one.
@@ -262,7 +259,7 @@ webpki = {{ package = "rustls-webpki", version = "0.103", features = ["aws-lc-rs
     clean = 'fn main() {}\n'
     base = {
         'Cargo.toml': package.format('mycelium') + dep + '[workspace]\nmembers = ["examples/coop"]\n',
-        'src/lib.rs': STUB, 'tests/t.rs': '', 'examples/e.rs': clean,
+        'src/lib.rs': '', 'tests/t.rs': '', 'examples/e.rs': clean,
         'examples/coop/Cargo.toml': package.format('coop') + dep, 'examples/coop/src/main.rs': clean,
         'templates/two/Cargo.toml': package.format('two') + 'mycelium = { git = "https://example.org/x", tag = "{{TAG}}", features = [] }\n' + dep + '[workspace]\n',
         'templates/two/src/main.rs': clean,
@@ -272,9 +269,9 @@ webpki = {{ package = "rustls-webpki", version = "0.103", features = ["aws-lc-rs
     plants = [
         ('nothing planted', {}, 0, ['all in the baseline']),
         ('the library, the test, the example, coop and the template at once, each under an `allow`', {
-            'src/lib.rs': STUB + POINTER + SIGN + 'pub fn raw(a: &GossipAgent) { a.sign_with_identity(b"x"); }\n',
+            'src/lib.rs': POINTER + SIGN + 'pub fn proof(k: &ed25519_dalek::SigningKey) { mycelium_core::unenveloped::sign_dpop_proof(k, "", 0, 0, None); }\n',
             'tests/t.rs': SIGN, 'examples/e.rs': clean + SIGN, 'examples/coop/src/main.rs': clean + SIGN, 'templates/two/src/main.rs': clean + SIGN,
-        }, 1, [f'NEW src/lib.rs: {dalek}', 'NEW src/lib.rs: mycelium_core::tls::sign_bytes 1 times', 'NEW src/lib.rs: mycelium::GossipAgent::sign_with_identity 1 times',
+        }, 1, [f'NEW src/lib.rs: {dalek}', 'NEW src/lib.rs: mycelium_core::tls::sign_bytes 1 times', 'NEW src/lib.rs: mycelium_core::unenveloped::sign_dpop_proof 1 times',
                f'NEW tests/t.rs: {dalek}', f'NEW examples/e.rs: {dalek}', f'NEW examples/coop/src/main.rs: {dalek}', f'NEW templates/two/src/main.rs: {dalek}', '7 fault(s)']),
         ('every other door a key library has', {'tests/doors.rs': DOORS_HEAD + '\n'.join(DOORS) + '\n'}, 1,
          [*(f'{what} 1 times' for what in DOORS.values()), f'{len(DOORS)} fault(s)']),
@@ -282,7 +279,7 @@ webpki = {{ package = "rustls-webpki", version = "0.103", features = ["aws-lc-rs
         ('a template that no longer builds', {'templates/two/src/main.rs': 'fn main() { missing() }\n'}, 1, ['clippy failed', 'missing']),
         ('a template whose dependency is not rewritten', {'templates/two/Cargo.toml': package.format('two') + 'mycelium = "2"\n[workspace]\n'}, 1, ['is not the git tag']),
         ('a line of clippy.toml that names nothing', {
-            f'{sites.CONF}/clippy.toml': 'disallowed-methods = ["ed25519_dalek::Signer::sing"]\n', 'src/lib.rs': STUB + SIGN}, 1, ['does not refer to']),
+            f'{sites.CONF}/clippy.toml': 'disallowed-methods = ["ed25519_dalek::Signer::sing"]\n', 'src/lib.rs': SIGN}, 1, ['does not refer to']),
     ]
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp).resolve() / 'tree'
