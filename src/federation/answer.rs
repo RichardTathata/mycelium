@@ -46,7 +46,7 @@ const CODES: &[(i64, PartnerSays)] = &[
 
 /// The `data.reason`s that say *unknown* under a code that is a refusal.
 const REASONS: &[&str] = &[
-    "cancelled",          // the provider admitted the call and stopped it while it ran
+    "cancelled",          // the call lost its authority while it ran: some or all of its work may have been done
     "replayed",           // this credential was served before: the first copy may have run
     "replay_undecidable", // it may have been
 ];

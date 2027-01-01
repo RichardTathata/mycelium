@@ -1800,7 +1800,7 @@ pub(crate) fn observed_execution(
 }
 
 /// [`observed_execution`], with the reply read at a door whose providers answer in a form of the node's (`/mcp`, the LLM
-/// doors): an error is `Failed`, and `Unknown` where the provider stopped a call that was running (`cancelled`), as some of
+/// doors): an error is `Failed`, and `Unknown` where the call lost its authority while it ran (`cancelled`), as some or all of
 /// its work may have been done.
 #[cfg(all(feature = "gateway", feature = "tls"))]
 pub(crate) fn observed_of_reply(dispatched: &Result<Bytes, GatewayDispatchError>) -> super::action_evaluator::Execution {

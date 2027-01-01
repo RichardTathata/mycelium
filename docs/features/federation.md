@@ -90,7 +90,7 @@ prints each decision and asserts none, so its checks are the tests, `three_domai
   built on `FederationEdge::authorize` alone is replay-blind: use `authorize_and_claim`
   ([federation § A credential is one call](../operations/federation.md#a-credential-is-one-call-replays)).
 - **What the partner does not know is not a refusal.** An answer reads as `Refused` only if this release knows that it is
-  given before anything runs. A provider that did not answer in time, a call stopped while it ran, a code or an HTTP status
+  given before anything runs. A provider that did not answer in time, a call withdrawn while it ran, a code or an HTTP status
   not known here: each is `OutcomeUnknown`, recorded `unknown` and answered `delivery: "unknown"`, which both SDKs raise as
   their own type (`a_partners_unknown_outcome_arrives_as_unknown`, two gateways, in
   [`src/federation_call_tests.rs`](../../src/federation_call_tests.rs)). A refusal is believed. So a skill

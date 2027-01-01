@@ -823,17 +823,8 @@ pub(crate) fn answer_or_cancelled(request: &RpcRequest, reply: bytes::Bytes) -> 
     if !request.admission().is_some_and(Admission::is_lapsed) {
         return reply;
     }
-    // As if the reply had left just before the authority noticed the lapse: a test asks for it in the call's text.
-    #[cfg(test)]
-    if &request.payload()[..] == TEST_ANSWERS_BEFORE_THE_LAPSE.as_bytes() {
-        return reply;
-    }
     cancelled_answer(request.kind(), &request.payload()).unwrap_or(reply)
 }
-
-/// **Test-only:** the text of a call whose reply is not replaced after a lapse.
-#[cfg(test)]
-pub(crate) const TEST_ANSWERS_BEFORE_THE_LAPSE: &str = "answers before the lapse";
 
 /// The refusal `cancelled` in the form the readers of `kind` take: `skill.invoke`, `mcp.invoke` (under the request's own id)
 /// and `llm.invoke`. `None` for a kind whose replies have a form of their own: a hosted capability's, a registered door
@@ -842,7 +833,7 @@ fn cancelled_answer(kind: &str, payload: &[u8]) -> Option<bytes::Bytes> {
     use crate::signal::signal_kind::{LLM_INVOKE, MCP_INVOKE};
     let refusal = ProviderRefusal {
         reason: "cancelled".into(),
-        message: "cancelled: the call's authority lapsed while it ran, and some of its work may have been done".into(),
+        message: "cancelled: the call's authority lapsed while it ran; some or all of its work may have been done".into(),
         code: -32603,
         data: json!({ "reason": "cancelled" }),
     };

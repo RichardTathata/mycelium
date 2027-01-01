@@ -72,10 +72,14 @@ is a manual run with a real model.
   it, and a cancelled task stays cancelled; a pre-0.2 re-send of a pending task is answered the pending task and
   starts no second call. The answer says what the gateway did, never that the provider stopped —
   that is `GossipAgent::cancel_call`'s receipt and `GET /stats` `call_cancel_receipts`.
-- **A skill stopped while it runs is an error, not a result.** When a call's authority lapses, by a cancel or by its caller's
-  mandate, before the skill has answered, the send is answered `-32003` with the reason `cancelled`: some of the work may
-  have been done. A stream ends `failed`, naming it. A skill that finished just after the lapse is answered so too, and its result is not passed on. A task its
-  creator cancels is still answered `canceled`.
+- **A call withdrawn while it runs is an error, not a result.** When a call's authority lapses, by a cancel or by its caller's
+  mandate, before the skill has answered, the send is answered `-32003` with the reason `cancelled`: some or all of the work
+  may have been done. A stream ends `failed`, naming it. A skill that ignores the stop, or finishes just after the lapse, is
+  answered so too, and its result is not passed on.
+- **`canceled` never says that the work did not complete.** It says that the cancel is recorded and that no result comes. If the
+  skill still runs when the cancel is recorded, the task is `canceled` at once, and the skill may run on. If the send has ended
+  before that, the task is `canceled` only where the provider confirms that the work has ended after it was asked to stop; else
+  the cancel's outcome is unknown, as below.
 - **A cancel's answer is bounded** (identity-and-lifecycle §9 O17, [§231](../guide/deprecations.md#231-a-cancels-answer-is-bounded-past-the-bound-it-is-delivery_unknown-and-notificationscancelled-answers-at-once-2440-identity-and-lifecycle-9-o17)): the revocation's durable write and the
   decision of a parked send run on a task of their own, and the request waits for them at most
   [`cancel_answer_timeout_ms`](../reference/configuration.md#cancel_answer_timeout_ms) (default 5 s), counted from its

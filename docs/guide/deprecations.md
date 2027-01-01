@@ -13446,7 +13446,7 @@ means a member wrote a marker key that is not its own.
 
 A partner answers a federated call that did not complete with an HTTP status or a JSON-RPC error. All of them were
 `ClientError::Refused`, recorded `failed`, and answered `delivery: "refused"`: nothing ran. Some say something else. At
-`/a2a`, a provider that did not answer in time is `-32603`, and a call its provider stopped while it ran is `-32003` with the
+`/a2a`, a provider that did not answer in time is `-32603`, and a call that lost its authority while it ran is `-32003` with the
 reason `cancelled`.
 
 | The partner's answer | Before | Now |
@@ -13469,14 +13469,14 @@ the two apart.
 `delivery: "none"`, are recorded `none` and give a grant's use back, for a `repeatable` call too; that one was answered `unknown`
 since 2.41.0. After a failover they are `unknown`, as before.
 
-**A skill stopped while it runs is answered `cancelled`.** A `skill.invoke` whose authority lapsed before its reply (a cancel,
+**A skill whose call is withdrawn while it runs is answered `cancelled`.** A `skill.invoke` whose authority lapsed before its reply (a cancel,
 or the caller's mandate) was answered the skill's own text, `stopped: authority lapsed` say, and read as a completed task with
 that text, at `/a2a`, in a stream and across domains. The node now sends the refusal `cancelled` in its place: `-32003` with
 that reason at `/a2a`. A skill that finished its work just after the lapse is answered so too, and its result is lost
 to the caller. The same holds for `mcp.invoke` and `llm.invoke` served by an application's own `rpc_rx`. Replies of other kinds go
 out as before.
 
-**A stopped call is recorded `unknown`, no longer `failed`**, at `/a2a`, `/mcp`, the LLM doors and a companion's door, and a native
+**A call withdrawn while it ran is recorded `unknown`, no longer `failed`**, at `/a2a`, `/mcp`, the LLM doors and a companion's door, and a native
 tool's `-32603` for it carries `data.reason` `cancelled`.
 
 **What you do.**

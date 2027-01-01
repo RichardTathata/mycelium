@@ -49,7 +49,7 @@ async fn a_send_that_ends_after_its_cancel_is_answered_canceled() {
         let reservation = reserve_task(&state, id, id, Generation::Legacy, &owner).expect("claimed");
         let v = handle_tasks_cancel(&state, Some(&alice()), None, &json!({ "id": id }), None).await;
         assert_eq!(v["result"]["status"]["state"], "canceled", "{v}");
-        match reservation.settle(answer).await {
+        match reservation.settle(answer.map_or(SendEnd::Failed, SendEnd::Answer)).await {
             Settled::Canceled(task) => assert_eq!(task.status.state, "canceled"),
             other => panic!("{id}: the send must read the cancel's record, not {other:?}"),
         }
@@ -58,7 +58,7 @@ async fn a_send_that_ends_after_its_cancel_is_answered_canceled() {
     }
     // No cancel: the send's own answer is recorded and returned.
     let reservation = reserve_task(&state, "t-c", "t-c", Generation::Legacy, &owner).expect("claimed");
-    assert!(matches!(reservation.settle(Some(completed_task("t-c".into(), Bytes::from_static(b"ok")))).await, Settled::Completed(_)));
+    assert!(matches!(reservation.settle(SendEnd::Answer(completed_task("t-c".into(), Bytes::from_static(b"ok")))).await, Settled::Completed(_)));
     let v = handle_tasks_cancel(&state, Some(&alice()), None, &json!({ "id": "t-c" }), None).await;
     assert_eq!(v["error"]["code"], -32002, "a completed task is not cancelled: {v}");
     // A cancelled pre-0.2 id is re-sent as a new task with a reservation of its own, which can be cancelled again.
@@ -105,7 +105,7 @@ async fn a_resend_does_not_overwrite_a_newer_cancelled_record() {
     let state = state();
     let owner = task_owner(Some(&alice()));
     let first = reserve_task(&state, "t-x", "t-x", Generation::Legacy, &owner).expect("claimed");
-    let _ = first.settle(Some(completed_task("t-x".into(), Bytes::from_static(b"one")))).await;
+    let _ = first.settle(SendEnd::Answer(completed_task("t-x".into(), Bytes::from_static(b"one")))).await;
     let resend = reserve_task(&state, "t-x", "t-x", Generation::Legacy, &owner).expect("a completed task is re-sent");
     evict_stale_tasks(&state.tasks, Instant::now() + A2A_TASK_TTL + Duration::from_secs(1));
     assert!(state.tasks.pin().get("t-x").is_none(), "evicted");
@@ -113,7 +113,7 @@ async fn a_resend_does_not_overwrite_a_newer_cancelled_record() {
     let v = handle_tasks_cancel(&state, Some(&alice()), None, &json!({ "id": "t-x" }), None).await;
     assert_eq!(v["result"]["status"]["state"], "canceled", "{v}");
     drop(newer);
-    let settled = resend.settle(Some(completed_task("t-x".into(), Bytes::from_static(b"two")))).await;
+    let settled = resend.settle(SendEnd::Answer(completed_task("t-x".into(), Bytes::from_static(b"two")))).await;
     assert!(matches!(settled, Settled::Canceled(_)), "the re-send reads the record: {settled:?}");
     let v = handle_tasks_get(&state, Some(&alice()), None, &json!({ "id": "t-x" }), None);
     assert_eq!(v["result"]["status"]["state"], "canceled", "the newer record stands: {v}");
