@@ -154,7 +154,7 @@ pub(super) async fn node(opts: Opts) -> N {
     ];
     let a = GossipAgent::new(id.clone(), cfg);
     #[cfg(feature = "a2a")]
-    let a = if opts.more_doors { a.with_a2a() } else { a };
+    let a = if opts.more_doors { a.with_a2a().with_federation_edge(crate::federation_call_tests::edge("depot/dispatch")) } else { a };
     let a = Arc::new(a);
     // `Lenient` (#926): these tests are of minting, admission and cancellation, not of evidence durability, and none
     // reads the journal. Under `Strict` an append the disk does not acknowledge within the journal's 5 s refuses the
@@ -226,6 +226,11 @@ pub(super) async fn node(opts: Opts) -> N {
                             // the work to end when a re-sent forward arrives).
                             if req.payload().as_ref() == b"linger" {
                                 tokio::time::sleep(Duration::from_millis(800)).await;
+                            }
+                            // `deaf` goes on, and answers its result.
+                            if req.payload().as_ref() == b"deaf" {
+                                tokio::time::sleep(Duration::from_millis(300)).await;
+                                return a3.service().rpc_respond(&req, b"dispatched".to_vec());
                             }
                             a3.service().rpc_respond(&req, b"stopped: authority lapsed".to_vec())
                         }

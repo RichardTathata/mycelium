@@ -396,6 +396,7 @@ async fn a_cancellable_call_runs_only_registered_under_its_call_mandate_and_a_ca
     let reply = json(&running.await.unwrap());
     assert!(asked.elapsed() < Duration::from_secs(5), "stopped within the sweep's bound, not at the tool's 30 s: {:?}", asked.elapsed());
     assert!(reply.to_string().contains("cancelled: the call's authority lapsed while it ran"), "{reply}");
+    assert_eq!(reply["error"]["data"]["reason"], "cancelled", "{reply}");
     n.running(0).await;
     assert_eq!(n.counts(), (1, 0), "the handler's future was dropped: it did not finish");
     assert_eq!(n.authority.named_stop_records().last().and_then(|s| s.term.clone()), Some(format!("c{id}")), "the stop record names the call's term");
@@ -518,6 +519,7 @@ async fn a_call_under_a_grant_and_a_call_mandate_is_registered_under_both_and_ei
         }
         let reply = json(&sent.await.unwrap());
         assert!(reply.to_string().contains("cancelled: the call's authority lapsed while it ran"), "{reply}");
+        assert_eq!(reply["error"]["data"]["reason"], "cancelled", "{reply}");
         n.running(0).await;
         let stop = n.authority.named_stop_records().last().cloned().expect("a stop record");
         let named = if by_grant { (Some(format!("grant:{request}")), Some(request.clone())) } else { (Some(format!("call:c{id}")), Some(format!("c{id}"))) };
@@ -530,7 +532,7 @@ async fn a_call_under_a_grant_and_a_call_mandate_is_registered_under_both_and_ei
 
 /// **Exit 17, the in-process half: a cancel reaches an `rpc_rx` serve loop.** A cooperative skill races
 /// `RpcRequest::authority_lapsed()`. Its call carries only the gateway's `call:` mandate — no caller mandate — and
-/// a cancel ends it: the skill answers `stopped: authority lapsed`. And the D-2 refusal at this door: the same
+/// a cancel ends it: its caller is answered `cancelled`. And the D-2 refusal at this door: the same
 /// skill call with the slot stripped is refused `call_mandate_not_established` and never reaches the skill. Seen
 /// failing first: with `authority_lapsed()` awaiting the first registration only, the skill runs to its own end.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -544,7 +546,7 @@ async fn a_cancel_reaches_an_in_process_serve_loop_through_authority_lapsed() {
     n.began(1).await;
     n.cancel(id);
     let reply = tokio::time::timeout(Duration::from_secs(10), sent).await.expect("the skill was told its authority lapsed").unwrap();
-    assert_eq!(reply, b"stopped: authority lapsed");
+    assert_eq!(json(&reply)["reason"], "cancelled", "the node's word, not the skill's text");
     assert_eq!(n.counts(), (1, 0));
 
     let (reply, _) = n.call(&skill, None, Cm::Stripped).await;

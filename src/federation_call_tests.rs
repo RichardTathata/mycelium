@@ -16,21 +16,25 @@ fn domain(name: &str) -> DomainId { DomainId::new(name).unwrap() }
 
 fn key(seed: u8) -> SigningKey { SigningKey::from_bytes(&[seed; 32]) }
 
-/// The partner's gateway, with a provider for `demo/work` that does what the call's text says.
-async fn partner(http_port: u16, reached: Arc<AtomicUsize>) -> (Arc<GossipAgent>, crate::capability::CapabilityReg) {
-    let edge = Arc::new(FederationEdge::new(
+/// The partner's side of the edge: `alpha.example`, which grants `export` to `beta.example`.
+pub(crate) fn edge(export: &str) -> Arc<FederationEdge> {
+    Arc::new(FederationEdge::new(
         domain("alpha.example"),
         key(8),
-        ["demo/work"],
-        DomainPolicy { domain: domain("alpha.example"), revision: 1, grants: vec![(domain("beta.example"), "demo/work".into())] },
+        [export],
+        DomainPolicy { domain: domain("alpha.example"), revision: 1, grants: vec![(domain("beta.example"), export.into())] },
         TrustBundle::trusting([(domain("beta.example"), key(7).verifying_key().to_bytes())]),
         CallPolicy::default(),
-    ));
+    ))
+}
+
+/// The partner's gateway, with a provider for `demo/work` that does what the call's text says.
+async fn partner(http_port: u16, reached: Arc<AtomicUsize>) -> (Arc<GossipAgent>, crate::capability::CapabilityReg) {
     let mut cfg = GossipConfig::default();
     cfg.bind_port = alloc_port();
     cfg.http_port = Some(http_port);
     let id = NodeId::new("127.0.0.1", cfg.bind_port).unwrap();
-    let agent = Arc::new(GossipAgent::new(id, cfg).with_a2a().with_federation_edge(edge));
+    let agent = Arc::new(GossipAgent::new(id, cfg).with_a2a().with_federation_edge(edge("demo/work")));
     agent.start().await.unwrap();
     let mut rx = agent.service().rpc_rx("skill.invoke");
     let serving = Arc::clone(&agent);
@@ -57,7 +61,7 @@ async fn partner(http_port: u16, reached: Arc<AtomicUsize>) -> (Arc<GossipAgent>
 }
 
 /// The caller's client, over the gateways named, with one slot at each.
-fn caller(gateways: &[(&str, u16)]) -> FederationClient {
+pub(crate) fn caller(gateways: &[(&str, u16)]) -> FederationClient {
     let endpoints = gateways.iter().map(|(id, port)| GatewayEndpoint { id: (*id).into(), base_url: format!("http://127.0.0.1:{port}") }).collect();
     let trust = PartnerTrust::new(domain("alpha.example"), key(8).verifying_key().to_bytes());
     FederationClient::new(domain("beta.example"), "svc/billing", key(7), trust, endpoints, 1, Duration::from_secs(30)).unwrap()

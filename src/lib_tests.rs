@@ -18893,7 +18893,8 @@ async fn test_c10_running_work_stops_when_its_authority_lapses() {
     let tool_reply: serde_json::Value = serde_json::from_slice(&tool_task.await.unwrap().expect("answered")).unwrap();
     assert!(tool_reply["error"]["message"].as_str().unwrap_or("").contains("authority lapsed"), "{tool_reply}");
     let skill_reply = skill_task.await.unwrap().expect("answered");
-    assert_eq!(&skill_reply[..], b"stopped: authority lapsed");
+    let skill_reply: serde_json::Value = serde_json::from_slice(&skill_reply).unwrap();
+    assert_eq!(skill_reply["reason"], "cancelled", "the node's word, not the skill's text: {skill_reply}");
 
     // 3. Both stops recorded, requested before confirmed.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);

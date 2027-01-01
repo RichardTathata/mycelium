@@ -845,7 +845,7 @@ async fn a_second_cancel_after_a_lost_forward_answer_reads_its_own_forward() {
     let g = Arc::new(g);
     let _bound = bound(&g, NOT_THIS_TESTS_BOUND_MS); // §9 O17: the bound is not this test's subject
     let g2 = Arc::clone(&g);
-    let send = serde_json::json!({"id": "t-again", "skillId": "depot/dispatch", "message": {"role": "user", "parts": [{"type": "text", "text": "go"}]}});
+    let send = serde_json::json!({"id": "t-again", "skillId": "depot/dispatch", "message": {"role": "user", "parts": [{"type": "text", "text": super::provider_enforcement::TEST_ANSWERS_BEFORE_THE_LAPSE}]}});
     let answered = tokio::spawn(async move { a2a(&g2, "alice-secret", "tasks/send", send).await });
     p.running(1).await;
     let node = g.a.node_id().to_string();
@@ -885,7 +885,7 @@ async fn a_cancel_after_a_decisive_forward_answer_sends_no_forward() {
     let _bound = bound(&g, NOT_THIS_TESTS_BOUND_MS); // §9 O17: the bound is not this test's subject
     let g2 = Arc::clone(&g);
     let id = "t-decided";
-    let send = serde_json::json!({"id": id, "skillId": "depot/dispatch", "message": {"role": "user", "parts": [{"type": "text", "text": "go"}]}});
+    let send = serde_json::json!({"id": id, "skillId": "depot/dispatch", "message": {"role": "user", "parts": [{"type": "text", "text": super::provider_enforcement::TEST_ANSWERS_BEFORE_THE_LAPSE}]}});
     let answered = tokio::spawn(async move { a2a(&g2, "alice-secret", "tasks/send", send).await });
     p.running(1).await;
     let node = g.a.node_id().to_string();
@@ -1843,7 +1843,7 @@ async fn a_stop_whose_forward_answer_is_lost_is_answered_unknown_never_completed
     let g = Arc::new(g);
     let _bound = bound(&g, NOT_THIS_TESTS_BOUND_MS); // §9 O17: the bound is not this test's subject
     let g2 = Arc::clone(&g);
-    let send = serde_json::json!({"id": "t-1", "skillId": "depot/dispatch", "message": {"role": "user", "parts": [{"type": "text", "text": "go"}]}});
+    let send = serde_json::json!({"id": "t-1", "skillId": "depot/dispatch", "message": {"role": "user", "parts": [{"type": "text", "text": super::provider_enforcement::TEST_ANSWERS_BEFORE_THE_LAPSE}]}});
     let answered = tokio::spawn(async move { a2a(&g2, "alice-secret", "tasks/send", send).await });
     p.running(1).await;
     let held = call_issuer::test_hooks::hold_revoke_writes(g.a.node_id());
@@ -2716,7 +2716,7 @@ async fn a2a_stop_evicted_then_cancelled_again(predating: bool) {
     let g = Arc::new(g);
     let _bound = bound(&g, NOT_THIS_TESTS_BOUND_MS); // §9 O17: the bound is not this test's subject
     let g2 = Arc::clone(&g);
-    let send = serde_json::json!({"id": "t-1", "skillId": "depot/dispatch", "message": {"role": "user", "parts": [{"type": "text", "text": "go"}]}});
+    let send = serde_json::json!({"id": "t-1", "skillId": "depot/dispatch", "message": {"role": "user", "parts": [{"type": "text", "text": super::provider_enforcement::TEST_ANSWERS_BEFORE_THE_LAPSE}]}});
     let answered = tokio::spawn(async move { a2a(&g2, "alice-secret", "tasks/send", send).await });
     p.running(1).await;
     // 1–2. The first cancel's forward stops the skill and its answer is lost: the send's answer (the stop's text) is
@@ -2887,7 +2887,7 @@ async fn after_the_bound_the_released_revoke_is_applied_and_gossiped() {
 #[cfg(feature = "a2a")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_parked_send_is_answered_within_the_bound() {
-    let (g, p, answered, cert_dir) = a2a_running("t-p", "go").await;
+    let (g, p, answered, cert_dir) = a2a_running("t-p", super::provider_enforcement::TEST_ANSWERS_BEFORE_THE_LAPSE).await;
     let _bound = bound(&g, 3_000);
     let node = g.a.node_id().to_string();
     let held = call_issuer::test_hooks::hold_revoke_writes(g.a.node_id());
@@ -3193,7 +3193,7 @@ async fn a_panic_after_the_durable_write_answers_delivery_unknown() {
 #[cfg(feature = "a2a")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_lost_forward_answer_inside_the_bound_answers_delivery_unknown() {
-    let (g, p, answered, cert_dir) = a2a_running("t-lost", "go").await;
+    let (g, p, answered, cert_dir) = a2a_running("t-lost", super::provider_enforcement::TEST_ANSWERS_BEFORE_THE_LAPSE).await;
     let _bound = bound(&g, NOT_THIS_TESTS_BOUND_MS);
     let node = g.a.node_id().to_string();
     let held = call_issuer::test_hooks::hold_revoke_writes(g.a.node_id());
@@ -3364,4 +3364,79 @@ async fn a_cancel_refused_unread_and_sent_again_keeps_its_first_answer() {
     let _ = std::fs::remove_dir_all(&dir);
     assert!(ended && answer.get("result").is_some(), "setup: {answer}");
     assert_eq!(receipt.map(|r| r.class).ok(), Some(CancelClass::NotRunning));
+}
+
+/// **A skill that is stopped while it runs is a call that may have run, to a partner and to a client here.** The call's
+/// authority lapses, the skill stops and answers a text of its own; the federated caller reads `OutcomeUnknown` and the A2A
+/// client an error with the reason `cancelled`, and neither a completed task that holds the text. Then the same for a skill
+/// that does not stop, and answers its result after the lapse.
+#[cfg(feature = "a2a")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_skill_stopped_while_it_runs_is_never_a_completed_call() {
+    use crate::federation::{client::ClientError, gateway::Repeatability};
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, more_doors: true, ..Opts::default() }).await;
+    let g = Arc::new(g);
+    assert!(until(|| crate::store::scan_kv_prefix(&g.ctx().kv_state, "cap/").iter().any(|(k, _)| k.contains("depot")), Duration::from_secs(20)).await);
+    let client = Arc::new(crate::federation_call_tests::caller(&[("gw", g.http_port)]));
+    client.connect().await.unwrap();
+    // Cancels the call that is running: the one term not seen before.
+    let mut seen: Vec<String> = Vec::new();
+    let mut said = Vec::new();
+    let mut began = 0;
+    for text in ["go", "deaf"] {
+        for door in ["federated", "tasks/send", "tasks/sendSubscribe"] {
+            let (g2, client) = (Arc::clone(&g), Arc::clone(&client));
+            let asked = tokio::spawn(async move {
+                if door == "federated" {
+                    let answer = client.call("depot/dispatch", text, Repeatability::AtMostOnce).await;
+                    let unknown = matches!(&answer, Err(ClientError::OutcomeUnknown { code: Some(-32003), .. }));
+                    return (unknown, format!("{answer:?}"));
+                }
+                let send = serde_json::json!({"skillId": "depot/dispatch", "message": {"role": "user", "parts": [{"type": "text", "text": text}]}});
+                let body = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": door, "params": send});
+                let r = reqwest::Client::new().post(format!("http://127.0.0.1:{}/a2a", g2.http_port)).bearer_auth("alice-secret").json(&body).send().await.unwrap();
+                let answer = r.text().await.unwrap();
+                (answer.contains("cancelled"), answer)
+            });
+            began += 1;
+            p.running(1).await;
+            p.began(began).await;
+            let term = g.ctx().call_issuer.issued_terms().into_iter().find(|t| !seen.contains(t)).expect("minted");
+            let _ = g.a.cancel_call(&term).await;
+            seen.push(term);
+            let (as_it_should, answer) = tokio::time::timeout(Duration::from_secs(15), asked).await.expect("answered").unwrap();
+            p.running(0).await;
+            said.push((text, door, as_it_should, answer));
+        }
+    }
+    g.a.shutdown().await;
+    p.a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
+    for (text, door, as_it_should, answer) in said {
+        assert!(as_it_should && !answer.contains("completed") && !answer.contains("stopped: authority"), "{text} at {door}: {answer}");
+    }
+}
+
+/// **The provider's word for the call decides where its answer to the cancel is lost.** The skill is stopped, the provider answers
+/// the call `cancelled`, and every answer to the forwarded cancel is lost: the cancel and the send are both answered `canceled`.
+#[cfg(feature = "a2a")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_answered_cancelled_is_canceled_though_the_forwards_answer_is_lost() {
+    let (g, p, answered, cert_dir) = a2a_running("t-word", "go").await;
+    let _bound = bound(&g, NOT_THIS_TESTS_BOUND_MS);
+    let node = g.a.node_id().to_string();
+    let held = call_issuer::test_hooks::hold_revoke_writes(g.a.node_id());
+    call_cancel::test_hooks::LOSE_FORWARD_ANSWER.pin().insert(node.clone(), ());
+    let cancel = cancel_task(&g, "t-word");
+    assert!(until(|| held.reached() == 1, Duration::from_secs(10)).await, "the cancel reached its durable write");
+    p.running(0).await;
+    held.release(1);
+    let v = tokio::time::timeout(Duration::from_secs(20), cancel).await.expect("the cancel is answered").unwrap();
+    let sent = tokio::time::timeout(Duration::from_secs(15), answered).await.expect("the send is answered").unwrap();
+    call_cancel::test_hooks::LOSE_FORWARD_ANSWER.pin().remove(&node);
+    drop(held);
+    g.a.shutdown().await;
+    p.a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
+    assert_eq!((&v["result"]["status"]["state"], &sent["result"]["status"]["state"]), (&"canceled".into(), &"canceled".into()), "{v} {sent}");
 }

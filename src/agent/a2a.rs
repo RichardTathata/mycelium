@@ -1195,20 +1195,13 @@ async fn dispatch_send(
         // A timeout is *unknown*, never a negative — a long-running skill may well have completed.
         #[cfg(all(feature = "gateway", feature = "tls"))]
         {
-            // The mapping the MCP edge uses, with the provider's refusal read as `failed` (#745's review, O4): a reply that
-            // arrived is a completed RPC, and a refusal inside it is no effect that ran. A skill reply is otherwise raw
-            // output, with no error envelope to inspect.
-            let mut observed = super::http::observed_execution(&dispatched);
-            if observed == super::action_evaluator::Execution::Completed && dispatched.as_ref().is_ok_and(|r| provider_refusal(r).is_some()) {
-                observed = super::action_evaluator::Execution::Failed;
-            }
-            super::http::ae_record_execution(&state.task_ctx, &preflight, observed).await;
+            super::http::ae_record_execution(&state.task_ctx, &preflight, observed_of_skill(&dispatched)).await;
         }
 
         match dispatched {
             Ok(reply) if let Some((reason, message)) = provider_refusal(&reply) => {
                 warn!("A2A send refused by the provider for skill {}: {message}", skill_id);
-                Err(jsonrpc_error_with_data(id, -32003, &format!("the provider refused the call: {message}"), json!({ "reason": reason })))
+                Err(jsonrpc_error_with_data(id, -32003, &provider_said(&reason, &message), json!({ "reason": reason })))
             }
             Ok(reply) => Ok(completed_task(req.task_id.clone(), reply)),
             Err(GatewayDispatchError::Rpc(e)) => {
@@ -1237,10 +1230,28 @@ async fn dispatch_send(
     }
 }
 
+/// What this gateway observed of a skill's dispatch: the mapping the MCP edge uses, and for a reply that is the provider's
+/// refusal `Failed`, as no effect ran — or `Unknown` where the provider stopped a call that was running (`cancelled`).
+#[cfg(all(feature = "gateway", feature = "tls"))]
+fn observed_of_skill(dispatched: &Result<Bytes, GatewayDispatchError>) -> super::action_evaluator::Execution {
+    use super::action_evaluator::Execution;
+    match dispatched.as_ref().ok().and_then(|reply| provider_refusal(reply)) {
+        Some((reason, _)) if reason == "cancelled" => Execution::Unknown,
+        Some(_) => Execution::Failed,
+        None => super::http::observed_execution(dispatched),
+    }
+}
+
+/// The sentence for a provider's refusal, or for its stop of a call that was running.
+fn provider_said(reason: &str, message: &str) -> String {
+    let did = if reason == "cancelled" { "stopped" } else { "refused" };
+    format!("the provider {did} the call: {message}")
+}
+
 /// **The provider refused, and said so** (#745's review, O4): the provider's refusal bodies — a caller-context refusal
 /// at its receive boundary and a provider-enforcement refusal — are a JSON object with a string `error` and a string
 /// `reason`. A skill's reply is its raw output, unframed, so the shape is the only signal: a skill whose output is
-/// exactly such an object is read as refused (stated). `/mcp` reads a JSON-RPC `error` instead (`reply_reports_failure`).
+/// exactly such an object is read as refused, whatever it did before it answered (stated). `/mcp` reads a JSON-RPC `error` instead (`reply_reports_failure`).
 fn provider_refusal(reply: &[u8]) -> Option<(String, String)> {
     let v: Value = serde_json::from_slice(reply).ok()?;
     let message = v.get("error")?.as_str()?;
@@ -1877,12 +1888,7 @@ pub(crate) async fn tasks_send_subscribe(
 
             #[cfg(all(feature = "gateway", feature = "tls"))]
             {
-                // As on the unary send: the provider's refusal is no effect that ran (#745's review, O4).
-                let mut observed = super::http::observed_execution(&dispatched);
-                if observed == super::action_evaluator::Execution::Completed && dispatched.as_ref().is_ok_and(|r| provider_refusal(r).is_some()) {
-                    observed = super::action_evaluator::Execution::Failed;
-                }
-                super::http::ae_record_execution(&state.task_ctx, &preflight, observed).await;
+                super::http::ae_record_execution(&state.task_ctx, &preflight, observed_of_skill(&dispatched)).await;
             }
 
             match dispatched {
@@ -2102,6 +2108,18 @@ mod tests {
         }
     }
     use crate::{GossipAgent, GossipConfig, NodeId};
+
+    /// A call its provider stopped while it ran is unknown in this gateway's evidence; one it refused has failed.
+    #[cfg(all(feature = "gateway", feature = "tls"))]
+    #[test]
+    fn a_stopped_call_is_recorded_unknown_and_a_refused_one_failed() {
+        use crate::agent::action_evaluator::Execution;
+        let refusal = |reason: &str| Ok(Bytes::from(json!({ "error": reason, "reason": reason, "data": {} }).to_string()));
+        assert_eq!(observed_of_skill(&refusal("cancelled")), Execution::Unknown);
+        assert_eq!(observed_of_skill(&refusal("not_admitted")), Execution::Failed);
+        assert_eq!(observed_of_skill(&Ok(Bytes::from_static(b"done"))), Execution::Completed);
+        assert_eq!(observed_of_skill(&Err(GatewayDispatchError::Rpc(crate::RpcError::Timeout))), Execution::Unknown);
+    }
 
     /// **The card named the gossip port.** Its `url` was built from the node's gossip address, so an A2A
     /// client that follows the card (the current `a2a-sdk`, which Strands Agents uses) posted to the gossip

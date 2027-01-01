@@ -13457,8 +13457,15 @@ affected: no call was sent.
 `delivery: "none"`, are recorded `none` and give a grant's use back, for a `repeatable` call too; that one was answered `unknown`
 since 2.41.0. After a failover they are `unknown`, as before.
 
+**A skill stopped while it runs is answered `cancelled`.** A `skill.invoke` whose authority lapsed before its reply (a cancel,
+or the caller's mandate) was answered the skill's own text, `stopped: authority lapsed` say, and read as a completed task with
+that text, at `/a2a`, in a stream and across domains. The node now sends the refusal `cancelled` in its place: `-32003` with
+that reason at `/a2a`, recorded `unknown`. A skill that finished its work just after the lapse is answered so too, and its result is lost
+to the caller. Replies of other kinds go out as before.
+
 **What you do.**
 
+- Code that looks for a skill's stop text: read the error's `data.reason`, `cancelled`.
 - A `match` on `ClientError` that takes its last arm for *it did not run*: give `OutcomeUnknown` an arm of its own.
 - A client without an SDK: do not send a call again that is answered `delivery: "unknown"`, unless it may run twice.
 - An alert on `failed` for federated calls: count `unknown` beside it.

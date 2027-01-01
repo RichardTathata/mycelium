@@ -587,6 +587,19 @@ fn a_timeout_or_transport_error_is_unknown_never_failed() {
     assert_eq!(observed_execution(&Ok(Bytes::from_static(b"{}"))), Execution::Completed);
 }
 
+/// **A call its provider stopped while it ran is unknown, never a failure**, in each form a provider says it.
+#[test]
+fn a_stopped_call_is_unknown_never_failed() {
+    use super::super::action_evaluator::Execution;
+    let of = |reply: serde_json::Value| super::observed_of_reply(&Ok(reply.to_string().into()));
+    assert_eq!(of(serde_json::json!({"id": 1, "error": {"code": -32603, "message": "m", "data": {"reason": "cancelled"}}})), Execution::Unknown);
+    assert_eq!(of(serde_json::json!({"error": "cancelled", "detail": "d", "code": -32603, "data": {"reason": "cancelled"}})), Execution::Unknown);
+    assert_eq!(of(serde_json::json!({"id": 1, "error": {"code": -32603, "message": "the tool failed"}})), Execution::Failed);
+    assert_eq!(of(serde_json::json!({"error": "llm_error", "detail": "cancelled"})), Execution::Failed);
+    assert_eq!(of(serde_json::json!({"id": 1, "result": {"data": {"reason": "cancelled"}}})), Execution::Completed);
+    assert_eq!(super::observed_of_reply(&Err(super::super::gateway_caller::GatewayDispatchError::NotSent)), Execution::None);
+}
+
 /// A reply that arrived is a completed RPC. Whether the tool inside it succeeded is the separate
 /// question the consumer reads as `effect: failed` — and bytes that parse as nothing count as a
 /// failure, because something answered and it was not an answer.
