@@ -630,7 +630,7 @@ pub async fn handle_connection(
         n => Some(Duration::from_secs(n)),
     };
     let mut spoke = false;
-    let mut frames_read = 0u64;
+    let mut brought = crate::seen::Brought::new(Arc::clone(&seen), whose);
     // The node whose `Ping` came here last.
     let mut pinged_by: Option<NodeId> = None;
     // Whether this connection's peer has been answered: its first Ping here gets the ping-back whether or not its
@@ -642,6 +642,23 @@ pub async fn handle_connection(
     let mut conn_peer: u64 = 0;
 
     loop {
+        // The nonces this node holds have a bound (`seen`). Past it this connection is not read until there is room, and its peer waits. Asked before the first frame too,
+        // or a member with a new connection for every few frames would never be asked.
+        if brought.frames.is_multiple_of(crate::seen::LOOK_EVERY) {
+            brought.charge();
+            let full = || seen.must_wait(crate::seen::now_ms(), whose, 0, task_ctx.config.max_seen_entries);
+            let mut waits = full();
+            if waits { task_ctx.transport_bounds.count_seen_set_wait(&peer_addr); }
+            while waits && !*shutdown_rx.borrow() {
+                // It is this node that does not listen: its peer, perhaps a relay that only passes a flood on, is not silent, and not taken out of the peers for it.
+                if let Some(peer) = &pinged_by {
+                    peers.pin().update(peer.clone(), |_| crate::sim_seam::mono_instant());
+                    stamp_alive(&task_ctx, peer.id_hash());
+                }
+                crate::sim_seam::sleep_ms("connection/seen-set-room", 100).await;
+                waits = full();
+            }
+        }
         // A large frame grew the buffer (doubling, up to ~16 MiB for a 10 MB frame); give it back
         // before waiting on the next one rather than holding it for the connection's life (#602's
         // round 3, Q4). Frames forwarded zero-copy were split off and own their bytes.
@@ -702,22 +719,7 @@ pub async fn handle_connection(
         }
         socket.get_mut().arm(None);
 
-        // The nonces this node holds have a bound (`seen`). Past it this connection is not read until there is room, and its peer waits.
-        frames_read += 1;
-        if frames_read.is_multiple_of(crate::seen::LOOK_EVERY) {
-            let full = |more| seen.must_wait(crate::seen::now_ms(), whose, more, task_ctx.config.max_seen_entries);
-            let mut waits = full(crate::seen::LOOK_EVERY);
-            if waits { task_ctx.transport_bounds.count_seen_set_wait(&peer_addr); }
-            while waits && !*shutdown_rx.borrow() {
-                // It is this node that does not listen: its peer, perhaps a relay that only passes a flood on, is not silent, and not taken out of the peers for it.
-                if let Some(peer) = &pinged_by {
-                    peers.pin().update(peer.clone(), |_| crate::sim_seam::mono_instant());
-                    stamp_alive(&task_ctx, peer.id_hash());
-                }
-                crate::sim_seam::sleep_ms("connection/seen-set-room", 100).await;
-                waits = full(0);
-            }
-        }
+        brought.frames += 1;
 
         #[cfg(feature = "tls")]
         if let (Some(t), Some((judged_at, der))) = (tls.as_ref(), session.as_mut())

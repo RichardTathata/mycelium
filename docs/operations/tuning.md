@@ -666,7 +666,8 @@ At 1 000 nodes × 10 signals/s × 180 s = 1 800 000 entries — raise `max_seen_
 
 When more than `max_seen_entries` are held, the older ones go first, but none within 60 s of its last
 copy. At twice `max_seen_entries`, and never below 4,194,304 (some 300 MB), no more frames are read until
-there is room: the senders wait and nothing is dropped (`seen_set_waits` on `/stats`). From half of that a
+there is room: the senders wait, and nothing is dropped here (`seen_set_waits` on `/stats`). At a sender its queue toward this node
+fills and drops what finds no room: a write comes again by anti-entropy, a signal does not. From half of that a
 member that brings more than 262,144 frames in a minute, over all its connections, waits first; under TLS a
 member is the node its certificate names, else the address it comes from. One that brings no more than 4,096 is always read.
 

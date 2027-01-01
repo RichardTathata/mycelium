@@ -75,6 +75,28 @@ impl SignalMark {
     }
 }
 
+/// The frames one connection has brought, charged to its member at each [`LOOK_EVERY`]th and, what is left, when the connection ends, however it ends. A member
+/// that connects anew for every few frames is charged what it brought, and no more.
+pub(crate) struct Brought {
+    seen: std::sync::Arc<ShardedSeen>,
+    who: u64,
+    pub(crate) frames: u64,
+    charged: u64,
+}
+
+impl Brought {
+    pub(crate) fn new(seen: std::sync::Arc<ShardedSeen>, who: u64) -> Self { Self { seen, who, frames: 0, charged: 0 } }
+
+    pub(crate) fn charge(&mut self) {
+        let more = self.frames - std::mem::replace(&mut self.charged, self.frames);
+        if more > 0 { self.seen.brought_by(now_ms(), self.who, more); }
+    }
+}
+
+impl Drop for Brought {
+    fn drop(&mut self) { self.charge(); }
+}
+
 impl ShardedSeen {
     /// Create a new `ShardedSeen`. `n` is rounded up to the nearest power of two.
     pub fn new(n: usize) -> Self {
@@ -172,10 +194,15 @@ impl ShardedSeen {
         over
     }
 
+    /// `who` has brought `more` frames: how many in its minute.
+    fn brought_by(&self, now: u64, who: u64, more: u64) -> u64 {
+        self.brought.pin().update_or_insert(who, |(since, n)| if now.saturating_sub(*since) >= AT_LEAST_MS { (now, more) } else { (*since, n + more) }, (now, more)).1
+    }
+
     /// Whether a connection of the member `who` that has read `more` frames must wait before the next: too many nonces are held, or many, and that member has
     /// brought more than its share. Asked again with `more` 0 while it waits; it clears out what is old enough meanwhile.
     pub fn must_wait(&self, now: u64, who: u64, more: u64, max_entries: usize) -> bool {
-        let brought = self.brought.pin().update_or_insert(who, |(since, n)| if now.saturating_sub(*since) >= AT_LEAST_MS { (now, more) } else { (*since, n + more) }, (now, more)).1;
+        let brought = self.brought_by(now, who, more);
         let at_most = self.at_most.load(std::sync::atomic::Ordering::Relaxed).max(max_entries.saturating_mul(2));
         let held = self.len();
         if held < at_most / 2 || brought <= if held < at_most { FROM_ONE } else { LITTLE } { return false; }

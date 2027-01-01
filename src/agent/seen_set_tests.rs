@@ -77,3 +77,32 @@ async fn a_peer_that_is_not_read_for_want_of_room_stays_a_peer() {
     assert!(!read_on, "it was read on past the bound");
     assert!(stayed, "DROPPED: a peer this node did not listen to was taken out as silent");
 }
+
+/// **A member does not pass its share by many short connections** (the third review): each ends before it has brought as many frames as a connection is looked at after.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn short_connections_are_charged_to_their_member() {
+    const AT_MOST: usize = 10_000;
+    let b = node(alloc_port(), &[], |c| c.max_seen_entries = 100).await;
+    b.task_ctx.seen.hold_at_most(AT_MOST);
+    let (me, caller) = (b.node_id().clone(), id(alloc_port()));
+    let begun = Instant::now();
+    for c in 1..=120u64 {
+        let mut wire = tokio::net::TcpStream::connect(me.to_socket_addr()).await.unwrap();
+        let mut out: Vec<u8> = Vec::new();
+        for i in 0..255 {
+            let signal = WireMessage::Signal {
+                ttl: 1, nonce: (c << 32 | i).wrapping_mul(0x9E37_79B9_7F4A_7C15), from: 0xF0, to: b.task_ctx.names.mine(), sender: caller.clone(),
+                scope: SignalScope::Individual(me.clone()), kind: Arc::from("t.short"), payload: Bytes::from_static(b"x"), hlc_seq: None,
+            };
+            crate::framing::write_frame(&mut out, &mycelium_core::codec::wire_to_bytes(&signal)).await.unwrap();
+        }
+        let _ = tokio::time::timeout(Duration::from_millis(500), async { use tokio::io::AsyncWriteExt; let _ = wire.write_all(&out).await; let _ = wire.shutdown().await; }).await;
+    }
+    let waited = crate::restarted_peer_tests::until(Duration::from_secs(20), || b.system_stats().seen_set_waits > 0).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let (held, took) = (b.task_ctx.seen.len(), begun.elapsed());
+    b.shutdown().await;
+    // What the connections open at once bring beside each other is charged as they end.
+    assert!(held < AT_MOST + AT_MOST / 2, "UNBOUNDED: {held} nonces are held where {AT_MOST} may be, after {took:?}");
+    assert!(waited, "no connection waited");
+}
