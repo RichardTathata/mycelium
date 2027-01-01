@@ -545,10 +545,10 @@ pub(crate) fn who_may_provide<T>(ctx: &TaskCtx, ns: &str, name: &str, caller: bo
     of
 }
 
-/// A policy stands for `ns/name`, or a record in its place that no listed authority signed.
+/// A policy stands for `ns/name`. What no listed authority signed is none.
 pub(crate) fn has_policy(ctx: &TaskCtx, ns: &str, name: &str) -> bool {
     #[cfg(feature = "compliance")]
-    return super::standing::policy(ctx, ns, name) != super::standing::Policy::Open;
+    return !matches!(super::standing::policy(ctx, ns, name), super::standing::Policy::Open | super::standing::Policy::Ignored);
     #[cfg(not(feature = "compliance"))]
     {
         let _ = (ctx, ns, name);

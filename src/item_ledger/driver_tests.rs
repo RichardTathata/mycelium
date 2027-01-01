@@ -1010,7 +1010,7 @@ fn a_second_driver_of_one_store_is_refused() {
 }
 
 /// A policy on `{name}.store`, signed by an authority that the nodes list, says who may serve. A store of a node without the role is asked by
-/// nobody and followed by nobody. What any member writes beside a signed policy changes nothing.
+/// nobody and followed by nobody. What any member writes there changes nothing, whether a signed policy stands or none.
 #[cfg(all(feature = "compliance", feature = "tls"))]
 #[test]
 fn a_policy_on_the_stores_name_says_who_may_serve() {
@@ -1036,6 +1036,20 @@ fn a_policy_on_the_stores_name_says_who_may_serve() {
     let asked = |n: &One| who_serves(&n.agent, "shop", "orders");
     let one_again = || (a.stand() == Stand::Serving) != (b.stand() == Stand::Serving) && asked(&a).is_some() && asked(&a) == asked(&b);
     wait("the mirror's node knows whom to ask", || asked(&b) == Some(a.id.clone()));
+    // what any member may write, and no listed authority signed
+    let junk = |name: &str| {
+        let _in = b.runtime.as_ref().unwrap().enter();
+        let key = format!("{}shop/{name}/x", mycelium_core::tls::standing::CAPABILITY_POLICY_PREFIX);
+        assert!(b.agent.kv().set(key.clone(), bytes::Bytes::from_static(b"anything")));
+        wait("it is there", || a.agent.kv().get(&key).is_some());
+    };
+    junk("orders.store");
+    junk("orders.primary");
+    for _ in 0..6 {
+        std::thread::sleep(LOOK);
+        assert_eq!((a.stand(), b.stand(), asked(&b)), (Stand::Serving, Stand::Mirror, Some(a.id.clone())), "no member shuts a store out");
+    }
+    assert!([&a, &b].iter().all(|n| n.shop.warned.lock().unwrap().iter().all(|w| !matches!(w, Warning::MayNotServe | Warning::OldPolicy { .. }))));
     policy("orders.store", &["operator"], 1_000);
     wait("one that may not serve is not asked", || asked(&b).is_none());
     wait("nor followed", || b.stand() == Stand::Serving);
@@ -1048,12 +1062,7 @@ fn a_policy_on_the_stores_name_says_who_may_serve() {
     let old = Warning::OldPolicy { on: "orders.primary".into() };
     wait("it is named", || [&a, &b].iter().all(|n| n.shop.warned.lock().unwrap().contains(&old)));
     assert!(asked(&b).is_some(), "and decides nothing");
-    // what any member may write, beside a policy that is signed: nothing
-    let forged = format!("{}shop/orders.store/forged", mycelium_core::tls::standing::CAPABILITY_POLICY_PREFIX);
-    {
-        let _in = b.runtime.as_ref().unwrap().enter();
-        assert!(b.agent.kv().set(forged, bytes::Bytes::from_static(b"anything")));
-    }
+    junk("orders.store");
     std::thread::sleep(6 * LOOK);
     wait("still one", one_again);
     let _ = std::fs::remove_dir_all(&certs);
