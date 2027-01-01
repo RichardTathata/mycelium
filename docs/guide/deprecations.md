@@ -13773,10 +13773,14 @@ What used to run with a warning, or with none, is refused at the start. Each ref
 | it has no `[tls]`, and `bind_address` or a bootstrap peer is not a loopback address (`0.0.0.0` and `::` are not) | `mycelium tls ca`, `mycelium tls issue` and `[tls]`, or `GOSSIP_TLS_CA_CERT_PEM`, `GOSSIP_TLS_CERT_PEM`, `GOSSIP_TLS_KEY_PEM` | `allow_plaintext_mesh = true` (`GOSSIP_ALLOW_PLAINTEXT_MESH=1`) |
 | it serves `/a2a` on an address that is not loopback, with no action evaluator attached before the start | `[authority]`, or `with_action_evaluator` | `gateway_allow_unauthenticated = true`. A token does not close this route |
 | it has no `[persistence]`, and names `consensus_electorate`, sets `gateway_mint_call_mandates`, has an execution authority, or has a policy that counts across the fleet | `[persistence]` with a `base_path` of its own | — |
+| it binds `0.0.0.0` or `::` and is not told its own address: every such node was called `0.0.0.0:<port>` | `advertise_address` (`GOSSIP_ADVERTISE_ADDRESS`), the address the others reach it at. **In a container of our image always** | — |
 | `<base_path>/<node>/` holds files and nothing that a node writes | another `base_path` | — |
+| it sets `gateway_mint_call_mandates` without `[tls]`, or that or `protected_rpc_kinds` in a build without `gateway` and `tls` | `[tls]`; a build with both | — |
+| `skillrunner`: the file lists `authorized_callers`, and the runner is built without `compliance`; or it has a key that the runner does not know | a build with `compliance`; the right key | — |
 
 **Also changed.**
 
+- A node's id is `GossipConfig::node_id()`; a program that builds its own gets `NodeIdMismatch` where that is another.
 - `tls` is a default feature. A build that names its features with `default-features = false` is as it was.
 - A node with `[tls]` and one without close each other's connections, and the one that is dialled says so in its log.
 - Under `[tls]` a node that SWIM hears of is listed among the peers once its certificate by the fleet's CA is here. A node of another fleet is

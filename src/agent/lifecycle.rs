@@ -704,6 +704,27 @@ impl GossipAgent {
                 );
             }
         }
+        // Settings of the provider's enforcement and of call mandates, which a build without `gateway` and `tls` does not have,
+        // and mandates, which a node without an identity cannot sign: each would be read and nothing would come of it.
+        #[cfg(not(all(feature = "gateway", feature = "tls")))]
+        for (field, set) in [("protected_rpc_kinds", !self.config.protected_rpc_kinds.is_empty()), ("gateway_mint_call_mandates", self.config.gateway_mint_call_mandates)] {
+            if set {
+                return Err(GossipError::InvalidField {
+                    field,
+                    reason: "a provider's checks and call mandates exist only in a build with the `gateway` and `tls` features; on \
+                             this one the work would run unchecked where it is done. Build with both, or remove the setting"
+                        .into(),
+                });
+            }
+        }
+        if self.config.gateway_mint_call_mandates && self.config.tls.is_none() {
+            return Err(GossipError::InvalidField {
+                field: "gateway_mint_call_mandates",
+                reason: "a call mandate is signed with the node's identity, and this node has no [tls]: no call would carry one, and \
+                         none could be cancelled by it. Configure [tls], or remove the setting"
+                    .into(),
+            });
+        }
         // Adopter-surface Y5: a provider checks a protected kind under its own name, so a kind named as one of the
         // operations the exposure policy never holds would be exempt from it at the provider.
         #[cfg(all(feature = "gateway", feature = "tls"))]

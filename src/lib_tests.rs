@@ -20403,6 +20403,22 @@ async fn a_node_with_tls_and_one_without_say_so_of_each_other() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// **Call mandates asked for on a node without an identity are refused**: nothing would be minted, and the operator would believe that calls can
+/// be cancelled. Seen failing first: the node started, and minted none.
+#[cfg(all(feature = "gateway", feature = "tls"))]
+#[tokio::test]
+async fn call_mandates_without_an_identity_refuse_to_start() {
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = alloc_port();
+    cfg.gateway_mint_call_mandates = true;
+    cfg.persistence = Some(crate::test_util::memory());
+    let a = GossipAgent::new(NodeId::new("127.0.0.1", cfg.bind_port).unwrap(), cfg);
+    match a.start().await {
+        Err(GossipError::InvalidField { field: "gateway_mint_call_mandates", reason }) => assert!(reason.contains("[tls]"), "{reason}"),
+        other => panic!("refused, got {other:?}"),
+    }
+}
+
 /// **`0.0.0.0` is no node's name.** A node that binds every interface starts only when it is told the address the others reach it at, and is
 /// known by that; a name that is another than the configuration gives is refused. Seen failing first: it started as `0.0.0.0:<port>`, as
 /// every other container of its image.
@@ -20450,7 +20466,12 @@ async fn a_node_that_decides_for_others_does_not_start_without_persistence() {
     }
     let cases: [(&str, Tune, Attach, Option<&str>); 6] = [
         ("electorate", |c| c.consensus_electorate = Some("council".into()), |_| {}, Some("consensus_electorate")),
-        ("mandates", |c| c.gateway_mint_call_mandates = true, |_| {}, Some("gateway_mint_call_mandates")),
+        ("mandates", |c| {
+            c.gateway_mint_call_mandates = true;
+            let mut tls = crate::config::TlsConfig::default();
+            tls.auto_cert_dir = std::env::temp_dir().join("mycelium-no-certificates-here");
+            c.tls = Some(tls);
+        }, |_| {}, Some("gateway_mint_call_mandates")),
         ("grants", |_| {}, |a| { let (ak, hk) = keys(); a.with_execution_authority(Arc::new(authority(&ak, &hk))) }, Some("with_execution_authority")),
         ("seats", |_| {}, |a| limited(a, HistoryScope::FleetConsensus), Some("across the fleet")),
         ("tally", |_| {}, |a| limited(a, HistoryScope::FleetTally), Some("across the fleet")),
