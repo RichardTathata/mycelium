@@ -35,7 +35,7 @@ In this example you will:
 ```mermaid
 flowchart LR
   accTitle: An agent written for something else, used by a whole fleet
-  accDescr: An agent that was written for Eve has one tool, which tells the weather. One node takes the tool in and offers it to the others. A forecaster may call it through any node. A visitor may not, and the refusal is on the record.
+  accDescr: An agent that was written for Eve has one tool, which tells the weather. One node takes the tool in and offers it to the others. A forecaster calls it through another node. A visitor may not, and the refusal is on the record.
   c_f["forecaster"]
   c_v["visitor"]
   c_g{{"node 1"}}
@@ -105,9 +105,13 @@ of Eve, 0.80.0, and refuses others.
 - **Limitation:** the rest of Eve. The loader carries over tools, instructions, skills and schedules. It names what it
   does not know and refuses the folder, and does not leave something out in silence
   ([what lands where](../../examples/eve_weather/README.md#how-each-slot-of-an-eve-agent-directory-lands)).
-- **Limitation:** the way round the rules. The loader's own small server answers any program on the same machine, and
-  decides nothing. The rules are at the nodes ([the Eve
+- **Limitation:** the ways round the rules. They are applied by the node that takes a call from outside, here node 1.
+  Another member of the fleet can ask node 3 directly, and node 3 runs the tool without a rule and without a record
+  ([provider enforcement](../features/provider-enforcement.md) is the setting for a check there). And the loader's own
+  small server answers any program on the same machine ([the Eve
   loader](../features/eve-loader.md#what-it-guarantees-and-what-it-does-not)).
+- **Limitation:** a tool that is there by itself. It runs inside the loader, and the fleet has it only while the loader
+  and node 3 run ([MCP tools](../features/mcp-tools.md)).
 - **Limitation:** an approval on the way through the nodes. The test of the approval runs in a small fleet of its own,
   and does not run Eve's tool
   ([the same page](../features/eve-loader.md#what-it-guarantees-and-what-it-does-not)).
@@ -121,8 +125,8 @@ The script is [`run_demo.mjs`](../../examples/eve_weather/run_demo.mjs), and the
 
 <a class="flow-step" id="step-1" href="#eve-flow" data-flow-step="1">▶ Show this step</a>
 
-The loader reads the folder and offers what it finds over MCP, a protocol for tools. Node 3 connects to it, and from then
-on offers the tool to the fleet:
+The loader reads the folder and offers what it finds over MCP, a protocol for tools. Node 3 connects to it, which the
+code calls a bridge, and from then on offers the tool to the fleet:
 
 <!-- snippet: examples/eve_fleet_node.rs#bridge -->
 ```rust title="examples/eve_fleet_node.rs"
@@ -147,7 +151,8 @@ let _bridge = match std::env::var("EVE_MCP_URL") {
 
 <a class="flow-step" id="step-2" href="#eve-flow" data-flow-step="2">▶ Show this step</a>
 
-All nodes have the same rules. They name one tool and one caller:
+All nodes are started with the same rules, and each applies them to the calls that come in through it. They name one tool
+and one caller:
 
 <!-- snippet: examples/eve_fleet_node.rs#policy -->
 ```rust title="examples/eve_fleet_node.rs"
@@ -177,12 +182,14 @@ agent.with_action_evaluator(Arc::new(policy));
 agent.with_evidence_journal(EvidenceJournal::open(data.join("evidence.log"), EvidenceProfile::Strict).expect("the evidence journal"));
 ```
 
-Each call in the script has a name of its own. `mycelium explain --correlation eve-refused`, with the path of the
-journal, prints everything that the journal has about it.
+Each call in the script has a name of its own, such as `eve-refused`. The script runs `mycelium explain` with that name
+and the path of the journal, and prints what the journal has about the call. Afterwards it deletes the journal with
+everything else; on a fleet of your own you run the same command.
 
 ## What to try next
 
-- Let the visitor in: add a second `allow` with `token:fleet/visitor`, and build again. The script then stops where it
+- Let the visitor in: add a second `allow` with `token:fleet/visitor`, pass `resource.clone()` in the first, and build
+  again. The script then stops where it
   expects a refusal.
 - Run `node examples/eve_weather/run_client_grant.mjs`. The same tool now needs the approval of a person for each call,
   and the caller and the person both sign. The [directory](../../examples/eve_weather/README.md) says what to build

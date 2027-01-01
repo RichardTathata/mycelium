@@ -18,11 +18,12 @@ them. A language model that answers from memory sounds right and may be wrong, b
 decisions.
 
 So the decisions go into a wiki, and the answer comes from there. A reader first looks up the sections that fit the
-question. Then a model puts them into words, and gets nothing else to work with.
+question. Then a model puts them into words. It is given those sections, and told to
+use nothing that it knows from elsewhere.
 
 In this example you will:
 
-- put nine decisions into a wiki, with one curator who writes;
+- put nine decisions into a wiki, where one node, the curator, does all the writing;
 - ask a question and see which section it finds;
 - use the same program for another set of documents;
 - ask something that the wiki does not cover.
@@ -94,6 +95,9 @@ again. Asking a question starts none.
 
 - **Limitation:** what a model makes of it. It is told to use only the sections and to name them, and nothing in this
   program checks that it does ([the wiki](../features/wiki-substrate.md#what-it-guarantees-and-what-it-does-not)).
+- **Limitation:** sections that do not fit. One word in common is enough to be found. A question that the wiki does not
+  answer, but that has the word "council" in it, still gets up to three sections, and the model has to notice. The
+  question about bread shares no word, which is the easy case ([the knowledge layer](../features/knowledge-layer.md)).
 - **Limitation:** questions in other words. The search counts words that the question and a section share, and "cycle
   path" does not find a bike lane ([the knowledge layer](../features/knowledge-layer.md)).
 - **Limitation:** several curators or proposals that contradict each other. Here one curator is named in advance, and no
@@ -123,7 +127,9 @@ wiki.propose(&page, sid, heading, body, attrs);
 
 <a class="flow-step" id="step-2" href="#wiki-flow" data-flow-step="2">▶ Show this step</a>
 
-A wiki has one curator at a time. So two people who propose something at once do not overwrite each other. In a larger
+A wiki has one curator at a time. So two people who propose something at once do not overwrite each other. If
+both write about the same section, the curator keeps both texts or has a model join them, and the result may
+contradict itself. In a larger
 fleet the nodes work out who it is; here the program says so.
 
 <!-- snippet: mycelium-wiki/examples/wiki_chat.rs#curator -->
@@ -201,8 +207,8 @@ does not cover the question, and not to guess.
 ## What to try next
 
 - Use a model. Set `WIKI_CHAT_LLM_KEY`, `WIKI_CHAT_LLM_URL` and `WIKI_CHAT_LLM_MODEL` to any service that speaks the
-  OpenAI protocol, leave out `--mock`, and use `chat` in place of `ask` to go on asking. The commands are at the top of
-  the source.
+  OpenAI protocol, leave out `--mock`, and use `chat` in place of `ask` to go on asking. Without an address, the
+  sections are sent to OpenAI, so do not do this with confidential documents. The commands are at the top of the source.
 - Point `--corpus` at a folder of your own, with one decision in each `.md` or `.txt` file. The first line, if it starts
   with `#`, becomes the heading.
 - Watch several specialists answer from one wiki:

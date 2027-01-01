@@ -17,7 +17,7 @@ Every evening the Food-Rescue Co-op of Riverside works out which surplus goes to
 with it. The model runs on two machines. The program that asks should not have to know which two, or notice when one of
 them is switched off.
 
-So it asks for the model by name. A router finds who offers it, picks one, and goes to the other when the first is gone.
+So it asks for the model by name. A router, a part of the program itself, finds who offers it, picks one, and goes to the other when the first is gone.
 Afterwards somebody may want to know how an answer came about, so each step is written down.
 
 In this example you will:
@@ -96,8 +96,8 @@ the worker that was stopped. The record has at least nine events.
 shows no tokens. The three nodes run in one process, each with its own port. The `400 ms` in the record is a number that
 the program hands over, and not a measurement.
 
-**What was in force.** No TLS, and nothing on disk. A question is given up after three seconds and would then be tried
-elsewhere.
+**What was in force.** No TLS, and nothing on disk. The router waits eight seconds for an answer as long as another worker
+is left, and then asks that one. For the last one it waits three seconds.
 
 **What it does not exercise.**
 
@@ -107,6 +107,9 @@ elsewhere.
 - **Limitation:** a worker that fails in the middle of an answer. The worker here says goodbye before the next question,
   so that question had one place to go and needed no second try
   ([the same page](../features/reason-router.md#what-it-guarantees-and-what-it-does-not)).
+- **Limitation:** one answer for one question. A worker that is too slow may still be at work when the router asks the
+  next one. With a real model the question is then answered twice, and paid for twice ([the same
+  page](../features/reason-router.md#what-it-guarantees-and-what-it-does-not)).
 - **Limitation:** proof. The record is what the coordinator wrote about itself, and it is not signed in this build
   ([the audit trail](../features/audit-trail.md)).
 

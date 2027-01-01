@@ -17,7 +17,7 @@ needs meals. One makes the plan. One sends the vans. They are written with Stran
 they talk to three nodes.
 
 Only the courier may send a van, because the co-op has appointed it. The planner may well try: an agent does what its
-model says. So the node that gets the request decides, and not the agent. And when that node is switched off, the courier
+model says. So the node that the agent calls decides, and not the agent. And when that node is switched off, the courier
 should remember which van has gone.
 
 In this example you will:
@@ -106,12 +106,19 @@ before, and the plan can still be read.
 **What is a stand-in.** The agents follow a script, and no model decides anything. The bakery, the kitchen and the depot
 give fixed answers. No van leaves.
 
-**What was in force.** The three nodes talk over TLS. Every agent has a password of its own, and that is how a node knows
+**What was in force.** Three nodes run, and the co-op's authority as a fourth program. The nodes talk over TLS. Every agent has a password of its own, and that is how a node knows
 which agent calls. The appointment is signed by an authority of the co-op, and the courier signs each call as well. Each
 node has a journal on disk.
 
 **What it does not exercise.**
 
+- **Limitation:** a member of the fleet that calls the depot directly. The rules are applied by the node that takes an
+  agent's call from outside. The depot itself sends a van for any node of the fleet that asks, without a rule and
+  without a record. A check at the depot is a setting that this example does not turn on
+  ([provider enforcement](../features/provider-enforcement.md)).
+- **Limitation:** an authority that stops. It tells the nodes every second that no appointment has been taken back, and
+  they believe that for five seconds. Without it the courier is refused after that, although its appointment holds for
+  twelve hours ([mandates: what this does not establish](../guide/21-mandates.md#what-this-does-not-establish)).
 - **Limitation:** what a real model would do. The script tries one forbidden thing, and a model may try others. The node
   decides in the same way ([authorising actions](../features/action-authorisation.md)).
 - **Limitation:** a node that stops in the middle of a call, or before others have what it wrote. The script waits until
@@ -165,7 +172,9 @@ if skill == MANDATED_SKILL {
 }
 ```
 
-The planner has none, so the hub cannot establish that it may. It refuses, and nothing is sent. The planner then tries
+The planner has none, so the hub cannot establish that it may. It refuses, and nothing is sent. The journal calls this
+`indeterminate`: not forbidden, and not allowed by anybody either
+([the three answers](procurement-authority.md)). The planner then tries
 with the courier's appointment. That does not help, because the appointment says whose it is.
 
 ### ③ One with an appointment
@@ -216,7 +225,7 @@ with the second van.
 ## Where this matters
 
 - [Developer](../develop/README.md): keep the conversations of Strands agents in the fleet, and call the fleet from them.
-- [Security](../secure/README.md): what an agent may do is decided by the node that gets the call.
+- [Security](../secure/README.md): what an agent may do is decided by the node through which it comes in.
 - Go deeper: [the session store](../../strands-session-mycelium/README.md), [A2A](../features/a2a.md) and
   [mandates](../features/mandates.md).
 - Another framework: [carry on with a conversation on another machine](langgraph.md).

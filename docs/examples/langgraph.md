@@ -61,7 +61,7 @@ cargo build -p mycelium-reason --features llm,gateway --example reheal_node
 python examples/langgraph/06_deploy_reheal.py
 ```
 
-**You should see** this. It is shortened at `…`:
+**You should see** this, shortened at `…`. What the text calls a saved state is a checkpoint here:
 
 <!-- output: examples/langgraph::06_deploy_reheal -->
 ```text
@@ -89,10 +89,15 @@ to node B as "the model" is a file of 37 bytes. It is fetched and checked as a r
 does not use it.
 
 **What was in force.** Two nodes run as programs of their own on one machine, without TLS and without a password. Each
-has a folder for the contents of what is saved. The script starts both and stops both.
+writes the contents of what is saved to a folder. The entries that say where they belong are kept in memory only. The script starts both and stops both.
 
 **What it does not exercise.**
 
+- **Limitation:** a move that happens by itself. The script knows that node A has stopped. It builds the graph again and
+  gives it the address of node B. Your program has to do that too
+  ([what the saver does not establish](../../langgraph-checkpoint-mycelium/README.md#what-this-does-not-establish)).
+- **Limitation:** both nodes stopped. The conversation is lost then, unless the nodes are told to keep their entries on
+  disk ([persistence](../features/persistence.md)).
 - **Limitation:** a node that stops too early. The script waits until the state and the model are on node B. What only
   node A has when it stops is not there for anybody else
   ([what the saver does not establish](../../langgraph-checkpoint-mycelium/README.md#what-this-does-not-establish)).
@@ -208,7 +213,8 @@ Six smaller scripts lead up to this one. Each shows one thing. The
 
 ## Where this matters
 
-- [Developer](../develop/README.md): keep the state of a LangGraph program in the fleet by changing one line.
+- [Developer](../develop/README.md): keep the state of a LangGraph program in the fleet by changing one line, and carry
+  on elsewhere with a few more.
 - [Operations](../operate/README.md): switch a machine off without losing the work that ran against it.
 - Go deeper: [the saver](../../langgraph-checkpoint-mycelium/README.md) and
   [the guide on reasoning](../guide/15-reasoning-and-langgraph.md).
