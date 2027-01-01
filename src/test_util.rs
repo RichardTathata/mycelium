@@ -232,7 +232,7 @@ pub async fn linked_pair(tune: impl Fn(&mut crate::GossipConfig)) -> (crate::Gos
 // ── A restart that keeps only the WAL (external review 2026-10-31, R2) ──────────────────────────
 
 /// A log that a crash left inside its first frame.
-#[cfg(unix)]
+#[cfg(all(test, unix))]
 pub(crate) fn torn_log() -> Vec<u8> {
     let mut file = mycelium_core::frames::LOG.frame(&[1; 50]).unwrap();
     file.truncate(mycelium_core::frames::HEADER + 3);
@@ -240,6 +240,7 @@ pub(crate) fn torn_log() -> Vec<u8> {
 }
 
 /// A snapshot of this release's whose bytes were changed.
+#[cfg(test)]
 pub(crate) fn damaged_snapshot() -> Vec<u8> {
     let mut file = mycelium_core::frames::SNAPSHOT.frame(b"a snapshot's beginning").unwrap();
     *file.last_mut().unwrap() ^= 1;
