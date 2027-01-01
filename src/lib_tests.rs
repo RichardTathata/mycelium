@@ -2550,7 +2550,7 @@ async fn an_unsigned_identity_forgery_cannot_make_a_member_sign_as_another() {
 /// Row S: put `node` on a **legacy certificate** — CA-issued, naming its IP and not its node (no URI
 /// SAN, what every certificate before row Q was), so no node gives it standing. `mycelium tls issue` never makes one;
 /// a holder of the CA's key can. Mints the fleet CA into `cfg`'s directory first (the other nodes load it).
-#[cfg(feature = "tls")]
+#[cfg(all(feature = "tls", feature = "test-frame-filter"))]
 fn legacy_certificate_for(cfg: &mut GossipConfig, node: &NodeId) {
     use ed25519_dalek::pkcs8::EncodePrivateKey;
     let dir = cfg.tls.as_ref().expect("a TLS node").auto_cert_dir.clone();
@@ -2609,8 +2609,8 @@ fn proofs_by_default(cfg: &mut GossipConfig, _: &NodeId) {
 /// C runs on a certificate that names its host alone. Before, B trusted C's retained key set, which a member could write
 /// into: with `require_identity_proofs` off, a key A put into C's identity signed as C. Now no key signs as C at B,
 /// neither A's nor C's own. Seen failing first with the legacy class open under a first CA: B trusted C's own key.
-/// The forgery is sent until B's reader has it: one that was lost on the way does not land either (#1117).
-#[cfg(feature = "tls")]
+/// The forgery is sent until B's reader has judged it: one that was lost on the way does not land either (#1117).
+#[cfg(all(feature = "tls", feature = "test-frame-filter"))]
 #[tokio::test]
 async fn a_node_whose_certificate_does_not_name_it_is_trusted_for_nothing() {
     let (a, b, c, _nb, nc, dir) = three_signed_nodes_tweaked("s-legacy", false, proofs_by_default, |cfg, n| {
@@ -2621,7 +2621,7 @@ async fn a_node_whose_certificate_does_not_name_it_is_trusted_for_nothing() {
     let anchored = b.task_ctx.key_standing.get(&nc).is_some_and(|s| s.anchored.is_some());
     let (a_sk, held) = poison_identity(&a, &b, &c, &nc).await;
     let ka = a_sk.verifying_key().to_bytes();
-    let received = forgery_reaches(&a, &b, &nc, &a_sk, "poison/legacy-as-c", b"by-ka").await;
+    let received = forgery_is_read(&a, &b, &nc, &a_sk, "poison/legacy-as-c", b"by-ka").await;
     let (trusted, landed, a_losses) = (b.task_ctx.trusted_keys(&nc), b.kv().get("poison/legacy-as-c").is_some(), a_loss_counts(&a));
     let in_history = b.task_ctx.history_keys(&nc).contains(&ka);
     a.shutdown().await; b.shutdown().await; c.shutdown().await;
@@ -3258,6 +3258,24 @@ async fn forgery_reaches(a: &GossipAgent, b: &GossipAgent, as_node: &NodeId, sk:
     for _ in 0..20 {
         let nonce = send_signed_as(a, as_node, sk, key, value);
         if within_3s(|| b.task_ctx.seen.contains(nonce)).await { return true; }
+    }
+    false
+}
+
+/// As [`forgery_reaches`], for a signer `b` trusts no key of: such a frame is never marked as seen, so what `b`'s reader takes off the wire
+/// is counted. Two copies: one key is one way, in order, and a reader that has the second has judged the first.
+#[cfg(all(feature = "tls", feature = "test-frame-filter"))]
+async fn forgery_is_read(a: &GossipAgent, b: &GossipAgent, as_node: &NodeId, sk: &ed25519_dalek::SigningKey, key: &'static str, value: &'static [u8]) -> bool {
+    use crate::store::FrameView;
+    let read = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = Arc::clone(&read);
+    b.task_ctx.kv_state.frame_filter.pin().insert(1117, Arc::new(move |v: &FrameView<'_>| {
+        if let FrameView::Kv { key: k, .. } = v && *k == key { count.fetch_add(1, Ordering::SeqCst); }
+        false
+    }));
+    for _ in 0..20 {
+        let _ = send_signed_as(a, as_node, sk, key, value);
+        if within_3s(|| read.load(Ordering::SeqCst) >= 2).await { return true; }
     }
     false
 }

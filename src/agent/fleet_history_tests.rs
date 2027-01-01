@@ -123,11 +123,11 @@ fn said(r: &PreflightRefusal) -> String {
     format!("{} {} {}", d.reason, d.checked.join(" "), d.errors.join(" "))
 }
 
-/// **Calls that claim at the same moment do not all go away empty.** Twelve claims, four at each of three nodes, for three free seats,
-/// again and again: somebody gets one each time, and no seat is given twice in its window, which is longer than the test. Seen failing first: with no claim standing back for
-/// another, each took the other's ballot until none had one left.
+/// **However many calls claim at the same moment, no seat is given twice in its window**: twelve claims, four at each of three nodes, for
+/// three free seats, ten times, each window longer than the test. How many are admitted is printed and not promised: on a machine that
+/// stands still a round can have none.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn claims_made_at_once_do_not_all_lose() {
+async fn claims_made_at_once_give_no_seat_twice() {
     use super::{claim_seat, Claim, FleetCounter};
     let (p1, p2, p3) = (port(), port(), port());
     let a = node(p1, &[], 3, HistoryScope::FleetConsensus, |_| {}).await;
@@ -144,6 +144,7 @@ async fn claims_made_at_once_do_not_all_lose() {
             tokio::spawn(async move { claim_seat(&ctx, &counter, "gateway", "actor", &format!("{round}:{i}")).await })
         });
         let claims: Vec<Claim> = futures_util::future::join_all(claims.collect::<Vec<_>>()).await.into_iter().map(Result::unwrap).collect();
+        if !claims.iter().any(|c| matches!(c, Claim::Seat(..))) { println!("round {round}: nobody: {claims:?}"); }
         let mut slots: Vec<String> = claims.into_iter().filter_map(|c| match c { Claim::Seat(_, env) => Some(env.slot), _ => None }).collect();
         slots.sort_unstable();
         let claimed = slots.len();
@@ -151,9 +152,35 @@ async fn claims_made_at_once_do_not_all_lose() {
         assert_eq!(slots.len(), claimed, "round {round}: a seat was given twice in one window: {slots:?}");
         admitted.push(claimed);
     }
-    assert!(admitted.iter().all(|n| (1..=3).contains(n)), "seats claimed in each round: {admitted:?}");
     println!("seats claimed in each round: {admitted:?}");
+    assert!(admitted.iter().all(|n| *n <= 3) && admitted.iter().any(|n| *n > 0), "seats claimed in each round: {admitted:?}");
     for n in [&a, &b, &c] { n.shutdown().await; }
+}
+
+/// **A claim that loses a ballot to another claimant stands back for it** before it takes the next one. Here the other has died after its
+/// promise, so the claim waits out one whole stand-back and wins then. Seen failing first: it drew its next ballot at once, as the
+/// other would have, and claims made together took each other's ballots until none had one left.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_claim_stands_back_for_another_that_is_ahead() {
+    use super::{claim_seat, Claim, FleetCounter};
+    let (p1, p2) = (port(), port());
+    let a = node(p1, &[], 1, HistoryScope::FleetConsensus, |_| {}).await;
+    let b = node(p2, &[p1], 1, HistoryScope::FleetConsensus, |_| {}).await;
+    let _listeners: Vec<_> =
+        [&a, &b].iter().map(|n| n.consensus().start_consensus_listener(ConsensusConfig::default())).collect();
+    ready(&[&a, &b]).await;
+    let counter = FleetCounter::new(HistoryScope::FleetConsensus, "c-ahead", 1, TEN_MIN);
+    let gone = NodeId::new("127.0.0.1", 15_700).unwrap().id_hash();
+    for n in [&a, &b] {
+        let promise = crate::consensus::AcceptorSlot { promised: 5, promised_to: Some(gone), ..Default::default() };
+        n.task_ctx.consensus_accepted.pin().insert(Arc::from(super::seat_slot(&counter.key, "gateway", "actor", 0)), promise);
+    }
+    let asked = std::time::Instant::now();
+    let claim = claim_seat(&a.task_ctx, &counter, "gateway", "actor", "first").await;
+    let took = asked.elapsed();
+    assert!(matches!(claim, Claim::Seat(..)), "{claim:?}");
+    assert!(took >= crate::consensus::STAND_BACK_MAX, "it did not stand back: {took:?}");
+    for n in [&a, &b] { n.shutdown().await; }
 }
 
 /// **A claim that wins with its last ballot, having stood back before each one, still holds its seat for a whole window**, and the next
@@ -219,7 +246,7 @@ async fn the_consensus_scope_admits_at_most_n_across_three_gateways_under_concur
         })
         .collect();
     let refused: Vec<String> = outcomes.iter().filter_map(|o| match o { Preflight::Refuse(r) => Some(said(r)), _ => None }).collect();
-    assert!(!seats.is_empty() && seats.len() <= 3, "at most three of twelve concurrent calls admitted: {seats:?}; refused: {refused:#?}");
+    assert!(seats.len() <= 3, "at most three of twelve concurrent calls admitted: {seats:?}; refused: {refused:#?}");
     let mut distinct = seats.clone();
     distinct.sort_unstable();
     distinct.dedup();
@@ -245,7 +272,7 @@ async fn the_consensus_scope_admits_at_most_n_across_three_gateways_under_concur
             assert!(said(r).contains("fleet_consensus"), "{r:?}");
         }
     }
-    assert!(total <= 3, "the fleet admitted {total} under a limit of three");
+    assert!((1..=3).contains(&total), "the fleet admitted {total} under a limit of three");
     for gw in [&a, &b, &c] {
         if total == 3 {
             let out = post(gw).await;

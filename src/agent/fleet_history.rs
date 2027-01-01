@@ -144,7 +144,7 @@ const CLAIM_MAX_BALLOTS: u32 = 4;
 #[cfg(feature = "consensus")]
 const CLAIM_RETRY_JITTER_MS: u64 = 50;
 /// How long a claim of one seat stands back, in all, for the other callers that claim it: one stand-back a ballot. Without it
-/// twelve calls at once could take each other's ballots until none had one left, and every one was refused with each seat free.
+/// calls made at once take each other's ballots until none has one left, and every one is refused with each seat free.
 #[cfg(feature = "consensus")]
 const CLAIM_RIVAL_WAIT_MS: u64 = CLAIM_MAX_BALLOTS as u64 * crate::consensus::STAND_BACK_MAX.as_millis() as u64;
 /// How long a committed claim polls for the converged decision record, and how often.
