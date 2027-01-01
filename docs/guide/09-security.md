@@ -107,7 +107,7 @@ hybrid group `X25519MLKEM768` (X25519 + ML-KEM-768) offered first — not the pr
 application installs for its own clients does not change what the node offers its peers. Two nodes of this release
 negotiate the hybrid group; a classical-only peer connects on X25519. This is post-quantum *confidentiality in
 transit* for the sessions that negotiate it: a recording of their traffic cannot later be decrypted through the key
-exchange. Signatures are another matter. What is checked at the moment (the handshake, writes, messages, calls, role claims) is signed with
+exchange. Signatures are another matter. What is checked as it arrives (the handshake, writes, messages, calls, role claims) is signed with
 Ed25519. What must hold for years is signed with a pair, Ed25519 and ML-DSA-65: the CA's endorsement of a node's keys, the end of a key,
 the removal of a member, a capability policy, an audit checkpoint, and a catalogue entry with its acceptance
 ([which record has which](../reference/signatures.md#the-registry-of-domains)). A single audit record is signed with Ed25519 alone.
@@ -155,7 +155,8 @@ SignedData {
 ```
 
 A receiving node checks the signature with the writer's key, which it knows from the writer's certificate (above). A write with a bad
-signature, or from a writer whose certificate it does not hold, is not applied, and the log says so.
+signature, or from a writer whose certificate it does not hold, is not applied, and the log says so. The value can still come later, when the nodes
+compare their stores, and then no signature is checked.
 
 **What the signature does not say.** It says who sent the write, and not that this node may write this key: any member can write any
 ordinary key. And it covers a write while it travels. Nodes also compare their stores and fill the gaps, and what comes that way carries
