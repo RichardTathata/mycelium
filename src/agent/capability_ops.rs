@@ -540,15 +540,15 @@ impl Drop for AuthzRead<'_> {
 /// Of `of`, those whose node may provide `ns/name` by the policy of that name, as `resolve` judges it. For a reader of advertisements whose own
 /// names no policy can give, as a companion's store has: it asks for a name that stays.
 pub(crate) fn who_may_provide<T>(ctx: &TaskCtx, ns: &str, name: &str, caller: bool, mut of: Vec<T>, node: impl Fn(&T) -> &NodeId) -> Vec<T> {
-    let (read, asked) = (AuthzRead::resolve_reach(ctx, if caller { Door::Caller } else { Door::Background }), Capability::new(ns, name));
+    let (read, asked) = (AuthzRead::new(ctx, if caller { Door::Caller } else { Door::Background }), Capability::new(ns, name));
     of.retain(|t| read.admits(node(t), &asked));
     of
 }
 
-/// Some policy stands for `ns/name`.
+/// A policy stands for `ns/name`, or a record in its place that no listed authority signed.
 pub(crate) fn has_policy(ctx: &TaskCtx, ns: &str, name: &str) -> bool {
     #[cfg(feature = "compliance")]
-    return super::capauthz::read_policy(ctx, ns, name) != super::capauthz::PolicyRead::Open;
+    return super::standing::policy(ctx, ns, name) != super::standing::Policy::Open;
     #[cfg(not(feature = "compliance"))]
     {
         let _ = (ctx, ns, name);

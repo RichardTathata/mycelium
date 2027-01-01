@@ -13991,7 +13991,7 @@ either: 3.0 refuses it by name and leaves it as it is, also where all its work i
 3. Move each 2.x log file aside, with its `.lock`, and **keep it**: 2.x can still read it, and 3.0 cannot. `wal_path` is now **a folder**, made at the start; the path may stay the same once the file is gone.
 4. Start the 3.0 nodes, and the clients with the 3.0 packages. For the first start set `start_empty`, or the primary may wait up to 20 s for a store that
    holds something.
-5. **A capability policy on `tuple/{ns}.primary` says nothing in 3.0.** Set it again on `tuple/{ns}.store`, in the signed form if it was signed. Until then each store
+5. **A capability policy on `tuple/{ns}.primary` says nothing in 3.0.** Make one for `tuple/{ns}.store` with `mycelium authority capability-policy`. Until then each store
    logs a warning with the policy's name (`OldPolicy`), and every node may serve.
 
 **What changes in code:**
