@@ -1135,8 +1135,7 @@ async fn dispatch_send(
         }
         // AE slice: the same evaluator preflight the MCP edge runs. `/a2a` is the *other* route a
         // foreign agent acts through, so leaving it unguarded would mean the enforcement point could be
-        // walked around by choosing a different door — and the evidence would still have said
-        // `coverage.complete: false`, truthfully, while the remit went unenforced.
+        // walked around by choosing a different door, and no record would show it.
         #[cfg(all(feature = "gateway", feature = "tls"))]
         let preflight = super::http::ae_preflight(
             &state.task_ctx,
@@ -2511,8 +2510,7 @@ mod tests {
     }
 
     /// **`/a2a` was unguarded.** The evaluator ran on `tools/call` only, so a remit enforced at the
-    /// MCP edge could be walked around by choosing the other door — and the evidence would have gone
-    /// on saying `coverage.complete: false`, truthfully, while nothing was enforced there at all.
+    /// MCP edge could be walked around by choosing the other door, and no record would have shown it.
     ///
     /// This exercises the shared preflight with the A2A route's own parameters and asserts the
     /// evidence names that route. The SSE call site above is compile-checked; standing up the

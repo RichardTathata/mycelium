@@ -243,6 +243,7 @@ the notice.
 | 297 | **every caller that treats a call without an answer**; whoever acts on a signal to a group or to all; Rust code that builds a `Signal`, or matches `BulkError` in full | 3.0.0 | treat `CalleeRestarted`, `504 callee_restarted` and `CalleeRestartedError` as a timeout: the call may have run | the literals and the match only ([§297](#297-a-call-that-leaves-by-relays-names-the-process-it-is-for-and-a-call-can-end-as-calleerestarted-300)) |
 | 298 | **a backup job, a sidecar, a log shipper or a person that reads a node's files as another user**; a node that is not always run as the same user | 3.0.0 | run the reader as the node's user ([§298](#298-what-a-node-keeps-on-disk-is-its-own-users-alone-to-read-300)) | **No** — the reader is refused by the file system |
 | 299 | code that calls `ExecutionAuthority::assess_call`, or matches `CancelRefusal`; whoever matches the cause of a refused `call:` mandate | 3.0.0 (#1225) | return what the store holds, a deletion included; treat `barred` as `revoked`; cancel again on `NotStanding` ([§299](#299-a-cancel-stands-against-what-a-member-writes-300-1225)) | **Yes** for `assess_call`; **no** for the two names |
+| 315 | an exporter that refuses a field it does not know in an evidence record; code that names `mandate::LifecycleEvent` | 3.0.0 | let the exporter read `errors`; drop the type, nothing wrote one ([§315](#315-an-evidence-record-says-what-could-not-be-established-300)) | **Yes** for the type; **no** for the field |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -13857,3 +13858,19 @@ count as absent, and the call ran. Only who has seen the mandate knows the key: 
 
 - ***Check:*** `curl -s http://GATEWAY:HTTP_PORT/stats | jq .call_checkpoints_reasserted`: a number that keeps rising means a member writes over this gateway's records.
 - **Code:** `src/agent/call_issuer.rs` (`write_cancel`, `look_at`, `forward_again`), `src/agent/gateway_authority.rs` (`assess_call`).
+
+## 315. An evidence record says what could not be established (3.0.0)
+
+A caller whose mandate was revoked was told so, and the record of that refusal said only that the evaluator could not establish what the rule needs:
+the same as for a missing number. The record has the lines now that the caller is told ([what a record says](../features/evidence-journal.md)).
+
+| Before | Now |
+|---|---|
+| a refusal's `errors` were in the answer alone | `errors` is in the evidence record too: at most 16 lines of 256 bytes, and one that says how many were left out; characters that do not show are written as numbers |
+| an evaluator's errors were read by the caller | they are kept in the journal as well: an evaluator of yours puts no argument's value and no policy text in them |
+| `mandate::LifecycleEvent` | gone: no code wrote one. [Where each end is seen](21-mandates.md#three-ways-an-appointment-ends-and-where-each-is-seen) |
+
+A record without errors, and so every permit's, has the bytes and the hash it had before. The schema's name is unchanged, `mycelium.ae/evidence/1`, and a
+record without the field reads as one with none.
+
+- **Code:** `src/agent/action_evaluator.rs` (`AeEvidence::errors`, `for_decision`), `src/mandate.rs`.

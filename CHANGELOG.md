@@ -11,6 +11,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Removed
 
+- **Breaking: `mandate::LifecycleEvent`** (`deprecations.md` §315). Nothing wrote one.
 - **The plain items 2.x deprecated** (`deprecations.md` §260): `system_propose` and the `"system"` scope, `KvQuorumExt` /
   `set_with_min_acks`, `kv_require_signed_frames`, `publish_field`, `signed_agent_facts`, `provision_for`,
   `resolve_trusted`, `artifact_router`, `unbound_installs`, `ApprovalTimedOut`, and the unused
@@ -389,6 +390,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **An evidence record says what could not be established** (`deprecations.md` §315): `errors`, as the caller is told them, bounded. The record of a
+  refusal for a revoked mandate said only that the evaluator could not establish what the rule needs.
 - **A federated call that the partner does not know the end of is no longer recorded as failed** (#1226, `deprecations.md`
   §296). Every error a partner answered was `ClientError::Refused`: a provider that did not answer in time, or a call
   stopped while it ran, was recorded `failed` and answered `delivery: "refused"`, and a caller could send it again. It is

@@ -345,38 +345,6 @@ impl ResourceAuthority {
     }
 }
 
-/// The three lifecycle events, **recorded separately**.
-///
-/// They have different consequences and conflating them loses the difference: a term that ran out
-/// is not a term that was taken away, and neither is the same as work authorized under the old
-/// epoch being voided.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum LifecycleEvent {
-    /// The term reached the end of its window.
-    RoleExpired {
-        /// Which appointment ended.
-        term: TermId,
-        /// When.
-        at_ms: u64,
-    },
-    /// The establishing authority withdrew it before its window ended.
-    PermissionWithdrawn {
-        /// Which appointment was withdrawn.
-        term: TermId,
-        /// Who withdrew it.
-        by: PrincipalId,
-        /// When.
-        at_ms: u64,
-    },
-    /// Work authorized under an old epoch is void.
-    OutstandingOperationsInvalidated {
-        /// The epoch whose authority no longer commits.
-        epoch: u64,
-        /// When.
-        at_ms: u64,
-    },
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -512,22 +480,6 @@ mod tests {
         assert_eq!(first.holder, second.holder, "same person");
         assert_ne!(first.term, second.term, "different appointment");
         assert_ne!(first.epoch, second.epoch, "and a later authority");
-    }
-
-    /// The three lifecycle events stay distinct, because they mean different things.
-    #[test]
-    fn the_three_lifecycle_events_are_not_interchangeable() {
-        let expired = LifecycleEvent::RoleExpired { term: tid("term-1"), at_ms: 100_000 };
-        let withdrawn = LifecycleEvent::PermissionWithdrawn {
-            term: tid("term-1"),
-            by: pid("owner"),
-            at_ms: 50_000,
-        };
-        let voided = LifecycleEvent::OutstandingOperationsInvalidated { epoch: 1, at_ms: 50_000 };
-
-        assert_ne!(expired, withdrawn, "a term that ran out is not one that was taken away");
-        assert_ne!(withdrawn, voided, "withdrawing authority is not voiding work done under it");
-        assert_ne!(expired, voided);
     }
 
     #[test]
