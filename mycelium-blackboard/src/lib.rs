@@ -49,7 +49,7 @@ use mycelium::GossipAgent;
 use mycelium::item_ledger::caller::{At, Caller, GaveUp};
 use mycelium::item_ledger::driver::{DriverConfig, StartError, StoreDriver};
 use mycelium::item_ledger::role::{Doors, Part, Stand};
-use mycelium::item_ledger::{LARGEST_BODY, LogConfig, Store};
+use mycelium::item_ledger::{ItemRef, LARGEST_BODY, LogConfig, Store};
 
 pub use mycelium::item_ledger::role::Status;
 pub use mycelium::item_ledger::{IdParseError, ItemId};
@@ -67,13 +67,46 @@ pub(crate) type Miss = mycelium::item_ledger::caller::Miss<BlackboardError>;
 /// Facts are non-destructively *read* by many and destructively *claimed* by at most one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fact {
-    /// Its name for life, 32 hexadecimal digits as text; also the claim handle once the fact is claimed.
+    /// Its name for life, 32 hexadecimal digits as text. Everybody who reads the fact knows it, so it acks nothing: a [`ClaimId`] does.
     pub id: ItemId,
     /// The matchable surface — string attributes a [`Predicate`] tests (the content-plane analogue
     /// of a capability's attributes). Routing is encoded here, never in the payload.
     pub attributes: BTreeMap<String, String>,
     /// Opaque payload (the substrate never matches on it).
     pub payload: bytes::Bytes,
+}
+
+/// What a claimer shows to ack or release: the fact, and the number of the claim at the node that gave it. As text `{fact}.{number}`, in JSON a string.
+///
+/// It tells a claimer, a late one too, from one who only read the fact. It is no secret and no proof of identity: who may claim and ack at
+/// all is the scope `board:write`'s to say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ClaimId {
+    pub fact: ItemId,
+    pub(crate) number: u32,
+}
+
+impl std::fmt::Display for ClaimId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}.{}", self.fact, self.number)
+    }
+}
+
+impl std::str::FromStr for ClaimId {
+    type Err = IdParseError;
+
+    fn from_str(s: &str) -> Result<ClaimId, IdParseError> {
+        let at: ItemRef = s.parse()?;
+        if at.hop == 0 { Err(IdParseError) } else { Ok(ClaimId { fact: at.id, number: at.hop }) }
+    }
+}
+
+/// A fact that was claimed, and what shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Claimed {
+    /// For [`Blackboard::ack`] and [`Blackboard::release`].
+    pub claim: ClaimId,
+    pub fact: Fact,
 }
 
 /// One attribute constraint in a [`Predicate`]. Deliberately the capability attribute-filter
@@ -169,8 +202,8 @@ impl Predicate {
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum BlackboardError {
-    /// The fact is acked already, here or by another that claimed it, or the primary does not know it. For a release: nobody has it
-    /// claimed.
+    /// The fact is acked already, here or by another that claimed it, or the primary does not know it. For a release: that claim is
+    /// over.
     NotFound,
     /// No node serves this board, or none that this node sees, and none did while the call waited. Nothing was done.
     NoProvider,
@@ -233,7 +266,7 @@ pub(crate) fn claim_resource(ns: &str) -> String {
 
 /// What a claim did, for the door's record: a fact, nothing, or unknown (a transport error — the primary may have
 /// handed one out).
-pub(crate) fn claim_outcome(claimed: &Result<Option<Fact>, BlackboardError>) -> mycelium::door::DoorOutcome {
+pub(crate) fn claim_outcome(claimed: &Result<Option<Claimed>, BlackboardError>) -> mycelium::door::DoorOutcome {
     use mycelium::door::DoorOutcome;
     match claimed {
         Ok(Some(_)) => DoorOutcome::Completed,
@@ -558,9 +591,9 @@ impl Blackboard {
     }
 
     /// Competitive destructive claim (Linda `in`): claim one fact matching `predicate`, or `None`. The first posted of those that nobody has.
-    pub async fn claim(&self, predicate: &Predicate) -> Result<Option<Fact>, BlackboardError> {
+    pub async fn claim(&self, predicate: &Predicate) -> Result<Option<Claimed>, BlackboardError> {
         rpc::check_predicate(predicate)?;
-        ask!(self, self.patience(), |local| local.facts.claim(local.store(), predicate), "claim", rpc::enc_predicate_req(predicate), rpc::dec_opt_fact_resp)
+        ask!(self, self.patience(), |local| local.facts.claim(local.store(), predicate), "claim", rpc::enc_predicate_req(predicate), rpc::dec_claim_resp)
     }
 
     /// [`claim`](Self::claim) through the claim door (adopter-surface Y11): decided under `bb.claim` on `bb:{ns}`, this
@@ -570,7 +603,7 @@ impl Blackboard {
         &self,
         predicate: &Predicate,
         causal: &mycelium::causal::CausalFields,
-    ) -> Result<Option<Fact>, BlackboardError> {
+    ) -> Result<Option<Claimed>, BlackboardError> {
         let pass = self
             .agent
             .exposure_door_as_node(mycelium::door::OP_BB_CLAIM, &claim_resource(&self.cfg.namespace), causal, "bb/claim")
@@ -581,20 +614,22 @@ impl Blackboard {
         claimed
     }
 
-    /// Terminal ack: the claimed fact was consumed. Also taken after the claim's time was up, as long as nobody else has acked the fact.
-    pub async fn ack(&self, id: ItemId) -> Result<(), BlackboardError> {
-        ask!(self, self.patience(), |local| self.serve_ack(&local, id), "ack", rpc::enc_id_req(id), rpc::dec_unit_resp)
+    /// Terminal ack: the claimed fact was consumed. Also taken after the claim's time was up, as long as nobody else has acked the fact. If
+    /// another holds it at that moment both did the work: the first ack counts, and the second gets [`NotFound`](BlackboardError::NotFound).
+    pub async fn ack(&self, claim: ClaimId) -> Result<(), BlackboardError> {
+        ask!(self, self.patience(), |local| self.serve_ack(&local, claim), "ack", rpc::enc_claim_req(claim), rpc::dec_unit_resp)
     }
 
-    pub(crate) fn serve_ack(&self, at: &Local, id: ItemId) -> Result<(), Miss> {
-        at.facts.ack(at.store(), id)?;
+    pub(crate) fn serve_ack(&self, at: &Local, claim: ClaimId) -> Result<(), Miss> {
+        at.facts.ack(at.store(), claim)?;
         self.count_change(at);
         Ok(())
     }
 
-    /// Release: abandon a claim — the fact returns to claimable.
-    pub async fn release(&self, id: ItemId) -> Result<(), BlackboardError> {
-        ask!(self, self.patience(), |local| local.open().and_then(|store| local.facts.release(store, id)), "release", rpc::enc_id_req(id), rpc::dec_unit_resp)
+    /// Release: abandon a claim — the fact returns to claimable. [`NotFound`](BlackboardError::NotFound) if the claim is over, also where another has
+    /// claimed the fact since.
+    pub async fn release(&self, claim: ClaimId) -> Result<(), BlackboardError> {
+        ask!(self, self.patience(), |local| local.open().and_then(|store| local.facts.release(store, claim)), "release", rpc::enc_claim_req(claim), rpc::dec_unit_resp)
     }
 
     /// Live depth of the board (claimable + in-flight). **Does not wait for a primary**: this is what monitors poll, and

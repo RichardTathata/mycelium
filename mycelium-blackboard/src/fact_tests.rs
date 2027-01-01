@@ -2,7 +2,7 @@
 //! one, is the ledger's to show (`src/item_ledger/`).
 
 use crate::facts::{Content, Facts};
-use crate::{BlackboardError, Fact, ItemId, Miss, Predicate};
+use crate::{BlackboardError, ClaimId, Claimed, ItemId, Miss, Predicate};
 use bytes::Bytes;
 use mycelium::item_ledger::{Body, LARGEST_BODY, Store, Stored};
 use std::collections::{BTreeMap, BTreeSet};
@@ -26,7 +26,7 @@ impl Board {
     fn post(&self, feeder: &str) -> ItemId {
         self.facts.post(&self.store, Content::new(surplus(feeder, "1.0"), Bytes::from(feeder.to_string()))).ok().unwrap()
     }
-    fn claim(&self, p: &Predicate) -> Option<Fact> {
+    fn claim(&self, p: &Predicate) -> Option<Claimed> {
         self.facts.claim(&self.store, p).ok().unwrap()
     }
     fn depth(&self) -> (u64, u64) {
@@ -86,13 +86,13 @@ fn reading_is_shared_and_claiming_is_not() {
     let (x, y) = (b.post("4"), b.post("9"));
     let read = |p: &Predicate| b.facts.read(&b.store, p).into_iter().map(|f| f.id).collect::<Vec<_>>();
     assert_eq!((read(&Predicate::new()), read(&feeder("9"))), (vec![x, y], vec![y]));
-    let got = b.claim(&feeder("9")).unwrap();
+    let Claimed { claim, fact: got } = b.claim(&feeder("9")).unwrap();
     assert_eq!((got.id, got.attributes, &got.payload[..]), (y, surplus("9", "1.0"), &b"9"[..]));
     assert!(b.claim(&feeder("9")).is_none());
     assert_eq!((read(&Predicate::new()), b.depth()), (vec![x], (1, 1)));
-    b.facts.release(&b.store, y).ok().unwrap();
+    b.facts.release(&b.store, claim).ok().unwrap();
     assert_eq!((read(&Predicate::new()), b.depth()), (vec![x, y], (2, 0)));
-    assert!(matches!(b.facts.release(&b.store, y), Err(Miss::Error(BlackboardError::NotFound))), "nobody has it");
+    assert!(matches!(b.facts.release(&b.store, claim), Err(Miss::Error(BlackboardError::NotFound))), "nobody has it");
     assert!(b.claim(&feeder("1")).is_none());
 }
 
@@ -101,19 +101,19 @@ fn reading_is_shared_and_claiming_is_not() {
 fn a_claim_takes_the_first_posted() {
     let b = board();
     let posted: Vec<_> = ["4", "9", "4", "4"].map(|f| b.post(f)).into();
-    let first = b.claim(&feeder("4")).unwrap().id;
-    assert_eq!((first, b.claim(&feeder("4")).unwrap().id), (posted[0], posted[2]));
-    b.facts.release(&b.store, first).ok().unwrap();
-    assert_eq!([b.claim(&feeder("4")).unwrap().id, b.claim(&Predicate::new()).unwrap().id], [posted[0], posted[1]]);
+    let first = b.claim(&feeder("4")).unwrap();
+    assert_eq!((first.fact.id, b.claim(&feeder("4")).unwrap().fact.id), (posted[0], posted[2]));
+    b.facts.release(&b.store, first.claim).ok().unwrap();
+    assert_eq!([b.claim(&feeder("4")).unwrap().fact.id, b.claim(&Predicate::new()).unwrap().fact.id], [posted[0], posted[1]]);
 }
 
 #[test]
 fn an_ack_is_for_good_and_counts_once() {
     let b = board();
-    let id = b.post("4");
-    b.claim(&Predicate::new()).unwrap();
-    b.facts.ack(&b.store, id).ok().unwrap();
-    for again in [b.facts.ack(&b.store, id), b.facts.release(&b.store, id)] {
+    b.post("4");
+    let claim = b.claim(&Predicate::new()).unwrap().claim;
+    b.facts.ack(&b.store, claim).ok().unwrap();
+    for again in [b.facts.ack(&b.store, claim), b.facts.release(&b.store, claim)] {
         assert!(matches!(again, Err(Miss::Error(BlackboardError::NotFound))));
     }
     assert!(b.claim(&Predicate::new()).is_none());
@@ -130,7 +130,7 @@ fn claimers_that_race_never_get_the_same_fact() {
             let b = Arc::clone(&b);
             std::thread::spawn(move || {
                 let want = if n % 2 == 0 { Predicate::new() } else { feeder(&(n % 5).to_string()) };
-                std::iter::from_fn(|| b.claim(&want).map(|f| f.id)).collect::<Vec<_>>()
+                std::iter::from_fn(|| b.claim(&want).map(|c| c.fact.id)).collect::<Vec<_>>()
             })
         })
         .collect();
@@ -143,16 +143,20 @@ fn claimers_that_race_never_get_the_same_fact() {
 fn a_claim_that_ends_gives_the_fact_back() {
     let b = board_with(None, Duration::from_millis(30));
     let id = b.post("4");
-    b.claim(&Predicate::new()).unwrap();
+    let first = b.claim(&Predicate::new()).unwrap().claim;
     assert!(b.claim(&Predicate::new()).is_none());
     std::thread::sleep(Duration::from_millis(50));
     assert_eq!(b.depth(), (1, 0), "also before the tick that counts it");
     assert_eq!(b.facts.lapse(&b.store), [id]);
     assert!(b.facts.lapse(&b.store).is_empty());
-    assert_eq!(b.claim(&Predicate::new()).unwrap().id, id);
+    let second = b.claim(&Predicate::new()).unwrap().claim;
+    assert!(second.fact == id && second != first);
+    assert!(matches!(b.facts.release(&b.store, first), Err(Miss::Error(BlackboardError::NotFound))), "the second has it now");
+    assert!(b.claim(&Predicate::new()).is_none());
     assert_eq!((b.facts.stats().claimed, b.facts.stats().requeued), (2, 1));
     std::thread::sleep(Duration::from_millis(50));
-    b.facts.ack(&b.store, id).ok().unwrap(); // late, and nobody else did
+    b.facts.ack(&b.store, first).ok().unwrap(); // late, and nobody else did
+    assert!(matches!(b.facts.ack(&b.store, second), Err(Miss::Error(BlackboardError::NotFound))), "both did the work, and the first ack counts");
     assert_eq!(b.depth(), (0, 0));
 }
 
@@ -196,4 +200,16 @@ fn a_fact_reads_back_as_it_was_and_nothing_else_reads() {
     assert!(print("ab", "", "") != print("a", "b", "") && print("a", "b", "") != print("a", "", "b"));
     let empty = Content::size_of(&surplus("4", "1"), 0);
     assert_eq!(Content::new(surplus("4", "1"), vec![0; LARGEST_BODY - empty].into()).size(), LARGEST_BODY);
+}
+
+/// The id that every reader knows acks nothing: it does not read as a claim.
+#[test]
+fn a_facts_id_is_no_claim() {
+    let b = board();
+    let id = b.post("4");
+    let claim = b.claim(&Predicate::new()).unwrap().claim;
+    assert_eq!((claim.fact, claim.to_string().parse()), (id, Ok(claim)));
+    for text in [id.to_string(), format!("{id}.0"), format!("{id}."), format!("{id}.01"), format!("{claim}.1")] {
+        assert!(text.parse::<ClaimId>().is_err(), "{text}");
+    }
 }

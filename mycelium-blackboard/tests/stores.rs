@@ -4,7 +4,7 @@
 
 use bytes::Bytes;
 use mycelium::{GossipAgent, GossipConfig, NodeId};
-use mycelium_blackboard::{Fact, Blackboard, BlackboardError, BoardConfig, BoardRole, ItemId, Predicate};
+use mycelium_blackboard::{Blackboard, BlackboardError, BoardConfig, BoardRole, ClaimId, Claimed, ItemId, Predicate};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -158,16 +158,21 @@ async fn post(at: &Node, n: impl std::fmt::Display, payload: impl Into<Bytes>) -
     at.bb.post(named(n), payload.into()).await.unwrap()
 }
 
-async fn claim(at: &Node, n: impl std::fmt::Display) -> Option<ItemId> {
-    at.bb.claim(&Predicate::new().eq("item", n.to_string())).await.unwrap().map(|f| f.id)
+async fn claim(at: &Node, n: impl std::fmt::Display) -> Option<ClaimId> {
+    at.bb.claim(&Predicate::new().eq("item", n.to_string())).await.unwrap().map(|c| c.claim)
+}
+
+async fn ack(at: &Node, n: impl std::fmt::Display) {
+    let claim = claim(at, n).await.expect("it can be claimed");
+    at.bb.ack(claim).await.unwrap();
 }
 
 /// Everything that can be claimed, each acked; fails if a fact comes twice.
 async fn drain(from: &Node) -> BTreeSet<ItemId> {
     let mut got = BTreeSet::new();
-    while let Some(f) = from.bb.claim(&Predicate::new()).await.unwrap() {
-        from.bb.ack(f.id).await.unwrap();
-        assert!(got.insert(f.id), "{} came twice", f.id);
+    while let Some(Claimed { claim, fact }) = from.bb.claim(&Predicate::new()).await.unwrap() {
+        from.bb.ack(claim).await.unwrap();
+        assert!(got.insert(fact.id), "{} came twice", fact.id);
     }
     got
 }
@@ -247,9 +252,9 @@ async fn writes_while_a_mirror_fills_are_neither_lost_nor_undone() {
     while after < 20 {
         assert!(Instant::now() < end, "the mirror holds {}", b.mirrored());
         live.insert(post(&a, "new", "new").await);
-        let id = a.bb.claim(&Predicate::new()).await.unwrap().unwrap().id;
-        a.bb.ack(id).await.unwrap();
-        live.remove(&id);
+        let Claimed { claim, fact } = a.bb.claim(&Predicate::new()).await.unwrap().unwrap();
+        a.bb.ack(claim).await.unwrap();
+        live.remove(&fact.id);
         during += 1;
         after += u32::from(b.mirrored() >= live.len());
         tokio::time::sleep(Duration::from_millis(5)).await;
@@ -303,9 +308,9 @@ async fn restart(name: &str, role: BoardRole, log: bool, lose_log: bool, end: En
         while matches!(told, Err(BlackboardError::NoProvider)) && Instant::now() < end {
             told = client.bb.claim(&Predicate::new()).await;
         }
-        let Ok(Some(Fact { id, .. })) = told else { panic!("{what}: {told:?}; {} {}, {} {}", p.role(), p.mirrored(), m.role(), m.mirrored()) };
-        client.bb.ack(id).await.unwrap();
-        assert!(got.insert(id), "{what}: {id} came twice");
+        let Ok(Some(Claimed { claim, fact })) = told else { panic!("{what}: {told:?}; {} {}, {} {}", p.role(), p.mirrored(), m.role(), m.mirrored()) };
+        client.bb.ack(claim).await.unwrap();
+        assert!(got.insert(fact.id), "{what}: {} came twice", fact.id);
     }
     assert_eq!(got, put, "{what}");
     let one = || BTreeSet::from([p.role(), m.role()]) == BTreeSet::from(["primary", "secondary"]);
@@ -349,7 +354,8 @@ async fn callers_ride_out_a_change_of_primary() {
         let (p, m) = pair(ns, BoardRole::Primary, None).await;
         let client = Node::start(mycelium::test_util::alloc_port(), m.port, cfg(ns, BoardRole::Client, None)).await;
         let (a, b) = (post(&client, "a", "a").await, post(&client, "b", "b").await);
-        assert_eq!((claim(&client, "a").await, claim(&client, "b").await), (Some(a), Some(b)));
+        let claimed = claim(&client, "a").await.unwrap();
+        assert_eq!((claimed.fact, claim(&client, "b").await.map(|c| c.fact)), (a, Some(b)));
         assert!(eventually(Duration::from_secs(10), || m.bb.local_depth().is_some_and(|d| d.available + d.inflight == 2)).await);
         if stop {
             p.stop().await;
@@ -359,12 +365,12 @@ async fn callers_ride_out_a_change_of_primary() {
             assert!(eventually(Duration::from_secs(40), || m.bb.is_primary()).await);
         }
         let begun = Instant::now();
-        let (posted, acked) = tokio::join!(client.bb.post(named("c"), Bytes::new()), client.bb.ack(a));
+        let (posted, acked) = tokio::join!(client.bb.post(named("c"), Bytes::new()), client.bb.ack(claimed));
         acked.unwrap();
         assert!(!stop || begun.elapsed() < Duration::from_secs(5), "a stop hands the role over: {:?}", begun.elapsed());
         assert_eq!(client.bb.read(&Predicate::new().eq("item", "c")).await.unwrap()[0].id, posted.unwrap());
         // who had claimed the other still has it after a stop; a crash forgets that, and it is offered again
-        assert_eq!(claim(&client, "b").await, (!stop).then_some(b));
+        assert_eq!(claim(&client, "b").await.map(|c| c.fact), (!stop).then_some(b));
     }
 }
 
@@ -393,11 +399,11 @@ async fn two_primaries_that_meet_become_one() {
         let b = Node::start(pb, pb, fixed(cb)).await;
         assert!(eventually(Duration::from_secs(40), || a.bb.is_primary() && b.bb.is_primary()).await, "{ns}: both serve");
         let (only_a, only_b) = (post(&a, "a", "").await, post(&b, "b", "").await);
-        a.bb.ack(ids[0]).await.unwrap();
-        b.bb.ack(ids[1]).await.unwrap();
+        ack(&a, 0).await;
+        ack(&b, 1).await;
         // claimed and acked at both: each is told that it is done, and it is
-        a.bb.ack(ids[2]).await.unwrap();
-        b.bb.ack(ids[2]).await.unwrap();
+        ack(&a, 2).await;
+        ack(&b, 2).await;
         a.agent.connect_peer(NodeId::new("127.0.0.1", pb).unwrap());
         b.agent.connect_peer(NodeId::new("127.0.0.1", pa).unwrap());
         let one = || BTreeSet::from([a.role(), b.role()]) == BTreeSet::from(["primary", "secondary"]) && a.mirrored() == 5 && b.mirrored() == 5;
@@ -426,9 +432,9 @@ async fn a_mirror_of_two_primaries_has_the_work_of_both() {
         live.insert(post(&b, format!("b{i}"), "").await);
     }
     for node in [&a, &b] {
-        let id = node.bb.claim(&Predicate::new()).await.unwrap().unwrap().id;
-        node.bb.ack(id).await.unwrap();
-        live.remove(&id);
+        let Claimed { claim, fact } = node.bb.claim(&Predicate::new()).await.unwrap().unwrap();
+        node.bb.ack(claim).await.unwrap();
+        live.remove(&fact.id);
     }
     let c = Node::start(pc, pa, cfg(ns, BoardRole::Secondary, None)).await;
     c.agent.connect_peer(NodeId::new("127.0.0.1", pb).unwrap());

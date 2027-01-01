@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use mycelium::{GossipAgent, GossipConfig, NodeId};
-use mycelium_blackboard::{Blackboard, BoardConfig, BoardRole, Predicate};
+use mycelium_blackboard::{Blackboard, BoardConfig, BoardRole, Claimed, Predicate};
 use tokio::sync::Mutex;
 
 const SURPLUS_FACTS: u64 = 12;
@@ -80,10 +80,10 @@ async fn main() {
                 match bb2.claim(&pred).await.unwrap() {
                     // --8<-- [end:claim]
                     // --8<-- [start:ack]
-                    Some(fact) => {
+                    Some(Claimed { claim, fact }) => {
                         // ... charge against the finite surplus ...
                         ids.lock().await.push(fact.id);
-                        bb2.ack(fact.id).await.unwrap(); // consumed exactly once
+                        bb2.ack(claim).await.unwrap(); // consumed exactly once
                         mine += 1;
                         empties = 0;
                     }

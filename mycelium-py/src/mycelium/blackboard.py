@@ -23,12 +23,12 @@ Worker pattern::
             if claimed is None:
                 await asyncio.sleep(1)   # nothing to act on yet
                 continue
-            fact_id, attributes, payload = claimed
+            claim, attributes, payload = claimed
             try:
                 act_on(payload)                 # consume the finite surplus
-                await bb.ack(fact_id)           # terminal — consumed once
+                await bb.ack(claim)           # terminal — consumed once
             except Exception:
-                await bb.release(fact_id)       # give it back; another agent claims it
+                await bb.release(claim)       # give it back; another agent claims it
 
     asyncio.run(main())
 """
@@ -95,7 +95,8 @@ class Blackboard(PoolOwner):
         *, correlation: Optional[str] = None, parent: Optional[str] = None,
     ) -> Optional[tuple[str, dict[str, str], bytes]]:
         """Competitive destructive claim (Linda ``in``): claim one fact matching the
-        predicate, or ``None`` if none match. Returns ``(id, attributes, payload)``.
+        predicate, or ``None`` if none match. Returns ``(claim, attributes, payload)``: the
+        claim, not the fact's id, is what :meth:`ack` and :meth:`release` take.
         ``correlation`` and ``parent`` (adopter-surface Y11) ride in ``_meta``, read only when an exposure rule
         on the node selects ``bb.claim``."""
         async with self._pool.asy() as c:
@@ -106,23 +107,24 @@ class Blackboard(PoolOwner):
         body = r.json()
         if not body.get("claimed"):
             return None
-        return _decode_fact(body["fact"])
+        _, attributes, payload = _decode_fact(body["fact"])
+        return str(body["claim"]), attributes, payload
 
-    async def ack(self, fact_id: str) -> None:
+    async def ack(self, claim: str) -> None:
         """Terminal ack: the claimed fact was consumed. Also taken after the claim's time was up; if another claimer acked it first, this
         raises :class:`BlackboardNotFoundError`: both did the work, and the first ack counts."""
         async with self._pool.asy() as c:
-            r = await c.post("/gateway/bb/ack", json={"ns": self._ns, "id": fact_id})
+            r = await c.post("/gateway/bb/ack", json={"ns": self._ns, "id": claim})
         if r.status_code == 404:
-            raise BlackboardNotFoundError(f"unknown claim id {fact_id}")
+            raise BlackboardNotFoundError(f"the claim {claim} is over, or unknown")
         raise_for_refusal(r)
 
-    async def release(self, fact_id: str) -> None:
+    async def release(self, claim: str) -> None:
         """Release a claim: the fact returns to claimable (the abort path)."""
         async with self._pool.asy() as c:
-            r = await c.post("/gateway/bb/release", json={"ns": self._ns, "id": fact_id})
+            r = await c.post("/gateway/bb/release", json={"ns": self._ns, "id": claim})
         if r.status_code == 404:
-            raise BlackboardNotFoundError(f"unknown claim id {fact_id}")
+            raise BlackboardNotFoundError(f"the claim {claim} is over, or unknown")
         raise_for_refusal(r)
 
     async def depth(self) -> tuple[int, int]:

@@ -313,17 +313,18 @@ def test_a_tuples_id_is_a_string_handed_on_as_the_gateway_gave_it(port):
 
 def test_a_facts_id_is_a_string_handed_on_as_the_gateway_gave_it(port):
     fact_id = "0199f0a1b2c3d4e5f60718293a4b5c6d"
+    claim = f"{fact_id}.7"
     fact = {"id": fact_id, "attributes": {"kind": "surplus"}, "payload_b64": ""}
-    _Stub.reply.update(id=fact_id, facts=[fact], claimed=True, fact=fact)
+    _Stub.reply.update(id=fact_id, facts=[fact], claimed=True, claim=claim, fact=fact)
 
     async def run() -> None:
         bb = Blackboard("127.0.0.1", port)
         assert await bb.post({"kind": "surplus"}, b"") == fact_id
         assert [f[0] for f in await bb.read({"kind": "surplus"})] == [fact_id]
         claimed = await bb.claim({"kind": "surplus"})
-        assert claimed is not None and claimed[0] == fact_id
+        assert claimed is not None and claimed[0] == claim
         for done in (bb.ack, bb.release):
-            await done(fact_id)
-            assert _last_body()["id"] == fact_id
+            await done(claim)
+            assert _last_body()["id"] == claim
 
     asyncio.run(run())

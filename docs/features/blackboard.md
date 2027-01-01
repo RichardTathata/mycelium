@@ -58,7 +58,9 @@ logs and two primaries are in [`tests/stores.rs`](../../mycelium-blackboard/test
   of the primary a fact can be claimed twice, also while its first claimer still has it, so the effect
   must be idempotent ([destination commit](destination-commit.md)); expiry or eviction of facts.
 - **If two claimed one fact, the first ack counts.** A claimer whose time was up can still ack its fact, also while another has it: both did the work, and the
-  second to ack is told `NotFound` (HTTP 404) and has changed nothing. An ack does not ask who claimed the fact: give ids of facts that you only read to nobody who acks.
+  second to ack is told `NotFound` (HTTP 404) and has changed nothing. **An ack shows a claim:** `claim` gives a [`ClaimId`](../../mycelium-blackboard/src/lib.rs), the
+  fact's id with a number, and the id that every reader knows is refused. The number tells a claimer, a late one too, from a reader; it is no secret, and one that is made up is
+  not noticed. Who may ack at all is the scope `board:write`, which a reader with `board:read` does not have.
 - **An accepted fact is lost only with every store that has it.** `post` answers when the primary holds the fact, and with a log has written it; its mirrors have it a
   moment later, and the disk within about a second. A primary that dies in that moment takes the last changes with it, until it is back with its
   log. So use a mirror, a log, or both.

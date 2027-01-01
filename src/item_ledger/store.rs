@@ -431,6 +431,12 @@ impl<B: Stored> Store<B> {
         Ok(first)
     }
 
+    /// Somebody has the item at that hop.
+    pub fn is_leased(&self, at: ItemRef) -> bool {
+        let now_ms = now_ms();
+        self.inner.lock().leases.runs(at, now_ms)
+    }
+
     /// How many live items nobody has, and how many somebody has.
     pub fn counts(&self) -> (usize, usize) {
         let now_ms = now_ms();

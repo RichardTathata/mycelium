@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::facts::{Content, Facts};
-use crate::{AttrMatch, Blackboard, BlackboardError, BoardDepth, Fact, Miss, Predicate};
+use crate::{AttrMatch, Blackboard, BlackboardError, BoardDepth, ClaimId, Claimed, Fact, Miss, Predicate};
 
 const ST_OK: u8 = 0;
 /// `[available u64][high_watermark u64]`
@@ -154,6 +154,17 @@ fn get_fact(p: &[u8], off: &mut usize) -> Option<Fact> {
     Some(Fact { id: get_id(p, off)?, attributes: get_attrs(p, off)?, payload: get_payload(p, off)? })
 }
 
+fn put_claim(buf: &mut Vec<u8>, c: ClaimId) {
+    buf.extend_from_slice(&c.fact.to_u128().to_le_bytes());
+    buf.extend_from_slice(&c.number.to_le_bytes());
+}
+fn get_claim(p: &[u8], off: &mut usize) -> Option<ClaimId> {
+    let fact = get_id(p, off)?;
+    let number = u32::from_le_bytes(p.get(*off..*off + 4)?.try_into().ok()?);
+    *off += 4;
+    (number > 0).then_some(ClaimId { fact, number })
+}
+
 /// All of `p`, and nothing left over.
 fn whole<T>(p: &[u8], read: impl FnOnce(&[u8], &mut usize) -> Option<T>) -> Option<T> {
     let mut off = 0;
@@ -173,8 +184,10 @@ pub(crate) fn enc_predicate_req(pred: &Predicate) -> Bytes {
     put_predicate(&mut buf, pred);
     buf.into()
 }
-pub(crate) fn enc_id_req(id: ItemId) -> Bytes {
-    Bytes::copy_from_slice(&id.to_u128().to_le_bytes())
+pub(crate) fn enc_claim_req(claim: ClaimId) -> Bytes {
+    let mut buf = Vec::with_capacity(20);
+    put_claim(&mut buf, claim);
+    buf.into()
 }
 
 // ── Answers ──────────────────────────────────────────────────────────────────
@@ -213,8 +226,25 @@ pub(crate) fn dec_facts_resp(resp: &Bytes) -> Result<Vec<Fact>, Miss> {
         (0..n).map(|_| get_fact(p, off)).collect()
     })
 }
-pub(crate) fn dec_opt_fact_resp(resp: &Bytes) -> Result<Option<Fact>, Miss> {
-    dec_facts_resp(resp).map(|mut facts| facts.pop())
+/// Nothing, or the claim's number and the fact.
+pub(crate) fn dec_claim_resp(resp: &Bytes) -> Result<Option<Claimed>, Miss> {
+    done(resp, "claim", |p, off| {
+        if p.is_empty() {
+            return Some(None);
+        }
+        let claim = get_claim(p, off)?;
+        let (attributes, payload) = (get_attrs(p, off)?, get_payload(p, off)?);
+        Some(Some(Claimed { claim, fact: Fact { id: claim.fact, attributes, payload } }))
+    })
+}
+fn claim_resp(claimed: Option<&Claimed>) -> Vec<u8> {
+    let mut buf = vec![ST_OK];
+    if let Some(c) = claimed {
+        put_claim(&mut buf, c.claim);
+        put_attrs(&mut buf, &c.fact.attributes);
+        put_payload(&mut buf, &c.fact.payload);
+    }
+    buf
 }
 pub(crate) fn dec_depth_resp(resp: &Bytes) -> Result<BoardDepth, Miss> {
     done(resp, "depth", |p, off| {
@@ -278,13 +308,13 @@ fn answer(bb: &Blackboard, op: &str, p: &[u8]) -> Result<Vec<u8>, Miss> {
             with(ST_OK, &id.to_u128().to_le_bytes())
         }
         "read" => facts_resp(&local.facts.read(local.open()?, &whole(p, get_predicate).ok_or_else(wrong)?)),
-        "claim" => facts_resp(local.facts.claim(local.store(), &whole(p, get_predicate).ok_or_else(wrong)?)?.as_slice()),
+        "claim" => claim_resp(local.facts.claim(local.store(), &whole(p, get_predicate).ok_or_else(wrong)?)?.as_ref()),
         "ack" => {
-            bb.serve_ack(&local, whole(p, get_id).ok_or_else(wrong)?)?;
+            bb.serve_ack(&local, whole(p, get_claim).ok_or_else(wrong)?)?;
             vec![ST_OK]
         }
         "release" => {
-            local.facts.release(local.open()?, whole(p, get_id).ok_or_else(wrong)?)?;
+            local.facts.release(local.open()?, whole(p, get_claim).ok_or_else(wrong)?)?;
             vec![ST_OK]
         }
         _ => {
@@ -310,6 +340,11 @@ mod wire_tests {
             assert!(dec_facts_resp(&bytes.slice(..cut)).is_err(), "cut at {cut}");
         }
         assert!(dec_facts_resp(&Bytes::from([&bytes[..], &[0]].concat())).is_err(), "and nothing may be left over");
+        for claimed in [None, Some(Claimed { claim: ClaimId { fact: id(1), number: 7 }, fact: Fact { id: id(1), attributes: attributes.clone(), payload: Bytes::from_static(b"x") } })] {
+            let bytes = Bytes::from(claim_resp(claimed.as_ref()));
+            assert_eq!(dec_claim_resp(&bytes).ok(), Some(claimed));
+            assert!((2..bytes.len()).all(|cut| dec_claim_resp(&bytes.slice(..cut)).is_err()), "a cut claim is no claim");
+        }
         let largest = Fact { id: id(3), payload: Bytes::from(vec![0; mycelium::item_ledger::LARGEST_BODY - Content::size_of(&attributes, 0)]), attributes };
         assert_eq!(facts_resp(&[largest])[0], ST_OK);
     }

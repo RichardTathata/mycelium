@@ -83,7 +83,7 @@ async fn a_claim_goes_with_the_role() {
     // Claimed there, and not acked.
     let pred = Predicate::new().eq("kind", "surplus");
     let claimed = bb_a.claim(&pred).await.unwrap().expect("primary claims the fact");
-    assert_eq!(claimed.payload.as_ref(), b"3.2 kWh");
+    assert_eq!(claimed.fact.payload.as_ref(), b"3.2 kWh");
 
     // The primary stops, and hands over what it knows, the claims as well: nobody else gets the fact, and its claimer acks it at the new one.
     bb_a.shutdown().await;
@@ -91,7 +91,7 @@ async fn a_claim_goes_with_the_role() {
     wait_for("the mirror serves", || bb_b.is_primary()).await;
     assert!(bb_b.claim(&pred).await.unwrap().is_none(), "somebody has it");
     assert_eq!(bb_b.depth().await.unwrap().inflight, 1);
-    bb_b.ack(claimed.id).await.unwrap();
+    bb_b.ack(claimed.claim).await.unwrap();
     assert!(bb_b.claim(&pred).await.unwrap().is_none(), "an acked fact does not re-serve");
 
     bb_b.shutdown().await;

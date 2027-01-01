@@ -41,7 +41,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use mycelium::{GossipAgent, GossipConfig, NodeId};
-use mycelium_blackboard::{Blackboard, BoardConfig, BoardRole, Predicate};
+use mycelium_blackboard::{Blackboard, BoardConfig, BoardRole, ClaimId, Claimed, Predicate};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::{signal, time};
@@ -404,12 +404,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let mut rng = name.bytes().fold(0xf00d_babe_u64, |a, b| a.wrapping_mul(31).wrapping_add(b as u64)) | 1;
             loop {
                 match bb.claim(&pred).await {
-                    Ok(Some(fact)) => {
+                    Ok(Some(Claimed { claim, fact })) => {
                         let kwh = kwh_of(&fact.attributes);
                         // Exactly-once check: an id we've seen before is a violation.
                         let first_time = ids.lock().map(|mut s| s.insert(num(fact.id))).unwrap_or(true);
                         // ... charge the battery / EV against this finite surplus ...
-                        let _ = bb.ack(fact.id).await;
+                        let _ = bb.ack(claim).await;
                         if let Ok(mut g) = st.lock() {
                             if !first_time {
                                 g.exactly_once_ok = false;
@@ -464,7 +464,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// One storage executor in the recorder: the claim it holds and the tick it acks it on.
 struct RecExecutor {
     name: &'static str,
-    holding: Option<(mycelium_blackboard::ItemId, f64, u64)>, // (id, kwh, ack on tick)
+    holding: Option<(ClaimId, f64, u64)>, // (id, kwh, ack on tick)
     rng: u64,
 }
 
@@ -630,16 +630,16 @@ async fn record(path: PathBuf, ticks: u64) -> Result<(), Box<dyn std::error::Err
         // ── Phase 2: executors ack what they finished charging, then the idle ones claim. ──
         let mut acked = false;
         for e in execs.iter_mut() {
-            if let Some((id, kwh, due)) = e.holding
+            if let Some((claim, kwh, due)) = e.holding
                 && due <= tick
             {
-                bb.ack(id).await?; // consumed: the board will never hand this fact out again
-                check.ack(tick, num(id))?;
+                bb.ack(claim).await?; // consumed: the board will never hand this fact out again
+                check.ack(tick, num(claim.fact))?;
                 match e.name {
                     "community-battery" => st.battery_claimed += 1,
                     _ => st.charger_claimed += 1,
                 }
-                st.recent.push_front((num(id), kwh, e.name.to_string()));
+                st.recent.push_front((num(claim.fact), kwh, e.name.to_string()));
                 st.recent.truncate(RECENT_CAP);
                 e.holding = None;
                 acked = true;
@@ -657,9 +657,9 @@ async fn record(path: PathBuf, ticks: u64) -> Result<(), Box<dyn std::error::Err
                 race = Some(format!(
                     "{}: {}; {}: {}",
                     execs[a].name,
-                    got_a.as_ref().map_or("none".to_string(), |f| format!("fact {}", num(f.id))),
+                    got_a.as_ref().map_or("none".to_string(), |c| format!("fact {}", num(c.fact.id))),
                     execs[b].name,
-                    got_b.as_ref().map_or("none".to_string(), |f| format!("fact {}", num(f.id))),
+                    got_b.as_ref().map_or("none".to_string(), |c| format!("fact {}", num(c.fact.id))),
                 ));
             }
             rec_hold(&mut execs[a], &mut check, got_a, tick)?;
@@ -670,7 +670,7 @@ async fn record(path: PathBuf, ticks: u64) -> Result<(), Box<dyn std::error::Err
         }
         st.holding = execs
             .iter()
-            .filter_map(|e| e.holding.map(|(id, kwh, _)| (num(id), kwh, e.name.to_string())))
+            .filter_map(|e| e.holding.map(|(claim, kwh, _)| (num(claim.fact), kwh, e.name.to_string())))
             .collect();
         let drained = tick >= post_until && st.holding.is_empty() && bb.read(&surplus).await?.is_empty();
         let (step, detail) = if race.is_some() && !check.marked[2] {
@@ -721,11 +721,11 @@ async fn record(path: PathBuf, ticks: u64) -> Result<(), Box<dyn std::error::Err
 }
 
 /// Take a claim (if any) into the executor; charging lasts 1 to 3 ticks, from its own seed.
-fn rec_hold(e: &mut RecExecutor, check: &mut RecCheck, got: Option<mycelium_blackboard::Fact>, tick: u64) -> Result<(), String> {
-    if let Some(fact) = got {
+fn rec_hold(e: &mut RecExecutor, check: &mut RecCheck, got: Option<Claimed>, tick: u64) -> Result<(), String> {
+    if let Some(Claimed { claim, fact }) = got {
         check.claim(tick, num(fact.id))?;
         let charge_ticks = 1 + next_rand(&mut e.rng) % 3;
-        e.holding = Some((fact.id, kwh_of(&fact.attributes), tick + charge_ticks));
+        e.holding = Some((claim, kwh_of(&fact.attributes), tick + charge_ticks));
     }
     Ok(())
 }

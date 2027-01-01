@@ -3,9 +3,9 @@
 //! There are no lanes. A claim takes the first fact, in the order of posting, that its predicate matches and that nobody has. Who has which, and
 //! whether a fact is live at all, the [`Store`] says.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -13,7 +13,7 @@ use mycelium::item_ledger::driver::Companion;
 use mycelium::item_ledger::role::{Doors, Warning};
 use mycelium::item_ledger::{Body, Conflict, Fingerprint, ItemId, ItemRef, LARGEST_BODY, Store, StoreError, Stored, Ticket, TooLong, put_part, take_part};
 
-use crate::{BlackboardError, BoardDepth, BoardStats, Fact, Miss, Predicate};
+use crate::{BlackboardError, BoardDepth, BoardStats, ClaimId, Claimed, Fact, Miss, Predicate};
 
 /// What the store keeps of a fact. It is never advanced, so it stays at hop 0 for life, and its id alone names it.
 #[derive(Clone, Debug)]
@@ -83,6 +83,10 @@ pub(crate) struct Facts {
     ns: Arc<str>,
     high_watermark: Option<u64>,
     lease_ms: u64,
+    /// The number that the next claim gets.
+    next_claim: AtomicU32,
+    /// The claims that run, as this node gave them out. One that came from the former primary is not here. **The store's lock is taken under this one.**
+    running: parking_lot::Mutex<HashMap<ItemId, u32>>,
     posted: AtomicU64,
     claimed: AtomicU64,
     acked: AtomicU64,
@@ -100,7 +104,7 @@ fn at(id: ItemId) -> ItemRef {
 impl Facts {
     pub fn new(ns: Arc<str>, high_watermark: Option<u64>, lease: Duration) -> Facts {
         let zero = || AtomicU64::new(0);
-        Facts { ns, high_watermark, lease_ms: lease.as_millis() as u64, posted: zero(), claimed: zero(), acked: zero(), released: zero(), requeued: zero(), rejected: zero(), dropped: zero() }
+        Facts { ns, high_watermark, lease_ms: lease.as_millis() as u64, next_claim: AtomicU32::new(1), running: Default::default(), posted: zero(), claimed: zero(), acked: zero(), released: zero(), requeued: zero(), rejected: zero(), dropped: zero() }
     }
 
     /// The bound is the board's own and not a hard one: the check and the post are two steps.
@@ -122,27 +126,41 @@ impl Facts {
         store.waiting_where(|c| predicate.matches(&c.attributes)).into_iter().map(|(t, c)| c.fact(t.at.id)).collect()
     }
 
-    pub fn claim(&self, store: &Store<Content>, predicate: &Predicate) -> Result<Option<Fact>, Miss> {
-        let first = store.lease_first(|c| predicate.matches(&c.attributes), self.lease_ms).map_err(missed)?;
-        self.claimed.fetch_add(first.is_some().into(), Relaxed);
-        Ok(first.map(|(t, c)| c.fact(t.at.id)))
+    pub fn claim(&self, store: &Store<Content>, predicate: &Predicate) -> Result<Option<Claimed>, Miss> {
+        let mut running = self.running.lock();
+        let Some((ticket, content)) = store.lease_first(|c| predicate.matches(&c.attributes), self.lease_ms).map_err(missed)? else { return Ok(None) };
+        let fact = content.fact(ticket.at.id);
+        let claim = ClaimId { fact: fact.id, number: self.next_claim.fetch_add(1, Relaxed).max(1) };
+        running.insert(fact.id, claim.number);
+        self.claimed.fetch_add(1, Relaxed);
+        Ok(Some(Claimed { claim, fact }))
     }
 
-    pub fn ack(&self, store: &Store<Content>, id: ItemId) -> Result<(), Miss> {
-        store.finish(at(id)).map_err(missed)?;
+    /// Also by a claim whose time was up, and beside another that runs: the work is done, and the first ack counts.
+    pub fn ack(&self, store: &Store<Content>, claim: ClaimId) -> Result<(), Miss> {
+        store.finish(at(claim.fact)).map_err(missed)?;
+        self.running.lock().remove(&claim.fact);
         self.acked.fetch_add(1, Relaxed);
         Ok(())
     }
 
-    pub fn release(&self, store: &Store<Content>, id: ItemId) -> Result<(), Miss> {
-        store.give_back(at(id)).ok_or(BlackboardError::NotFound)?;
+    /// Not by a claim whose time was up, where another runs: that one's claimer has the fact.
+    pub fn release(&self, store: &Store<Content>, claim: ClaimId) -> Result<(), Miss> {
+        let mut running = self.running.lock();
+        if running.get(&claim.fact).is_some_and(|number| *number != claim.number) {
+            return Err(BlackboardError::NotFound.into());
+        }
+        store.give_back(at(claim.fact)).ok_or(BlackboardError::NotFound)?;
+        running.remove(&claim.fact);
         self.released.fetch_add(1, Relaxed);
         Ok(())
     }
 
     /// Claims that nobody acked in time. The fact can be claimed again without this; it is for the count and the log.
     pub fn lapse(&self, store: &Store<Content>) -> Vec<ItemId> {
+        let mut running = self.running.lock();
         let lapsed: Vec<ItemId> = store.lapsed().iter().map(|t| t.at.id).collect();
+        running.retain(|id, _| store.is_leased(at(*id)));
         self.requeued.fetch_add(lapsed.len() as u64, Relaxed);
         lapsed
     }

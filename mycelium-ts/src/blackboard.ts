@@ -20,15 +20,15 @@ import { withCausal } from "./wire";
  * const bb = new Blackboard("127.0.0.1", 7946, "microgrid");
  * const claimed = await bb.claim({ kind: "surplus", feeder: "4" });
  * if (claimed) {
- *   const [id, attrs, payload] = claimed;
- *   await bb.ack(id);            // consumed once
+ *   const [claim, attrs, payload] = claimed;
+ *   await bb.ack(claim);            // consumed once
  * }
  * ```
  */
 
 export class BlackboardNotFoundError extends Error {
-  constructor(id: string) {
-    super(`unknown claim id ${id}`);
+  constructor(claim: string) {
+    super(`the claim ${claim} is over, or unknown`);
     this.name = "BlackboardNotFoundError";
   }
 }
@@ -45,6 +45,9 @@ function fromB64(b64: string): Uint8Array {
 function decodeFact(f: { id: string; attributes: Record<string, string>; payload_b64: string }): Fact {
   return [f.id, f.attributes, fromB64(f.payload_b64)];
 }
+
+/** A claimed fact: `[claim, attributes, payload]`. */
+export type Claimed = [string, Record<string, string>, Uint8Array];
 
 /** Async client for one board namespace via a node's HTTP gateway. */
 export class Blackboard {
@@ -88,11 +91,12 @@ export class Blackboard {
   }
 
   /**
-   * Competitive destructive claim (Linda `in`): claim one matching fact, or `null`.
+   * Competitive destructive claim (Linda `in`): claim one matching fact, or `null`. Resolves with `[claim, attributes, payload]`: the
+   * claim, not the fact's id, is what {@link ack} and {@link release} take.
    * `causal` (adopter-surface Y11) rides in the body's `_meta`: read only when an exposure rule on the node
    * selects this door, onto its decision record — work naming an unresolved effect as its parent is then held (403).
    */
-  async claim(eq: Record<string, string> = {}, present: string[] = [], causal?: CausalOptions): Promise<Fact | null> {
+  async claim(eq: Record<string, string> = {}, present: string[] = [], causal?: CausalOptions): Promise<Claimed | null> {
     const r = await fetch(`${this.baseUrl}/gateway/bb/claim`, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...this.auth },
@@ -100,31 +104,36 @@ export class Blackboard {
       body: JSON.stringify(withCausal({ ns: this.ns, eq, present }, causal)),
     });
     if (!r.ok) throw await refusal("blackboard claim", r);
-    const body = (await r.json()) as { claimed: boolean; fact?: { id: string; attributes: Record<string, string>; payload_b64: string } };
-    return body.claimed && body.fact ? decodeFact(body.fact) : null;
+    const body = (await r.json()) as { claimed: boolean; claim?: string; fact?: { id: string; attributes: Record<string, string>; payload_b64: string } };
+    if (!body.claimed || !body.fact || !body.claim) return null;
+    const [, attributes, payload] = decodeFact(body.fact);
+    return [body.claim, attributes, payload];
   }
 
-  /** Terminal ack: the claimed fact was consumed. */
-  async ack(id: string): Promise<void> {
+  /**
+   * Terminal ack: the claimed fact was consumed. Also taken after the claim's time was up; if another claimer acked it first, this
+   * throws {@link BlackboardNotFoundError}: both did the work, and the first ack counts.
+   */
+  async ack(claim: string): Promise<void> {
     const r = await fetch(`${this.baseUrl}/gateway/bb/ack`, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...this.auth },
       signal: AbortSignal.timeout(this.timeoutMs),
-      body: JSON.stringify({ ns: this.ns, id }),
+      body: JSON.stringify({ ns: this.ns, id: claim }),
     });
-    if (r.status === 404) throw new BlackboardNotFoundError(id);
+    if (r.status === 404) throw new BlackboardNotFoundError(claim);
     if (!r.ok) throw await refusal("blackboard ack", r);
   }
 
   /** Release a claim: the fact returns to claimable. */
-  async release(id: string): Promise<void> {
+  async release(claim: string): Promise<void> {
     const r = await fetch(`${this.baseUrl}/gateway/bb/release`, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...this.auth },
       signal: AbortSignal.timeout(this.timeoutMs),
-      body: JSON.stringify({ ns: this.ns, id }),
+      body: JSON.stringify({ ns: this.ns, id: claim }),
     });
-    if (r.status === 404) throw new BlackboardNotFoundError(id);
+    if (r.status === 404) throw new BlackboardNotFoundError(claim);
     if (!r.ok) throw await refusal("blackboard release", r);
   }
 

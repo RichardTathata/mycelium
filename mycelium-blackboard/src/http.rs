@@ -18,7 +18,7 @@ use bytes::Bytes;
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::{Blackboard, BlackboardError, Fact, ItemId, Predicate};
+use crate::{Blackboard, BlackboardError, ClaimId, Fact, Predicate};
 use mycelium::ResolvedPrincipal;
 
 const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STANDARD;
@@ -71,10 +71,10 @@ fn bad_request(msg: &str) -> Response {
     (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response()
 }
 
-/// A fact's id as a body carries it. A number is what a 2.x client sends, or one that still has a 2.x id: it is told so, and not that
+/// What a claimer shows, as a body carries it. A number is what a 2.x client sends, or one that still has a 2.x id: it is told so, and not that
 /// the fact is unknown.
-fn fact_id(id: &serde_json::Value) -> Result<ItemId, String> {
-    const FORM: &str = "the id of a fact is the string that post, read and claim give, 32 hexadecimal digits";
+fn claim_id(id: &serde_json::Value) -> Result<ClaimId, String> {
+    const FORM: &str = "ack and release take the `claim` that claim gave, `{32 hexadecimal digits}.{number}`, and not the id of the fact";
     let text = match id {
         serde_json::Value::String(text) => text,
         serde_json::Value::Number(_) => return Err(format!("{FORM}. A number is an id of Mycelium 2.x, which 3.0 does not know: update the client")),
@@ -181,7 +181,7 @@ async fn gw_claim(
     let claimed = bb.claim(&pred).await;
     pass.finish(crate::claim_outcome(&claimed)).await;
     match claimed {
-        Ok(Some(f)) => Json(json!({ "claimed": true, "fact": fact_json(&f) })).into_response(),
+        Ok(Some(c)) => Json(json!({ "claimed": true, "claim": c.claim.to_string(), "fact": fact_json(&c.fact) })).into_response(),
         Ok(None) => Json(json!({ "claimed": false })).into_response(),
         Err(e) => err_response(&e),
     }
@@ -190,7 +190,7 @@ async fn gw_claim(
 #[derive(Deserialize)]
 struct IdBody {
     ns: Option<String>,
-    /// As `post` and `claim` gave it. Read by [`fact_id`].
+    /// The `claim` that a claim gave. Read by [`claim_id`].
     id: serde_json::Value,
 }
 
@@ -198,11 +198,11 @@ async fn gw_ack(State(bb): State<Arc<Blackboard>>, Json(b): Json<IdBody>) -> Res
     if ns_mismatch(&bb, &b.ns) {
         return bad_request("unknown namespace");
     }
-    let id = match fact_id(&b.id) {
-        Ok(id) => id,
+    let claim = match claim_id(&b.id) {
+        Ok(claim) => claim,
         Err(form) => return bad_request(&form),
     };
-    match bb.ack(id).await {
+    match bb.ack(claim).await {
         Ok(()) => Json(json!({ "ok": true })).into_response(),
         Err(e) => err_response(&e),
     }
@@ -212,11 +212,11 @@ async fn gw_release(State(bb): State<Arc<Blackboard>>, Json(b): Json<IdBody>) ->
     if ns_mismatch(&bb, &b.ns) {
         return bad_request("unknown namespace");
     }
-    let id = match fact_id(&b.id) {
-        Ok(id) => id,
+    let claim = match claim_id(&b.id) {
+        Ok(claim) => claim,
         Err(form) => return bad_request(&form),
     };
-    match bb.release(id).await {
+    match bb.release(claim).await {
         Ok(()) => Json(json!({ "ok": true })).into_response(),
         Err(e) => err_response(&e),
     }
