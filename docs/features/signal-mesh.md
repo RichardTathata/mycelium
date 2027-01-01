@@ -89,7 +89,10 @@ does not depend on membership).
   close it, and dials again for the next frame. While the peer is still down, an `Individual` frame (or a `Ping` or
   anti-entropy frame) makes the writer dial again, whatever is left of `reconnect_backoff_secs`: after about 100 ms, then at
   gaps that grow to about a second. A write waits the backoff out and is repaired by anti-entropy. Nothing already written
-  is sent again, because the old process may have acted on it; nor is a frame this node only relays carried over the restart.
+  is sent again, because the old process may have acted on it. A frame it relays goes on as well: it names the process it is for,
+  and another refuses it ([service calls](service-calls.md#a-request-the-node-could-not-send)).
+- **A signal to a group or to all can reach a member twice when that member restarts:** its new process has not seen it, and it names no
+  process. Whoever acts on one must be able to take it again.
 - **An `Individual` frame with no peer to go to is held** by the node that emitted it, and goes out when the node learns of
   one: a reply to a caller the node has not yet heard from, or a first call after a restart. A request is held while its
   caller waits, anything else for up to 10 s; up to 64 frames or 1 MiB per gossip shard.
@@ -174,7 +177,7 @@ does not depend on membership).
 - **At the gateway, a client's kinds are not the substrate's.** The doors that take a kind from an HTTP caller — the
   two signal streams, the serve stream, the mailbox stream and the six raw send routes — refuse the substrate's own
   kinds (`consensus.propose`, `consensus.vote`, `consensus.commit`, `consensus.nack`, `sys.explain`,
-  `sys.replica-sync.v1`, `sys.call-cancel.v1`, `invoke.bulk`, and any kind starting `consensus.` or `sys.`) `403 protected_kind` for
+  `sys.replica-sync.v1`, `sys.call-cancel.v1`, `sys.process-ask.v1`, `sys.process-is.v1`, `invoke.bulk`, and any kind starting `consensus.` or `sys.`) `403 protected_kind` for
   every token; the send routes refuse the RPC reply kinds, and the streams and the send routes a hosted
   capability's `cap.invoke/…`
   ([deprecations §103](../guide/deprecations.md), `src/agent/http/substrate_kind_tests.rs`). A member in the mesh

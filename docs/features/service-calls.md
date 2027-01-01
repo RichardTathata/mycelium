@@ -128,6 +128,14 @@ reconnect backoff, which drops what it takes) the request goes through a shard a
   grant's use, it is given back on this refusal too — at a scatter only when every target was refused before sending
   (§181).
 - **`Timeout`** is unchanged: the request was handed on, so it may have run — **unknown**, never a negative.
+- **`CalleeRestarted`** — the target restarted while the call was under way, and its new process did not run it. The one the call was for may have:
+  **unknown**, as a timeout, only known sooner. `504 callee_restarted` at the gateway, `CalleeRestartedError` in both SDKs (a timeout to a handler
+  that catches one), `Unknown` in the evidence. **The library does not send the call again**; do so only if it may run twice.
+- **How the node knows** ([`Names`](../../mycelium-core/src/process.rs)): each process draws a name at its start. A call that goes straight to its
+  target is one copy and names nobody, so it reaches a target that has just restarted. One that leaves by relays is in many copies, and carries
+  the name of the process it is for; another process refuses it. A caller that has no link to the target and knows no name asks for it first, for a second at most and
+  half the call's time; without an answer the call goes straight or not at all. Gate: `src/process_name_tests.rs`; the limits are on
+  [what-is-proven](../operations/what-is-proven.md#a-call-runs-in-the-process-it-names).
 - **Counted** on `GET /stats` as `rpc_requests`: `direct` (handed to the target's writer), `room_waits` (of those,
   after waiting for room), `via_shard` and `via_shard_unconnected` (no connected writer; the second, a writer without
   a socket), `not_sent`.

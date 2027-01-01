@@ -217,7 +217,7 @@ the notice.
 | 267 | an application that passes `GossipAgent::sign_with_identity` bytes that begin `mycelium/sig/` | 3.0.0 | sign with `GossipAgent::sign_app`; give your own messages another beginning | **No** — `sign_with_identity` answers `None` and logs why ([§267](#267-raw-signing-refuses-bytes-that-begin-myceliumsig-300)) |
 | 268 | **every fleet with `[tls]`**: its CA, every node's key and certificate, every client's certificate and every consent key; a CA made with another tool; a node that holds a CA's certificate and not its key, without `cert_pem`; a node whose `cert_pem` is not its own; code that calls `mint_ca_at` or `fleet_ca_subject`, or matches `HandshakeRefusal` or `CaCommitError` | 3.0.0 | make a new CA with `mycelium tls ca` and issue everything again under it ([§268](#268-a-fleet-has-an-id-and-30-takes-only-a-ca-and-keys-made-for-it-300)) | **Yes** for Rust; **no** for the files, which refuse the start by name |
 | 270 | **every domain in a federation, and each of its partners, at the same time**; code that builds a `FederatedCaller`, calls `verify_federated_call`, `verify_federated_credential`, `verify_descriptor`, `CatalogReply::verify` or `PresentedCall::signature_bytes`, sets `CallPolicy::require_body_binding`, calls `FederationEdge::new`, `with_signing_key` or `claim`, or `FederationClient::new` or `with_partner_key`, or names `TAG_POLICY` or `DomainPolicy::canonical_bytes`; a signer of credentials written outside this library; a staging deployment that shares production's domain name and trust bundle | 3.0.0 | give every domain a signing key and every partner its public half first; upgrade with every partner in one window; name the destination; delete the switch; give each environment its own domain name and keys ([§270](#270-a-federation-credential-names-its-destination-and-federated-partners-upgrade-together-300)) | **Yes** for Rust; **no** for the wire, where the older form is refused: HTTP 400 naming the upgrade at a 3.0 gateway, HTTP 401 at an older one |
-| 271 | code that builds a `mycelium_core::writer::WriterEntry` or `WriterTiming` by struct expression, calls `run_peer_writer`, or matches `mycelium_core::framing::ForwardHint`; an alert on `frames_dropped_on_evict` or `gossip_frames_dropped_on_evict_total` tuned to a small fleet's steady rise | 3.0.0 (#746, #990) | add `link`, `individual_drops`, `own_ttl` and `gone_at_most`; pass `link`; add an arm for `Request`; re-baseline the alert | **Yes** for the Rust items; no for the counters ([§271](#271-a-writer-notices-that-its-peer-has-gone-300)) |
+| 271 | code that builds a `mycelium_core::writer::WriterEntry` or `WriterTiming` by struct expression, calls `run_peer_writer`, or matches `mycelium_core::framing::ForwardHint`; an alert on `frames_dropped_on_evict` or `gossip_frames_dropped_on_evict_total` tuned to a small fleet's steady rise | 3.0.0 (#746, #990) | add `link`, `individual_drops` and `gone_at_most`; pass `link`; add an arm for `Own`; re-baseline the alert | **Yes** for the Rust items; no for the counters ([§271](#271-a-writer-notices-that-its-peer-has-gone-300)) |
 | 272 | Rust code that matches `LocalDurability` and handles its `_` arm as a failure, reads `io::Error`s of `WalHandle`, calls `dispatch_gossip_send` or `GossipTxs::send_counted`, or names `ops::SLOW_WRITE_WAIT`; a `SystemStats` literal; an HTTP or SDK client that compares `local_durability` with a closed set, or gives up on a write in 7 s or less; a TypeScript mock of `KvReceipt` or `CommitResult`; a caller of a provider under an evidence journal that waits 5 s or less | 3.0.0 (#1152, #1160) | handle `Unknown` / `"unknown"` as *no answer yet*, neither durable nor failed; raise the client's timeout | **Partly** ([§272](#272-a-local-write-stops-waiting-and-its-durability-can-be-unknown-300)) |
 | 273 | an application that puts a payload over about 10.4 MB into a mirrored tuple space or blackboard, or from another node; a stage, key or attribute over 65 535 bytes; a configuration with `replay_chunk_bytes` above 5 MiB | 3.0.0 | store the payload elsewhere and put a reference; drop the setting | **No** ([§273](#273-an-item-or-fact-too-large-for-one-frame-is-refused-and-a-replay-chunk-is-at-most-half-a-frame-300)) |
 | 274 | **every fleet with `[tls]`**, with [§268](#268-a-fleet-has-an-id-and-30-takes-only-a-ca-and-keys-made-for-it-300) and in the same steps; a script that copies, rewrites or concatenates a node's `cert.pem`; code that calls `issue_node_cert_for_key`, `issue_client_cert_for_key`, `reroot_material` or builds a `CertIdentity` | 3.0.0 | follow §268's steps once; copy the whole certificate file; back up `issued.jsonl` with the CA's key ([§274](#274-the-fleets-ca-endorses-each-nodes-key-and-a-key-ranks-by-its-first-certificate-300)) | **Yes** for Rust; **no** for the files, which refuse the start by name |
@@ -233,6 +233,7 @@ the notice.
 | 284 | code that uses `mycelium-commitment`; **a declarer that announces again when it starts**; **a node that signs or checks commitments without `[tls]`**; a tool that parses `cn/` records | 3.0.0 | keep the `Announcement`, the `Close` and the `Award` over a restart, and put them back; give the node a `[tls]` identity; pass the announcement you hold; announce again what 2.x left open | **Yes** for Rust; **no** for a declarer that loses its offers to a new deadline, nor for the node without `[tls]`, which is refused by name at the first signature ([§284](#284-commitment-records-are-signed-in-the-signing-envelope-for-one-fleet-300)) |
 | 286 | code that builds a `Leadership` or matches all its fields; a leader that counts its term from its own call; a client of `GET /gateway/overlay/log/group/subscribe` | 3.0.0 | lead until `Leadership::deadline`; reconnect when the stream ends | the literal only ([§286](#286-a-leadership-says-when-its-lease-ends-300)) |
 | 288 | an alert or a dashboard on the reading `legacy` of `GET /stats` `grant_use` or `mycelium_grant_use_reads_total`, or on `GET /stats` `grant_markers_without_window` | 3.0.0 | remove it; watch `unverifiable` | **No** — the names are no longer there ([§288](#288-the-reading-legacy-of-a-grants-use-marker-and-the-counter-of-markers-without-a-window-are-gone-300)) |
+| 297 | **every caller that treats a call without an answer**; whoever acts on a signal to a group or to all; Rust code that builds a `Signal`, or matches `BulkError` in full | 3.0.0 | treat `CalleeRestarted`, `504 callee_restarted` and `CalleeRestartedError` as a timeout: the call may have run | the literals and the match only ([§297](#297-a-call-that-leaves-by-relays-names-the-process-it-is-for-and-a-call-can-end-as-calleerestarted-300)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -12634,12 +12635,12 @@ last restart, is redialled at once the first time and after about a second from 
 `gossip_individual_frames_dropped_total` and `gossip_connections_closed_by_peer_total`
 ([what each means](../operations/metrics.md)).
 
-**Who is affected.** Rust code that builds a `WriterEntry` (a new field, `link`) or a `WriterTiming` (three new
-fields, `individual_drops`, `own_ttl` and `gone_at_most`) by struct expression, calls `run_peer_writer` (a new argument, `link`, before `lane`), or matches
-`ForwardHint` without a `_` arm (a new variant, `Request`, for a request whose caller waits until an instant). An operator
+**Who is affected.** Rust code that builds a `WriterEntry` (a new field, `link`) or a `WriterTiming` (two new
+fields, `individual_drops` and `gone_at_most`) by struct expression, calls `run_peer_writer` (a new argument, `link`, before `lane`), or matches
+`ForwardHint` without a `_` arm (a new variant, `Own`, for a signal of this node's own). An operator
 whose alert was tuned to the old counts.
 
-**What you do.** Pass `Arc::default()` for `link`, `None` for `individual_drops`, your `default_ttl` for `own_ttl` and a duration for `gone_at_most`, or build the timing with
+**What you do.** Pass `Arc::default()` for `link`, `None` for `individual_drops` and a duration for `gone_at_most`, or build the timing with
 `WriterTiming::from_config`. Alert on `individual_frames_dropped` where you alerted on timeouts you could not place.
 
 **Will the compiler tell me?** **Yes** for the four Rust items. **No** for the counters.
@@ -13438,3 +13439,33 @@ means a member wrote a marker key that is not its own.
 
 - ***Check:*** `curl -s http://NODE:HTTP_PORT/stats | jq '.grant_use, .grant_markers_without_window'`: seven readings, and `null`.
 - **Code:** `src/agent/grant_use.rs` (`Odd`), `src/agent/call_issuer.rs` (`collect`).
+
+## 297. A call that leaves by relays names the process it is for, and a call can end as `CalleeRestarted` (3.0.0)
+
+A call that leaves by relays is in several copies, and a relay may hold one for as long as it likes. When the callee restarted meanwhile, its last
+process could run one copy and its next process another. Each process of a node now draws a name at its start; a call by relays carries
+the name of the process it is for, and any other refuses it ([service calls](../features/service-calls.md#a-request-the-node-could-not-send)).
+
+| Changed | Now |
+|---|---|
+| `RpcError`, `BulkError` (`RpcError` is `#[non_exhaustive]`) | a variant more, `CalleeRestarted`: the target restarted while the call was under way. **Unknown, as `Timeout`**: its last process may have run the call |
+| the gateway's doors | `504` with `"error": "callee_restarted"`; the reliable emit answers `{"ack": "timeout"}`, an MCP tool call JSON-RPC `-32000` with `data.reason` `callee_restarted` |
+| both SDKs | `CalleeRestartedError`: a `TimeoutError` in Python, an error of that name in TypeScript |
+| `Signal`, `WireMessage::Signal`, `emit_request`, `emit_signal_while_awaited` | two fields more each (`process`, `named`; `from`, `to`); a parameter, `name` |
+| the caller envelope | a field, `op`, the process of the target, inside the signature |
+| `individual_frames_dropped`, door `relay_late` | gone: a relay may keep a frame until it can deliver it. A door more, `unnamed` |
+| the consensus vote and promise | a field, `asked_by`: they count only for the process of the proposer that asked |
+| `GET /stats` | `process_names`: `refused`, `turned_away`, `asked`, `records_refused`. The record `sys/process/{node}`, signed under `[tls]` as `identity/process` |
+
+**What you do.**
+
+- Handle `CalleeRestarted` where you handle a timeout. Send the call again only if it may run twice; the library never does by itself.
+- Whoever acts on a signal to a **group** or to **all** must be able to take it twice: such a signal names nobody, and a member that restarts can get it again.
+- Code that answers a request with `mesh().emit(kind, Individual(sig.sender), …)` still works. `rpc_respond` names the process that asked, and
+  its next process never sees the answer.
+
+**Will the compiler tell me?** For the literals, the parameter and a full match on `BulkError`, yes. For the new way a call can end, no.
+
+- ***Check:*** `cargo test --lib --features tls -- process_name_tests`.
+- **Code:** `mycelium-core/src/process.rs`, `mycelium-core/src/ops.rs` (`name_for_call`), `mycelium-core/src/connection.rs`
+  (`refuse_for_another_process`), `src/agent/tasks.rs` (`run_gossip_shard`), `src/agent/rpc.rs`, `src/agent/gateway_caller.rs` (`named_in`).
