@@ -119,6 +119,9 @@ pub fn is_control_kind(kind: &str) -> bool {
 pub enum ControlFrame<'a> {
     /// A request: its own kind must be a control kind.
     Request,
+    /// [`Request`](Self::Request), for this process of the target ([`process`](crate::process)): the one its envelope is signed for. With 0 it
+    /// goes the straight road alone, in one copy.
+    RequestFor(u64),
     /// The `rpc.result` reply to `request`, the request this node received: the request's kind must be a
     /// control kind — checked as a request's is — and the reply goes to the request's sender only (#832's
     /// review, F5: a caller naming a control kind could otherwise put any reply on the lane).
@@ -136,7 +139,7 @@ pub enum ControlFrame<'a> {
 /// request's sender.
 pub fn may_carry(kind: &str, frame: ControlFrame<'_>, target: &NodeId) -> bool {
     match frame {
-        ControlFrame::Request => is_control_kind(kind),
+        ControlFrame::Request | ControlFrame::RequestFor(_) => is_control_kind(kind),
         ControlFrame::ReplyTo(req) => {
             kind == crate::signal::signal_kind::RPC_RESULT && is_control_kind(&req.kind) && req.sender == *target
         }
@@ -172,7 +175,8 @@ pub enum LaneVerdict {
 /// What [`crate::ops::emit_signal_control`] did with one frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ControlSend {
-    /// The shared copy entered a gossip shard (as `emit_signal`'s `bool`).
+    /// The shared copy entered a gossip shard (as `emit_signal`'s `bool`). `false` too for a frame that names no process and has gone by the lane, for
+    /// it goes in one copy.
     pub shared: bool,
     /// The lane copy.
     pub lane: LaneVerdict,
@@ -451,7 +455,6 @@ impl ControlLane {
             self_connects: Some(Arc::clone(&ctx.transport_bounds.outbound_self_connects_refused)),
             // Every frame a lane carries also goes by the shared path, whose loss is the one counted.
             individual_drops: None,
-            own_ttl: ctx.config.default_ttl,
             // A lane tells nobody whether the peer is gone.
             gone_at_most: std::time::Duration::ZERO,
         };
@@ -620,7 +623,7 @@ mod tests {
         let peer = NodeId::new("127.0.0.1", 7001).unwrap();
         let req = |kind: &str| crate::signal::Signal {
             kind: Arc::from(kind), scope: crate::signal::SignalScope::Individual(peer.clone()),
-            payload: Bytes::new(), sender: peer.clone(), nonce: 1,
+            payload: Bytes::new(), sender: peer.clone(), nonce: 1, process: 0, named: 0
         };
         assert!(may_carry("sys.call-cancel.v1", ControlFrame::Request, &peer));
         assert!(!may_carry("mcp.invoke", ControlFrame::Request, &peer));

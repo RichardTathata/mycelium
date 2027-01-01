@@ -673,7 +673,7 @@ mod tests {
             scope: SignalScope::Cluster,
             payload: Bytes::new(),
             sender,
-            nonce: 1,
+            nonce: 1, process: 0, named: 0
         };
         for _ in 0..4 {
             handlers.deliver(&sig);

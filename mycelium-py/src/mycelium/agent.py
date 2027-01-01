@@ -94,6 +94,14 @@ class ServeEvictedError(ProtectedKindError):
     the kind. The worker should stop serving it on this node, or serve it elsewhere."""
 
 
+class CalleeRestartedError(TimeoutError):
+    """The node a call went to restarted while the call was under way (HTTP 504 ``callee_restarted``).
+
+    **Unknown, as a timeout is, never a negative**: its last process may have run the call; its new one did not. So it is a
+    :class:`TimeoutError`, only sooner. Send the call again only if it may run twice.
+    """
+
+
 class CancelNotReceivedError(RuntimeError):
     """:meth:`MyceliumAgent.rpc_confirm_stopped` was called for a request whose stream never received a ``cancel``
     event for it (identity-and-lifecycle I4; the maintainer's decision of 2026-11-17): the SDK never claims a stop it
@@ -133,14 +141,16 @@ class SupersededError(httpx.HTTPStatusError):
                          request=response.request, response=response)
 
 
-def _raise_if_superseded(resp: httpx.Response) -> None:
-    if resp.status_code != 409:
-        return
+def _error_word(resp: httpx.Response) -> str | None:
+    """The ``error`` of a JSON body, or ``None``."""
     try:
-        word = resp.json().get("error")
+        return resp.json().get("error")
     except (ValueError, AttributeError):
-        return
-    if word == "superseded":
+        return None
+
+
+def _raise_if_superseded(resp: httpx.Response) -> None:
+    if resp.status_code == 409 and _error_word(resp) == "superseded":
         raise SupersededError(resp)
 
 
@@ -1323,6 +1333,7 @@ class MyceliumAgent:
 
         Raises:
             TimeoutError: If the node does not respond within ``timeout_secs``.
+            CalleeRestartedError: If the node restarted meanwhile; a :class:`TimeoutError`, and as unknown.
             httpx.HTTPStatusError: For other HTTP errors.
         """
         secs = whole_seconds(timeout_secs)
@@ -1336,6 +1347,8 @@ class MyceliumAgent:
             resp = c.post("/gateway/rpc/call", json=body)
             _raise_if_protected(resp)
             if resp.status_code == 504:
+                if _error_word(resp) == "callee_restarted":
+                    raise CalleeRestartedError(f"{target} restarted during rpc_call: it may have run, or not")
                 raise TimeoutError(f"rpc_call to {target} timed out after {timeout_secs}s")
             resp.raise_for_status()
             data = resp.json()

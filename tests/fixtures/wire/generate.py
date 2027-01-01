@@ -58,8 +58,9 @@ def update(tombstone, value):
 def entry(key, value, stamp, tombstone): return text(key) + blob(value) + u64(stamp) + flag(tombstone)
 
 
-def signal(ttl, nonce, scope, kind, payload, stamp):
-    return variant(4, u8(ttl), u64(nonce), node(7000), scope, text(kind), blob(payload),
+# `sent_by`, `sent_to`: the names of the process that sent it and of the one it is for (0: whoever is there).
+def signal(ttl, nonce, scope, kind, payload, stamp, sent_by=0x1122334455667788, sent_to=0):
+    return variant(4, u8(ttl), u64(nonce), u64(sent_by), u64(sent_to), node(7000), scope, text(kind), blob(payload),
                    opt(None if stamp is None else u64(stamp)))
 
 
@@ -74,7 +75,7 @@ FRAMES = {
     'state-response': variant(3, seq([entry('k1', b'v1', 5, False), entry('k2', b'', 6, True)])),
     'signal-cluster': signal(3, 1, CLUSTER, 'sys.x', b'p', None),
     'signal-group-ordered': signal(4, 2, group('g'), 'g.x', b'', 123),
-    'signal-individual': signal(5, 3, individual(7009), 'i.x', b'zz', None),
+    'signal-individual': signal(5, 3, individual(7009), 'i.x', b'zz', None, sent_to=0x99AABBCCDDEEFF01),
     'signal-groups': signal(6, 4, groups('a', 'b'), 'gs.x', b'', 0),
     'signed-data': variant(5, update(True, b'hello world payload'), u64(7), b'\xab' * 32, b'\xcd' * 32),
 }
@@ -113,10 +114,10 @@ MANIFEST_ENTRY = (SLOT + flag(False) + u64(6) + opt(u64(77)) + u64(5) + opt(D1) 
 
 CONSENSUS = {
     'nack': variant(0, SLOT, u64(9)),
-    'vote-for-value': variant(1, SLOT, u64(5), VOTER, D1, opt(seq([text('eu'), text('eu-1')]))),
-    'vote-for-value-no-locality': variant(1, SLOT, u64(5), VOTER, D1, opt(None)),
+    'vote-for-value': variant(1, SLOT, u64(5), VOTER, D1, opt(seq([text('eu'), text('eu-1')])), u64(0x1122334455667788)),
+    'vote-for-value-no-locality': variant(1, SLOT, u64(5), VOTER, D1, opt(None), u64(0)),
     'prepare': variant(2, SLOT, u64(5), PROPOSER),
-    'prepare-ack': variant(3, SLOT, u64(5), VOTER, u64(4), opt(D1), opt(VALUE), flag(True), opt(D2)),
+    'prepare-ack': variant(3, SLOT, u64(5), VOTER, u64(4), opt(D1), opt(VALUE), flag(True), opt(D2), u64(0x1122334455667788)),
     'propose': variant(4, SLOT, u64(5), VALUE, PROPOSER),
     'promise': variant(5, SLOT, u64(9), u64(4), opt(VALUE), flag(False)),
     'commit': variant(6, SLOT, u64(5), VALUE),
@@ -129,9 +130,9 @@ CONSENSUS = {
     'carry-propose': variant(12, SLOT, u64(5), VALUE, PROPOSER, ELECTORATE, OLD),
     'carry-manifest-page': variant(13, OLD, NEW, VOTER, opt(None), u64(8), seq([MANIFEST_ENTRY]), flag(True)),
     'carry-prepare-tagged': variant(14, SLOT, u64(5), PROPOSER, ELECTORATE, OLD),
-    'prepare-ack-tagged': variant(15, SLOT, u64(5), VOTER, u64(4), opt(D1), opt(None), flag(True), opt(None), IN_OLD),
-    'prepare-ack-tagged-no-group': variant(15, SLOT, u64(5), VOTER, u64(4), opt(D1), opt(None), flag(True), opt(None), NO_GROUP),
-    'prepare-ack-tagged-unknown': variant(15, SLOT, u64(5), VOTER, u64(0), opt(None), opt(None), flag(False), opt(None), UNKNOWN),
+    'prepare-ack-tagged': variant(15, SLOT, u64(5), VOTER, u64(4), opt(D1), opt(None), flag(True), opt(None), IN_OLD, u64(0x1122334455667788)),
+    'prepare-ack-tagged-no-group': variant(15, SLOT, u64(5), VOTER, u64(4), opt(D1), opt(None), flag(True), opt(None), NO_GROUP, u64(0x1122334455667788)),
+    'prepare-ack-tagged-unknown': variant(15, SLOT, u64(5), VOTER, u64(0), opt(None), opt(None), flag(False), opt(None), UNKNOWN, u64(0x1122334455667788)),
 }
 # The message, its signer, and the carried signature: suite 1, an 8-byte key hint, 64 bytes. Not a signature of anything:
 # what is signed is pinned in tests/fixtures/sig-v3/consensus__message.json.
@@ -150,7 +151,7 @@ TICKETS = {
 
 def called(**fields):
     says = {'v': 1, 'p': 'node:127.0.0.1:7000', 'via': '127.0.0.1:7000', 's': [], 't': 1_800_000_000_000,
-            'n': 117_964_800_000_000_001, 'o': '127.0.0.1:7001'} | fields
+            'n': 117_964_800_000_000_001, 'o': '127.0.0.1:7001', 'op': 0} | fields
     written = json.dumps(says, separators=(',', ':'), ensure_ascii=False).encode()
     return b'\0GWC' + u8(1) + struct.pack('>H', len(written)) + written + b'go'
 
@@ -163,7 +164,7 @@ CALLER_ENVELOPES = {
     'every-field': called(
         p='oidc:https://idp.example/ålice', s=['mesh:write', 'tool:*'], sig=CARRIED, m={'grant': {'action': 'tool:pay'}},
         r='account/7', cs={'f': 'f', 'k': 'a2V5', 'sig': 'c2ln'}, cn={'t': 1_799_999_999_999, 'i': '00000000000000ff', 'c': 3},
-        ot='eyJ.a.b', cm={'seq': 1}),
+        ot='eyJ.a.b', cm={'seq': 1}, op=0x99AABBCCDDEEFF01),
 }
 
 

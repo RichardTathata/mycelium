@@ -493,7 +493,11 @@ has no row for this feature. The tests: in [`src/mandate/grant.rs`](../../src/ma
     `503 not_durable`: the log on this node's disk did not take it. The node has ended the grant all the same and sent the revocation to the
     others. Repeat it until the disk takes it; the detail says whether the decision journal has it, without which a restart before then
     may forget it here.
-  - **Work under way** is stopped by the issuing node's signature alone, not by what a member writes.
+  - **Work under way** is stopped by the issuing node's signature alone, not by what a member writes. **While a member writes over the
+    grant's records without a pause, a provider may not get to read that signature**: the work may then go on until the member stops, or the
+    grant ends, an hour after its issue at most. *Not built.*
+  - **Under such a member a revocation may also be refused late**: it travels behind what the member writes. 1.6 s after the `200` is the most
+    seen, on slow cores; no limit is promised. A call that begins in that time may run.
   - **What can still hide a revocation**, until an honest answer comes or the grant ends, an hour after its issue at most. *Not built.*
     - A member deletes the record at `…/revoked` **and writes the grant's first checkpoint back**, while a provider is away. A node that comes back is
       not told of a deletion, and that checkpoint, which the issuing node did sign, says that nothing is revoked. Up, the issuing node writes both

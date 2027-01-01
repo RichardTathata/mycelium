@@ -1123,7 +1123,7 @@ pub(super) async fn gw_overlay_emit_reliable(
     }
     match dispatched {
         Ok(_) => Json(json!({ "ack": "acknowledged" })).into_response(),
-        Err(GatewayDispatchError::Rpc(super::rpc::RpcError::Timeout)) => Json(json!({ "ack": "timeout" })).into_response(),
+        Err(GatewayDispatchError::Rpc(super::rpc::RpcError::Timeout | super::rpc::RpcError::CalleeRestarted)) => Json(json!({ "ack": "timeout" })).into_response(),
         // #864: a request never handed on is unacknowledged too, read here as `emit_reliable` reads it in process (its
         // `AckResult` has two values): `timeout`, the safe direction, never a false negative (the maintainer's decision,
         // #865's review). This route does answer the gateway's other refusals before sending as 4xx/5xx
