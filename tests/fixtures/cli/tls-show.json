@@ -8,6 +8,7 @@
       "kind": "node",
       "names": "127.0.0.1:7973",
       "key_id": "<sha256>",
+      "public_key": "<sha256>",
       "endorsement": "valid",
       "first_issued_ms": "<ms>",
       "issued_by": "<contains: CA generation 0>",

@@ -37,6 +37,10 @@ certificate where the CA key is. The two-domain scaffold's
   `mycelium identity revoke --key <old> --stolen-since <time>` ([`revoke_identity_key`](../../src/agent/mod.rs), or
   `POST /gateway/identity/revoke`, in a build with `compliance`), signed by the new current key pair. `rotate_identity` is for the development posture, where the CA key is on the node
   ([cert rotation § Compromise remediation](../operations/cert-rotation.md#compromise-remediation--replace-the-key-then-say-when-it-was-stolen-soc-2-ws-b)).
+  `--key` is the `public key` that `mycelium tls show` prints for the old certificate, or its key id; `tls issue --force` prints the key it replaces,
+  and without `--key` the command lists the node's keys. Before it asks, `revoke` says whose key it is, since when it stands and which key
+  the node signs with now, and it sends nothing for that one (`a_stolen_key_is_replaced_and_revoked_by_what_the_commands_print`,
+  [`tests/cli_json.rs`](../../tests/cli_json.rs)).
 - **A replaced key retires by itself**, at a rotation and at the first start under a new key: there is nothing to turn on.
   `mycelium identity revocations` (`GET /gateway/identity/revoked`) lists the keys that have ended.
 - **A certificate is renewed without a new key or a restart**: `mycelium tls renew` on the CA's host, for one file or a directory; a node
@@ -44,7 +48,8 @@ certificate where the CA key is. The two-domain scaffold's
   days before the end the log, `/health`, `/stats` and `doctor` say so ([the steps](../operations/cert-rotation.md#renewing-a-certificate)).
 - **The fleet's CA can end any key it certified**, also the one a node signs with now, or one a thief holds that ranks higher:
   `mycelium tls revoke` on the CA's host, then `mycelium identity carry <file>` to any member
-  ([the steps](../operations/cert-rotation.md#when-the-node-cannot-the-ca-revokes)).
+  ([the steps](../operations/cert-rotation.md#when-the-node-cannot-the-ca-revokes)). It asks before it notes the newest key on its list for a node, and without a
+  terminal it needs `--yes` (`a_key_is_ended_from_the_cas_directory_and_carried_in`, [`tests/cli_json.rs`](../../tests/cli_json.rs)).
 - **A member is removed by an authority**, a key pair the nodes list (`membership_authorities`) and nobody's node key: `mycelium authority
   remove-member`, then `mycelium authority carry <file>` to any member ([the steps](../operations/cert-rotation.md#removing-a-member)). It
   cannot be undone. The node is refused at the handshake once seen. Each refused handshake is counted by
