@@ -82,7 +82,7 @@ This feature is turned on in code.
   client proves possession with its client-certificate key: an execution authority attached to the node is fed each
   client principal's current key, replaced only by a newer issuance
   ([`SharedExternalIssuers`](../../src/knowledge/issuer.rs)). A client key verifies a possession proof and nothing
-  else — no mandate, checkpoint, cohort declaration or removal (`verify_record_by` and `verify_signed_by` read configured keys only). The
+  else — no mandate, checkpoint, cohort declaration or removal (`verify_record_by` reads configured keys only). The
   issue signs the resource it evaluated into the grant (`bound:resource:{resource}`,
   [`grant_resource`](../../src/mandate/grant.rs)), and the revocation evaluates that one — `tool:{tool}@{provider}`
   for a client, the provider resolved at request time — so revoking needs no live provider — and the issuing node revokes it after a `rotate_identity` too, since the record

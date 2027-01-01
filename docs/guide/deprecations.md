@@ -214,7 +214,7 @@ the notice.
 | 264 | Rust code that calls `ExecutionAuthority::assess_arguments` or names `DigestForm`, `legacy_arguments_digest` or a `legacy_digest*` item; a dashboard on the three `legacy_digest_matches` fields of `GET /stats` | 3.0.0 | use the returned `Assessment` directly; drop the fields | **Yes** for Rust; no for `/stats` ([§264](#264-the-arguments-digest-used-before-2400-has-no-trace-left-in-the-api-300)) |
 | 265 | a node or fetcher that reads an AgentFacts document, board or stored field signed by 2.x; code that names `FactsForm`, `TraceDigestForm`, `signature_jcs_b64` or `signature_jcs`, or matches `TraceAdapterError` without a `_` arm; a tool that stores or joins `observation` record ids or parses their body; a dashboard on `mycelium_agentfacts_legacy_form_verified_total`; a holder of a trace anchor sealed by mycelium-reason 0.12.x; a publisher of a value nested past 122 levels; a signer whose document names, in `certification.publicKey`, a key other than the one it is served under, or that key in another encoding | 3.0.0 (#1104, #933) | upgrade every signer; publish each field again; read a document and a field by the methods §279 names; watch `mycelium_agentfacts_records_refused_total{record}`; check an old anchor with the release that sealed it | **Yes** for the Rust items; **no** for what no longer verifies and for the metric ([§265](#265-an-agentfacts-record-or-a-trace-anchor-outside-the-one-signed-form-does-not-verify-300-1104)) |
 | 266 | Rust code outside the defining crate that builds one of the settings types §266 lists with a struct expression, or destructures one without `..` | 3.0.0 | `X::default()`, or `X::new(…)` where a field is required, then assign what differs | **Yes** — `E0639`, or `E0638` for a pattern ([§266](#266-the-settings-types-an-embedder-builds-are-non_exhaustive-300)) |
-| 267 | an application that passes `GossipAgent::sign_with_identity` bytes that begin `mycelium/sig/` | 3.0.0 | sign with `GossipAgent::sign_app`; give your own messages another beginning | **No** — `sign_with_identity` answers `None` and logs why ([§267](#267-raw-signing-refuses-bytes-that-begin-myceliumsig-300)) |
+| 267 | nobody by itself: §309 | 3.0.0 | as §309 | |
 | 268 | **every fleet with `[tls]`**: its CA, every node's key and certificate, every client's certificate and every consent key; a CA made with another tool; a node that holds a CA's certificate and not its key, without `cert_pem`; a node whose `cert_pem` is not its own; code that calls `mint_ca_at` or `fleet_ca_subject`, or matches `HandshakeRefusal` or `CaCommitError` | 3.0.0 | make a new CA with `mycelium tls ca` and issue everything again under it ([§268](#268-a-fleet-has-an-id-and-30-takes-only-a-ca-and-keys-made-for-it-300)) | **Yes** for Rust; **no** for the files, which refuse the start by name |
 | 270 | **every domain in a federation, and each of its partners, at the same time**; code that builds a `FederatedCaller`, calls `verify_federated_call`, `verify_federated_credential`, `verify_descriptor`, `CatalogReply::verify` or `PresentedCall::signature_bytes`, sets `CallPolicy::require_body_binding`, calls `FederationEdge::new`, `with_signing_key` or `claim`, or `FederationClient::new` or `with_partner_key`, or names `TAG_POLICY` or `DomainPolicy::canonical_bytes`; a signer of credentials written outside this library; a staging deployment that shares production's domain name and trust bundle | 3.0.0 | give every domain a signing key and every partner its public half first; upgrade with every partner in one window; name the destination; delete the switch; give each environment its own domain name and keys ([§270](#270-a-federation-credential-names-its-destination-and-federated-partners-upgrade-together-300)) | **Yes** for Rust; **no** for the wire, where the older form is refused: HTTP 400 naming the upgrade at a 3.0 gateway, HTTP 401 at an older one |
 | 271 | code that builds a `mycelium_core::writer::WriterEntry` or `WriterTiming` by struct expression, calls `run_peer_writer`, or matches `mycelium_core::framing::ForwardHint`; an alert on `frames_dropped_on_evict` or `gossip_frames_dropped_on_evict_total` tuned to a small fleet's steady rise | 3.0.0 (#746, #990) | add `link`, `individual_drops` and `gone_at_most`; pass `link`; add an arm for `Own`; re-baseline the alert | **Yes** for the Rust items; no for the counters ([§271](#271-a-writer-notices-that-its-peer-has-gone-300)) |
@@ -244,6 +244,7 @@ the notice.
 | 298 | **a backup job, a sidecar, a log shipper or a person that reads a node's files as another user**; a node that is not always run as the same user | 3.0.0 | run the reader as the node's user ([§298](#298-what-a-node-keeps-on-disk-is-its-own-users-alone-to-read-300)) | **No** — the reader is refused by the file system |
 | 299 | code that calls `ExecutionAuthority::assess_call`, or matches `CancelRefusal`; whoever matches the cause of a refused `call:` mandate | 3.0.0 (#1225) | return what the store holds, a deletion included; treat `barred` as `revoked`; cancel again on `NotStanding` ([§299](#299-a-cancel-stands-against-what-a-member-writes-300-1225)) | **Yes** for `assess_call`; **no** for the two names |
 | 304 | every fleet with `[tls]`, a year after its certificates were made | 3.0.0 | renew the certificates once a year ([§304](#304-a-certificate-lasts-a-year-300)) | **No** |
+| 309 | an application that signs or checks data of its own with `GossipAgent::sign_with_identity`, `verify_signed_by`, `tls::sign_bytes` or `tls::verify_bytes` | 3.0.0 | sign with `GossipAgent::sign_app`, check with `sig::verify_app`, and sign stored data again | the compiler, for the first two; search for the `tls` ones |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -2905,7 +2906,7 @@ possession proof signed by its client key.
   `TrustedExternalIssuers` gained `set_client_key(issuer, issued, key)` (it replaces a held key only with a newer
   issuance), `client_key` and `verify_client`. A clone of a `SharedExternalIssuers` is the same set. An attached
   execution authority's set is fed each client principal's current key. A client key verifies a grant holder's
-  possession proof and nothing else: `verify_signed_by` reads configured keys only, so no mandate, checkpoint, cohort
+  possession proof and nothing else: `verify_signed_by` (gone in 3.0.0, §309; `verify_record_by` now) reads configured keys only, so no mandate, checkpoint, cohort
   declaration, head, record or removal verifies under one.
 - **The digest a grant binds** is still the mandate `arguments_digest`, which differs across languages for floats in
   exponent form. That defect is open as `identity-and-lifecycle.md` §9 O1.
@@ -9298,7 +9299,7 @@ unauthorised advertiser. Now:
 
 - **A policy reaches beyond `resolve` only when signed by a configured capauthz authority.** A node names its
   authorities with `with_capauthz_authorities(authorities, external)` — the shape of `with_membership_authorities`:
-  issuers verified through configured keys only (`verify_signed_by`, `Authenticity::Current`), never a client's and
+  issuers verified through configured keys only (`verify_signed_by`, since 3.0.0 `verify_record_by`; `Authenticity::Current`), never a client's and
   never the writer's own. The signature binds the path (`ns`, `name`), the roles, the issuer and the time. An operator
   holding an authority's key writes with `set_capability_authz_signed`; `set_capability_authz` (and the consensus path)
   signs only where an authority is this node's own member issuer (`member:{this node}`), and otherwise writes the
@@ -12414,24 +12415,9 @@ the two defaults.
 
 ## 267. Raw signing refuses bytes that begin `mycelium/sig/` (3.0.0)
 
-**What changes.** `GossipAgent::sign_with_identity` signs the bytes it is given, except those that begin `mycelium/sig/`: it
-answers `None`, as it does on a node without an identity, and logs why. A software consent key signs no
-bytes of a caller's at all ([§281](#281-a-clients-call-a-proof-of-possession-and-a-decision-are-signed-for-one-fleet-300)).
-
-**Why.** That is how the bytes of the [signing envelope](../reference/signatures.md) begin. A node promises that a signature
-in that form is about the kind of record it names, and a function that signs whatever it is handed cannot keep that.
-
-**Who is affected.** Only a caller whose own messages begin so. Every other message is signed as before.
-
-**What you do.** Sign an application's data with `GossipAgent::sign_app`, which puts it in the envelope under a name of the
-application's own, and check it with `sig::verify_app`.
-
-**Will the compiler tell me?** **No.** It is a refusal at run time.
-
-- ***Check:*** `cargo test --lib --features tls -- raw_signing_refuses`; `cargo test -p mycelium-core --features tls --lib --
-  the_signing_envelopes_bytes_are_refused`.
-- **Code:** `src/agent/mod.rs` (`sign_with_identity`, `sign_app`), `mycelium-core/src/consent_key.rs`,
-  `mycelium-core/src/sig.rs` (`is_enveloped`).
+A software consent key signs no bytes of a caller's at all
+([§281](#281-a-clients-call-a-proof-of-possession-and-a-decision-are-signed-for-one-fleet-300)), and neither does a node:
+`GossipAgent::sign_with_identity` is gone ([§309](#309-a-node-signs-an-applications-data-under-the-applications-name-and-not-bytes-as-they-are-handed-over-300)).
 
 ## 268. A fleet has an id, and 3.0 takes only a CA and keys made for it (3.0.0)
 
@@ -13881,3 +13867,31 @@ renews its own certificate. Keep an eye on hosts whose clock may be wrong at the
 
 - ***Check:*** `mycelium tls show <directory of certificates>` names the days each has left; `cargo test -p mycelium-core --features tls --lib -- a_certificate_lasts_a_year a_node_does_not_start`.
 - **Code:** `set_not_after_for_issue`, `CERT_LIFETIME_MS`, `CA_LIFETIME_MS` and `pre_issued` (`mycelium-core/src/tls.rs`), `src/agent/renewal.rs`.
+
+## 309. A node signs an application's data under the application's name, and not bytes as they are handed over (3.0.0)
+
+**What changes.** `GossipAgent::sign_with_identity` is gone. It signed whatever it was given with the node's identity key, so what a signature was about
+was the caller's to say, and anybody who could hand the caller bytes could say it.
+
+| You had | Now |
+|---|---|
+| `agent.sign_with_identity(bytes)` | `agent.sign_app("name", bytes)`: signed as `app/name`, in the node's fleet |
+| `tls::verify_bytes(&key, bytes, &sig)` on such a signature | `sig::verify_app(fleet, &AppName::new("name")?, &keys, bytes, &sig)`, with the fleet's id (`GossipAgent::fleet_id`) and the keys that `GossipAgent::trusted_identity_keys` gives for that node. Ask for them at each check and do not keep them: a key can be revoked |
+
+`knowledge::issuer::verify_signed_by` is gone too: nothing in the library is signed in the form it read. For a member's or an authority's record use
+`verify_record_by` with the record's domain, for an application's data `sig::verify_app`.
+
+`mycelium_core::tls::sign_bytes` and `tls::verify_bytes` are hidden from the documentation: a call still compiles. They are for this
+library alone, and in this repository `scripts/check-signature-sites.py` refuses a new call. Do not call them, nor what is in `mycelium_core::unenveloped`, which makes the three records of this library that are
+[not in the envelope](../reference/signatures.md#what-is-signed-outside-the-envelope). That is public only because `mycelium` and
+`mycelium-core` are two crates.
+
+**Who is affected.** An application that signs or checks data of its own with a node's key. **Signatures it has stored do not verify any more as they are:** sign the
+data again with `sign_app`, or keep a copy of the old check, `ed25519_dalek::VerifyingKey::verify_strict` over the bare bytes, for the old data alone.
+
+**Will the compiler tell me?** Of `sign_with_identity` and `verify_signed_by`, yes. Of `tls::sign_bytes` and `tls::verify_bytes`, no: search for them.
+
+- ***Check:*** `cargo check` of your crate, and `grep -rnE 'tls::(sign|verify)_bytes'` over it. In this repository, `cargo test --lib --features tls -- an_application_signs_under_its_own_name_alone
+  test_wsf_public_identity_signing`; `cargo test -p mycelium-core --features tls --lib -- unenveloped`.
+- **Code:** `src/agent/mod.rs` (`sign_app`), `mycelium-core/src/unenveloped.rs`, `mycelium-core/src/sig.rs` (`verify_app`),
+  `scripts/check-signature-sites.py`.

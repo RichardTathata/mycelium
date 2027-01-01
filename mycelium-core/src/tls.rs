@@ -4825,17 +4825,17 @@ mod imp {
 
     // ── Public helpers ────────────────────────────────────────────────────
 
-    /// Sign `msg` as it is with a key the caller holds.
-    ///
-    /// **The one raw signing function that does not refuse the signing envelope's bytes** ([`crate::sig::is_enveloped`]).
-    /// Its callers build the message themselves, and whoever holds the key could sign without it. Never pass it bytes
-    /// somebody else handed over: a function that signs those refuses `mycelium/sig/` first, as
-    /// `GossipAgent::sign_with_identity` does.
+    /// Sign `msg` as it is with a key the caller holds: the raw operation under [`crate::unenveloped`] and the CA's certificates. Not for
+    /// anything new: sign a record with [`crate::sig::sign`], an application's data with [`crate::sig::sign_app`]. No new call passes
+    /// `scripts/check-signature-sites.py`, and it is to become private to this crate.
+    #[doc(hidden)]
     pub fn sign_bytes(key: &SigningKey, msg: &[u8]) -> [u8; 64] {
         use ed25519_dalek::Signer;
         key.sign(msg).to_bytes()
     }
 
+    /// Is `sig` the strict Ed25519 signature of `msg` under this key? As [`sign_bytes`]: not for anything new.
+    #[doc(hidden)]
     pub fn verify_bytes(pub_key_bytes: &[u8; 32], msg: &[u8], sig: &[u8]) -> bool {
         let Ok(vk) = VerifyingKey::from_bytes(pub_key_bytes) else { return false };
         let Ok(arr): Result<[u8; 64], _> = sig.try_into() else { return false };

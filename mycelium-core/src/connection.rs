@@ -6,8 +6,6 @@ use crate::framing::{
     GossipUpdate, SyncEntry, WireMessage, ANTI_ENTROPY_NONCE, DATA_TAG,
     NONCE_OFFSET, TTL_OFFSET,
 };
-#[cfg(feature = "tls")]
-use crate::framing::canonical_sign_bytes;
 use crate::signal::{parse_own_grp_key, Signal, SignalScope};
 use crate::store::{apply_and_notify_reporting, intern_key, store_hash_acc};
 use crate::node_id::NodeId;
@@ -249,10 +247,6 @@ pub struct ConnContext {
 /// How often a per-connection warning gate lets a repeated warning through.
 const WARN_EVERY_NS: u64 = 60_000_000_000;
 
-/// The domain tag of an identity proof — the same bytes as `mycelium::agent::helpers::IDENTITY_PROOF_DOMAIN`
-/// (the agent's own encoder is what the identity-exemption tests sign with, so a drift fails them).
-#[cfg(feature = "tls")]
-const IDENTITY_PROOF_DOMAIN: &[u8] = b"mycelium.identity/proof/1";
 /// The sealed identity record's version byte (`helpers::SEALED_IDENTITY_V1`).
 #[cfg(feature = "tls")]
 const SEALED_IDENTITY_V1: u8 = 1;
@@ -344,10 +338,7 @@ fn self_authenticating_identity(ctx: &CoreCtx, update: &GossipUpdate) -> Identit
     let mut signer = [0u8; 32];
     signer.copy_from_slice(&proof[..32]);
     if !history.chunks_exact(32).any(|k| k == signer) { return IdentityFrame::Other; }
-    let mut message = IDENTITY_PROOF_DOMAIN.to_vec();
-    message.extend_from_slice(&(history.len() as u32).to_le_bytes());
-    message.extend_from_slice(history);
-    if !crate::tls::verify_bytes(&signer, &message, &proof[32..]) { return IdentityFrame::Other; }
+    if !crate::unenveloped::identity_history_is_by(&signer, history, &proof[32..]) { return IdentityFrame::Other; }
     // Post-360 plan row Q: a key `n` has revoked proves nothing for `n`, first sighting or not.
     if ctx.is_key_revoked(&node, &signer) {
         return IdentityFrame::Revoked;
@@ -1530,14 +1521,9 @@ pub async fn handle_connection(
                         if let Some(standing) = task_ctx.key_standing.get(&signer_node) {
                             held.extend(standing.anchored.iter().flatten().copied());
                         }
-                        let canonical = canonical_sign_bytes(&update);
-                        let (lo, hi)  = &signature;
-                        let mut sig_bytes = [0u8; 64];
-                        sig_bytes[..32].copy_from_slice(lo);
-                        sig_bytes[32..].copy_from_slice(hi);
-                        // The tagged message only (`kv_signing_message`): no other form of a KV signature is read.
-                        let tagged = crate::framing::kv_signing_message(&canonical);
-                        if !pub_key_set.iter().any(|k| crate::tls::verify_bytes(k, &tagged, &sig_bytes)) {
+                        // The tagged message only: no other form of a KV signature is read.
+                        let signed = crate::unenveloped::SignedKvUpdate::of(&update, &signature);
+                        if !pub_key_set.iter().any(|k| signed.is_by(k)) {
                             // Row Q: say so when the signature is good under a key the node has
                             // revoked — a compromised key still in use, counted for the operator.
                             // Only on this failure path; a valid frame pays nothing for it. A key held and
@@ -1546,7 +1532,7 @@ pub async fn handle_connection(
                             // identity record, which any member can write, is no answer.
                             let signed_by = held.iter()
                                 .filter(|k| !pub_key_set.contains(k))
-                                .find(|k| crate::tls::verify_bytes(k, &tagged, &sig_bytes));
+                                .find(|k| signed.is_by(k));
                             if signed_by.is_some_and(|k| task_ctx.is_key_revoked(&signer_node, k)) {
                                 seen.mark_and_check(update.nonce, ts);
                                 let retired = signed_by.is_some_and(|k| task_ctx.is_key_retired(&signer_node, k));
