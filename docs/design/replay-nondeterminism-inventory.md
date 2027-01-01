@@ -490,7 +490,7 @@ and `writer.rs`'s, are on no recorded path.
 - **25 ms convergence polls with a step-counted 1 s budget:** `consensus_handle.rs` `elect/converge` and
   `lock/converge`, `fleet_history.rs` `ae/seat-converge`. They run only after a commit, and no recorded run takes them.
 - **Periodic loops with work between steps:** `call_issuer.rs` `authority/collect`, `membership_ops.rs`
-  `membership/ingest`, `agent/mod.rs` `authority/sweep` (its interval read each pass), `mcp_declared.rs`
+  `membership/ingest`, `agent/gateway_authority.rs` `authority/sweep` (its interval read each pass), `mcp_declared.rs`
   `mcp_bridge/probe`. Each runs only when configured, and the replay class's unit, the corpus and the decision-trace
   node configure none. These drift by the work's wall time as well. The form for them is a `SleepGrid` or a `Burst`
   `Ticker`, as the wiki's rule says; a `Ticker` also completes its first tick at once (tokio's interval contract), so
