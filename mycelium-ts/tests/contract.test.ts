@@ -7,7 +7,7 @@
  * Written first and seen failing against the SDK before the fixes (the commit names which).
  */
 
-import { MyceliumAgent } from "../src/agent";
+import { CalleeRestartedError, MyceliumAgent } from "../src/agent";
 import { sseStream } from "../src/sse";
 
 type Seen = { url: string; method: string; body: string | null };
@@ -158,6 +158,15 @@ describe("verbs the review did not reach (the 2026-10-06 sweep of every verb aga
     await expect(agent().rpcCall("127.0.0.1:1", "echo")).rejects.toMatchObject({ name: "TimeoutError" });
     mockFetch(`{"error":"timeout"}`, 504);
     await expect(agent().scatterGather(["127.0.0.1:1"], "echo")).rejects.toMatchObject({ name: "TimeoutError" });
+  });
+
+  it("a call whose target restarted is a timeout to whoever catches one, and has a type of its own", async () => {
+    mockFetch(`{"ok":false,"error":"callee_restarted"}`, 504);
+    const e = await agent().rpcCall("127.0.0.1:1", "echo").catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(CalleeRestartedError);
+    expect((e as Error).name).toBe("TimeoutError");
+    mockFetch(`{"error":"timeout"}`, 504);
+    expect(await agent().rpcCall("127.0.0.1:1", "echo").catch((x: unknown) => x)).not.toBeInstanceOf(CalleeRestartedError);
   });
 
   it("the package root exports the stream error a caller is told to catch", async () => {

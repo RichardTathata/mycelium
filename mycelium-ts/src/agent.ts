@@ -341,6 +341,20 @@ export class SupersededError extends Error {
   }
 }
 
+/**
+ * The node a call went to restarted while the call was under way (HTTP 504 `callee_restarted`).
+ *
+ * **Unknown, as a timeout is, never a negative**: its last process may have run the call; its new one did not. So its `name` is
+ * `TimeoutError`, and it comes sooner. Send the call again only if it may run twice.
+ */
+export class CalleeRestartedError extends Error {
+  readonly status = 504;
+  constructor(what: string) {
+    super(`${what}: the target restarted; the call may have run, or not`);
+    this.name = "TimeoutError";
+  }
+}
+
 /** A stream refused `403 protected_kind` at open, as the typed error; any other refusal stays the generic one. */
 function protectedKindRefusal(kind: string): (status: number, body: unknown) => Error | undefined {
   return (status, body) => {
@@ -522,6 +536,9 @@ export class MyceliumAgent {
     // 504 is the gateway's answer to an expired deadline (`rpc/call`, `scatter`): a
     // `TimeoutError`, as the README promises and the Python SDK raises — not a generic failure.
     if (resp.status === 504) {
+      let body: { error?: string } = {};
+      try { body = JSON.parse(text) ?? {}; } catch { /* not JSON: fall through */ }
+      if (body.error === "callee_restarted") throw new CalleeRestartedError(`${method} ${path}`);
       throw Object.assign(new Error(`${method} ${path} timed out: ${text}`), { name: "TimeoutError" });
     }
     throw new Error(`${method} ${path} failed: ${resp.status} ${text}`);
@@ -977,7 +994,8 @@ export class MyceliumAgent {
   // ── RPC ───────────────────────────────────────────────────────────────────
 
   /**
-   * Blocking point-to-point RPC call. Throws `TimeoutError` if no reply arrives. `timeoutSecs` is
+   * Blocking point-to-point RPC call. Throws `TimeoutError` if no reply arrives; a {@link CalleeRestartedError}, as unknown and of the
+   * same name, if the target restarted meanwhile. `timeoutSecs` is
    * whole seconds, a fraction rounded up (the gateway clamps to 1–300).
    *
    * Protected kinds (`mcp.invoke`, `skill.invoke`, `llm.invoke`, and any the operator lists) are
