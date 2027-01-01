@@ -350,6 +350,11 @@ path              = "examples/llm_agent.rs"
 required-features = ["cli"]                    # its logging setup is tracing-subscriber
 
 [[example]]
+name              = "companions_node"
+path              = "examples/companions_node.rs"
+required-features = ["gateway"]                # both companions' routes
+
+[[example]]
 name              = "three_node_demo"
 path              = "examples/three_node_demo.rs"
 required-features = ["consensus", "cli"]

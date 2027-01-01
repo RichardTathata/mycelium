@@ -893,7 +893,7 @@ until curl -sf "http://127.0.0.1:9312/gateway/kv/keys?prefix=sys/caller-context/
 
 cd mycelium-py
 pip install -e ".[dev]"
-MYCELIUM_LIVE_REQUIRED=1 MYCELIUM_TEST_HOST=127.0.0.1 MYCELIUM_TEST_PORT=9312 pytest tests/live -v
+MYCELIUM_LIVE_REQUIRED=1 MYCELIUM_TEST_HOST=127.0.0.1 MYCELIUM_TEST_PORT=9312 MYCELIUM_COMPANIONS_PORT=9333 pytest tests/live -v
 ```
 
 Run `tests/live` on its own. A whole-directory `pytest tests/` with `MYCELIUM_TEST_HOST` set also runs the

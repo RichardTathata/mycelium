@@ -68,6 +68,25 @@ what is each one's own is below.
 - **What a mirror has:** every change, whatever its size, a moment after the primary accepted it. An item that no message could carry, about 10.4 MB with its stage and key or its
   attributes, is refused wherever it is put, with the limit and HTTP 413. A name or value over 65 535 bytes is refused too (HTTP 400).
 
+### Upgrading from 2.x
+
+3.0 reads no log of 2.x and does not talk to a 2.x node. So a space or a board is emptied with 2.x, and begins anew with 3.0. All nodes and all clients of one
+namespace change together; another namespace can wait.
+
+1. **Stop the producers.** With the 2.x clients let the workers finish: a tuple space is empty when `GET /gateway/tuple/depth` shows `depth` 0 and `inflight` 0 at every stage, a board when
+   `GET /gateway/bb/depth` shows `available` 0 and `inflight` 0. Facts that nobody will ack: `read` them and keep them, to post them again in step 6.
+2. **Stop the workers, then the nodes.** Look at the two depths once more before the last node goes.
+3. **Move each log file aside**, `wal_path` and `wal_path.lock`, on every node. Keep it until you are sure. Set `wal_path` to a folder, or leave it: 3.0 makes the
+   folder there. If a file is left, the node says `is a tuple-space log of Mycelium 2.x` (or `a blackboard log`), names it, and does not start the store.
+4. **Start the 3.0 nodes**, the primary with `start_empty = true` for this one start. Without it an empty primary that was given peers waits up to 20 s for a store that holds
+   something. Wait until `status()` says `Serving` on one node and `Mirror` on the others, then take `start_empty` away.
+5. **Set the policy on who may serve again**, if you have one: on `tuple/{ns}.store` or `blackboard/{ns}.store`, and no longer on `{ns}.primary`.
+6. **Start the 3.0 workers, then the producers**, and post the facts that you kept. They get new ids.
+
+- **Why empty:** an effect that was committed under 2.x is not recognised by its [destination](../features/destination-commit.md), so work that crossed the upgrade would be done twice.
+- **A 2.x client against a 3.0 node** gets ids it cannot read: Python fails on `int(...)`. One that sends an old number gets a 400 that names the new form.
+- **Back to 2.x:** while the files are aside you can start 2.x with them. What was put with 3.0 is not in them.
+
 ## Two primaries of one namespace
 
 **They become one by themselves**, after a partition or a slow start, without an operator. (The wiki's curators do so by their own sentinel, below.) A partition longer
