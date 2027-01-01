@@ -179,7 +179,7 @@ test("a protected_key answer on a log read is not turned into a stream error", a
 const SLOT_DOOR = "locks are taken through POST /gateway/overlay/lock/acquire (consensus:write)";
 const GROUPS = [{ group: "g", quorum: 0.5 }];
 
-test.each(["lock/x", "cn/r/award", "capauthz/ns/name"])("crossGroupPropose on %s throws ProtectedSlotError carrying the route", async (slot) => {
+test.each(["lock/x", "cn/r/award"])("crossGroupPropose on %s throws ProtectedSlotError carrying the route", async (slot) => {
   stub({ ok: false, error: "protected_slot", message: SLOT_DOOR }, 403);
   const err: any = await agent().crossGroupPropose(slot, v, GROUPS).catch((e) => e);
   expect(lastMethod).toBe("POST");

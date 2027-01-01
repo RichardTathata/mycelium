@@ -98,7 +98,7 @@ SE9 = { chapter = 7, name = "Telling a provider who called the gateway", feature
 SE10 = { chapter = 7, name = "The hosts a node may call", features = ["egress-allow-list"], examples = ["egress_guard"] }
 SE11 = { chapter = 7, name = "Credentials added on the way out", features = ["credentials-at-egress"], examples = ["egress_guard"] }
 SE12 = { chapter = 7, name = "Agents that reach nothing but their gateway", features = ["confined-fleet"], examples = ["confined_fleet_node", "egress_guard"] }
-SE13 = { chapter = 7, name = "Roles, and who may use a capability", examples = ["identity_one_record", "private_mesh"] }
+SE13 = { chapter = 7, name = "Roles, who may use or offer a capability, and removing a member", surfaces = ["cli:authority", "route:/gateway/authority/carry"], examples = ["identity_one_record", "private_mesh"] }
 SE14 = { chapter = 7, name = "Key exchange that also resists a quantum computer", examples = ["private_mesh"] }
 SE15 = { chapter = 7, name = "Calls between separate organisations", features = ["federation"], surfaces = ["route:/gateway/federation/*", "py:federation", "ts:federation"], examples = ["foodbank_federation"] }
 SE16 = { chapter = 7, name = "Trust that does not pass through a third party", examples = ["federation_trust_is_not_transitive", "foodbank_federation"] }

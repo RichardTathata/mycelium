@@ -559,12 +559,12 @@ this section.
     (`snapshot.bin` + `wal.bin`) at its **latest** state, copied quiesced. Safe; no migration. (The record's
     crash-survival is `an_acceptors_record_survives_a_crash_without_a_snapshot`.)
   - **Retire** — the state is gone or not provably latest: never reissue the identity empty; sign a `MemberRemoval`
-    naming the `NodeId` and every key it held (`src/agent/membership_ops.rs:22-55`, published under
+    naming the `NodeId` and every key it held (`src/agent/standing.rs`, published under
     `sys/membership/removed/{node}`) and count the group one member smaller — and **leave its `grp/` entry
     alone**: `electorate_door` refuses every proposal on a group whose live roster differs from the member set
     (`ElectorateMismatch`, `src/consensus.rs:2299`), so tidying the dead member out of the group stops the group.
     Migrating the group — retiring it as a whole into a successor — is the procedure above.
-  - **Removal forecloses restore.** The ledger is monotonic — no un-removal (`src/membership.rs:20`); a removed key is
+  - **Removal forecloses restore.** The ledger is monotonic — no un-removal (`mycelium-core/src/tls/standing.rs`); a removed key is
     refused at the TLS handshake (`mycelium-core/src/tls.rs:570-579`) and a frame from a removed `NodeId` is dropped at
     the connection whatever key it carries (`mycelium-core/src/connection.rs:392`, `:678`), so a certificate reissued
     for the address does not readmit it. Decide restore or retire before signing.

@@ -76,7 +76,9 @@ node, or take one snapshot of the file system. A copy of a directory that is bei
 - [ ] The key that signs certificates is on **no** node. Whoever has it can make new members. Use
       `mycelium tls issue` on another machine.
 - [ ] Production and test have different certificate authorities. `mycelium tls show` names the fleet that a directory belongs to.
-- [ ] Somebody is named who may remove a member, and that has been practised.
+- [ ] You can remove a member. That takes a key of its own, made beforehand and kept on no node. **Every node lists it** in
+      `membership_authorities`. On the day it is needed it is too late to spread it. Practise it on a test fleet
+      ([remove a member](../operations/cert-rotation.md)).
 
 **The gateway**
 

@@ -44,6 +44,8 @@ mycelium doctor node.toml
 | field | default | variable | what it does |
 |---|---|---|---|
 | tls | none | | <a id="tls"></a>Certificates between nodes: [below](#the-table-tls). **Without it, whoever reaches the port is a member** |
+| membership_authorities | `[]` | `GOSSIP_MEMBERSHIP_AUTHORITIES`, with commas | <a id="membership_authorities"></a>The keys that may remove a member ([how](../operations/cert-rotation.md#removing-a-member)). The same on every node. If you take a key off the list, all that it signed counts for nothing. `mycelium authority keygen` prints the line. It needs `[tls]` |
+| capability_authorities | `[]` | `GOSSIP_CAPABILITY_AUTHORITIES`, with commas | <a id="capability_authorities"></a>The keys whose word counts on [who may offer a capability](../operations/rbac.md#who-may-provide-a-capability). With none, no such rule holds here, and those it meets are counted |
 | require_identity_proofs | `true` | `GOSSIP_REQUIRE_IDENTITY_PROOFS` | <a id="require_identity_proofs"></a>A node must prove that a key is its own. Leave it on |
 | max_clock_drift_ms | `300000` | `GOSSIP_MAX_CLOCK_DRIFT_MS` | <a id="max_clock_drift_ms"></a>How far the clocks of two nodes may be apart. 0 turns the limit off. A gateway that cannot know what it answered before its start refuses signed answers to grants for this long ([grants](../features/grants.md)) |
 

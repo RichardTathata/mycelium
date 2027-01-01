@@ -357,7 +357,7 @@ a call in flight.
    |---|---|
    | `tasks.rs:772, 792, 857, 939` (`evict_peer_writer`) | Evict the lane too. |
    | `swim.rs:278` (SWIM's death of a member) | Evict the lane. |
-   | **`membership_ops.rs:56`, C5 member removal** (a blind `writers.pin().remove`) | Remove the lane and signal its shutdown, or an mTLS lane stays open to a removed member. |
+   | **`standing.rs` `remove_member`, C5 member removal** (a blind `writers.pin().remove`) | Remove the lane and signal its shutdown, or an mTLS lane stays open to a removed member. |
    | `lifecycle.rs:1519-1524`, the shutdown sweep | Sweep lanes, and the outbound count waits for them. |
    | `tasks.rs:1145-1154`, `reap_finished_writers` | Reap lanes and publish the lane gauge. |
    | `topology.rs` `disconnect_peer`, `peer_drop_counts` | Close the lane; drops reported apart. |

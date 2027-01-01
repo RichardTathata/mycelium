@@ -34,6 +34,7 @@ Do not check what you get with [`declaration.schema.json`](declaration.schema.js
 | `declare`, also with `--watch` | `mycelium.declare/1`, one line for each event | [declared](../../tests/fixtures/cli/declare.json), [refused](../../tests/fixtures/cli/declare-refused.json), [others](../../tests/fixtures/cli) |
 | `tls ca`, `issue`, `commit`, `renew`, `revoke`, `pin`, `show` | `mycelium.tls/1` | [a CA](../../tests/fixtures/cli/tls-ca.json), [for a node](../../tests/fixtures/cli/tls-issue-node.json), [for a client](../../tests/fixtures/cli/tls-issue-client.json), [renewed](../../tests/fixtures/cli/tls-renew.json), [others](../../tests/fixtures/cli) |
 | `identity revocations`, `revoke`, `carry` | `mycelium.identity/1` | [the list](../../tests/fixtures/cli/identity-revocations.json), [revoked](../../tests/fixtures/cli/identity-revoke.json), [carried](../../tests/fixtures/cli/identity-carry.json) |
+| `authority keygen`, `remove-member`, `capability-policy`, `sign-again`, `show`, `carry` | `mycelium.authority/1` | [a key](../../tests/fixtures/cli/authority-keygen.json), [a removal](../../tests/fixtures/cli/authority-remove-member.json), [a policy](../../tests/fixtures/cli/authority-capability-policy.json), [signed again](../../tests/fixtures/cli/authority-sign-again.json), [carried](../../tests/fixtures/cli/authority-carry.json) |
 | `skills list`, `get <name>` | `mycelium.skills/1` | [the list](../../tests/fixtures/cli/skills-list.json), [one guide](../../tests/fixtures/cli/skills-get.json) |
 | `dev consent approve`, `revoke` | `mycelium.dev.consent/1`, one line for each request. They always print JSON | its fields are those of [`Answer::line`](../../src/dev_consent.rs) |
 
@@ -144,6 +145,17 @@ In `show`, each of `files` has a `path` and a `kind`: `ca`, `node`, `client`, `c
 | `carry` | `revocation` |
 
 A revocation has `node`, `revoked_key`, `kind` (`stolen` or `retired`), `cut_off_ms` (from when on the key counts for nothing), `cut_off` (the same as a clock stamp), `written_ms`, `revoked_by` and `reason`, which may be `null`.
+
+## `mycelium authority … --format json` — `mycelium.authority/1`
+
+| `command` | Fields |
+|---|---|
+| `keygen` | `directory`, `authority` (what you write into the list of each node), `fleet_id` |
+| `remove-member`, `capability-policy`, `carry`, `show` | `record` |
+| `sign-again` | `authority` (the new one), `records` |
+
+A record has `says` (`member_removed` or `capability_policy`), `reason`, `issued_at_ms`, `authority`, and `can_be_undone`, which is `false` for a removal. A removal names the `node` and its `keys`, a policy the `capability` and the `required_roles`. `file` is where it was written. After
+`carry` there are also `in_force` and `stored`.
 
 ## `mycelium skills … --format json` — `mycelium.skills/1`
 

@@ -316,7 +316,7 @@ name = "Node identity, proofs and revocation"
 page = "node-identity.md"
 example = "identity_one_record"
 example_watch = ["fleet_id", "tls_show"]
-ids = ["guarantee:id.proofs_required", "guarantee:id.ca_key_off_node", "guarantee:id.revocation_authority"]
+ids = ["guarantee:id.proofs_required", "guarantee:id.ca_key_off_node", "guarantee:id.revocation_authority", "guarantee:id.removal_authority"]
 
 [[feature]]
 name = "Signing envelope"
@@ -427,7 +427,7 @@ plans = ["docs/plans/external-engineering-review-2026-11-26.md"]
 name = "Capability discovery"
 page = "capability-discovery.md"
 example = "hello_capability"
-ids = ["rule:cap.match", "concept:capability"]
+ids = ["rule:cap.match", "concept:capability", "guarantee:cap.provider_policy"]
 
 [[feature]]
 name = "Groups and governed membership"

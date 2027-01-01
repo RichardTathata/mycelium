@@ -69,9 +69,9 @@ const DROP: &str = "drop";
 /// Slot families the substrate's exclusive verbs propose in — safety-sensitive **by definition**:
 /// `distributed_lock` and the lock route (`lock/`), `elect_leader` and the election route (`leader/`),
 /// `consistent_set` and its route (`consistent/`), and an electorate's own decisions (`electorate/`). With
-/// `is_fleet_exclusive_slot`'s `capauthz/` and commitment awards, these are what every acceptor refuses
+/// `is_fleet_exclusive_slot`'s commitment awards, these are what every acceptor refuses
 /// across the cluster once the fleet marks an electorate.
-pub const SAFETY_SLOT_FAMILIES: &[&str] = &["lock/", "leader/", "consistent/", "capauthz/", ELECTORATE_SLOT_PREFIX];
+pub const SAFETY_SLOT_FAMILIES: &[&str] = &["lock/", "leader/", "consistent/", ELECTORATE_SLOT_PREFIX];
 
 static RECORDS_REFUSED: AtomicU64 = AtomicU64::new(0);
 
@@ -607,7 +607,7 @@ pub(crate) fn groups_with_records(ctx: &TaskCtx) -> Vec<String> {
     }
 }
 
-/// The slots of the cluster-scoped exclusive verbs — `lock/`, `consistent/`, `capauthz/`, a commitment award
+/// The slots of the cluster-scoped exclusive verbs — `lock/`, `consistent/`, a commitment award
 /// (`cn/{requirement}/award`) and a consumer-group log claim (`clog/{stream}/{group}/claim`). They are decided in the fleet's electorate group (or the whole cluster
 /// when none is marked) and **nowhere else**: a group-scoped proposal for one on any other group is refused,
 /// so two groups never decide the same `consensus/committed/{slot}` (round 2, finding 2c).
@@ -621,7 +621,7 @@ pub fn is_fleet_exclusive_slot(slot: &str) -> bool {
 /// (`SLOT_FAMILIES`, `src/agent/http/authz.rs`) is held against it: a family added here fails
 /// `every_slot_family_is_classified_for_the_slot_routes` until the slot routes classify it.
 #[cfg(feature = "consensus")]
-pub(crate) const FLEET_EXCLUSIVE_PREFIXES: &[&str] = &["lock/", "consistent/", "capauthz/"];
+pub(crate) const FLEET_EXCLUSIVE_PREFIXES: &[&str] = &["lock/", "consistent/"];
 
 /// [`is_fleet_exclusive_slot`]'s families matched by a head and a last segment: a commitment's award
 /// (`cn/{requirement}/award`) and a consumer group's claim (`clog/{stream}/{group}/claim`).

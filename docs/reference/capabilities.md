@@ -129,7 +129,7 @@ example shows it on its own.
 | <a id="se10"></a>The hosts a node may call | [Egress allow-list](../features/egress-allow-list.md) | — |
 | <a id="se11"></a>Credentials added on the way out | [Credentials attached at egress](../features/credentials-at-egress.md) | — |
 | <a id="se12"></a>Agents that reach nothing but their gateway | [Confined fleet (agent pods reach only their gateway)](../features/confined-fleet.md) | [`confined_fleet_node`](../../examples/README.md#the-capability-matrix) |
-| <a id="se13"></a>Roles, and who may use a capability | — | [`identity_one_record`](../../examples/README.md#the-capability-matrix) |
+| <a id="se13"></a>Roles, who may use or offer a capability, and removing a member | — | [`identity_one_record`](../../examples/README.md#the-capability-matrix) |
 | <a id="se14"></a>Key exchange that also resists a quantum computer | — | — |
 | <a id="se15"></a>Calls between separate organisations | [Federated domains](../features/federation.md) | [`foodbank_federation`](../examples/foodbank-federation.md) |
 | <a id="se16"></a>Trust that does not pass through a third party | — | [`federation_trust_is_not_transitive`](../../examples/README.md#the-capability-matrix), [`foodbank_federation`](../examples/foodbank-federation.md) |

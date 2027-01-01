@@ -159,6 +159,17 @@ pub(crate) fn caller_admitted(
     })
 }
 
+/// Is `advertiser` one of the nodes that may provide a capability requiring one of `required` roles? It is when it holds at least
+/// one of them by a claim its own live key signed (`sys/role/{advertiser}`). A forged claim, or one under a key that has ended,
+/// reads as no roles.
+pub(crate) fn advertiser_authorized(ctx: &super::TaskCtx, advertiser: &NodeId, required: &[String]) -> bool {
+    let Some(bytes) = mycelium_core::ops::kv_get(ctx, &role_key(advertiser)) else { return false };
+    super::helpers::known_verifying_keys(ctx, advertiser)
+        .iter()
+        .find_map(|vk| verified_roles(&bytes, advertiser, vk))
+        .is_some_and(|c| required.iter().any(|r| c.has_role(r)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

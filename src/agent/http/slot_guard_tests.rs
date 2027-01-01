@@ -15,23 +15,22 @@ use std::{sync::Arc, time::Duration};
 fn alloc_port() -> u16 { crate::test_util::alloc_port() }
 
 /// The rows of `SLOT_FAMILIES` whose read `GET /consensus/{slot}` refuses: exactly these.
-const OWNED: &[&str] = &["cn/", "clog/", "electorate/", "ae-seat/", "capauthz/"];
+const OWNED: &[&str] = &["cn/", "clog/", "electorate/", "ae-seat/"];
 /// The rows it serves, and the cross-group route refuses with the others: exactly these.
 const ROUTED: &[&str] = &["lock/", "leader/", "consistent/"];
 
 /// Component-owned slots as their owners name them, each seeded with a committed value.
 const OWNED_SLOTS: &[&str] = &["cn/req-1/award", "clog/events/workers/claim", "electorate/council/1",
                                "electorate/council/retire", "electorate/council/carried/old",
-                               "ae-seat/0123456789abcdef0123456789abcdef/fedcba9876543210fedcba9876543210/0",
-                               "capauthz/demo/echo"];
+                               "ae-seat/0123456789abcdef0123456789abcdef/fedcba9876543210fedcba9876543210/0"];
 /// Owned slots nothing was decided on, the bare names and a bare prefix: refused the same.
 const OWNED_ABSENT: &[&str] = &["cn/absent/award", "cn/absent/anything", "clog/absent/g/claim", "electorate/absent/1",
-                                "ae-seat/absent/absent/0", "capauthz/absent/absent", "cn", "clog", "electorate", "ae-seat",
-                                "capauthz", "cn/", "capauthz/", "cn//x"];
+                                "ae-seat/absent/absent/0", "cn", "clog", "electorate", "ae-seat",
+                                "cn/", "cn//x"];
 /// Names that are *not* a component's slot: a slot is compared as bytes, so each is its own (application) slot
 /// whose keys are not the component's. None may be refused, and none may answer an owned slot's value.
 const LOOKALIKES: &[&str] = &["CN/req-1/award", "Cn/req-1/award", "/cn/req-1/award", " cn/req-1/award", "cnx/req-1/award",
-                              "c", "electorates/council/1", "ae-seats/x", "capauthzx/demo/echo", "x/cn/req-1/award",
+                              "c", "electorates/council/1", "ae-seats/x", "x/cn/req-1/award",
                               "./cn/req-1/award", "cn%2Freq-1%2Faward"];
 
 async fn node(cfg_edit: impl FnOnce(&mut GossipConfig)) -> (Arc<GossipAgent>, String, reqwest::Client) {
@@ -177,7 +176,7 @@ fn the_slot_routes_classify_by_the_one_table() {
     let electorate = super::slot_family("electorate/council/1").unwrap();
     assert!(electorate.read_through.unwrap().contains("GET /gateway/govern (govern:read)"), "{:?}", electorate.read_through);
     assert!(electorate.proposed_through.contains("POST /gateway/govern/electorate (govern:write)"));
-    for slot in ["cn/r/award", "ae-seat/a/b/0", "capauthz/ns/name", "clog/s/g/claim"] {
+    for slot in ["cn/r/award", "ae-seat/a/b/0", "clog/s/g/claim"] {
         let read = super::slot_family(slot).unwrap().read_through.unwrap();
         assert!(read.contains("no route reads") && !read.contains("/consensus/"), "{slot}: {read}");
     }
@@ -210,7 +209,7 @@ fn every_slot_family_is_classified_for_the_slot_routes() {
         .take_while(|l| !l.starts_with("# ──"))
         .filter_map(|l| l.split_whitespace().next())
         .collect();
-    assert!(section.len() >= 5, "the slot-name section of scripts/kv-namespaces-nonkeys.txt was not found: {section:?}");
+    assert!(section.len() >= 4, "the slot-name section of scripts/kv-namespaces-nonkeys.txt was not found: {section:?}");
     known.extend(section.iter().map(|f| (f.to_string(), "scripts/kv-namespaces-nonkeys.txt § consensus slot names")));
     for (family, from) in &known {
         assert!(family.ends_with('/'), "{family} ({from}) is not a family prefix");
@@ -218,7 +217,7 @@ fn every_slot_family_is_classified_for_the_slot_routes() {
                               POST /gateway/consensus/cross_group_propose would propose on it");
     }
     // And every slot the substrate treats as exclusive is refused on the proposing route.
-    for slot in ["lock/a", "consistent/k", "capauthz/ns/n", "cn/r/award", "clog/s/g/claim", "leader/g", "electorate/g/1"] {
+    for slot in ["lock/a", "consistent/k", "cn/r/award", "clog/s/g/claim", "leader/g", "electorate/g/1"] {
         assert!(crate::agent::electorate::is_fleet_exclusive_slot(slot) || crate::agent::electorate::SAFETY_SLOT_FAMILIES.iter().any(|f| slot.starts_with(f)), "{slot}");
         assert!(super::refuse_owned_slot_proposal(slot).is_some(), "{slot}");
     }
@@ -238,7 +237,7 @@ async fn the_slot_route_refuses_an_owned_slot_and_reads_the_rest() {
     }
     // The same answer whether or not anything was decided there.
     for (present, absent) in [("cn/req-1/award", "cn/absent/award"), ("clog/events/workers/claim", "clog/absent/g/claim"),
-                              ("electorate/council/1", "electorate/absent/1"), ("capauthz/demo/echo", "capauthz/absent/absent"),
+                              ("electorate/council/1", "electorate/absent/1"),
                               ("ae-seat/0123456789abcdef0123456789abcdef/fedcba9876543210fedcba9876543210/0", "ae-seat/absent/absent/0")] {
         let a = get(&client, format!("{base}/consensus/{present}"), None).await;
         let b = get(&client, format!("{base}/consensus/{absent}"), None).await;
@@ -293,11 +292,11 @@ async fn the_cross_group_route_refuses_a_proposal_on_an_owned_slot() {
     assert_eq!(agent.consensus().consensus_get("donation/cross-bloc-42").as_deref(), Some(b"forged".as_slice()));
     assert!(!slot_keys(&agent, "donation/cross-bloc-42").is_empty(), "the control's keys are what a proposal leaves");
 
-    let targets = ["cn/req-1/award", "cn/req-1/anything", "capauthz/demo/echo",
+    let targets = ["cn/req-1/award", "cn/req-1/anything",
                    "ae-seat/0123456789abcdef0123456789abcdef/fedcba9876543210fedcba9876543210/0",
                    "electorate/g/1", "electorate/g/retire", "electorate/g/carried/old", "electorate/g/drop/old",
                    "clog/events/workers/claim", "lock/x", "leader/g", "consistent/orders/1", "consistent/grant/x",
-                   "cn", "capauthz", "ae-seat", "electorate", "clog", "lock", "leader", "consistent"];
+                   "cn", "ae-seat", "electorate", "clog", "lock", "leader", "consistent"];
     // Every slot is tried before anything is asserted, so a failure names each family the route let through and
     // what it did there (this is how the hole was shown on the unguarded route).
     let mut admitted = Vec::new();
@@ -316,7 +315,7 @@ async fn the_cross_group_route_refuses_a_proposal_on_an_owned_slot() {
     // Each is told where the family is proposed.
     for (slot, door) in [("lock/x", "/gateway/overlay/lock/acquire"), ("leader/g", "/gateway/overlay/elect"),
                          ("consistent/orders/1", "/gateway/overlay/consistent/set"), ("electorate/g/1", "/gateway/govern/electorate"),
-                         ("cn/req-1/award", "mycelium-commitment"), ("capauthz/demo/echo", "set_capability_authz_via_consensus")] {
+                         ("cn/req-1/award", "mycelium-commitment")] {
         let (_, body) = propose(&client, &base, slot, "g", None).await;
         assert!(body["message"].as_str().unwrap_or("").contains(door), "{slot}: {body}");
     }
@@ -390,7 +389,7 @@ async fn no_scope_opens_an_owned_slot_at_either_door() {
     let (status, body) = propose(&client, &base, "donation/with-a-token", "g", Some("cw")).await;
     assert_eq!((status, &body["ok"]), (200, &serde_json::json!(true)), "consensus:write decides an application slot: {body}");
     for bearer in ["cw", "super"] {
-        for slot in ["cn/req-2/award", "capauthz/demo/other", "ae-seat/a/b/0", "electorate/g/1", "clog/events/other/claim",
+        for slot in ["cn/req-2/award", "ae-seat/a/b/0", "electorate/g/1", "clog/events/other/claim",
                      "lock/y", "leader/g2", "consistent/orders/2"] {
             assert_refused(&propose(&client, &base, slot, "g", Some(bearer)).await, &format!("{bearer} propose {slot}"));
             assert_eq!(slot_keys(&agent, slot), Vec::<String>::new(), "{bearer} {slot}: nothing was written");

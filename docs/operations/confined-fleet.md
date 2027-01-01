@@ -111,10 +111,9 @@ clock is within *s* of real time: run NTP (or equivalent) and monitor it. The no
 **Be able to remove a member** (closure plan C5). Keep the fleet CA's private key **off** member nodes: issue each
 node its certificate from an operator-held CA, and do not leave `ca-key.pem` in its `auto_cert_dir`. A node that
 holds the CA key can mint itself a new identity after it is removed, and its report shows `ca_key_off_node` unmet.
-On every node, `agent.with_membership_authorities([membership_issuer], external)`, where `external` trusts your
-membership authority's key. To remove a member, sign a `MemberRemoval` naming the node and every identity key it has
-held, and offer it with `offer_member_removal` (to one node, or to each for speed); it spreads by gossip, and each
-node verifies it. A removal is permanent: the member comes back only under a new identity — so for a member
+Make an authority's key offline and list it on every node (`membership_authorities`); to remove a member, sign that with
+`mycelium authority remove-member` and hand the file to any node, from which it spreads
+([the steps](cert-rotation.md#removing-a-member)). A removal is permanent: the member comes back only under a new identity — so for a member
 of a consensus electorate group decide **restore or retire** first: a removed `NodeId` cannot be restored with
 its state, and a reissued one must never start over an empty or older persistence directory (its promises and
 acceptances live there; [cert-rotation.md § A member that goes down](cert-rotation.md)).
