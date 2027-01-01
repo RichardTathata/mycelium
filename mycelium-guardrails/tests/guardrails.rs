@@ -171,17 +171,12 @@ async fn tier_c_denies_unauthorized_caller_and_seals_the_denial() {
     // covered by the mesh-forms poll above. Also poll that each caller learns the provider's
     // identity so caller_authorized can resolve the sender — implicit under tls once peered.
 
-    // Unauthorized caller invokes → gets a denial reply, handler never ran.
-    let denied_reply = no_caller
+    // Unauthorized caller invokes → is refused by name, handler never ran.
+    let denied = no_caller
         .service()
         .rpc_call(provider.node_id().clone(), "guarded.echo", b"payload".to_vec(), Duration::from_secs(10))
         .await;
-    let denied_bytes = denied_reply.expect("unauthorized call still gets a reply (an error), not a timeout");
-    assert!(
-        String::from_utf8_lossy(&denied_bytes).contains("unauthorized"),
-        "unauthorized caller is refused: {}",
-        String::from_utf8_lossy(&denied_bytes)
-    );
+    assert!(matches!(&denied, Err(mycelium::RpcError::Refused(r)) if r.reason == "unauthorized"), "refused, not a timeout: {denied:?}");
     assert!(!handled.load(Ordering::SeqCst), "the handler must not run for an unauthorized caller");
 
     // (a)+(b): a Denied audit record with the unauthorized caller as principal is sealed in the

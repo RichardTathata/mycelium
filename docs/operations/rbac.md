@@ -468,7 +468,7 @@ gateway's anonymous clients). An empty list stays open.
 
 **The receive boundary verifies for you.** `ServiceHandle::rpc_rx` verifies every request's caller
 context before yielding it: a forged, unsigned-on-a-`tls`-mesh, malformed, mis-attributed or *missing*
-context is answered with `{"error":"caller context refused: …"}` and never reaches the loop — in this
+context is refused by name (`RpcError::Refused`; a `403` at a gateway) and never reaches the loop — in this
 crate and in every companion. The built-in MCP tool task, the LLM prompt skills and the explain
 responder verify the same way. What stays the loop's job is authorising the **verified** principal
 (`request_authorized`).

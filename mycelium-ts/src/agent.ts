@@ -384,8 +384,8 @@ export class CalleeBusyError extends Error {
  * The node a call went to refused it, and says why (HTTP 403 `refused_by_provider`): `reason`, a stable name such as `not_a_named_gateway` or
  * `action_denied`, `detail`, a sentence, and `data`, what else it said.
  *
- * **Nothing ran, unless `mayHaveRun`**: a call whose authority ended while it ran (`cancelled`, HTTP 409) may have done some or all of its work. What a
- * program answers is never this error, whatever it looks like.
+ * **Nothing ran, unless `mayHaveRun`**: a call whose authority ended while it ran (`cancelled`, HTTP 409) may have done some or all of its work. That is
+ * the target's word, which nobody signed: repeat only what can be done twice. What a program answers is never this error, whatever it looks like.
  */
 export class CalleeRefusedError extends Error {
   readonly reason: string;

@@ -167,6 +167,9 @@ impl ServiceHandle {
 
     /// Refuses an incoming RPC request, which has not run: its caller has [`RpcError::Refused`] with `reason`, a stable name of yours, and `message`, a
     /// sentence; a client of a gateway has a `403`. What [`rpc_respond`](Self::rpc_respond) sends is the call's result, also where it tells of an error.
+    ///
+    /// Two reasons are the node's own, and not for you: `unknown_signer`, at which a gateway sends the call again, and `cancelled`, which says that the
+    /// call may have run.
     pub fn rpc_refuse(&self, request: &RpcRequest, reason: &str, message: &str) {
         super::rpc::rpc_refuse_ctx(&self.ctx, request, super::rpc::Refusal::new(reason, message).body());
     }
@@ -318,7 +321,8 @@ impl ServiceHandle {
     /// Sends `payload` to `target` and waits for an explicit ACK.
     ///
     /// The receiver calls `rpc_respond(&req, b"")` to acknowledge.
-    /// Returns [`AckResult::Timeout`](crate::AckResult::Timeout) if no ACK arrives within `timeout`.
+    /// Returns [`AckResult::Timeout`](crate::AckResult::Timeout) if no ACK arrives within `timeout`, and at once where the target refuses the call:
+    /// [`rpc_call`](Self::rpc_call) tells the two apart, and the gateway's door answers a refusal with its reason.
     pub async fn emit_reliable(
         &self,
         target:  NodeId,

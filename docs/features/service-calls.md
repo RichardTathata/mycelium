@@ -3,7 +3,7 @@
 ## What it is
 
 Three ways for one node to call another by kind, over the [signal mesh](signal-mesh.md). An RPC (`rpc_call`) sends
-an Individual-scoped request to one node and waits for its reply on `rpc.result`, or returns `Timeout`; the payload
+an Individual-scoped request to one node and waits for its reply on `rpc.result`, or for the target's refusal, or returns `Timeout`; the payload
 rides in the signal frame. A request with a connected writer to its target is never dropped on that writer's full
 queue: it waits for room there, up to the call's timeout, and a request no queue took by then is `NotSent` — nothing
 left the node (#864, [below](#a-request-the-node-could-not-send)). One without such a writer goes through a shard, whose
@@ -137,7 +137,8 @@ reconnect backoff, which drops what it takes) the request goes through a shard a
   (`Refusal::may_have_run`). The refusal has a signal kind of its own, so what an application answers is always its result, also where it looks like one.
   An application refuses with [`rpc_refuse`](../../src/agent/service_handle.rs). At `/gateway/rpc/call` and the reliable emit it is HTTP **`403`**,
   `{"ok": false, "error": "refused_by_provider", "reason", "detail", "data"}`, and **`409`** for `cancelled`; a scatter lists it under `refused`; `/a2a`
-  and `/mcp` answer JSON-RPC **`-32003`** with `data.reason`; the LLM doors as `rpc/call`, or the stream's error event; the SDKs raise `CalleeRefusedError`. The refusal is not signed, so a grant's use is not given back on it.
+  and `/mcp` answer JSON-RPC **`-32003`** with `data.reason`; the LLM doors as `rpc/call`, or the stream's error event; the SDKs raise `CalleeRefusedError`. The refusal is not signed, so a grant's use is not given back on it. A target that restarted while the
+  call was on its way can refuse a late copy of a call that ran before the restart: repeat only what can be done twice.
 - **`Busy`** — the target is full and did not run the call: the queue of each of its receivers for the kind was (256 calls each, unless
   set), or a bulk call met its handler limit at every server of its kind. The other negative: the call may be sent again and runs once; wait a moment
   first, and longer each time, as [`rpc_call_when_free`](../../src/agent/service_handle.rs) does. `rpc_call` does not send it again. At the gateway's doors it is **`busy`**: JSON-RPC **`-32029`**, HTTP

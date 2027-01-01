@@ -112,7 +112,8 @@ class CalleeRefusedError(RuntimeError):
     ``not_a_named_gateway`` or ``action_denied``, ``detail``, a sentence, and ``data``, what else it said, or ``None``.
 
     **Nothing ran, unless** :attr:`may_have_run`: a call whose authority ended while it ran (``cancelled``, HTTP 409) may have done some
-    or all of its work. What a program answers is never this error, whatever it looks like."""
+    or all of its work. That is the target's word, which nobody signed: repeat only what can be done twice. What a program answers is never this
+    error, whatever it looks like."""
 
     def __init__(self, target: str, answer: Dict[str, Any]) -> None:
         self.reason = str(answer.get("reason") or "refused")
