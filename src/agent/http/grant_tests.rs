@@ -1081,7 +1081,7 @@ async fn a_made_up_revocation_is_not_kept_for_having_arrived() {
     let c = f.member().await;
     let authority = f.b.task_ctx.execution_authority.get().unwrap();
     let (_, before, _) = authority.view_sizes();
-    let made_up = |i: u32| bytes::Bytes::from(serde_json::to_vec(&crate::agent::grant_revocations::sign(&c.task_ctx, &format!("grant/x/made-up-{i}"), 1_900_000_000_000).unwrap()).unwrap());
+    let made_up = |i: u32| bytes::Bytes::from(serde_json::to_vec(&crate::agent::grant_revocations::sign(&c.task_ctx, &format!("grant/x/made-up-{i}"), c.task_ctx.hlc.decision_now_ms()).unwrap()).unwrap());
     for i in 0..50 {
         assert!(c.kv().set("grant/x/another/checkpoint", made_up(i)));
     }

@@ -351,9 +351,10 @@ pub(crate) fn read_on_arrival(
                     !c.revoked.is_empty() && !authority.knows_revoked(c) && concerns(&authority, &a.key, c)
                 }) {
                     let members = members.get_or_insert_with(|| super::gateway_member_keys(&ctx2));
-                    let _ = authority.offer_checkpoint(&s, ctx2.hlc.decision_now_ms(), super::fleet_of(&ctx2), members);
+                    let _offered = authority.offer_checkpoint(&s, ctx2.hlc.decision_now_ms(), super::fleet_of(&ctx2), members);
+                    // Not where the reader of the store was first, in between.
                     #[cfg(test)]
-                    authority.told_on_arrival.fetch_add(u64::from(authority.knows_revoked(&s.checkpoint)), Ordering::Relaxed);
+                    authority.told_on_arrival.fetch_add(u64::from(authority.knows_revoked(&s.checkpoint) && !matches!(_offered, crate::mandate::authority::CheckpointOffer::Replayed { .. })), Ordering::Relaxed);
                 }
                 arrived = if n < FEED_AT_ONCE { arrivals.try_next() } else { None };
             }
