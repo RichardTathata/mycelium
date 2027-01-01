@@ -263,8 +263,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   failed write, and so is every later one until a restart; the audit head journal goes on by itself once its own file is back. Before, a grant's use
   was recorded in the moved file, and no start knew of it. ***Check:*** nothing that rotates logs may move the files under
   `<base_path>/<node>/` or the evidence journal while the node runs, nor shorten them in place (`copytruncate`), which no node notices.
-- **What a node keeps on disk is its own user's alone to read**, where the platform has modes: its files are 0600 and the directories it makes
-  0700, whatever the umask, and what an earlier release left open under `<base_path>/<node>/` is closed at the start. The KV's log and
+- **What a node keeps on disk is its own user's alone to read**, where the platform has modes: its files are 0600 and its own
+  directory 0700, whatever the umask, and what an earlier release left open under `<base_path>/<node>/` is closed at the start. The KV's log and
   snapshot, the lock files, the journals, the ledgers, and the logs of the tuple space and the blackboard; the reasoning blobs; a new effects
   database; a stem's decision trace. ***Check:*** whatever reads these files, a backup or a log shipper, has to run as the node's user
   (`deprecations.md` §298).

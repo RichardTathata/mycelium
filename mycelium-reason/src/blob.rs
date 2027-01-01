@@ -198,11 +198,11 @@ impl FsBlobStore {
                     account.used = account.used.saturating_add(file_cost(m.len()));
                 }
             } else if let Some(id) = BlobId::from_hex(&name) {
-                mycelium::owner_only::close_file(&entry.path());
                 account.used = account.used.saturating_add(file_cost(m.len()));
                 account.held.insert(id, Held { len: file_cost(m.len()), writers: 0, on_disk: true, disk_len: file_cost(m.len()) });
             }
         }
+        mycelium::owner_only::close_files(&dir, |name| BlobId::from_hex(name).is_some());
         Ok(Self { dir, quota_bytes, account: Mutex::new(account) })
     }
 
@@ -866,10 +866,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let at = dir.path().join("blobs");
         let id = FsBlobStore::open(&at).unwrap().put(b"said").unwrap();
-        let (blob, made) = (at.join(id.to_hex()), mode(&at));
+        let blob = at.join(id.to_hex());
         let written = mode(&blob);
         std::fs::set_permissions(&blob, std::fs::Permissions::from_mode(0o644)).unwrap();
         let _ = FsBlobStore::open(&at).unwrap();
-        assert_eq!((made, written, mode(&blob)), (0o700, 0o600, 0o600));
+        assert_eq!((written, mode(&blob)), (0o600, 0o600));
     }
 }

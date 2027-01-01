@@ -1174,7 +1174,7 @@ impl OwnershipLock {
     }
 }
 
-/// Create `dir` and any missing ancestor, each for its owner alone ([`owner_only`](crate::owner_only)), then sync the directory holding **every** component of
+/// Create `dir` and any missing ancestor ([`owner_only::create_dir_all`](crate::owner_only::create_dir_all)), then sync the directory holding **every** component of
 /// the path, outermost first — so a power loss cannot keep a durable file's bytes and lose a
 /// directory it lives in (external review 2026-10-31 F7, plan row R6). Returns the directories
 /// synced, in order. Every call syncs every component, not only the ones it created: a directory

@@ -1964,8 +1964,6 @@ mod record {
 
         match take() {
             Some(ctx) => {
-                // It holds what the node held: the bundle's files are behind this directory.
-                mycelium::owner_only::create_dir_all(&dir)?;
                 let coverage = mycelium::rule::Catalogue::gather_partial(&[mycelium::rules::RULES])
                     .map(|(cat, _)| mycelium::decision::coverage_manifest(&cat.rules))
                     .unwrap_or_else(|_| "{}".into());
@@ -1973,7 +1971,8 @@ mod record {
                     .with_attachment(mycelium_sim::bundle::DECISION_ATTACHMENT, sink.to_jsonl().into_bytes())
                     .with_attachment(mycelium_sim::bundle::COVERAGE_MANIFEST, coverage.into_bytes())
                     .with_attachment("decisions.stats.json", sink.stats_json().into_bytes())
-                    .write(&dir)
+                    // It holds what the node held.
+                    .write_with(&dir, &mycelium::owner_only::write)
                     .map_err(|e| format!("writing the bundle: {e:?}"))?;
                 tracing::info!(dir = %dir.display(), "bundle written — add a witness before you trust a replay");
             }

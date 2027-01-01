@@ -819,10 +819,17 @@ impl GossipAgent {
                 let created = {
                     let dir = dir.clone();
                     tokio::task::spawn_blocking(move || {
-                        let created = mycelium_core::persistence::create_dir_all_synced(&dir)?;
-                        // The node's own directory, which bears its name: what an earlier release left open to others there.
-                        mycelium_core::owner_only::close_all(dir.parent().unwrap_or(&dir));
-                        Ok(created)
+                        // The node's own directory, which bears its name, and what an earlier release left open to others there.
+                        let own = dir.parent().unwrap_or(&dir);
+                        if !own.try_exists()? {
+                            if let Some(base) = own.parent().filter(|b| !b.as_os_str().is_empty()) {
+                                mycelium_core::persistence::create_dir_all_synced(base)?;
+                            }
+                            mycelium_core::owner_only::create_own_dir(own)?;
+                            mycelium_core::persistence::sync_parent_dir(own)?;
+                        }
+                        mycelium_core::owner_only::close_all(own);
+                        mycelium_core::persistence::create_dir_all_synced(&dir)
                     })
                         .await
                         .unwrap_or_else(|e| Err(std::io::Error::other(format!("the directory task failed: {e}"))))

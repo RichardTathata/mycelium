@@ -741,8 +741,8 @@ mod tests {
         assert_eq!(t.ranges(), vec![(2, 1), (10, 5), (1 << 40, 1)]);
     }
 
-    /// The log, its lock file, the directory it makes and what a compaction puts in the log's place are the node's user's alone to read,
-    /// and so is a log an earlier release left open. Seen failing first: 0644, and 0755 for the directory.
+    /// The log, its lock file, and what a compaction puts in the log's place are the node's user's alone to read,
+    /// and so is a log an earlier release left open. Seen failing first: 0644.
     #[cfg(unix)]
     #[tokio::test]
     async fn the_log_is_its_users_alone_to_read() {
@@ -759,8 +759,7 @@ mod tests {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
         drop(WalWriter::open(&path, 100).unwrap());
         modes.push(mode(&path));
-        let made = mode(&dir);
         let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!((modes, made), (vec![0o600; 4], 0o700));
+        assert_eq!(modes, vec![0o600; 4]);
     }
 }

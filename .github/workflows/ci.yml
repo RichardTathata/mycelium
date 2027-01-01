@@ -465,6 +465,8 @@ jobs:
       # draw under the replay seams (draw-count equivalence) — hand-run only until doc-coverage run 19.
       # Its own step: `sim` turns the replay seams on, and no other root integration test runs under it.
       - run: cargo test --features sim,test-util --test decision_trace_replay
+      # Who may read what the binary records of a run.
+      - run: cargo test --features cli,sim,test-util --test recorded_run_files
       # Adopter-surface Y2's last promise: a node holding a `[[schedule]]`, deciding a missed run and running it,
       # recorded into the corpus (`tests/replay-corpus/y2-schedule-run/`) and replayed here — by another process, so a
       # per-process seed on the replay path diverges — decision for decision; a recording from another feature set or shard

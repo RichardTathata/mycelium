@@ -13499,25 +13499,38 @@ means a member wrote a marker key that is not its own.
 
 ## 298. What a node keeps on disk is its own user's alone to read (3.0.0)
 
-Files that hold a node's state or its records are 0600, and the directories the node makes are 0700, whatever the umask, where the
-platform has modes. A node used to leave both to the umask, so every user of the machine could read the whole KV, and could hold a lock file
-and keep the node from starting.
+Files that hold a node's state or its records are 0600, and the node's own directory `<base_path>/<node>/` and those in it are 0700, whatever
+the umask, where the platform has modes. A node used to leave both to the umask, so every user of the machine could read the whole KV, and
+could hold a lock file and keep the node from starting.
 
 | Closed to others | When |
 |---|---|
 | everything under `<base_path>/<node>/`: the KV's log and snapshot, the journals, the lock files | when it is made, and again at each start |
-| the evidence journal; the logs of a tuple space, a blackboard and an item ledger; a CA's issue list | when it is made, and when it is opened |
+| the evidence journal; the journals in `<base_path>/identity/`; the logs of a tuple space, a blackboard and an item ledger; a CA's issue list | when it is made, and when it is opened |
 | the reasoning blobs | when one is written, and when the store is opened |
-| the decision trace of `mycelium-stem --trace-dir`; the directory of a recorded run | when it is made |
-| the database of `SqliteDestination` | when it makes one; one that is there is the application's |
+| the files of `mycelium-stem --trace-dir` and of a recorded run | when they are written |
+| the rendered copy of a placed file, as open as that file is and no more | when it is rendered |
+| the database of `SqliteDestination` | when it makes one |
 
-**Left as they are:** a directory that was there, except those under `<base_path>/<node>/`; and what others are meant to read: certificates, requests
-and revocations, artifacts and their catalogue, a placed or rendered artifact, a wiki's pages, and the files `mycelium init` writes.
+**Left as they are:**
 
-**What you do.** Run whatever reads these files as the node's user, or as root. A group or an access list on a file under `<base_path>/<node>/` lasts only until the next start. Run
-the node as the same user each time: one that could read another's files through their group no longer can.
+- a directory outside `<base_path>/<node>/`: one that is missing is made as the umask says, so certificates beside the node's stay readable;
+- what a link names, and a file with a second name (a backup made of hard links): the node logs how many, and the first. `<base_path>/<node>` itself
+  may be a link to a data volume, and what it names is closed;
+- an effects database that was there, since the application may share it. Close one that an earlier release made with `chmod 600 <file>`, and its
+  `-wal` and `-shm` beside it;
+- what others are meant to read: certificates, requests and revocations, artifacts and their catalogue, a placed artifact, a wiki's pages, and the
+  files `mycelium init` writes.
+
+**What you do.**
+
+- Run whatever reads these files, a backup or a log shipper, as the node's user or as root. A group or an access list on a file under `<base_path>/<node>/`
+  lasts only until the next start.
+- Run the node as the same user each time. **A container that gets another user id at each start and reaches its volume through a fixed group** cannot
+  read what it wrote before, and does not start: give it a fixed user id (`runAsUser`).
+- Run `mycelium doctor` as the node's user. As another it cannot see into `<base_path>/<node>/`.
 
 **Will the compiler tell me?** No.
 
-- ***Check:*** `find <base_path>/<node> -perm +077` prints nothing after the first start (GNU `find`: `-perm /077`).
+- ***Check:*** `find <base_path>/<node> -type f -perm +077` prints nothing after the first start, run as the node's user (GNU `find`: `-perm /077`).
 - **Code:** `mycelium-core/src/owner_only.rs`, the one place that does it.

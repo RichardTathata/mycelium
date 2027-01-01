@@ -1358,7 +1358,7 @@ async fn everything_a_node_keeps_is_its_users_alone_to_read() {
     cfg.bind_port = port;
     cfg.persistence = Some(crate::PersistenceConfig::new(d.join("state")));
     let mut tls = crate::TlsConfig::default();
-    tls.auto_cert_dir = d.join("state").join("certs");
+    tls.auto_cert_dir = d.join("state").join("certs"); // as a deployment with one volume keeps them
     cfg.tls = Some(tls);
     let mut found = Vec::new();
     for _ in 0..2 {
@@ -1369,7 +1369,11 @@ async fn everything_a_node_keeps_is_its_users_alone_to_read() {
         drop(a);
         let mut seen = Vec::new();
         walk(&d.join("state"), &mut seen);
-        found.push((std::fs::metadata(d.join("state")).unwrap().permissions().mode() & 0o777, seen.clone()));
+        // Every file, and the directories of the node's own; the others are left to the umask.
+        let own = d.join("state").join(format!("127.0.0.1:{port}"));
+        seen.retain(|(p, _)| p.is_file() || p.starts_with(&own));
+        assert!(seen.iter().any(|(p, _)| *p == own));
+        found.push(seen.clone());
         // As an earlier release left them.
         for (path, _) in seen.iter().filter(|(p, _)| p.starts_with(d.join("state").join(format!("127.0.0.1:{port}")))) {
             set(path, if path.is_dir() { 0o755 } else { 0o644 });
@@ -1378,8 +1382,7 @@ async fn everything_a_node_keeps_is_its_users_alone_to_read() {
     let above = std::fs::metadata(&d).unwrap().permissions().mode() & 0o777;
     let _ = std::fs::remove_dir_all(&d);
     assert_eq!(above, 0o755, "the operator's");
-    for (base, seen) in &found {
-        assert_eq!(*base, 0o700);
+    for seen in &found {
         for name in ["wal.bin", "snapshot.bin", "wal.bin.lock"] {
             assert!(seen.iter().any(|(p, _)| p.ends_with(name)), "{name}: {seen:?}");
         }
