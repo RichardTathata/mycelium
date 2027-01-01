@@ -45,6 +45,15 @@ impl Kind {
         self.0
     }
 
+    /// Whether the marker stands in `bytes`. Looked for by its first byte, a stretch at a time, for this is done for each write.
+    fn marked(self, bytes: &[u8]) -> bool {
+        const STRETCH: usize = 256;
+        (0..bytes.len()).step_by(STRETCH).any(|at| {
+            let stretch = &bytes[at..bytes.len().min(at + STRETCH)];
+            stretch.contains(&self.0[0]) && bytes[at..bytes.len().min(at + STRETCH + self.0.len() - 1)].windows(self.0.len()).any(|w| w == self.0)
+        })
+    }
+
     /// Whether a good header of this kind stands anywhere in `file`: then it is a file of this kind, whatever its beginning became.
     pub fn stands_in(self, file: &[u8]) -> bool {
         file.windows(HEADER).enumerate().any(|(at, w)| w[0] == self.0[0] && w.first_chunk().is_some_and(|h| Head::read(self, h, at as u64).is_some()))
@@ -69,7 +78,7 @@ impl Kind {
         };
         let plain = laid_out(before, bytes);
         // In all of the frame: the end of the header and the first bytes of the record could form one together.
-        if !plain[1..].windows(self.0.len()).any(|w| w == self.0) {
+        if !self.marked(&plain[1..]) {
             return Ok(plain);
         }
         let hex: Vec<u8> = bytes.iter().flat_map(|b| [b >> 4, b & 15]).map(|n| b"0123456789abcdef"[n as usize]).collect();
@@ -315,6 +324,17 @@ impl Kind {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The marker is found wherever it stands, across two stretches of the search too, and its first byte alone is not taken for it.
+    #[test]
+    fn the_marker_is_found_wherever_it_stands() {
+        for at in 0..600 {
+            let mut bytes = vec![0xff; 608];
+            assert!(!LOG.marked(&bytes));
+            bytes[at..at + 8].copy_from_slice(&LOG.marker());
+            assert!(LOG.marked(&bytes) && !LOG.marked(&bytes[..at + 7]), "{at}");
+        }
+    }
 
     /// The bound itself, tested where it can actually be falsified.
     ///
