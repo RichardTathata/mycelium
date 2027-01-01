@@ -110,6 +110,12 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and nothing is sent. New in both: `audit` and `audit_stands`, `grants_issued`, `attempted_via` on every federated refusal, `partner_status`,
   `partner_code`, and `reason` and `mandate_cause` on an A2A or MCP error. Python exports `A2aError`, `ActionRefusedError` and `Blackboard` at its top, as
   TypeScript does, and a test compares the two packages' names. Each request says `User-Agent: mycelium-py/…` or `mycelium-ts/…`.
+- **A federated call that your own gateway refuses says that nothing was sent**, whatever refused it: `sent: false` and `delivery: none` now come with a
+  missing bearer or scope, a body it cannot read, a missing field and an unknown partner too. An SDK raised `DeliveryUnknown` for these. And a
+  `POST /gateway/federation/connect` that asked a silent gateway no longer says so because another one was refused here.
+- **Numbers beyond 2^53 in tool calls are exact in `mycelium-ts`**: the arguments a tool is handed and the result a caller reads have them as strings of
+  digits, as every other answer does; they were rounded. `callTool` and `requestGrant` take a `bigint`.
+- **A2A says why a provider did not take a call's own mandate**: `data.cause` (`revoked`, `barred` …) beside `data.reason`, as `/mcp` does.
 - **A2A `tasks/cancel` says by a reason that a cancel does not stand**: `-32603` with `data.reason` `cancel_not_standing`.
 - **`mycelium dev consent revoke`** (#1167): a person with a consent key ends a grant at the terminal, in the steps of `approve`; what is
   revoked is shown before it is signed. New: `GET /gateway/grants/issued/{request}` (`grant:read`), which serves the grant.

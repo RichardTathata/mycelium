@@ -1,6 +1,7 @@
 import { DEFAULT_TIMEOUT_MS, baseUrl, resolveToken, type ClientOptions } from "./auth";
 import { nodeFetch, requestHeaders } from "./version";
 import { wholeSeconds } from "./wire";
+import { readJson } from "./json";
 /**
  * mycelium/wiki — TypeScript client for the Mycelium group wiki.
  *
@@ -81,7 +82,7 @@ export class Wiki {
       signal: AbortSignal.timeout(this.timeoutMs),
     });
     if (!r.ok) throw new Error(`wiki read failed: ${r.status}`);
-    return ((await r.json()) as { page: Page | null }).page;
+    return ((await readJson(r)) as { page: Page | null }).page;
   }
 
   /** Query sections by attribute (all-of equality — structured filter, not similarity search). */
@@ -93,7 +94,7 @@ export class Wiki {
       signal: AbortSignal.timeout(this.timeoutMs),
     });
     if (!r.ok) throw new Error(`wiki query failed: ${r.status}`);
-    return ((await r.json()) as { hits: SectionRef[] }).hits;
+    return ((await readJson(r)) as { hits: SectionRef[] }).hits;
   }
 
   /**
@@ -109,7 +110,7 @@ export class Wiki {
       signal: AbortSignal.timeout(this.timeoutMs),
     });
     if (!r.ok) throw new Error(`wiki propose failed: ${r.status}`);
-    return (await r.json()) as { proposal: string; section: string };
+    return (await readJson(r)) as { proposal: string; section: string };
   }
 
   /** Submit a staged batch.s claim-check reference for bulk ingest (council-substrate Phase 4).
@@ -126,6 +127,6 @@ export class Wiki {
       signal: AbortSignal.timeout((wholeSeconds(timeoutSecs) + 15) * 1000),
     });
     if (!r.ok) throw new Error(`wiki ingest failed: ${r.status}`);
-    return (await r.json()) as { summary: { applied: number; refused: number; findings: string[] } };
+    return (await readJson(r)) as { summary: { applied: number; refused: number; findings: string[] } };
   }
 }

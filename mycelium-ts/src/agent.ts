@@ -1,9 +1,9 @@
 import { sseStream } from "./sse";
-import { parseLossless, stringifyLossless, toBigInt } from "./json";
+import { parseLossless, readJson, stringifyLossless, toBigInt } from "./json";
 import { Federation } from "./federation";
 import { Artifacts } from "./artifacts";
 import { baseUrl, resolveToken, type AuthOptions } from "./auth";
-import { look, nodeFetch, requestHeaders } from "./version";
+import { nodeFetch, requestHeaders } from "./version";
 import { pathSegment, wholeSeconds, withCausal } from "./wire";
 import { shownFromRecord, type ClientSigner, type Shown, type SignedMandateGrant } from "./client_sig";
 import {
@@ -528,8 +528,7 @@ export class MyceliumAgent {
     if (params) {
       for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
     }
-    if (path !== "/health") await look(this.base, this.auth);
-    const resp = await fetch(url.toString(), {
+    const resp = await nodeFetch(this.base, `${url.pathname}${url.search}`, {
       headers: this.auth,
       signal: AbortSignal.timeout(this.timeout),
     });
@@ -1165,7 +1164,7 @@ export class MyceliumAgent {
     };
     type Item = { req?: RpcRequest; evicted?: { kind: string; message: string } };
     const items = sseStream<Item>({ url, base: this.base, headers: this.auth }, (data, event) => {
-      const raw = JSON.parse(data) as {
+      const raw = parseLossless(data) as {
         kind?: string; nonce_hex: string; sender: string; payload_b64: string; error?: string; message?: string;
         caller?: { principal: string; via: string; scopes: string[]; attested: boolean }; cancel?: boolean; stream?: string;
       };
@@ -1321,11 +1320,11 @@ export class MyceliumAgent {
       // What the node says when it hands out nothing — `not_eligible` (it does not match `holders`), `warming_up`,
       // `not_holder`, `stood_down`, … — once per change.
       if (event === "status") {
-        options.onStatus?.(String((JSON.parse(data) as { reason?: string }).reason ?? ""));
+        options.onStatus?.(String((parseLossless(data) as { reason?: string }).reason ?? ""));
         return null;
       }
       if (event !== "run") return null; // `declared`, the stream's first word
-      const r = JSON.parse(data) as Raw;
+      const r = parseLossless(data) as Raw;
       return {
         runId: r.run_id, schedule: r.schedule, slot: r.slot, kind: r.kind, firstSlot: r.first_slot,
         slotStartMs: r.slot_start_ms, operationId: r.operation_id,
@@ -1381,7 +1380,7 @@ export class MyceliumAgent {
     // the mapper returns what it could not read, and the loop below throws it as `ToolProtocolError`.
     const object = (data: string): [Record<string, unknown>, null] | [null, string] => {
       let v: unknown;
-      try { v = JSON.parse(data); } catch (e) { return [null, `not JSON: ${String(e)}`]; }
+      try { v = parseLossless(data); } catch (e) { return [null, `not JSON: ${String(e)}`]; }
       if (typeof v !== "object" || v === null || Array.isArray(v)) return [null, "not a JSON object"];
       return [v as Record<string, unknown>, null];
     };
@@ -1575,7 +1574,7 @@ export class MyceliumAgent {
   async *mailbox(kind: string, options: { signal?: AbortSignal } = {}): AsyncGenerator<MailboxEvent> {
     const url = this._sseUrl(`/gateway/mailbox/${pathSegment(kind)}`);
     yield* sseStream<MailboxEvent>({ url, base: this.base, headers: this.auth }, (data) => {
-      const raw = JSON.parse(data) as {
+      const raw = parseLossless(data) as {
         kind: string; sender: string; payload_b64: string;
       };
       return {
@@ -1854,7 +1853,7 @@ export class MyceliumAgent {
     );
     if (resp.status === 404) throw new Error(`no providers for ${ns}/${name}`);
     if (!resp.ok) throw new Error(`shardFor failed: ${resp.status}`);
-    const data = (await resp.json()) as { owner: string };
+    const data = (await readJson(resp)) as { owner: string };
     return data.owner;
   }
 

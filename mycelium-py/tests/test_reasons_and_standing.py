@@ -19,9 +19,9 @@ def gateway(monkeypatch):
         status, body = ANSWERS[request.url.path]
         return httpx.Response(status, content=json.dumps(body))
 
-    real = httpx.Client
+    real = pool._Client
     monkeypatch.delenv("MYCELIUM_GATEWAY_TOKEN", raising=False)
-    monkeypatch.setattr(pool.httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(answer), **{k: v for k, v in kw.items() if k != "verify"}))
+    monkeypatch.setattr(pool, "_Client", lambda **kw: real(transport=httpx.MockTransport(answer), **{k: v for k, v in kw.items() if k != "verify"}))
     ANSWERS.clear()
     SEEN.clear()
 

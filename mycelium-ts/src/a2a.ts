@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { resolveToken, type AuthOptions } from "./auth";
 import { nodeFetch, requestHeaders } from "./version";
 import { a2aBinding, holdsUnsafeInteger, type ClientSigner } from "./client_sig";
+import { parseLossless, readJson } from "./json";
 
 /**
  * A presented mandate (Boundary H, A1 at the gateway): a grant signed by its establishing authority,
@@ -349,7 +350,7 @@ export class A2aClient {
       signal: AbortSignal.timeout(this.timeoutMs),
     });
     if (!resp.ok) throw new Error(`AgentCard fetch failed: ${resp.status}`);
-    return resp.json() as Promise<AgentCard>;
+    return (await readJson(resp)) as AgentCard;
   }
 
   // ── Synchronous dispatch ────────────────────────────────────────────────
@@ -380,7 +381,7 @@ export class A2aClient {
     });
     if (!resp.ok) throw new Error(`/a2a responded ${resp.status}`);
 
-    const body = (await resp.json()) as {
+    const body = (await readJson(resp)) as {
       result?: Task;
       error?: { code: number; message: string; data?: Record<string, unknown> };
     };
@@ -421,7 +422,7 @@ export class A2aClient {
       signal:  AbortSignal.timeout(this.timeoutMs + 5_000),
     });
     if (!resp.ok) throw new Error(`/a2a responded ${resp.status}`);
-    const body = (await resp.json()) as {
+    const body = (await readJson(resp)) as {
       result?: Task;
       error?: { code: number; message: string; data?: Record<string, unknown> };
     };
@@ -476,7 +477,7 @@ export class A2aClient {
             if (!data) continue;
             let event: TaskStatusUpdate;
             try {
-              event = JSON.parse(data) as TaskStatusUpdate;
+              event = parseLossless(data) as TaskStatusUpdate;
             } catch {
               continue; // ignore malformed SSE data
             }

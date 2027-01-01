@@ -59,6 +59,11 @@ export function parseLossless(text: string): unknown {
   return JSON.parse(copiedTo === 0 ? text : out + text.slice(copiedTo));
 }
 
+/** A response's body as JSON, by {@link parseLossless}. Throws for a body that is not JSON, as `Response.json()` does. */
+export async function readJson(resp: Response): Promise<unknown> {
+  return parseLossless(await resp.text());
+}
+
 const BIGINT_MARK = "\u0000bigint:";
 
 /** `JSON.stringify` that writes a `bigint` as a bare JSON integer, exactly. */

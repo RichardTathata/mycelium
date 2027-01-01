@@ -30,6 +30,13 @@ pub(super) async fn gateway_auth(
     request: Request,
     next: Next,
 ) -> Response {
+    // A federated call refused here never left this domain, and says so.
+    #[cfg(feature = "tls")]
+    let federated = request.extensions().get::<axum::extract::MatchedPath>().is_some_and(|m| m.as_str().starts_with("/gateway/federation/"));
+    #[cfg(feature = "tls")]
+    let said = |body: serde_json::Value| if federated { super::federation_http::nothing_sent(body) } else { body };
+    #[cfg(not(feature = "tls"))]
+    let said = |body: serde_json::Value| body;
     let cfg = &ctx.agent_ctx.config;
     let legacy = cfg.gateway_auth_token.as_deref();
 
@@ -85,14 +92,14 @@ pub(super) async fn gateway_auth(
     let Some(presented) = presented else {
         return (
             StatusCode::UNAUTHORIZED,
-            Json(json!({"error": "authentication required"})),
+            Json(said(json!({"error": "authentication required"}))),
         ).into_response();
     };
 
     let Some((principal, scopes)) = resolve_bearer(&ctx, presented).await else {
         return (
             StatusCode::UNAUTHORIZED,
-            Json(json!({"error": "authentication required"})),
+            Json(said(json!({"error": "authentication required"}))),
         ).into_response();
     };
     // I5: an OIDC user's own bearer rides with the principal, for this gateway to exchange — never forwarded.
@@ -111,7 +118,7 @@ pub(super) async fn gateway_auth(
         if let Some(alt) = matched_path.as_deref().and_then(alternative_scope) {
             body["or_scope"] = json!(alt);
         }
-        return (StatusCode::FORBIDDEN, Json(body)).into_response();
+        return (StatusCode::FORBIDDEN, Json(said(body))).into_response();
     };
 
     // External review 2026-10-31 F1 (plan R1, D1): a raw route carrying a companion's kind is a second door to that

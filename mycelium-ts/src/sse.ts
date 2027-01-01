@@ -1,5 +1,5 @@
 import { createParser, type ParseEvent } from "eventsource-parser";
-import { look } from "./version";
+import { reach } from "./version";
 
 /** Options for {@link sseStream}. */
 export interface SseOptions {
@@ -65,8 +65,8 @@ export async function* sseStream<T>(
 
   let resp: Response;
   try {
-    if (base !== undefined) await look(base, headers ?? {});
-    resp = await fetch(url, { method, body, headers, signal: controller.signal });
+    const request = () => fetch(url, { method, body, headers, signal: controller.signal });
+    resp = await (base === undefined ? request() : reach(base, headers ?? {}, request));
   } catch (e) {
     options.signal?.removeEventListener("abort", onAbort);
     if (options.signal?.aborted) return;

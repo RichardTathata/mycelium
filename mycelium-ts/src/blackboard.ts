@@ -3,6 +3,7 @@ import { DEFAULT_TIMEOUT_MS, baseUrl, resolveToken, type ClientOptions } from ".
 import { nodeFetch, requestHeaders } from "./version";
 import type { CausalOptions } from "./types";
 import { withCausal } from "./wire";
+import { readJson } from "./json";
 /**
  * mycelium/blackboard — TypeScript client for the Mycelium Blackboard.
  *
@@ -75,7 +76,7 @@ export class Blackboard {
       body: JSON.stringify({ ns: this.ns, attributes, payload_b64: toB64(payload) }),
     });
     if (!r.ok) throw await refusal("blackboard post", r);
-    return ((await r.json()) as { id: string }).id;
+    return ((await readJson(r)) as { id: string }).id;
   }
 
   /** Non-destructive read (Linda `rd`): all facts matching the predicate. */
@@ -87,7 +88,7 @@ export class Blackboard {
       body: JSON.stringify({ ns: this.ns, eq, present }),
     });
     if (!r.ok) throw await refusal("blackboard read", r);
-    const body = (await r.json()) as { facts: { id: string; attributes: Record<string, string>; payload_b64: string }[] };
+    const body = (await readJson(r)) as { facts: { id: string; attributes: Record<string, string>; payload_b64: string }[] };
     return body.facts.map(decodeFact);
   }
 
@@ -105,7 +106,7 @@ export class Blackboard {
       body: JSON.stringify(withCausal({ ns: this.ns, eq, present }, causal)),
     });
     if (!r.ok) throw await refusal("blackboard claim", r);
-    const body = (await r.json()) as { claimed: boolean; claim?: string; fact?: { id: string; attributes: Record<string, string>; payload_b64: string } };
+    const body = (await readJson(r)) as { claimed: boolean; claim?: string; fact?: { id: string; attributes: Record<string, string>; payload_b64: string } };
     if (!body.claimed || !body.fact || !body.claim) return null;
     const [, attributes, payload] = decodeFact(body.fact);
     return [body.claim, attributes, payload];
@@ -142,7 +143,7 @@ export class Blackboard {
   async depth(): Promise<[number, number]> {
     const r = await nodeFetch(this.baseUrl, `/gateway/bb/depth?ns=${encodeURIComponent(this.ns)}`, { headers: this.auth, signal: AbortSignal.timeout(this.timeoutMs) });
     if (!r.ok) throw await refusal("blackboard depth", r);
-    const body = (await r.json()) as { available: number; inflight: number };
+    const body = (await readJson(r)) as { available: number; inflight: number };
     return [body.available, body.inflight];
   }
 }

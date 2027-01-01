@@ -30,6 +30,7 @@
 
 import { pathSegment } from "./wire";
 import { nodeFetch } from "./version";
+import { readJson } from "./json";
 
 /** One partner, as the gateway reports it. */
 export interface PartnerLink {
@@ -138,7 +139,7 @@ const DELIVERIES = ["none", "refused", "completed", "unknown"];
 async function raiseFor(resp: Response): Promise<never> {
   let body: Record<string, unknown> = {};
   try {
-    const parsed: unknown = await resp.json();
+    const parsed: unknown = await readJson(resp);
     if (parsed && typeof parsed === "object") body = parsed as Record<string, unknown>;
   } catch {
     // A proxy in the path can answer HTML. Fall through with an empty body and fail closed
@@ -167,7 +168,7 @@ export class Federation {
       signal: AbortSignal.timeout(this.timeout),
     });
     if (!resp.ok) await raiseFor(resp);
-    return (await resp.json()) as Record<string, unknown>;
+    return (await readJson(resp)) as Record<string, unknown>;
   }
 
   private async post(path: string, body: unknown): Promise<Record<string, unknown>> {
@@ -178,7 +179,7 @@ export class Federation {
       signal: AbortSignal.timeout(this.timeout),
     });
     if (!resp.ok) await raiseFor(resp);
-    return (await resp.json()) as Record<string, unknown>;
+    return (await readJson(resp)) as Record<string, unknown>;
   }
 
   // ── Read (federation:read) ────────────────────────────────────────────────

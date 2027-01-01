@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import threading
+import time
 from typing import Any, Optional
 
 #: This package's version, as ``pyproject.toml`` has it.
@@ -15,6 +17,44 @@ USER_AGENT = f"mycelium-py/{VERSION}"
 
 #: How long the look at ``/health`` may take, in seconds.
 LOOK_SECS = 5.0
+
+#: After a connection that failed, how long no look is made, in seconds.
+AGAIN_SECS = 5.0
+
+
+class Looks:
+    """Which addresses were asked, in this process. One look serves every handle on an address.
+
+    A refusal is not kept, so an upgraded node is asked again. After a connection that failed the address is asked again, at most once
+    every :data:`AGAIN_SECS`: another node may stand there.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        #: Address -> when it is asked again; ``inf`` for one that answered.
+        self._next: dict[str, float] = {}
+        #: For this package's tests: ask nothing.
+        self.off = False
+
+    def due(self, base_url: str) -> bool:
+        """Whether the node at ``base_url`` is to be asked before this call."""
+        with self._lock:
+            return not self.off and time.monotonic() >= self._next.get(base_url.rstrip("/"), 0.0)
+
+    def taken(self, base_url: str) -> None:
+        """It answered, or kept silent: not asked again."""
+        with self._lock:
+            self._next[base_url.rstrip("/")] = float("inf")
+
+    def lost(self, base_url: str) -> None:
+        """A connection to it failed."""
+        with self._lock:
+            self._next[base_url.rstrip("/")] = time.monotonic() + AGAIN_SECS
+
+    def forget(self) -> None:
+        """For this package's tests."""
+        with self._lock:
+            self._next.clear()
 
 
 class IncompatibleNodeError(RuntimeError):

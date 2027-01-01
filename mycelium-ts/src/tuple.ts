@@ -3,6 +3,7 @@ import { DEFAULT_TIMEOUT_MS, baseUrl, resolveToken, type ClientOptions } from ".
 import { nodeFetch, requestHeaders } from "./version";
 import { wholeSeconds, withCausal } from "./wire";
 import type { CausalOptions } from "./types";
+import { readJson } from "./json";
 /**
  * mycelium/tuple — TypeScript client for the Mycelium TupleSpace.
  *
@@ -128,7 +129,7 @@ export class TupleSpace {
       throw new TupleBackpressureError(retryAfter * 1000);
     }
     if (!r.ok) throw await refusal("tuple put", r);
-    const body = (await r.json()) as { id: string };
+    const body = (await readJson(r)) as { id: string };
     return body.id;
   }
 
@@ -155,7 +156,7 @@ export class TupleSpace {
       throw new Error(`no item on stage "${stage}" within ${timeoutSecs}s`);
     }
     if (!r.ok) throw await refusal("tuple take", r);
-    const body = (await r.json()) as { id: string; payload_b64: string };
+    const body = (await readJson(r)) as { id: string; payload_b64: string };
     return [body.id, fromB64(body.payload_b64)];
   }
 
@@ -178,7 +179,7 @@ export class TupleSpace {
       throw new TupleBackpressureError(retryAfter * 1000);
     }
     if (!r.ok) throw await refusal("tuple putKeyed", r);
-    const body = (await r.json()) as { id: string };
+    const body = (await readJson(r)) as { id: string };
     return body.id;
   }
 
@@ -205,7 +206,7 @@ export class TupleSpace {
       throw new Error(`no item keyed "${key}" on stage "${stage}" within ${timeoutSecs}s`);
     }
     if (!r.ok) throw await refusal("tuple takeByKey", r);
-    const body = (await r.json()) as { id: string; payload_b64: string };
+    const body = (await readJson(r)) as { id: string; payload_b64: string };
     return [body.id, fromB64(body.payload_b64)];
   }
 
@@ -236,7 +237,7 @@ export class TupleSpace {
     });
     if (r.status === 404) throw new TupleNotFoundError(itemId);
     if (!r.ok) throw await refusal("tuple complete", r);
-    const body = (await r.json()) as { next_id: string };
+    const body = (await readJson(r)) as { next_id: string };
     return body.next_id;
   }
 
@@ -262,7 +263,7 @@ export class TupleSpace {
       { headers: this.auth, signal: AbortSignal.timeout(this.timeoutMs) },
     );
     if (!r.ok) throw await refusal("tuple depth", r);
-    const body = (await r.json()) as {
+    const body = (await readJson(r)) as {
       stages: Array<{
         stage: string;
         depth: number;

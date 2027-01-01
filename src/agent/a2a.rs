@@ -1201,9 +1201,9 @@ async fn dispatch_send(
         }
 
         match dispatched {
-            Ok(reply) if let Some((reason, message)) = provider_refusal(&reply) => {
+            Ok(reply) if let Some((reason, message, cause)) = provider_refusal(&reply) => {
                 warn!("A2A send refused by the provider for skill {}: {message}", skill_id);
-                Err(jsonrpc_error_with_data(id, -32003, &provider_said(&reason, &message), json!({ "reason": reason })))
+                Err(jsonrpc_error_with_data(id, -32003, &provider_said(&reason, &message), reason_and_cause(reason, cause)))
             }
             Ok(reply) => Ok(completed_task(req.task_id.clone(), reply)),
             Err(GatewayDispatchError::Rpc(e)) => {
@@ -1256,7 +1256,7 @@ impl SendEnd {
 fn observed_of_skill(dispatched: &Result<Bytes, GatewayDispatchError>) -> super::action_evaluator::Execution {
     use super::action_evaluator::Execution;
     match dispatched.as_ref().ok().and_then(|reply| provider_refusal(reply)) {
-        Some((reason, _)) if reason == "cancelled" => Execution::Unknown,
+        Some((reason, ..)) if reason == "cancelled" => Execution::Unknown,
         Some(_) => Execution::Failed,
         None => super::http::observed_execution(dispatched),
     }
@@ -1272,14 +1272,27 @@ fn provider_said(reason: &str, message: &str) -> String {
 /// at its receive boundary and a provider-enforcement refusal — are a JSON object with a string `error` and a string
 /// `reason`. A skill's reply is its raw output, unframed, so the shape is the only signal: a skill whose output is
 /// exactly such an object is read as refused, whatever it did before it answered (stated). `/mcp` reads a JSON-RPC `error` instead (`reply_reports_failure`).
-fn provider_refusal(reply: &[u8]) -> Option<(String, String)> {
+/// Its reason, its sentence, and `data.cause`: why it did not take the call's own mandate.
+fn provider_refusal(reply: &[u8]) -> Option<(String, String, Option<String>)> {
     let v: Value = serde_json::from_slice(reply).ok()?;
     let message = v.get("error")?.as_str()?;
     // The node's two refusal bodies exactly (#745's confirm round): `rpc_rx`'s caller-context refusal, and the
     // provider-enforcement refusal (`ProviderRefusal::rpc_body`: `error`, `reason` and `data`, nothing else).
     let caller_context = message.starts_with("caller context refused") && v.as_object().is_some_and(|o| o.len() == 2);
     let provider_enforcement = v.get("data").is_some() && v.as_object().is_some_and(|o| o.len() == 3);
-    (caller_context || provider_enforcement).then(|| (v.get("reason")?.as_str().map(str::to_string)).map(|r| (r, message.to_string()))).flatten()
+    (caller_context || provider_enforcement).then(|| {
+        let cause = v["data"]["cause"].as_str().map(str::to_string);
+        Some((v.get("reason")?.as_str()?.to_string(), message.to_string(), cause))
+    }).flatten()
+}
+
+/// The `data` of a provider's refusal at this door.
+fn reason_and_cause(reason: String, cause: Option<String>) -> Value {
+    let mut data = json!({ "reason": reason });
+    if let Some(cause) = cause {
+        data["cause"] = json!(cause);
+    }
+    data
 }
 
 /// The code a send answers for a skill it cannot resolve: `-32001` before 0.3, as it always has been;
@@ -1703,8 +1716,12 @@ enum Step<'a> {
     Undecided,
     /// `error` and `detail` are the pre-0.2 event's fields, each present where it always was; 0.3 and
     /// 1.0 carry the same text as the failed status's message.
-    Failed { error: Option<String>, detail: Option<String> },
+    /// `cause`, before 0.3: why the provider did not take the call's own mandate.
+    Failed { error: Option<String>, detail: Option<String>, cause: Option<String> },
 }
+
+/// A failed step's `error`, `detail` and `cause`, as [`Step::Failed`] has them.
+type FailedStep = (Option<String>, Option<String>, Option<String>);
 
 /// The SSE events one step becomes. Before 0.3: one `task_status_update` event, its data the bare
 /// object, exactly as `tasks/sendSubscribe` has always sent. In 0.3 and 1.0: unnamed events whose data
@@ -1720,10 +1737,11 @@ fn stream_events(id: &Option<Value>, req: &SendRequest, step: Step<'_>) -> Vec<E
             Step::Completed(task) => serde_json::to_value(task).unwrap_or(Value::Null),
             Step::Canceled => json!({ "id": task_id, "status": { "state": "canceled" } }),
             Step::Undecided => json!({ "id": task_id, "error": "cancel_not_recorded", "detail": UNDECIDED }),
-            Step::Failed { error, detail } => {
+            Step::Failed { error, detail, cause } => {
                 let mut v = json!({ "id": task_id, "status": { "state": "failed" } });
                 if let Some(error) = error { v["error"] = json!(error); }
                 if let Some(detail) = detail { v["detail"] = json!(detail); }
+                if let Some(cause) = cause { v["cause"] = json!(cause); }
                 v
             }
         };
@@ -1776,7 +1794,7 @@ fn stream_events(id: &Option<Value>, req: &SendRequest, step: Step<'_>) -> Vec<E
         }
         Step::Canceled => vec![event(status_update("canceled", None, true))],
         Step::Undecided => vec![Event::default().data(jsonrpc_error(id.clone(), -32603, UNDECIDED).to_string())],
-        Step::Failed { error, detail } => {
+        Step::Failed { error, detail, .. } => {
             let text = detail.or(error).unwrap_or_else(|| "the skill call failed".into());
             vec![event(status_update("failed", Some(&text), true))]
         }
@@ -1906,14 +1924,14 @@ pub(crate) async fn tasks_send_subscribe(
         let mut running: Vec<tokio::task::JoinHandle<()>> = Vec::new();
         let mark = reservation.marker();
         // Every way the stream ends is settled against the task's record (ER26), as on the unary send: `Err` is a
-        // failed step's `error` and `detail`.
-        let outcome: Result<Task, (Option<String>, Option<String>)> = async {
+        // failed step's `error`, `detail` and `cause`.
+        let outcome: Result<Task, FailedStep> = async {
             let target = match resolve_skill(&state.task_ctx, &skill_id) {
                 Ok(target) => target,
                 Err(u) => {
                     // #802's review, M2: the stream's `detail` names the transient case.
                     let detail = (u.passed_over > 0).then(|| gateway_caller::PROVIDER_NOT_PROMISED.to_string());
-                    return Err((Some(u.why), detail));
+                    return Err((Some(u.why), detail, None));
                 }
             };
 
@@ -1935,14 +1953,14 @@ pub(crate) async fn tasks_send_subscribe(
             // Identity-and-lifecycle I1: as on the unary send.
             let client_signed = match super::client_sig::at_door(&state.task_ctx, caller.as_ref().map(|c| c.principal()), &req.meta, "skill.invoke") {
                 super::client_sig::AtDoor::Proceed(signed) => signed,
-                super::client_sig::AtDoor::Refuse { message, .. } => return Err((Some(message), None)),
+                super::client_sig::AtDoor::Refuse { message, .. } => return Err((Some(message), None, None)),
             };
             // Before the preflight claims a grant's use, as at `/mcp` and on the unary send (#744's review).
             #[cfg(feature = "tls")]
             if let Some(signed) = &client_signed
                 && let Err(r) = super::client_sig::check_at_door(&state.task_ctx, caller.as_ref().map(|c| c.principal()), Ok(super::client_sig::door_binding_a2a(&skill_id, &req.text)), signed)
             {
-                return Err((Some(format!("the client's signature on this call was refused: {}", r.code())), None));
+                return Err((Some(format!("the client's signature on this call was refused: {}", r.code())), None, None));
             }
             #[cfg(all(feature = "gateway", feature = "tls"))]
             let preflight = super::http::ae_preflight(
@@ -1960,7 +1978,7 @@ pub(crate) async fn tasks_send_subscribe(
             .await;
             #[cfg(all(feature = "gateway", feature = "tls"))]
             if let super::http::Preflight::Refuse(refusal) = &preflight {
-                return Err((Some(refusal.to_string()), None));
+                return Err((Some(refusal.to_string()), None, None));
             }
 
             // The unary path's bound (its comment says why 30 s was too short for a multi-step skill); a streamed task
@@ -1999,18 +2017,18 @@ pub(crate) async fn tasks_send_subscribe(
             }
 
             match dispatched {
-                Ok(reply) if let Some((reason, message)) = provider_refusal(&reply) => {
+                Ok(reply) if let Some((reason, message, cause)) = provider_refusal(&reply) => {
                     warn!("A2A streamed send refused by the provider for skill {}: {message}", skill_id);
-                    Err((Some(reason), Some(message)))
+                    Err((Some(reason), Some(message), cause))
                 }
                 Ok(reply) => Ok(completed_task(req.task_id.clone(), reply)),
                 Err(GatewayDispatchError::Rpc(e)) => {
                     warn!("A2A streamed send rpc_call failed for skill {}: {:?}", skill_id, e);
-                    Err((None, None))
+                    Err((None, None, None))
                 }
                 Err(e) => {
                     warn!("A2A streamed send refused for skill {}: {e}", skill_id);
-                    Err((Some(e.reason().to_string()), Some(e.to_string())))
+                    Err((Some(e.reason().to_string()), Some(e.to_string()), None))
                 }
             }
         }
@@ -2024,13 +2042,13 @@ pub(crate) async fn tasks_send_subscribe(
         for task in running {
             let _ = task.await;
         }
-        let step_failed = |(error, detail): (Option<String>, Option<String>)| Step::Failed { error, detail };
+        let step_failed = |(error, detail, cause): FailedStep| Step::Failed { error, detail, cause };
         let events = match outcome {
             Ok(task) => match reservation.settle(SendEnd::Answer(task)).await {
                 Settled::Completed(task) => stream_events(&id, &req, Step::Completed(&task)),
                 Settled::Canceled(_) => stream_events(&id, &req, Step::Canceled),
                 Settled::Undecided => stream_events(&id, &req, Step::Undecided),
-                Settled::Failed => stream_events(&id, &req, step_failed((None, None))),
+                Settled::Failed => stream_events(&id, &req, step_failed((None, None, None))),
             },
             Err(failed) => match reservation.settle(SendEnd::of_error(failed.0.as_deref())).await {
                 Settled::Canceled(_) => stream_events(&id, &req, Step::Canceled),
@@ -2210,6 +2228,11 @@ mod tests {
         let provider = br#"{"error":"authority not established","reason":"authority_not_established","data":{"checked":[]}}"#;
         assert_eq!(provider_refusal(caller).map(|r| r.0), Some("client_key_unknown".into()));
         assert_eq!(provider_refusal(provider).map(|r| r.0), Some("authority_not_established".into()));
+        let barred = br#"{"error":"the call may have been cancelled","reason":"authority_not_established","data":{"cause":"barred"}}"#;
+        let (reason, message, cause) = provider_refusal(barred).unwrap();
+        assert_eq!((message.as_str(), cause.as_deref()), ("the call may have been cancelled", Some("barred")), "why the call's mandate was not taken");
+        assert_eq!(reason_and_cause(reason, cause), json!({ "reason": "authority_not_established", "cause": "barred" }));
+        assert_eq!(reason_and_cause("unsigned".into(), None), json!({ "reason": "unsigned" }));
         for output in [&br#"{"error":"the forecast service is down","reason":"upstream"}"#[..], br#"{"error":"x","reason":"y","detail":1}"#, br#""caller context refused""#, b"plain text"] {
             assert_eq!(provider_refusal(output), None, "a skill's output read as a refusal: {}", String::from_utf8_lossy(output));
         }

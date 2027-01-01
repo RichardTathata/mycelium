@@ -86,6 +86,9 @@ refused.
 **Silence is no mismatch.** Where `/health` cannot be read, behind a proxy that keeps it back, say, or within 5 s, nothing is refused, and the call gives
 its own error.
 
+**One look serves a whole process.** An address is asked once, for every handle on it. After a connection that failed it is asked again, at most once in
+5 s. A node that is replaced behind the same address while no connection fails is not noticed until your program starts again.
+
 Every request says `User-Agent: mycelium-py/<version>`, for your logs. Anyone can send it, and no decision at a node rests on it.
 
 ---

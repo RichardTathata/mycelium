@@ -27,14 +27,27 @@ export class IncompatibleNodeError extends Error {
   }
 }
 
-/** The nodes asked, by base URL. A refusal is not kept: an upgraded node is asked again. */
-const looked = new Set<string>();
+/** After a connection that failed, how long no look is made, in milliseconds. */
+let againMs = 5_000;
+
+/**
+ * When the node at an address is asked again which API it speaks; `Infinity` for one that answered, or kept silent. One look serves
+ * every handle of this process. A refusal is not kept, so an upgraded node is asked again. After a connection that failed the address
+ * is asked again, at most once every {@link againMs}: another node may stand there.
+ */
+const next = new Map<string, number>();
 const switched = { off: false };
 
 /** For this package's tests: forget what was asked, and with `off` ask nothing. Not exported from the package. */
-export function resetLooks(off: boolean): void {
-  looked.clear();
+export function resetLooks(off: boolean, again = 5_000): void {
+  next.clear();
   switched.off = off;
+  againMs = again;
+}
+
+/** A connection to the node at `base` failed. */
+function lost(base: string): void {
+  next.set(base, Date.now() + againMs);
 }
 
 /** The headers of every request: the bearer, and what sends it. No decision at a node rests on the second. */
@@ -56,15 +69,20 @@ function apiOf(status: number, body: unknown): number | null {
 }
 
 /**
- * Ask the node at `base` which API it speaks, once; throws {@link IncompatibleNodeError} for another one than this SDK's. A node that
- * cannot be reached is asked again at the next call; any other silence (a timeout, a proxy's page) is taken once, and the call
- * gives its own error.
+ * Ask the node at `base` which API it speaks, once; throws {@link IncompatibleNodeError} for another one than this SDK's. An answer that
+ * is not a node's (a proxy's page) and a timeout are silence: taken once, and the call gives its own error. A connection that fails is no
+ * answer, and the address is asked again.
  */
-export async function look(base: string, headers: Record<string, string>): Promise<void> {
-  if (switched.off || looked.has(base)) return;
+async function look(base: string, headers: Record<string, string>): Promise<void> {
+  if (switched.off || Date.now() < (next.get(base) ?? 0)) return;
   const ask = async (path: string): Promise<{ status: number; body: unknown }> => {
     const r = await fetch(`${base}${path}`, { headers, signal: AbortSignal.timeout(LOOK_MS) });
-    return { status: r.status, body: await r.json().catch(() => null) };
+    const text = await r.text();
+    try {
+      return { status: r.status, body: JSON.parse(text) };
+    } catch {
+      return { status: r.status, body: null };
+    }
   };
   let api: number | null = null;
   let version: unknown;
@@ -76,7 +94,7 @@ export async function look(base: string, headers: Record<string, string>): Promi
       if (report.status === 200) version = (report.body as { version?: unknown } | null)?.version;
     }
   } catch (e) {
-    if ((e as Error).name !== "TimeoutError") return;
+    if ((e as Error).name !== "TimeoutError") return lost(base);
     api = null;
   }
   if (api !== null && api !== API) {
@@ -84,11 +102,23 @@ export async function look(base: string, headers: Record<string, string>): Promi
     if (api !== 0) throw new IncompatibleNodeError(base, `API ${api}`);
     if (named?.split(".")[0] !== String(API)) throw new IncompatibleNodeError(base, named);
   }
-  looked.add(base);
+  next.set(base, Infinity);
 }
 
-/** `fetch` of `path` at the node at `base`, which is asked first which API it speaks. `/health` itself is never refused. */
-export async function nodeFetch(base: string, path: string, init: RequestInit & { headers: Record<string, string> }): Promise<Response> {
-  if (path !== "/health") await look(base, init.headers);
-  return fetch(`${base}${path}`, init);
+/** Run `request` against the node at `base`, which is asked first which API it speaks. */
+export async function reach(base: string, headers: Record<string, string>, request: () => Promise<Response>): Promise<Response> {
+  await look(base, headers);
+  try {
+    return await request();
+  } catch (e) {
+    // Not for a caller that stopped waiting.
+    if ((e as Error).name !== "AbortError") lost(base);
+    throw e;
+  }
+}
+
+/** `fetch` of `path` at the node at `base`, by {@link reach}. `/health` itself is never refused. */
+export function nodeFetch(base: string, path: string, init: RequestInit & { headers: Record<string, string> }): Promise<Response> {
+  const request = () => fetch(`${base}${path}`, init);
+  return path === "/health" ? request() : reach(base, init.headers, request);
 }

@@ -1,6 +1,7 @@
 import { baseUrl, resolveToken, type AuthOptions } from "./auth";
 import { nodeFetch, requestHeaders } from "./version";
 import { pathSegment } from "./wire";
+import { readJson } from "./json";
 /**
  * mycelium/prompt_skill — TypeScript client for LLM Prompt Skills.
  *
@@ -130,7 +131,7 @@ export class PromptSkillClient {
    */
   async list(): Promise<PromptListEntry[]> {
     const resp = await this.fetch("/gateway/prompts");
-    const raw = (await resp.json()) as ListEntryWire[];
+    const raw = (await readJson(resp)) as ListEntryWire[];
     return (Array.isArray(raw) ? raw : []).map((w) => ({
       ns:          w.ns,
       name:        w.name,
@@ -150,7 +151,7 @@ export class PromptSkillClient {
       ignoreNotFound: true,
     });
     if (resp.status === 404) return null;
-    const w = (await resp.json()) as TemplateWire;
+    const w = (await readJson(resp)) as TemplateWire;
     return templateFromWire(w);
   }
 
@@ -220,7 +221,7 @@ export class PromptSkillClient {
       // client's default, which cut a long call short (review round 2 of ER27).
       signal: AbortSignal.timeout(timeoutMs + 5_000),
     });
-    const data = (await resp.json()) as {
+    const data = (await readJson(resp)) as {
       error?: string;
       detail?: string;
       output?: string;

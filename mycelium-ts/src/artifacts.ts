@@ -33,6 +33,7 @@
  */
 
 import { nodeFetch } from "./version";
+import { readJson } from "./json";
 
 /** The gateway's receipt for a published line. */
 export interface PublishReceipt {
@@ -72,7 +73,7 @@ export class ArtifactError extends Error {
 async function refuse(r: Response): Promise<never> {
   let body: Record<string, unknown> = {};
   try {
-    const parsed: unknown = await r.json();
+    const parsed: unknown = await readJson(r);
     if (parsed && typeof parsed === "object") body = parsed as Record<string, unknown>;
   } catch {
     body = {};
@@ -100,6 +101,6 @@ export class Artifacts {
       signal: AbortSignal.timeout(this.timeout),
     });
     if (!r.ok) return refuse(r);
-    return (await r.json()) as PublishReceipt;
+    return (await readJson(r)) as PublishReceipt;
   }
 }

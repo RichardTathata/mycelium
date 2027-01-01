@@ -4,6 +4,7 @@ import { createServer, type Server } from "http";
 import { type AddressInfo } from "net";
 import { join } from "path";
 import { A2aClient, API, IncompatibleNodeError, McpClient, MyceliumAgent, TupleSpace, VERSION } from "../src/index";
+import { resetLooks } from "../src/version";
 
 const NODE = { status: "ok", node_id: "127.0.0.1:7946" };
 type Answer = { status: number; body: unknown };
@@ -13,6 +14,8 @@ let seen: string[] = [];
 let agents = new Set<string | undefined>();
 let server: Server;
 let port = 0;
+/** `/health` is cut off while it is read. */
+let cut = false;
 
 afterEach(async () => {
   server.closeAllConnections?.();
@@ -23,11 +26,13 @@ beforeEach(async () => {
   health = { status: 200, body: { ...NODE, api: 3 } };
   guarantees = { status: 403, body: {} };
   seen = [];
+  cut = false;
   agents = new Set();
   server = createServer((req, res) => {
     const path = (req.url ?? "").split("?")[0];
     seen.push(path);
     agents.add(req.headers["user-agent"]);
+    if (cut && path === "/health") return void req.socket.destroy();
     const a = path === "/health" ? health : path === "/gateway/guarantees" ? guarantees : { status: 200, body: { ok: true, keys: ["k"], id: "1.1", result: {} } };
     req.resume();
     res.writeHead(a.status, { "content-type": "application/json" });
@@ -92,6 +97,38 @@ test.each([[404, {}], [502, "<html>"], [200, "<html>login"], [200, { status: "ok
     await agent.keys("");
     expect(seen.filter((p) => p === "/health")).toHaveLength(1);
   });
+
+test("one look serves every handle on an address", async () => {
+  for (let i = 0; i < 3; i++) await new MyceliumAgent("127.0.0.1", port).keys("");
+  expect(seen.filter((p) => p === "/health")).toHaveLength(1);
+});
+
+test("a health that is cut off is asked again, and not at every call", async () => {
+  cut = true;
+  const agent = new MyceliumAgent("127.0.0.1", port);
+  for (let i = 0; i < 3; i++) await agent.keys("");
+  expect(seen.filter((p) => p === "/health")).toHaveLength(1);
+  resetLooks(false, 0);
+  await agent.keys("");
+  cut = false;
+  health = { status: 200, body: { ...NODE, api: 4 } };
+  await expect(agent.keys("")).rejects.toBeInstanceOf(IncompatibleNodeError);
+});
+
+test("a node replaced behind an address is asked after a failed connection", async () => {
+  resetLooks(false, 0);
+  const agent = new MyceliumAgent("127.0.0.1", port);
+  await agent.keys("");
+  const listener = server.listeners("request")[0] as Parameters<typeof createServer>[1];
+  server.closeAllConnections();
+  await new Promise((ok) => server.close(ok));
+  await expect(agent.keys("")).rejects.toThrow();
+  health = { status: 200, body: { ...NODE, api: 4 } };
+  server = createServer(listener!);
+  await new Promise<void>((ok) => server.listen(port, "127.0.0.1", ok));
+  await expect(agent.keys("")).rejects.toBeInstanceOf(IncompatibleNodeError);
+  await expect(agent.onSignal("k").next()).rejects.toBeInstanceOf(IncompatibleNodeError);
+});
 
 test("a node that is not there gives the call's own error, and is asked again", async () => {
   const agent = new MyceliumAgent("127.0.0.1", 1);

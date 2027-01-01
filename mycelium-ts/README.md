@@ -82,6 +82,9 @@ refused.
 **Silence is no mismatch.** Where `/health` cannot be read, behind a proxy that keeps it back, say, or within 5 s, nothing is refused, and the call gives
 its own error.
 
+**One look serves a whole process.** An address is asked once, for every handle on it. After a connection that failed it is asked again, at most once in
+5 s. A node that is replaced behind the same address while no connection fails is not noticed until your program starts again.
+
 Every request says `User-Agent: mycelium-ts/<version>` (a browser sends its own), for your logs. Anyone can send it, and no decision at a node rests on it.
 
 ---
@@ -619,9 +622,11 @@ protected kind — is thrown, never reported as `"timeout"`.
 ### 64-bit values, timeouts and streams (0.2.0)
 
 - **64-bit values are exact.** The gateway sends HLCs, signal nonces and lock tokens as JSON numbers;
-  an HLC is about 1.2 × 10¹⁷, above 2⁵³, so a plain `JSON.parse` rounded it and two HLCs one tick
-  apart came back equal. The SDK now parses every response losslessly and returns these as `bigint`;
-  it writes a `bigint` in a request body as an exact JSON integer. The wire is unchanged.
+  an HLC is about 1.2 × 10¹⁷, above 2⁵³, so a plain `JSON.parse` rounds it and two HLCs one tick
+  apart come back equal. The SDK parses every response losslessly and returns these as `bigint`;
+  it writes a `bigint` in a request body as an exact JSON integer.
+- **So are the numbers of a tool call.** In what `callTool` returns, in the `arguments` `serveTool` hands your tool, and in a grant's answer, an
+  integer beyond ±(2⁵³ − 1) is a **string** of its digits; any smaller one is a number. To send one, pass a `bigint`. A call you sign takes none.
 - **Timeouts are whole seconds** for `rpcCall`, `scatterGather` and `emitReliable`: a fraction is
   rounded up (minimum 1). The gateway reads these as integers — it refused a fraction with 422 on
   `emitReliable` and silently replaced it with a 10–30 s default on the other two.
