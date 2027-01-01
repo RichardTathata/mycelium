@@ -63,8 +63,8 @@ You need a Rust toolchain (the repository pins it in `rust-toolchain.toml`) and 
 cargo run -p mycelium-reason --features llm --example fleet_reasoning
 ```
 
-**You should see** this. The time stamps and the ports are shortened to
-`…`, because they differ in each run:
+**You should see** this. The time stamps, the ports and the times in milliseconds are
+shortened to `…`, because they differ in each run:
 
 <!-- output: mycelium-reason/ci_smoke.sh::fleet_reasoning -->
 ```text
@@ -77,13 +77,13 @@ coordinator: failover — call routed to 127.0.0.1:… (attempt 1)
 trace replay: 9 events
   [hlc …] 127.0.0.1:… — resumed with fable-mini (waited … ms, 2 provider(s))
   [hlc …] 127.0.0.1:… — routed fable-mini → 127.0.0.1:… (2 candidate(s))
-  [hlc …] 127.0.0.1:… — llm call ok on 127.0.0.1:… (0 tokens, 0 ms)
+  [hlc …] 127.0.0.1:… — llm call ok on 127.0.0.1:… (0 tokens, … ms)
   [hlc …] 127.0.0.1:… — routed fable-mini → 127.0.0.1:… (2 candidate(s))
-  [hlc …] 127.0.0.1:… — llm call ok on 127.0.0.1:… (0 tokens, 0 ms)
+  [hlc …] 127.0.0.1:… — llm call ok on 127.0.0.1:… (0 tokens, … ms)
   [hlc …] 127.0.0.1:… — routed fable-mini → 127.0.0.1:… (2 candidate(s))
-  [hlc …] 127.0.0.1:… — llm call ok on 127.0.0.1:… (0 tokens, 0 ms)
+  [hlc …] 127.0.0.1:… — llm call ok on 127.0.0.1:… (0 tokens, … ms)
   [hlc …] 127.0.0.1:… — routed fable-mini → 127.0.0.1:… (1 candidate(s))
-  [hlc …] 127.0.0.1:… — llm call ok on 127.0.0.1:… (0 tokens, 0 ms)
+  [hlc …] 127.0.0.1:… — llm call ok on 127.0.0.1:… (0 tokens, … ms)
 fleet_reasoning: OK
 ```
 
