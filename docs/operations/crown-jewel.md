@@ -56,8 +56,11 @@ agent.start().await?;
 A quick check that bytes are not plaintext on disk:
 
 ```bash
-# With a cipher attached, a known plaintext value must NOT appear in wal.bin:
-grep -a 'MY-KNOWN-VALUE' "$BASE/$NODE_ID/kv/wal.bin" && echo "NOT ENCRYPTED" || echo "encrypted"
+# With a cipher attached, a known plaintext value must NOT appear in either file:
+for f in "$BASE/$NODE_ID/kv/wal.bin" "$BASE/$NODE_ID/kv/snapshot.bin"; do
+  [ -s "$f" ] || { echo "$f: nothing in it yet, so this shows nothing"; continue; }
+  grep -qa 'MY-KNOWN-VALUE' "$f" && echo "$f: NOT ENCRYPTED" || echo "$f: not found in plain text"
+done
 ```
 
 ---

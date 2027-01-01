@@ -118,7 +118,8 @@ key service, and hands it over with `with_data_at_rest_cipher` before the start.
 - Use a cipher that notices changes, such as AES-GCM.
 - The same key must be there at each start. Without it the node cannot read its state, and [does not
   start](../operate/persistence-and-recovery.md#when-a-node-does-not-start).
-- Look afterwards whether it works: search the file `wal.bin` for a value that you know is in it. You must not find it.
+- Look afterwards whether it works: search **both** `wal.bin` and `snapshot.bin` for a value that you know you have written. You must not find it
+  in either. An empty file shows nothing: a snapshot is made every few minutes, and when the node stops.
 - How many entries there are, and how long each is, can still be seen.
 - There is no change of key while the node runs.
 

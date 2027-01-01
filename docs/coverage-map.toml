@@ -249,6 +249,7 @@
 "docs/operations/shared-responsibility-matrix.md" = { state = "old", fate = "kept" }
 "docs/operations/sso.md" = { state = "old", fate = "merged", into = ["docs/secure/securing-the-gateway.md"] }
 "docs/operations/tuning.md" = { state = "refreshed", fate = "merged", into = ["docs/operate/tuning-and-scaling.md"] }
+# docs/philosophy.md waits for the maintainer: it defines the project's intent, and nobody changes it before they have looked.
 "docs/philosophy.md" = { state = "old", fate = "kept" }
 "docs/positioning.md" = { state = "old", fate = "kept" }
 "docs/publications/research-guide.md" = { state = "old", fate = "kept" }
@@ -256,7 +257,7 @@
 "docs/reference/capabilities.md" = { state = "refreshed", fate = "new" }
 "docs/reference/cli-json.md" = { state = "old", fate = "kept" }
 "docs/reference/configuration.md" = { state = "old", fate = "kept" }
-"docs/reference/oid-arcs.md" = { state = "old", fate = "kept" }
+"docs/reference/oid-arcs.md" = { state = "refreshed", fate = "kept" }
 "docs/reference/signatures.md" = { state = "old", fate = "kept" }
 "docs/reference/skillrunner.html" = { state = "old", fate = "kept" }
 "docs/reference/unit-file.md" = { state = "old", fate = "kept" }
@@ -296,10 +297,10 @@
 "examples/units/README.md" = { state = "refreshed", fate = "kept" }
 "examples/units/catalog/README.md" = { state = "refreshed", fate = "kept" }
 "langgraph-checkpoint-mycelium/README.md" = { state = "old", fate = "kept" }
-"mycelium-agentfacts/README.md" = { state = "old", fate = "kept" }
+"mycelium-agentfacts/README.md" = { state = "refreshed", fate = "kept" }
 "mycelium-blackboard/examples/README.md" = { state = "refreshed", fate = "kept" }
 "mycelium-blackboard/examples/microgrid_viz.html" = { state = "old", fate = "kept" }
-"mycelium-commitment/README.md" = { state = "old", fate = "kept" }
+"mycelium-commitment/README.md" = { state = "refreshed", fate = "kept" }
 "mycelium-guardrails/examples/README.md" = { state = "refreshed", fate = "kept" }
 "mycelium-guardrails/examples/guardrail_viz.html" = { state = "old", fate = "kept" }
 "mycelium-py/README.md" = { state = "old", fate = "kept" }
@@ -307,7 +308,7 @@
 "mycelium-ts/README.md" = { state = "old", fate = "kept" }
 "mycelium-tuple-space/examples/README.md" = { state = "refreshed", fate = "kept" }
 "mycelium-tuple-space/examples/redistribution_viz.html" = { state = "old", fate = "kept" }
-"mycelium-wasm-host/README.md" = { state = "old", fate = "kept" }
+"mycelium-wasm-host/README.md" = { state = "refreshed", fate = "kept" }
 "mycelium-wasm-host/examples/README.md" = { state = "refreshed", fate = "kept" }
 "mycelium-wiki/examples/README.md" = { state = "refreshed", fate = "kept" }
 "mycelium-wiki/examples/wiki_council_viz.html" = { state = "old", fate = "kept" }
