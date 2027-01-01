@@ -151,10 +151,14 @@ impl Host {
         }
         Ok(reply["result"]["content"][0]["text"].as_str().unwrap_or("").to_string())
     }
-    /// The node's own direct call of a hosted capability: a member's `rpc_call`.
-    async fn direct(&self, ns: &str, name: &str, payload: &[u8]) -> String {
-        let reply = self.agent.service().rpc_call(self.agent.node_id().clone(), cap_invoke_kind(ns, name), payload.to_vec(), Duration::from_secs(20)).await.expect("a reply");
-        String::from_utf8_lossy(&reply).into_owned()
+    /// The node's own direct call of a hosted capability: a member's `rpc_call`; `Err` is the provider's refusal.
+    async fn direct(&self, ns: &str, name: &str, payload: &[u8]) -> Result<String, mycelium::Refusal> {
+        let reply = self.agent.service().rpc_call(self.agent.node_id().clone(), cap_invoke_kind(ns, name), payload.to_vec(), Duration::from_secs(20)).await;
+        match reply {
+            Ok(reply) => Ok(String::from_utf8_lossy(&reply).into_owned()),
+            Err(mycelium::RpcError::Refused(r)) => Err(*r),
+            Err(e) => panic!("no reply: {e}"),
+        }
     }
     /// The provider's decisions on `resource`, as `(subject, decision)`.
     fn provider_decisions(&self, resource: &str) -> Vec<(String, DecisionKind)> {
@@ -182,9 +186,8 @@ async fn the_bridge_is_decided_once_and_a_direct_call_is_decided_as_the_member(h
 
     // A member's direct call of the same component: decided as the member, and the tool is the client's alone.
     let refused = h.direct("tool", "calculate", br#"{"expression": "2 * 3"}"#).await;
-    assert_eq!(h.ran(), 1, "RAN UNDECIDED: a member's direct call ran the component: {refused}");
-    let reply: serde_json::Value = serde_json::from_str(&refused).unwrap_or_else(|_| panic!("a refusal, as JSON: {refused}"));
-    assert!(reply["reason"].as_str().is_some_and(|r| !r.is_empty()), "{reply}");
+    assert_eq!(h.ran(), 1, "RAN UNDECIDED: a member's direct call ran the component: {refused:?}");
+    assert!(refused.as_ref().is_err_and(|r| !r.reason.is_empty()), "{refused:?}");
     // Nobody waits for the record of a refusal: its caller is answered at once, and it is written after.
     let mut decided = h.provider_decisions(&tool);
     for _ in 0..1_200 {
@@ -197,7 +200,7 @@ async fn the_bridge_is_decided_once_and_a_direct_call_is_decided_as_the_member(h
 
     // Outside the `tool` namespace: `cap.invoke` on `cap:text/echo@{node}`, which the rule opens to anyone. The
     // payload is not JSON, as a component's may be.
-    let out = h.direct("text", "echo", b"plain bytes").await;
+    let out = h.direct("text", "echo", b"plain bytes").await.expect("permitted");
     assert!(out.contains("plain bytes"), "the permitted capability answers: {out}");
     assert_eq!(h.ran(), 2);
     assert_eq!(h.provider_decisions(&format!("cap:text/echo@{me}")), vec![(node, DecisionKind::Permit)]);
