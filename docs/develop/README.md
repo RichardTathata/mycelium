@@ -41,7 +41,7 @@ flowchart LR
 | Share state between nodes | [Share state](sharing-state.md) | [`hello_mesh`](../../examples/hello_mesh.rs) |
 | Tell other nodes that something happened | [Events and scopes](events-and-scopes.md) | [Tell everybody, some, or one](../examples/ride-share-signals.md) |
 | Keep a history, and change its format later | [Logs and schemas](logs-and-schemas.md) | [Six food pickups](../examples/redistribution-cn.md#step-2) |
-| Find a service and call it | [Service calls](service-calls.md) | [`hello_capability`](../../examples/hello_capability.rs) |
+| Find a service and call it | [Service calls](service-calls.md) | [Ask one library or all of them](../examples/seed-exchange-calls.md) |
 | Let the fleet install what it lacks | [A fleet that grows](a-fleet-that-grows.md) | [A stem fleet](../examples/first-stem-fleet.md) |
 | Agree on a leader, a lock or a value | [Agreement](agreeing.md) | [Who steers the battery](../examples/battery-dispatch.md) |
 | Know what an answer proves | [Contracts and receipts](../guide/18-contracts-and-receipts.md) | [Six food pickups](../examples/redistribution-cn.md#step-4) |
