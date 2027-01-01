@@ -3,7 +3,7 @@
 
 use crate::framing::WireMessage;
 use crate::process_name_tests::by_relays;
-use crate::restarted_peer_tests::{connected, fleet, until};
+use crate::restarted_peer_tests::{connected, fleet, story, until};
 use crate::restarted_tls_tests::{over, tls_dir};
 use crate::signal::SignalScope;
 use crate::{GossipAgent, NodeId, RequestPrincipal};
@@ -84,13 +84,13 @@ async fn a_call_by_relays_is_signed_and_runs_once() {
     let (a, b) = (&nodes[0], &nodes[3]);
     let ran = serve(b);
     let mut bodies = Vec::new();
-    for body in ["one", "two", "three"] { bodies.push((body, call(a, b.node_id(), body).await.is_ok())); }
+    for body in ["one", "two", "three"] { bodies.push((body, call(a, b.node_id(), body).await)); }
     tokio::time::sleep(Duration::from_millis(500)).await;
     let ran = ran.lock().unwrap().clone();
     let refused = not_shown(b);
     keeper.abort();
     for n in &nodes { n.shutdown().await; }
-    assert!(bodies.iter().all(|(_, ok)| *ok), "{bodies:?}");
+    assert!(bodies.iter().all(|(_, r)| r.is_ok()), "{bodies:?}; ran {ran:?}, refused {refused}");
     let want: Vec<_> = ["one", "two", "three"].iter().map(|b| (a.node_id().to_string(), true, Bytes::from_static(b.as_bytes()))).collect();
     assert_eq!((ran, refused), (want, 0));
 }
@@ -106,10 +106,11 @@ async fn a_call_that_waited_for_a_dial_and_turned_to_relays_runs_once() {
     mycelium_core::writer::TEST_CONNECT_PAUSE_FROM_MS.pin().insert(key.clone(), 60_000);
     mycelium_core::writer::evict_peer_writer(&a.peer_writers, b.node_id());
     let calls: Vec<_> = (0..8).map(|i| { let (a, to) = (Arc::clone(a), b.node_id().clone()); tokio::spawn(async move {
-        a.service().rpc_call(to, WHO, Bytes::from(vec![i]), Duration::from_secs(30)).await.is_ok()
+        a.service().rpc_call(to, WHO, Bytes::from(vec![i]), Duration::from_secs(30)).await
     }) }).collect();
-    let mut answered = 0;
-    for c in calls { answered += usize::from(c.await.unwrap()); }
+    let (mut answered, mut lost) = (0, Vec::new());
+    for (i, c) in calls.into_iter().enumerate() { match c.await.unwrap() { Ok(_) => answered += 1, Err(e) => lost.push((i, e)) } }
+    let why = format!("{lost:?}; caller {}; relays {} and {}; callee {}, refused {}", story(a, b.node_id()), story(&nodes[1], b.node_id()), story(&nodes[2], b.node_id()), story(b, a.node_id()), not_shown(b));
     tokio::time::sleep(Duration::from_millis(500)).await;
     mycelium_core::writer::TEST_CONNECT_PAUSE_FROM_MS.pin().remove(&key);
     let ran = ran.lock().unwrap().clone();
@@ -117,7 +118,7 @@ async fn a_call_that_waited_for_a_dial_and_turned_to_relays_runs_once() {
     for n in &nodes { n.shutdown().await; }
     let mut bodies: Vec<u8> = ran.iter().map(|(_, _, b)| b[0]).collect();
     bodies.sort_unstable();
-    assert_eq!((answered, bodies), (8, (0..8).collect::<Vec<u8>>()), "LOST or TWICE");
+    assert_eq!((answered, bodies), (8, (0..8).collect::<Vec<u8>>()), "LOST or TWICE: {why}");
     assert!(ran.iter().all(|(who, signed, _)| *who == a.node_id().to_string() && *signed), "{ran:?}");
 }
 
@@ -314,7 +315,8 @@ async fn a_cancel_is_signed_at_a_node_without_an_http_port() {
 fn a_number_that_answers_a_call_does_not_follow_from_others() {
     let hlc = crate::hlc::Hlc::new();
     let me = NodeId::new("127.0.0.1", 1).unwrap();
-    let draws: Vec<(&str, Box<dyn Fn() -> String>)> = vec![
+    type Draw = Box<dyn Fn() -> String>;
+    let draws: Vec<(&str, Draw)> = vec![
         ("a call's or a bulk payload's", Box::new(|| crate::agent::rpc::draw_nonce().to_string())),
         ("a signal's", Box::new(|| mycelium_core::sim_seam::rng_u64_from("nonce", 1).to_string())),
         ("a write's", Box::new(move || crate::framing::make_gossip_update(&me, 1, "k".into(), Bytes::new(), false, &hlc).nonce.to_string())),

@@ -1621,7 +1621,7 @@ pub(crate) struct OwnCall {
 
 impl OwnCall {
     /// `name`: the process it is for, chosen before, and the one it is signed for.
-    pub(crate) fn new(ctx: &TaskCtx, target: &NodeId, kind: &Arc<str>, app: Bytes, name: mycelium_core::framing::CallName) -> Self {
+    pub(crate) fn new(ctx: &TaskCtx, target: &NodeId, kind: &std::sync::Arc<str>, app: Bytes, name: mycelium_core::framing::CallName) -> Self {
         use mycelium_core::framing::CallName;
         let bare = put_frame(b"", app.clone()).unwrap_or_default();
         let op = match name { CallName::Process(p) | CallName::Again(p) => p, CallName::StraightOnly | CallName::AsKnown => 0 };
@@ -1629,7 +1629,7 @@ impl OwnCall {
             v: CALLER_CONTEXT_VERSION, p: node_principal(&ctx.node_id), via: ctx.node_id.to_string(), s: Vec::new(), t: ctx.hlc.decision_now_ms(), n: ctx.hlc.tick(),
             o: target.to_string(), op, sig: None, m: None, r: None, cs: None, cn: None, ot: None, cm: None, x: Default::default(),
         };
-        let kind = Arc::clone(kind);
+        let kind = std::sync::Arc::clone(kind);
         #[cfg(feature = "tls")]
         let tls = ctx.tls.get().cloned();
         let sealed = mycelium_core::framing::Sealed::new(move || {
