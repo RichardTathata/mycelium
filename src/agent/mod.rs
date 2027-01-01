@@ -271,6 +271,8 @@ mod endorsement_tests;
 mod succession_tests;
 #[cfg(all(test, feature = "tls"))]
 mod ca_commit_tests;
+#[cfg(all(test, feature = "gateway", feature = "consensus", feature = "compliance"))]
+mod digest_pins_tests;
 #[cfg(test)]
 mod start_refusal_tests;
 #[cfg(feature = "compliance")]

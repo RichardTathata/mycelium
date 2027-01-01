@@ -880,7 +880,7 @@ pub(crate) const BOOTSTRAP_KEEPERS: usize = 3;
 /// A member's rendezvous rank for a bootstrap peer: SHA-256 over both canonical addresses, so every node
 /// computes the same rank for the same pair, on any platform and in any process (not `ahash`, whose output
 /// depends on the CPU's instruction set). Ties, which need a 64-bit collision, break on the address.
-fn bootstrap_keeper_rank<'a>(bootstrap: &NodeId, member: &'a NodeId) -> (u64, &'a str) {
+pub(super) fn bootstrap_keeper_rank<'a>(bootstrap: &NodeId, member: &'a NodeId) -> (u64, &'a str) {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
     h.update(b"mycelium/bootstrap-keeper/v1\0");
