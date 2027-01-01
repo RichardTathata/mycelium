@@ -41,6 +41,12 @@ nav:
       - Grow · A fleet that grows what it lacks: docs/examples/first-stem-fleet.md
       - Grow · Install after the library is gone: docs/examples/catalog.md
       - Grow · An agent asks two others for help: docs/examples/community.md
+      - Govern · An agent buys, up to a limit: docs/examples/procurement-authority.md
+      - Govern · Who may coordinate next: docs/examples/strict-eligibility.md
+      - Govern · Hand over a job: docs/examples/curator-handover.md
+      - Govern · Which limits hold: docs/examples/guardrail-fleet.md
+      - Operate · Ask any node what is wrong: docs/examples/diagnostics.md
+      - Operate · Which card an agent runs under: docs/examples/card-feed.md
       - Extend · A microgrid with no dispatcher: docs/examples/microgrid.md
   - Examples:
       - Every example: examples/README.md

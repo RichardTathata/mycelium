@@ -145,13 +145,13 @@ not to raw source. The suite READMEs carry the per-example walkthrough + the exa
 | **The v3 contracts axis** — one decisive demonstration per item | | | | | | | | | | | |
 | [`receipt_ladder`](../docs/guide/18-contracts-and-receipts.md#run-the-ladder) · [src](receipt_ladder.rs) | ● | · | · | · | Adv | CLI | · | · | · | ✓ | · |
 | [`replay_a_bundle`](../docs/guide/19-replay-and-simulation.md#run-it) · [src](../mycelium-sim/examples/replay_a_bundle.rs) | · | · | · | · | Adv | CLI | · | · | · | ✓ | · |
-| [`curator_handover`](../docs/guide/21-mandates.md#run-the-demonstration) · [src](../mycelium-wiki/examples/curator_handover.rs) | · | · | · | · | Adv | CLI | · | · | · | ✓ | · |
-| [`strict_eligibility`](../docs/guide/21-mandates.md#eligibility-unknown-history-is-never-eligible-2240) · [src](strict_eligibility.rs) | ○ | · | · | · | Adv | CLI | · | · | · | ✓ | · |
+| [`curator_handover`](../docs/examples/curator-handover.md) · [src](../mycelium-wiki/examples/curator_handover.rs) | · | · | · | · | Adv | CLI | · | · | · | ✓ | · |
+| [`strict_eligibility`](../docs/examples/strict-eligibility.md) · [src](strict_eligibility.rs) | ○ | · | · | · | Adv | CLI | · | · | · | ✓ | · |
 | [`control_envelope_viz`](../docs/guide/22-stability-and-control.md#run-the-demonstration) · [src](control_envelope_viz.rs) | ○ | · | · | ● | Adv | Web | · | · | ✓ | · | · |
 | [`knowledge_layer`](../docs/design/knowledge-layer.md#7-what-lands-next) · [src](knowledge_layer.rs) | ● | · | · | · | Adv | CLI | · | · | · | ✓ | · |
 | [`federated_domains`](../docs/guide/17-federation.md#encrypting-the-link-the-pin-is-the-anchor) · [src](federated_domains.rs) | ○ | · | · | ● | Adv | CLI | · | · | · | ✓ | · |
-| [`procurement_authority`](coop/README.md#13--procurement_authority--the-governed-autonomy-flagship) · [src](coop/src/bin/procurement_authority.rs) | · | · | · | ● | Adv | CLI | · | · | · | ✓ | · |
-| [`card_feed`](coop/README.md#14--card_feed-a-fleet-reports-the-card-its-agent-runs) · [src](coop/src/bin/card_feed.rs) | · | · | · | · | Intro | CLI | · | · | · | ✓ | · |
+| [`procurement_authority`](../docs/examples/procurement-authority.md) · [src](coop/src/bin/procurement_authority.rs) | · | · | · | ● | Adv | CLI | · | · | · | ✓ | · |
+| [`card_feed`](../docs/examples/card-feed.md) · [src](coop/src/bin/card_feed.rs) | · | · | · | · | Intro | CLI | · | · | · | ✓ | · |
 | [`mcp_tool_authority`](../docs/guide/20-authorising-actions.md#which-tools-an-agent-may-actually-call) · [src](mcp_tool_authority.rs) | ○ | · | · | ● | Adv | CLI | · | ✓ | · | ✓ | · |
 | [`a2a_skill_authority`](../docs/guide/20-authorising-actions.md#the-other-door-and-why-it-is-the-one-that-matters) · [src](a2a_skill_authority.rs) | ○ | · | · | ● | Adv | CLI | · | ✓ | · | ✓ | [✓](units/a2a_skill_authority/) |
 | [`destination_commit`](../docs/operations/companions.md#mycelium-effects--the-transactional-destination) · [src](../mycelium-effects/examples/destination_commit.rs) | ● | · | · | · | Adv | CLI | · | · | · | ✓ | · |
@@ -187,7 +187,7 @@ not to raw source. The suite READMEs carry the per-example walkthrough + the exa
 | [`catalog_viz`](../docs/examples/catalog.md) · [src](coop/src/bin/catalog_viz.rs) | ○ | · | · | ● | Adv | Web | · | · | ✓ | · | [✓](units/catalog/) |
 | [`model_deploy`](coop/README.md#m--model_deploy-manual--a-real-llm-through-the-library) · [src](coop/src/bin/model_deploy.rs) | ○ | · | · | ● | Adv | CLI | real | · | · | · | [✓](units/model_deploy/) |
 | [`reheal_deploy`](coop/README.md#m--reheal_deploy-manual--the-real-model-reheal-flagship) · [src](coop/src/bin/reheal_deploy.rs) | ○ | · | · | ● | Adv | CLI | mock | · | · | · | [✓](units/reheal_deploy/) |
-| [`diagnostics`](coop/README.md#12--diagnostics) · [src](coop/src/bin/diagnostics.rs) | · | ● | · | ○ | Adv | CLI | · | · | · | ✓ | · |
+| [`diagnostics`](../docs/examples/diagnostics.md) · [src](coop/src/bin/diagnostics.rs) | · | ● | · | ○ | Adv | CLI | · | · | · | ✓ | · |
 | **Companions** — blackboard · tuple-space · wiki, atop I/II | | | | | | | | | | | |
 | [`microgrid`](../mycelium-blackboard/examples/README.md#microgrid) · [src](../mycelium-blackboard/examples/microgrid.rs) | ○ | · | · | ● | Adv | CLI | · | · | · | ✓ | · |
 | [`microgrid_viz`](../mycelium-blackboard/examples/README.md#microgrid_viz) · [src](../mycelium-blackboard/examples/microgrid_viz.rs) | ○ | · | · | ● | Adv | Web | · | · | ✓ | ✓ | · |
@@ -204,9 +204,9 @@ not to raw source. The suite READMEs carry the per-example walkthrough + the exa
 | [`ollama_serve`](../mycelium-reason/examples/README.md#ollama_serve) · [src](../mycelium-reason/examples/ollama_serve.rs) | · | · | · | ● | Adv | CLI | real | · | · | · | · |
 | [`openai_serve`](../mycelium-reason/examples/README.md#openai_serve) · [src](../mycelium-reason/examples/openai_serve.rs) | · | · | · | ● | Adv | CLI | real | · | · | · | · |
 | **Guardrails** — [`mycelium-guardrails/examples/README.md`](../mycelium-guardrails/examples/README.md) | | | | | | | | | | | |
-| [`guardrail_fleet`](../mycelium-guardrails/examples/README.md#guardrail_fleet) · [src](../mycelium-guardrails/examples/guardrail_fleet.rs) | · | · | · | ● | Adv | CLI | · | ✓ | · | ✓ | · |
-| [`guardrail_wedge`](../mycelium-guardrails/examples/README.md#guardrail_wedge) · [src](../mycelium-guardrails/examples/guardrail_wedge.rs) | · | · | · | ● | Adv | CLI | · | ✓ | · | ✓ | · |
-| [`guardrail_viz`](../mycelium-guardrails/examples/README.md#guardrail_viz) · [src](../mycelium-guardrails/examples/guardrail_viz.rs) ★ | · | · | · | ● | Adv | Web | · | ✓ | ✓ | · | · |
+| [`guardrail_fleet`](../docs/examples/guardrail-fleet.md) · [src](../mycelium-guardrails/examples/guardrail_fleet.rs) | · | · | · | ● | Adv | CLI | · | ✓ | · | ✓ | · |
+| [`guardrail_wedge`](../docs/examples/guardrail-fleet.md) · [src](../mycelium-guardrails/examples/guardrail_wedge.rs) | · | · | · | ● | Adv | CLI | · | ✓ | · | ✓ | · |
+| [`guardrail_viz`](../docs/examples/guardrail-fleet.md) · [src](../mycelium-guardrails/examples/guardrail_viz.rs) ★ | · | · | · | ● | Adv | Web | · | ✓ | ✓ | · | · |
 | **Python interop** — external agents & skills | | | | | | | | | | | |
 | [`a2a_langchain`](a2a_langchain/README.md#4--run-the-langchain-agent) · [src](a2a_langchain) | · | · | · | ● | Adv | CLI | real | · | · | · | · |
 | [`langgraph`](langgraph/README.md#how-to-run) · [src](langgraph) | ○ | · | ○ | ● | Adv | CLI | mock | · | · | ✓ | · |
@@ -244,7 +244,7 @@ links to its walkthrough README.
 | [`provisioning_viz`](coop/README.md) ★ | `:8101` | `cargo run -p mycelium-coop-examples --features wasm,metrics --bin provisioning_viz` |
 | [`catalog_viz`](../docs/examples/catalog.md) | `:8098` | `cargo run -p mycelium-coop-examples --features wasm,metrics --bin catalog_viz` |
 | [`wiki_council_viz`](../mycelium-wiki/examples/README.md) ★ | `:8095` | `cargo run -p mycelium-wiki --example wiki_council_viz --features gateway,llm,metrics` |
-| [`guardrail_viz`](../mycelium-guardrails/examples/README.md) ★ | `:8097` | `cargo run -p mycelium-guardrails --example guardrail_viz --features compliance,gateway,metrics-export` |
+| [`guardrail_viz`](../docs/examples/guardrail-fleet.md) ★ | `:8097` | `cargo run -p mycelium-guardrails --example guardrail_viz --features compliance,gateway,metrics-export` |
 | [`conway`](../docs/guide/01-gossip-kv.md) | `:8090` | `cargo run --example conway --features metrics` |
 | [`coordination_viz`](../docs/examples/coordinator-by-accretion.md) | `:8100` | `cargo run --example coordination_viz --features metrics` |
 | [`conway-gpu`](conway-gpu/README.md) | — | `cargo run --release -p conway-gpu` (GPU/wgpu; no gateway) |

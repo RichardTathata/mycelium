@@ -11,7 +11,7 @@ watch or run, and the page that explains the idea.
 | 3. Signal | A message reaches everyone, a group or one node, and a busy node may turn it down | [Pass over a depot that is full](../examples/stigmergy.md) | [Signals](../guide/03-signals.md) |
 | 4. Agree | One job has one owner, and everybody can check why | [Six food pickups](../examples/redistribution-cn.md) | [Consensus](../guide/04-consensus.md), [commitments](../guide/24-commitments.md) |
 | 5. Grow capabilities | Signed components, floors, and who may publish what | [Food-Rescue Co-op, `provisioning`](../../examples/coop/README.md) | [Capabilities](../guide/02-capabilities.md) |
-| 6. Govern authority | A call is checked where the work happens, and stops when its authority ends | [Food-Rescue Co-op, `procurement_authority`](../../examples/coop/README.md) | [Authorising actions](../guide/20-authorising-actions.md) |
+| 6. Govern authority | A call is checked where the work happens, and stops when its authority ends | [An agent buys for the kitchen](../examples/procurement-authority.md) | [Authorising actions](../guide/20-authorising-actions.md) |
 | 7. Secure | Who is in, and what another organisation may reach | [Two domains](../../templates/two-domains/README.md) | [Security in the library](../guide/09-security.md), [federation](../guide/17-federation.md) |
 | 8. Operate | See what the fleet does, and what it is missing | [The Ops Console](../../examples/ops_console/README.md) | [Operations](../operate/README.md) |
 | 9. Audit and prove | Answer an auditor's questions, and replay a run | [Replay a decision](../guide/tutorials/05-replay-a-decision.md) | [Replay](../guide/19-replay-and-simulation.md) |
