@@ -49,6 +49,10 @@ pub(crate) static TEST_AFTER_STATE_TAKEN: std::sync::LazyLock<papaya::HashMap<St
 pub(crate) static TEST_BEFORE_COMMIT: std::sync::LazyLock<papaya::HashMap<String, BeforeSweepHook>> =
     std::sync::LazyLock::new(papaya::HashMap::new);
 
+/// What a node keeps in its own directory, `<base_path>/<node>/`, by the directory's name: the KV's log and snapshot, and the journals of
+/// `audit`, `declared_authority`, `call_journal`, `grant_journals` and `own_heads`.
+const NODE_DIRS: &[&str] = &["kv", "audit", "authority", "calls", "grants", "knowledge"];
+
 /// What [`GossipAgent::start_prepare`] hands [`GossipAgent::start_commit`]: the bound ports, the WAL writer that passed
 /// its startup snapshot, the loaded identity and the bulk client — everything that could refuse, resolved.
 pub(super) struct Prepared {
@@ -502,6 +506,27 @@ impl GossipAgent {
         #[cfg(feature = "compliance")]
         if self.config.tls.is_some() {
             super::audit::journaled_head(&self.task_ctx).map_err(super::audit::head_journal_unreadable)?;
+        }
+        // The directory under `base_path` that bears this node's name is the node's own, and the start closes all that is in it to
+        // others. One that holds things and nothing of a node's is somebody else's, named by a wrong `base_path`: refused before it
+        // is touched.
+        if let Some(p) = &self.config.persistence {
+            let own = p.base_path.join(self.node_id.to_string());
+            let found = mycelium_core::owner_only::anothers(&own, NODE_DIRS).map_err(|e| GossipError::InvalidField {
+                field: "persistence",
+                reason: format!("the node's directory {} cannot be read: {e}", own.display()),
+            })?;
+            if let Some(name) = found {
+                return Err(GossipError::InvalidField {
+                    field: "persistence",
+                    reason: format!(
+                        "{} is there, holds `{}` and nothing that a node writes, so it is not this node's directory, and the \
+                         node would close everything in it to others. Name another `base_path`, or empty the directory",
+                        own.display(),
+                        name.to_string_lossy()
+                    ),
+                });
+            }
         }
         // A grant journal of Mycelium 2.x refuses here, before anything is opened or written: what it remembers is never
         // dropped quietly.
