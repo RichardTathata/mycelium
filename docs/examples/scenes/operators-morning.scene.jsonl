@@ -1,0 +1,22 @@
+{"format":"mycelium-flow-trace","version":2,"source":"authored","title":"An operator's morning with three nodes","descr":"The operator checks a configuration before anything starts, and asks the running nodes how they are. One node did nothing when it was told to charge, and its own record says why. A node advises a setting. At last a copy of the fleet loses a node and goes on.","patterns":["P18","P13","P7"],"anchors":["src/doctor.rs","src/faults.rs","src/rules.rs","src/agent/cluster_tuner.rs","examples/operators_morning.rs"],"example":"operators_morning","concepts":[{"tag":"gateway","name":"doctor","gloss":"says what a configuration protects, and starts nothing"},{"tag":"audit","name":"decision trace","gloss":"what a node decided, and by which rule"}],"run":"cargo run --example operators_morning --features tls,metrics","duration_ms":14960,"components":[{"id":"o","kind":"operator","label":"operator","layer":"gateway","x":0.1,"y":0.5,"x2":0.5,"y2":0.08},{"id":"f","kind":"store","label":"node.toml","layer":"gateway","x":0.36,"y":0.12,"x2":0.16,"y2":0.3},{"id":"b","kind":"node","label":"battery","layer":"II","x":0.42,"y":0.68,"x2":0.2,"y2":0.62},{"id":"t","kind":"store","label":"decisions","layer":"audit","x":0.22,"y":0.78,"x2":0.2,"y2":0.86,"decorations":[{"deco":"trace","length":0}]},{"id":"k","kind":"node","label":"kitchen","layer":"II","x":0.72,"y":0.34,"x2":0.74,"y2":0.4},{"id":"p","kind":"node","label":"panels","layer":"II","x":0.8,"y":0.82,"x2":0.68,"y2":0.84}],"edges":[{"id":"b-t","from":"b","to":"t"},{"id":"o-f","from":"o","to":"f"},{"id":"o-b","from":"o","to":"b"},{"id":"o-k","from":"o","to":"k"},{"id":"o-p","from":"o","to":"p"},{"id":"k-b","from":"k","to":"b"},{"id":"b-k","from":"b","to":"k"},{"id":"b-p","from":"b","to":"p"}],"steps":[{"n":1,"label":"before the start","t":0,"at":"f","alt":"The doctor reads the file and starts nothing. It says what the node would protect: the state is on disk, and there are no certificates. With the strict profile the same file is refused."},{"n":2,"label":"how are you?","t":3000,"at":"o","alt":"Each node answers for itself: ready, two peers, no node of another release. There is no server that collects this."},{"n":3,"label":"why nothing?","t":6290,"at":"b","alt":"A program on the battery told the group \"batteries\" to charge, and the battery did not. Its own record says: signal.admission, scope_not_admitted. It has never joined that group."},{"n":4,"label":"advice","t":10390,"at":"b","alt":"The battery works out from the size of the fleet how long its queues should be, and writes the advice where all can read it. Nobody has to take it."},{"n":5,"label":"what if?","t":12610,"at":"p","alt":"A copy of the fleet is built from the same files, and one node goes silent. The others notice, and do not count on it any more."}]}
+{"t":0,"seq":1,"ev":"step","n":1}
+{"t":150,"seq":2,"ev":"msg","kind":"command","from":"o","to":"f"}
+{"t":1050,"seq":3,"ev":"msg","kind":"command","from":"f","to":"o","reply":true}
+{"t":3000,"seq":4,"ev":"step","n":2}
+{"t":3150,"seq":5,"ev":"msg","kind":"command","from":"o","to":"b"}
+{"t":3270,"seq":6,"ev":"msg","kind":"command","from":"o","to":"k"}
+{"t":3390,"seq":7,"ev":"msg","kind":"command","from":"o","to":"p"}
+{"t":4100,"seq":8,"ev":"msg","kind":"command","from":"b","to":"o","reply":true}
+{"t":4220,"seq":9,"ev":"msg","kind":"command","from":"k","to":"o","reply":true}
+{"t":4340,"seq":10,"ev":"msg","kind":"command","from":"p","to":"o","reply":true}
+{"t":6290,"seq":11,"ev":"step","n":3}
+{"t":6440,"seq":12,"ev":"state","on":"b","set":{"value":"charge?"}}
+{"t":7240,"seq":13,"ev":"msg","kind":"deposit","from":"b","to":"t"}
+{"t":7990,"seq":14,"ev":"state","on":"t","deco":"trace","set":{"length":1}}
+{"t":8440,"seq":15,"ev":"msg","kind":"command","from":"b","to":"o","reply":true}
+{"t":10390,"seq":16,"ev":"step","n":4}
+{"t":10540,"seq":17,"ev":"msg","kind":"gossip","from":"b","to":"k","label":"sys/config/{param}"}
+{"t":10660,"seq":18,"ev":"msg","kind":"gossip","from":"b","to":"p","label":"sys/config/{param}"}
+{"t":12610,"seq":19,"ev":"step","n":5}
+{"t":12760,"seq":20,"ev":"state","on":"p","set":{"suspect":true}}
+{"t":13760,"seq":21,"ev":"state","on":"p","set":{"suspect":false,"dead":true}}

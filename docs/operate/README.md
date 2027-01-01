@@ -33,7 +33,7 @@ flowchart TB
 | Bring a fleet up | [Get and start a node](get-and-start-a-node.md), [deployment](../operations/deployment.md) | |
 | Choose first contacts, and grow | [Membership and topology](membership-and-topology.md) | [`hello_mesh`](../../examples/hello_mesh.rs) |
 | Bring it up in the cloud | [On Kubernetes and in the cloud](get-and-start-a-node.md#on-kubernetes-and-in-the-cloud) | [Kubernetes](../../deploy/kubernetes/README.md), [Terraform](../../deploy/terraform/README.md) |
-| Watch it | [Watching the fleet](watching-the-fleet.md), [metrics](../operations/metrics.md) | [The Ops Console](../../examples/ops_console/README.md) |
+| Watch it | [Watching the fleet](watching-the-fleet.md), [metrics](../operations/metrics.md) | [An operator's morning](../examples/operators-morning.md), [the Ops Console](../../examples/ops_console/README.md) |
 | Find out why something is missing | [Diagnosing](diagnosing.md) | [Ask any node what is wrong](../examples/diagnostics.md) |
 | Write down what should exist, and check it | [Declaring a fleet](declaring-a-fleet.md) | [The units of the examples](../../examples/units/README.md) |
 | Bring in a new version, and take out an old one | [Capability lifecycle](capability-lifecycle.md) | [Food-Rescue Co-op, `provisioning`](../../examples/coop/README.md) |
@@ -49,6 +49,8 @@ flowchart TB
 |---|---|
 | Every number a node gives, and the alerts | [Metrics](../operations/metrics.md) |
 | Every setting, who reads it, and whether it needs a restart | [Configuration](../reference/configuration.md) |
+| Every key of a unit file | [Unit files](../reference/unit-file.md) |
+| Every capability, and what can go wrong | [The capability map](../capabilities.md), [the threat model](../threat-model.md) |
 | What a node protects | [Ask the node](before-go-live.md#ask-the-node), [every guarantee](../reference/guarantee-catalogue.md), [every rule](../reference/rule-catalogue.md) |
 | Signed components: publish, fetch, install | [Artifacts](../operations/artifacts.md) |
 | Queues, boards, wikis and the other companions | [Companions](../operations/companions.md) |
@@ -56,6 +58,6 @@ flowchart TB
 | Tokens, rights, single sign-on | [Roles and rights](../operations/rbac.md), [single sign-on](../operations/sso.md), [HTTPS at the gateway](../operations/gateway-tls.md) |
 | Agents you do not trust | [A confined fleet](../operations/confined-fleet.md) |
 | Encryption on disk, and where nodes may call | [Crown jewels](../operations/crown-jewel.md) |
-| The signed record, and deleting personal data | [Audit](../operations/audit.md), [erasure](../operations/data-erasure.md) |
+| The signed record, proof that a guardrail stopped an agent, and deleting personal data | [Audit](../operations/audit.md), [erasure](../operations/data-erasure.md) |
 | What you do, and what the library does | [Who is responsible for what](../operations/shared-responsibility-matrix.md) |
 | A first project with a customer | [Scope a pilot](../operations/customer-pilot.md), [the pilot kit](../operations/pilot-kit/README.md) |

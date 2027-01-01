@@ -118,8 +118,8 @@ node, or take one snapshot of the file system. A copy of a directory that is bei
 
 **Running it**
 
-- [ ] `swim_failure_detector` has the same value on every node, and you chose it. It finds a dead node sooner, and past about 100
-      nodes you need it. Its messages are not authenticated, so have it on only where no machine but the fleet's can reach the port,
+- [ ] `swim_failure_detector` has the same value on every node, and you chose it. It finds a dead node sooner, and we
+      advise it for more than about 100 nodes. Its messages are not authenticated, so have it on only where no machine but the fleet's can reach the port,
       and then give locks and leaders a [fixed group of voters](../develop/agreeing.md#fix-who-may-vote).
 - [ ] The sizes fit your number of nodes ([tuning and scaling](tuning-and-scaling.md)).
 - [ ] `max_inbound_frames_per_sec` has a limit, or has none on purpose.
@@ -144,6 +144,7 @@ node, or take one snapshot of the file system. A copy of a directory that is bei
 
 ## Examples that show this
 
+- [Look after a fleet with what it says about itself](../examples/operators-morning.md): the first two checks of this page, in one run.
 - [The index](../../examples/README.md#the-capability-matrix): `a2a_skill_authority` refuses a call without a name,
   `authority_drain` stops running work, and `coordination_integrity` shows why the token must be checked.
 

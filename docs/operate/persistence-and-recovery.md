@@ -39,17 +39,19 @@ still knew was what stood on the disks, and that was decided months before, in o
 Add a table `[persistence]` with `base_path = "/var/lib/mycelium"` to the node's file, as in
 [the example of a node](get-and-start-a-node.md).
 
-The node writes to `/var/lib/mycelium/<its name>/`. Only the user it runs as can read that. Two nodes may share `base_path`, but two
-processes with the same name may not: the second is refused. In Kubernetes, give every pod a volume of its own.
+The node writes to `/var/lib/mycelium/<its name>/`. Only the user it runs as can read that. **Give each node a
+`base_path` of its own.** Beside the directory with its name, a node with certificates keeps the list of revoked certificates in
+`base_path` itself, and a second node there is refused. In Kubernetes, give every pod a volume of its own.
 
 ### Choose how sure a write must be
 
 | `sync_mode` | After a power cut | Cost |
 |---|---|---|
 | `Async`, as it comes | the last writes may be gone | none |
-| `Flush` | a write that returned is on the disk, unless the disk reported an error | each write waits for the disk, about a millisecond on an SSD |
+| `Flush` | each write is forced to the disk. `set_async` and the calls with a receipt wait for that, five seconds at most. Plain `set` does not wait | about a millisecond for each write on an SSD |
+| `Os` | the same as `Async` | none |
 
-`secure-single-domain` asks for `Flush`. Decisions of a vote are forced to the disk in both.
+`secure-single-domain` asks for `Flush`. Decisions of a vote are forced to the disk in all three.
 
 If only a few writes matter that much, leave `Async` and let those few ask for it. This one is on the disk, or it is refused:
 
@@ -63,8 +65,8 @@ let receipt = keeper
     .expect("the node can sync, so the contract is honoured");
 ```
 
-A plain `set` does not tell its caller about a full or broken disk; the log does. For an answer, ask for a
-[receipt](../features/durability-receipts.md).
+Only a receipt tells you what happened. After `set` and `set_async`, a full, broken or slow disk shows in the node's log and nowhere
+else ([receipts](../features/durability-receipts.md)).
 
 ### Stop a node so that it can finish
 
@@ -77,7 +79,7 @@ as if it had been killed.
 | The message says | It is | Do |
 |---|---|---|
 | `cannot be created` | a wrong path, or no right to write | mend the path or the rights |
-| `is owned by another handle or process` | a second process with the same name | stop the other one. **Do not delete the lock file;** it is free when its owner ends |
+| `is owned by another handle or process`, `the revocation journal … cannot be opened` | a second process on the same `base_path` | stop the other one. **Do not delete the lock file;** it is free when its owner ends |
 | `is corrupt`, `holds a corrupt record` | a damaged file, or the wrong key for encrypted files | try the right key first, then read on |
 | `of a release before 3.0`, `of a later release` | the files of another release | start with an empty directory, or go back to that release |
 | `the startup snapshot … failed` | no space, or no right to write | mend that |
@@ -89,15 +91,20 @@ entries it kept, and the other nodes give back what they hold of the rest.
 its state. If you want it to, set `on_unreadable = "quarantine"` **inside** the `[persistence]` table. It then moves the files aside
 as `*.unreadable-1`, deletes nothing, and goes on with what it could read. Files of another release are refused even then.
 
+**Do not use `quarantine` on a node that votes.** It would forget votes that it has given, and two different decisions could result.
+The library does not stop you. Remove such a node and take in a new one.
+
 ### When no node starts
 
 A power cut alone does not do this. Either every node has the wrong key, or the disks lost what they had said was written. With
 `quarantine` everywhere at once, nobody would be left who has the data. So go slowly:
 
-1. Change nothing yet. Copy the directory of every node to another place.
+1. Change nothing yet. Copy the whole `base_path` of every node to another place.
 2. Read which file each node names. If it is only `wal.bin`, its snapshot is whole, and only the time since then is missing.
 3. Take the node with the newest whole `snapshot.bin`. Set `quarantine` on that one and start it. If no node has one, restore a
-   backup there.
+   backup there. Not on a node that votes, for the reason above: if a whole
+   [fixed group of voters](../develop/agreeing.md#fix-who-may-vote) is in this state, that group decides nothing more, and you make a
+   new one. The shared state is another matter: it comes back in these four steps.
 4. Look at what it knows. Then start the others one by one, in the same way, while it runs. Take the setting out again.
 
 ### Back up
@@ -115,7 +122,8 @@ These belong together, from the same moment:
 | state, and what the node voted | `base_path` | the votes are forgotten: two different decisions can result |
 | its identity | `auto_cert_dir` | with another key, it is a stranger to the others |
 | mandates that were taken back | the file your program gave to `DurableEpochs` | **they are good again** |
-| what it did | the file given to `with_evidence_journal` | what came after the copy is missing |
+| what it did | the file given to `with_evidence_journal` | what came after the copy is missing. If a program reads this file and remembers its place, set that back too |
+| rights to install, if your program counts them | the file given to `RightsLedger::open` | a right that was used up can be used again |
 | queues, boards and wikis | the directories of [the companions](../operations/companions.md) | each has its own rule |
 
 Run the copy as the user of the node, or as root.
