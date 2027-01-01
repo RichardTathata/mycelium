@@ -230,8 +230,8 @@ it. A connected writer, one still dialling and no writer at all take the direct 
 flood: flooding every dial cost a full mesh's votes their one-send path (`consensus_vote_cost_tests`, #1005's review).
 **An `Individual` frame no peer could be handed to is held, not dropped, if this node emitted it** (`src/agent/parked.rs`):
 no other copy exists, so routing it when the forwarding set changes is its first sending. A request is held only while its
-caller waits (`ForwardHint::Request`); sent later it would run for nobody. Never hold a relayed one, whose
-other copies may have been run by a process that has since restarted with an empty seen-set.
+caller waits (`ForwardHint::Own`); sent later it would run for nobody. A relayed one is not held in the shard: other
+relays have it, and a node that knows no peer has nobody to pass it to.
 The price is the frames a failing dial takes (up to `handshake_timeout_ms` of them), lost and counted; the frames
 after it flood. A writer backing off does not close on idle (#1005's review, R2-S1), or sparse traffic would respawn a
 clear-flagged writer and lose each frame at its dial. It ends at eviction, removal, `disconnect_peer` or shutdown, so
@@ -669,9 +669,8 @@ setting or constant with a counter (`SystemStats`, `docs/operations/metrics.md`)
   restart and learned of it at the second. `run_peer_writer` waits on the peer's close beside its queue, and asks the kernel
   (`is_closed_now`) with a frame in hand, since the runtime's own readiness can lag the close. Four rules go with it:
   - **What was written is never sent again**: the process that has gone may have acted on it, and the new one's seen-set is
-    empty. Only a frame that has not left goes on the new connection, and only one this node originated: a relayed
-    one, in hand or queued at the close, may have reached the old process by another relay (3 of 28 727 requests ran
-    twice in a probe with two relays), so it is dropped and counted `relay_late`. The hop budget tells the two apart.
+    empty. A frame that has not left goes on the new connection. That is safe for this node's own straight call, whose only copy
+    it is, and for a relayed one, which names the process it is for (next item).
   - **A close is not a failed connect, unless it repeats**: the second connection in a row that ends inside the backoff backs
     off, or a peer that accepts and closes would be dialled per frame. An addressed frame still asks it about once a second.
   - **The backoff holds writes, not frames addressed to the peer** (`framing::addressed_frame`): those dial again after a
@@ -684,6 +683,31 @@ setting or constant with a counter (`SystemStats`, `docs/operations/metrics.md`)
   de-pin and a trimmed fan-out let the writer write what it accepted, within `handshake_timeout_ms`. And a member the
   shuffle draws and picks again keeps its link: with every member already a target, each tick closed a healthy connection
   and opened it again, with whatever call it carried (all of the calls a healthy fleet of three lost, measured).
+- **A call in more than one copy names the process it is for** (`mycelium_core::process`; 2026-12-27). No rule at a relay can keep a copy from a
+  callee's next process: a relay may be paused with the frame in a queue or a socket, and only the callee knows which process it is. The rules:
+  - ***`to = 0` only on a frame that is the only copy of its call***, on every road. An envelope sent again (`CallName::Again`) names its process on
+    the straight road too: replies are not signed, so a relay that carried the first copy can make up the refusal that draws the second. Two
+    places send one again: `call_until_known`, and the cancel-forward, whose copies are always named.
+  - *One name for one nonce.* It is chosen before the call is signed (`ops::name_for_call`) and travels in the envelope; the shard writes it
+    on what relays get (`CallName`) and 0 on what the peer's own writer gets. **Never give a relay a copy with `to = 0`**; the shard sends a call that has no
+    name straight or not at all.
+  - *One check*, in the `Signal` arm of `connection.rs`, before the seen-set, any signature and any handler. A new road for a frame to one
+    node needs no check of its own, and must not deliver around this one. The envelope's name is compared with the frame's before
+    its signature: a process that does not know the key yet would answer `unknown_signer` and draw the envelope once more.
+  - *A refusal is unknown to the caller* (`RpcError::CalleeRestarted`), never "nothing ran": the process it was for may have run it. No door may
+    map it to a refusal, and nothing in the library sends the call again by itself. What does send again says why it is safe: `call_until_known` (each copy
+    before was answered as not run), the cancel-forward and the tuple space's `replicate` (a repeat changes nothing).
+  - *A wrong name costs an answer, never a second run.* An answer to one's own question or waiting call beats the record of the process it
+    replaced; of two records the later start counts; a `from` in passing fills an empty place only; an answer nobody asked for changes
+    nothing. Under `[tls]` the record is signed by its node (`identity/process`), or one member could cost every call its answer.
+  - *Who holds a frame keeps the question going.* A signal nobody waits for is held by the shard until the name is there (`seek_name`); its
+    emitter asks once, and that question or its answer may be lost. Look for the name at the top of the shard's loop, not in an arm of its
+    `select!`: new frames come first there.
+  - *Forwarding stays unconditional for every frame that names a process.* A relay ends one that names none, the third carve-out beside the frame
+    at its target and the removed member's. A question or answer about names that is lost has a door of its own, `question`: nobody's work is lost with it.
+  - *What waits for a name has its own share of the room* (`parked::NAMELESS_MAX`, `NAMELESS_PER_TARGET`), for anything can name a node that is not there; and an
+    answer to a sender that names no process is not held at all, or one socket takes the room of a node's own signals.
+  - *A frame draws no question*: a sender that names no process is answered without one, or made-up senders would flood the fleet.
 - **Whether a frame for a backing-off peer floods depends on how the writer's last try ended** (`PeerLink::found_gone`,
   `direct_route_usable!` in `src/agent/tasks.rs`). **One copy either way, never a copy beside the flood.**
   - *The process was gone* — its port refused or reset the dial, it closed the connection, or it cut **one** TLS handshake off
@@ -697,7 +721,6 @@ setting or constant with a counter (`SystemStats`, `docs/operations/metrics.md`)
   - A peer passes for gone as long as the configuration may take to declare it dead (`WriterTiming::gone_at_most`, from
     `declared_dead_within`): one that is down is removed by then, writer and all, and one that is still a member refuses only
     this node. A fixed five seconds lost the first call after an eight-second outage at four nodes and six, every time.
-  - **A relayed frame never waits for a dial**; between dials it is dropped, counted `relay_late`.
   - **Test a restart at four nodes and more, and with restarts in quick succession.** With two or three nodes the caller's or
     the one relay's copy always arrives; with one restart no copy waits long enough to meet a second process.
 - **Writer idle is time since the writer's last activity** (#867) — the end of its last write or failed connect,

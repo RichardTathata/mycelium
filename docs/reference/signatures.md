@@ -135,6 +135,7 @@ fleet does not compile.
 | `identity/revocation` | pair | fleet |
 | `membership/removal` | pair | fleet |
 | `identity/role` | Ed25519 | fleet |
+| `identity/process` | Ed25519 | fleet |
 | `audit/record` | Ed25519 | fleet |
 | `audit/checkpoint` | pair | fleet |
 | `capability/policy` | pair | fleet |
@@ -312,7 +313,8 @@ Set aside for records that do not exist in this form, and signable by nothing: `
 A gateway's statement of whose call it carries. `text` is a `u32` length and UTF-8 bytes; integers are little-endian.
 
 `call/envelope`: `text` principal ‖ `text` gateway node ‖ `u32` count of scopes ‖ each scope as `text` ‖ `u64` issue time in
-ms ‖ SHA-256 of the application payload (32) ‖ `u64` id ‖ `text` target node ‖ `text` kind of call ‖ one byte, `1` where the
+ms ‖ SHA-256 of the application payload (32) ‖ `u64` id ‖ `text` target node ‖ `u64` the name of its process, 0
+for none ‖ `text` kind of call ‖ one byte, `1` where the
 call names the resource it acts on and `0` where it does not ‖ `text` that resource, empty where there is none ‖ SHA-256 of
 what travels beside the statement (32).
 
@@ -327,6 +329,12 @@ The verifier takes the keys it trusts for the gateway node, which must be the fr
 call came under**: the envelope does not carry a kind, so a call moved to another one does not verify. It refuses a
 target that is not itself, an issue time outside its window, and an id it has seen from that gateway at that time. A
 mandate, the client's own signature and an exchanged token prove themselves; what this adds is that they were there, or were not.
+
+## What a node signs of its process's name
+
+`identity/process`: `text` the node ‖ `u64` the name ‖ `u64` when the process started (ms), with `text` and integers as above. The record
+`sys/process/{node}` holds the name in 16 hexadecimal digits, the start in decimal and the signature in base64, a space between each two. One that does not
+verify under a key the reader trusts for the node its key names is read as absent, and counted (`GET /stats` `process_names.records_refused`).
 
 ## What a node's own call and grant records sign
 
