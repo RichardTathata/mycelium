@@ -796,10 +796,10 @@ const HOUR: i64 = 3_600_000;
 fn one_serves(what: &str, who: Option<&NodeId>, all: &[&One], caller: &One) -> NodeId {
     let serving = || all.iter().filter(|n| n.stand() == Stand::Serving).map(|n| n.id.clone()).collect::<Vec<_>>();
     let settled = || serving().len() == 1 && all.iter().filter(|n| n.stand() == Stand::Mirror).count() == all.len() - 1;
-    let took = wait(what, || settled() && who.is_none_or(|who| serving() == [who.clone()]));
+    let took = wait(what, || settled() && who.is_none_or(|who| serving() == std::slice::from_ref(who)));
     let who = serving().remove(0);
     for _ in 0..20 {
-        assert_eq!(serving(), [who.clone()], "{what}");
+        assert_eq!(serving(), std::slice::from_ref(&who), "{what}");
         std::thread::sleep(LOOK);
     }
     assert!(all.iter().all(|n| !n.status().blind));
@@ -840,6 +840,26 @@ fn a_store_whose_clock_is_behind_serves_and_is_found() {
     wait("the other serves", || a.stand() == Stand::Serving);
     wait("and is found", || c.finds() == Some(x.clone()));
     c.kill();
+}
+
+/// A configured primary comes back with a clock that is an hour ahead, and its mirror is started again too. The primary leaves the role to it, and the mirror
+/// has seen nobody since its start: it waits as long as such a one does, and serves then, with every item.
+#[test]
+fn a_primary_that_comes_back_ahead_leaves_the_role_to_a_mirror_that_waits() {
+    let (disk, mirror_disk) = (Mem::new(), Mem::new());
+    let on = mirror_disk.clone();
+    let (mut a, mut b) = pair(Start::new(Part::Primary, &[]).disk(&disk).config(empty), move |a| Start::new(Part::Mirror, &[a]).disk(&on));
+    let ids: BTreeSet<ItemId> = (0..50).map(|i| a.put(&format!("{i}"))).collect();
+    wait("the mirror has them", || b.live() == ids);
+    let (left, mirror_left) = (disk.after_a_kill(), mirror_disk.after_a_kill());
+    a.kill();
+    b.kill();
+    let (x, y) = (a.id.clone(), b.id.clone());
+    let a = One::start(&x, Start { ahead_ms: HOUR, ..Start::new(Part::Primary, &[&y]).disk(&left) });
+    let b = One::start(&y, Start::new(Part::Mirror, &[&x]).disk(&mirror_left));
+    let c = One::start(&id(), Start::new(Part::Auto, &[&x, &y]).caller());
+    one_serves("the mirror", Some(&y), &[&a, &b], &c);
+    assert_eq!((a.live(), b.live()), (ids.clone(), ids));
 }
 
 /// Where the clocks agree a caller goes by them alone, from the first time that somebody serves, and through a change of the one that does.

@@ -853,7 +853,7 @@ impl TupleSpace {
                 put("needs", format!("a whole store to fill from, or accept_incomplete = {}", status.incomplete.as_deref().unwrap_or_default()));
             }
             if let Some((of, by_ms)) = &status.ahead_of {
-                put("clock_ahead", format!("{} s ahead of {of}: set the clock of one of the two", by_ms / 1000));
+                put("clock_ahead", format!("at least {} s ahead of {of}: set the wrong clock of the two, and restart its node", by_ms / 1000));
             }
             // once there was something to say
             if status.rivals.detected > 0 {

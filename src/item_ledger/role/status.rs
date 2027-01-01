@@ -37,7 +37,7 @@ pub struct Status {
     /// was this node's mirror, and had given it all it had, is not among them, even if it served since on the far side of a cut.
     pub lost_at: Vec<NodeId>,
     pub log_accepts: bool,
-    /// What this node writes is stamped this many milliseconds ahead of that store, which may refuse it and not see this one: it does not serve while
+    /// What this node writes is stamped this many milliseconds ahead of that store (the clocks can be one drift bound further apart), which may refuse it and not see this one: it does not serve while
     /// that one can. One of the two clocks is wrong.
     pub ahead_of: Option<(NodeId, u64)>,
     /// This node does not find its own advertisement: it cannot tell "nobody is there" from "I see nobody", and takes no role
