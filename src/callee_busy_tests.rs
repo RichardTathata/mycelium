@@ -227,6 +227,7 @@ pub(crate) fn posing_as(sender: &NodeId, from: u64, via: &Arc<GossipAgent>, to: 
 }
 
 /// `callee` answers a call of `caller`, by a connection that stands: a first call between two nodes that have just met can be lost on a slow machine.
+#[cfg(feature = "tls")]
 pub(crate) async fn reached(caller: &Arc<GossipAgent>, callee: &Arc<GossipAgent>) {
     let mut rx = callee.service().rpc_rx("t.warm");
     let answers = { let b = Arc::clone(callee); tokio::spawn(async move { while let Some(r) = rx.recv().await { b.service().rpc_respond(&r, r.payload()); } }) };

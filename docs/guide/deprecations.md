@@ -13609,13 +13609,14 @@ one stood the revoke route answered `409 already_revoked` and signed nothing. An
 over with the first one, which says that nothing is revoked: a provider that had not read the revocation, or restarted, took the grant again.
 
 - **The issuing node writes its signed revocation twice**, over the checkpoint and at `grant/…/revoked`, and again whenever a member changed one,
-  while the grant stands. A door refuses a new call on either, and on **anything** at `grant/…/revoked`, a deletion too. How, and what can still hide a
+  while the grant stands. A door refuses a new call on either, and on **anything** at `grant/…/revoked`, a deletion too. Under a member that
+  writes without a pause that may come late. How, and what can still hide a
   revocation, is on [the page](../features/grants.md#what-it-guarantees-and-what-it-does-not).
 - **`POST /gateway/grants/{agent}/{request}/revoke`** answers `already_revoked` only where both stand under a key the node has today, and `200` only
   where the store held them when it was read back; `stands` in the answer names what is at each key. New: `503 superseded`, where a member keeps
   writing over them. On a gateway whose store is full, `revoked` in `stands` is `deletion`, which refuses too; `507 store_full` says that the deletion
   is all there is, and the node writes the signed records when there is room. After `503 not_durable` the revocation is in force and sent; it was
-  forgotten. Repeat it, as before, until the disk has it. New in `/stats`: `grant_endings`.
+  forgotten. Repeat it, as before, until the disk has it. New in `/stats`: `grant_endings`, `kv_arrivals_missed`.
 - **`POST /gateway/grants/{agent}/{request}`** has three new refusals of an issue: `400 malformed_request_id`, for an id that is not printable ASCII of at most 256 bytes; `409 revocation_key_taken`, where something other than this node's own revocation stands at
   `grant/…/revoked` already, and `503 superseded`, as above. A refusal and a client's request can be `503 superseded` too; all four
   were answered as written.
