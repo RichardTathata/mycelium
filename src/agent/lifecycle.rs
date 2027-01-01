@@ -230,7 +230,8 @@ impl GossipAgent {
         // parsed, validated and ignored, so a node with no positional token served every gateway
         // route to an anonymous caller — the 2.10.0–2.12.0 open gateway, reached by a build
         // instead of a predicate (doc-coverage run 18, 2026-10-02).
-        #[cfg(all(feature = "gateway", not(feature = "compliance")))]
+        // A build without the gateway too: its operator believes that somebody is kept out.
+        #[cfg(not(feature = "compliance"))]
         for (field, set) in [
             ("gateway_named_tokens", !self.config.gateway_named_tokens.is_empty()),
             ("gateway_scoped_tokens", !self.config.gateway_scoped_tokens.is_empty()),
@@ -603,10 +604,64 @@ impl GossipAgent {
             }
             super::guarantee::MeshExposure::Tls => {}
         }
+        if let Some(why) = super::guarantee::may_need_memory(&self.task_ctx) {
+            tracing::warn!("start: {why}");
+        }
         // The node's name: an address of its own, never every interface's.
         let named = self.config.node_id()?;
         if self.node_id != named {
             return Err(GossipError::NodeIdMismatch { node_id: self.node_id.to_string(), bind_addr: named.to_string() });
+        }
+        // Known by a loopback address, every other machine would dial itself.
+        let reaches = |ip: IpAddr| !ip.to_canonical().is_loopback();
+        if self.config.advertise_address.is_some() && !reaches(named.to_socket_addr().ip()) {
+            let out = if !super::guarantee::binds_loopback_only(&self.config.bind_address) {
+                Some(format!("it listens on `{}`", self.config.bind_address))
+            } else {
+                self.config.bootstrap_peers.iter().find(|p| reaches(p.to_socket_addr().ip())).map(|p| format!("its bootstrap peer `{p}` is there"))
+            };
+            if let Some(out) = out {
+                return Err(GossipError::InvalidField {
+                    field: "advertise_address",
+                    reason: format!(
+                        "the node would be known as `{named}`, a loopback address, to nodes on other hosts ({out}), and each would dial \
+                         itself. Set it to the address the others reach this node at"
+                    ),
+                });
+            }
+        }
+        // The electorate settings bind a build that has consensus; on another they would be read and nothing would vote, lock or elect.
+        #[cfg(not(feature = "consensus"))]
+        for (field, set) in [("consensus_require_electorate", self.config.consensus_require_electorate), ("consensus_electorate", self.config.consensus_electorate.is_some())] {
+            if set {
+                return Err(GossipError::InvalidField {
+                    field,
+                    reason: "it binds locks, elections and consistent writes, which only a build with the `consensus` feature has. \
+                             Build with it, or remove the setting"
+                        .into(),
+                });
+            }
+        }
+        // Settings of the provider's enforcement and of call mandates, which a build without `gateway` and `tls` does not have,
+        // and mandates, which a node without an identity cannot sign: each would be read and nothing would come of it.
+        #[cfg(not(all(feature = "gateway", feature = "tls")))]
+        for (field, set) in [("protected_rpc_kinds", !self.config.protected_rpc_kinds.is_empty()), ("gateway_mint_call_mandates", self.config.gateway_mint_call_mandates)] {
+            if set {
+                return Err(GossipError::InvalidField {
+                    field,
+                    reason: "a provider's checks and call mandates exist only in a build with the `gateway` and `tls` features; on \
+                             this one the work would run unchecked where it is done. Build with both, or remove the setting"
+                        .into(),
+                });
+            }
+        }
+        if self.config.gateway_mint_call_mandates && self.config.tls.is_none() {
+            return Err(GossipError::InvalidField {
+                field: "gateway_mint_call_mandates",
+                reason: "a call mandate is signed with the node's identity, and this node has no [tls]: no call would carry one, and \
+                         none could be cancelled by it. Configure [tls], or remove the setting"
+                    .into(),
+            });
         }
         // A node whose word others act on after it has restarted must remember what it said.
         if let Some(why) = super::guarantee::needs_memory(&self.task_ctx) {
@@ -624,9 +679,8 @@ impl GossipAgent {
         // Beyond loopback that is a door for anyone who can reach the port, so it is refused there, and only the open
         // gateway's own waiver lets it through: a token does not close this route.
         #[cfg(feature = "a2a")]
-        for exposed in [self.a2a_dispatch_is_anonymous()] {
-            if exposed
-                && self.config.http_port.is_some()
+        if self.a2a_dispatch_is_anonymous() {
+            if self.config.http_port.is_some()
                 && !super::guarantee::binds_loopback_only(&self.config.http_addr)
                 && !self.config.gateway_allow_unauthenticated
             {
@@ -643,15 +697,13 @@ impl GossipAgent {
                     ),
                 });
             }
-            if exposed {
-                tracing::warn!(
-                    "start: /a2a is mounted with NO action evaluator. A gateway bearer does not gate \
-                     this route (an absent bearer is anonymous, a present one's scopes are dropped), \
-                     so an ANONYMOUS caller reaches skill dispatch. Attach an evaluator \
-                     (`[authority]`, or `with_action_evaluator` in code) or do not expose this node beyond a \
-                     trusted network."
-                );
-            }
+            tracing::warn!(
+                "start: /a2a is mounted with NO action evaluator. A gateway bearer does not gate \
+                 this route (an absent bearer is anonymous, a present one's scopes are dropped), \
+                 so an ANONYMOUS caller reaches skill dispatch. Attach an evaluator \
+                 (`[authority]`, or `with_action_evaluator` in code) or do not expose this node beyond a \
+                 trusted network."
+            );
         }
         // An open gateway where it is reachable (plan `post-360-hardening.md` row P1). With no credential
         // model every gateway route answers an anonymous caller; on loopback that is a development node,
@@ -703,27 +755,6 @@ impl GossipAgent {
                      any host. Name the hosts it needs."
                 );
             }
-        }
-        // Settings of the provider's enforcement and of call mandates, which a build without `gateway` and `tls` does not have,
-        // and mandates, which a node without an identity cannot sign: each would be read and nothing would come of it.
-        #[cfg(not(all(feature = "gateway", feature = "tls")))]
-        for (field, set) in [("protected_rpc_kinds", !self.config.protected_rpc_kinds.is_empty()), ("gateway_mint_call_mandates", self.config.gateway_mint_call_mandates)] {
-            if set {
-                return Err(GossipError::InvalidField {
-                    field,
-                    reason: "a provider's checks and call mandates exist only in a build with the `gateway` and `tls` features; on \
-                             this one the work would run unchecked where it is done. Build with both, or remove the setting"
-                        .into(),
-                });
-            }
-        }
-        if self.config.gateway_mint_call_mandates && self.config.tls.is_none() {
-            return Err(GossipError::InvalidField {
-                field: "gateway_mint_call_mandates",
-                reason: "a call mandate is signed with the node's identity, and this node has no [tls]: no call would carry one, and \
-                         none could be cancelled by it. Configure [tls], or remove the setting"
-                    .into(),
-            });
         }
         // Adopter-surface Y5: a provider checks a protected kind under its own name, so a kind named as one of the
         // operations the exposure policy never holds would be exempt from it at the provider.

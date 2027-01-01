@@ -48,7 +48,7 @@ node has an `http_port` — its default features exclude `a2a`, and it is not pu
   ([authorising actions](action-authorisation.md)). Mounted without one, `start()` refuses where `http_addr` is not a
   loopback address, since no token closes this route, unless
   [`gateway_allow_unauthenticated`](../reference/configuration.md#gateway_allow_unauthenticated) waives it; on loopback it
-  warns once.
+  warns once, also where a proxy makes that loopback address reachable.
 - `a2a_is_anonymous_dispatch_whatever_bearer_is_configured`, `a2a_beyond_loopback_with_no_evaluator_refuses_to_start`, `the_a2a_switch_mounts_the_card_and_a2a_at_start`,
   `the_a2a_switch_in_a_build_without_a2a_refuses_the_start`, `the_a2a_default_skill_field_reaches_its_skill_through_start`,
   `the_a2a_default_skill_field_is_refused_by_name_where_it_would_do_nothing` and

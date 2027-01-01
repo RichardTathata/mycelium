@@ -116,14 +116,15 @@
     },
     {
       "id": "mesh.tls",
-      "revision": 1,
+      "revision": 2,
       "subsystem": "transport",
       "kind": "node_enforced",
-      "promise": "gossip is mTLS: every peer presents a certificate signed by the fleet CA",
+      "promise": "gossip is mTLS: every peer presents a certificate signed by the fleet CA — `start()` refuses a mesh that reaches beyond this host without it, unless `allow_plaintext_mesh` waives that",
       "needs": "`tls`; `[tls]`",
       "enforcement_points": [
         "lifecycle::start (tls init)",
-        "connection::handshake"
+        "connection::handshake",
+        "guarantee::mesh_exposure"
       ],
       "docs": "docs/guide/09-security.md"
     },
@@ -215,10 +216,10 @@
     },
     {
       "id": "a2a.admission",
-      "revision": 1,
+      "revision": 2,
       "subsystem": "authority",
       "kind": "node_enforced",
-      "promise": "`/a2a` is not anonymous skill dispatch",
+      "promise": "`/a2a` is not anonymous skill dispatch — `start()` refuses it beyond loopback without an evaluator, unless `gateway_allow_unauthenticated` waives that",
       "needs": "`a2a`; an evaluator that denies anonymous principals — a bearer does not gate this route",
       "enforcement_points": [
         "http::a2a_optional_auth",

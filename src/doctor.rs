@@ -294,6 +294,7 @@ fn run_inner(config_path: Option<&Path>, attach: Option<Attach<'_>>) -> Doctor {
     if let Err(e) = agent.preflight() {
         d.refusal = Some(refusal("preflight", &e));
     }
+    d.warnings.extend(crate::agent::guarantee::may_need_memory(&agent.task_ctx).map(str::to_string));
     // `[authority]` (identity-and-lifecycle I0): what `start()` would attach from the declaration, set here in memory —
     // no journal or epochs opened, no task spawned; `preflight()` has checked the journal's path. The report reads the
     // journal and the epochs as `start()` would leave them.
@@ -1001,9 +1002,9 @@ mod tests {
     fn doctor_refuses_what_start_refuses_of_an_exposed_or_forgetful_node() {
         let port = crate::test_util::alloc_port();
         for (name, lines, field, says, mended) in [
-            ("plain-bind", "bind_address = \"0.0.0.0\"", "tls", "allow_plaintext_mesh", "advertise_address = \"127.0.0.1\"\nallow_plaintext_mesh = true"),
+            ("plain-bind", "bind_address = \"0.0.0.0\"", "tls", "allow_plaintext_mesh", "advertise_address = \"192.0.2.7\"\nallow_plaintext_mesh = true"),
             ("plain-peer", "bootstrap_peers = [\"192.0.2.9:7946\"]", "tls", "GOSSIP_TLS_CERT_PEM", "allow_plaintext_mesh = true"),
-            ("nameless", "bind_address = \"0.0.0.0\"\nallow_plaintext_mesh = true", "advertise_address", "GOSSIP_ADVERTISE_ADDRESS", "advertise_address = \"127.0.0.1\""),
+            ("nameless", "bind_address = \"0.0.0.0\"\nallow_plaintext_mesh = true", "advertise_address", "GOSSIP_ADVERTISE_ADDRESS", "advertise_address = \"192.0.2.7\""),
             ("forgetful", "consensus_electorate = \"council\"", "persistence", "base_path", "[persistence]\nbase_path = \"/tmp/mycelium-doctor-memory\""),
         ] {
             let text = format!("bind_port = {port}\n{lines}\n");

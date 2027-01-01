@@ -5556,6 +5556,7 @@ mod tests {
 bind_address = "0.0.0.0"
 bind_port = 7000
 cluster_name = "c"
+advertise_address = "10.0.0.5"
 bootstrap_peers = ["127.0.0.1:7001"]
 membership_cooldown_secs = 5
 swim_udp_port = 7002

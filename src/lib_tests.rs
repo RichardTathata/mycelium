@@ -2447,6 +2447,12 @@ async fn three_signed_nodes_with(tag: &str, proofs: bool, tweak_b: impl Fn(&mut 
 /// [`three_signed_nodes_with`], with C's configuration adjusted by `tweak_c` too.
 #[cfg(feature = "tls")]
 async fn three_signed_nodes_tweaked(tag: &str, proofs: bool, tweak_b: impl Fn(&mut GossipConfig, &NodeId), tweak_c: impl Fn(&mut GossipConfig, &NodeId)) -> (GossipAgent, GossipAgent, GossipAgent, NodeId, NodeId, std::path::PathBuf) {
+    three_signed_nodes_all(tag, proofs, |_| {}, tweak_b, tweak_c).await
+}
+
+/// [`three_signed_nodes_tweaked`], with every node's configuration adjusted by `all` first.
+#[cfg(feature = "tls")]
+async fn three_signed_nodes_all(tag: &str, proofs: bool, all: impl Fn(&mut GossipConfig), tweak_b: impl Fn(&mut GossipConfig, &NodeId), tweak_c: impl Fn(&mut GossipConfig, &NodeId)) -> (GossipAgent, GossipAgent, GossipAgent, NodeId, NodeId, std::path::PathBuf) {
     use crate::config::TlsConfig;
     let ports = (alloc_port(), alloc_port(), alloc_port());
     let (na, nb, nc) = (NodeId::new("127.0.0.1", ports.0).unwrap(), NodeId::new("127.0.0.1", ports.1).unwrap(), NodeId::new("127.0.0.1", ports.2).unwrap());
@@ -2458,12 +2464,18 @@ async fn three_signed_nodes_tweaked(tag: &str, proofs: bool, tweak_b: impl Fn(&m
         cfg.bootstrap_peers = boots;
         cfg.reconnect_backoff_secs = 1;
         cfg.health_check_interval_secs = 60;
+        // Without SWIM a node greets its bootstrap peer after this, half the interval unless it is set.
+        cfg.health_check_max_jitter_ms = 50;
+        // With SWIM, A forwards to B once it holds B's certificate and its next probe period has come. What C writes before that reaches B by a tick's
+        // pull alone, here a minute away. A Ping makes B a peer of A at once.
+        cfg.swim_failure_detector = false;
         cfg.require_identity_proofs = proofs;
         cfg.tls = Some({
             let mut tls = TlsConfig::default();
             tls.auto_cert_dir = cert_dir.clone();
             tls
         });
+        all(&mut cfg);
         GossipAgent::new(node.clone(), cfg)
     };
     let a = mk(&na, vec![]);
@@ -2477,7 +2489,13 @@ async fn three_signed_nodes_tweaked(tag: &str, proofs: bool, tweak_b: impl Fn(&m
         tweak_c(&mut cfg, &nc);
         GossipAgent::new(nc.clone(), cfg)
     };
-    a.start().await.unwrap(); b.start().await.unwrap(); c.start().await.unwrap();
+    a.start().await.unwrap(); b.start().await.unwrap();
+    // C's records leave it as it starts, and A hands them on to whom it forwards to by then: B has to be one of them.
+    for _ in 0..600 {
+        if a.peers().contains(&nb) && b.peers().contains(&na) { break; }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    c.start().await.unwrap();
     // A node whose certificate does not name it ([`legacy_certificate_for`]) is never trusted: held is all it can be.
     let unnamed = c.config.tls.as_ref().is_some_and(|t| t.cert_pem.is_some());
     let knows = |x: &GossipAgent, n: &NodeId| x.task_ctx.peer_keys.pin().get(n).is_some_and(|k| !k.is_empty())
@@ -2728,8 +2746,10 @@ async fn a_double_rotation_keeps_the_original_key_in_the_published_history() {
     let mut cfg = GossipConfig::default();
     cfg.bind_port = pd; cfg.bootstrap_peers = vec![a.node_id.clone()]; cfg.reconnect_backoff_secs = 1;
     // A short health interval so anti-entropy — the only way a joiner gets records gossiped before it
-    // arrived — runs within the test's bound.
+    // arrived — runs within the test's bound. Without SWIM the first pull goes with the greeting.
     cfg.health_check_interval_secs = 1;
+    cfg.health_check_max_jitter_ms = 50;
+    cfg.swim_failure_detector = false;
     cfg.tls = Some({
         let mut tls = crate::config::TlsConfig::default();
         tls.auto_cert_dir = dir.clone();
@@ -2773,12 +2793,16 @@ async fn an_explicit_false_still_opts_out_of_identity_proofs() {
 /// cut, or signed by any member as itself — made B's identity watcher drop C's keys, after which C's
 /// signed writes were dropped at B as from an unknown signer. A tombstone no longer removes keys: they
 /// leave only by membership removal or a verified rotation. Seen failing first on 59d86368: "DOS: an
-/// unsigned forged tombstone erased C's key at B", with proofs off and with proofs on.
+/// unsigned forged tombstone erased C's key at B", with proofs off and with proofs on. And once with SWIM, where first contact rests on a tick's pull.
 #[cfg(feature = "tls")]
 #[tokio::test]
 async fn an_identity_tombstone_does_not_erase_a_members_keys() {
-    for proofs in [false, true] {
-        let (a, b, c, _nb, nc, dir) = three_signed_nodes(if proofs { "forge-tomb-p" } else { "forge-tomb" }, proofs).await;
+    for (proofs, swim) in [(false, false), (true, false), (true, true)] {
+        let all = |cfg: &mut GossipConfig| if swim {
+            cfg.swim_failure_detector = true;
+            cfg.health_check_interval_secs = 2;
+        };
+        let (a, b, c, _nb, nc, dir) = three_signed_nodes_all(&format!("forge-tomb-{proofs}-{swim}"), proofs, all, |_, _| {}, |_, _| {}).await;
         let bare = format!("sys/identity/{nc}");
         let received = unsigned_forgery_reaches(&a, &b, &nc, &bare, Bytes::new(), true).await;
         // And the same tombstone signed by A as itself — a member's own write, signer == sender. B holds it.
@@ -20256,7 +20280,9 @@ async fn a_plaintext_mesh_beyond_this_host_refuses_to_start_unless_it_is_named()
         // A loopback peer first, so the one that reaches out is found wherever it stands.
         cfg.bootstrap_peers = vec![NodeId::new("127.0.0.1", alloc_port()).unwrap()];
         cfg.bootstrap_peers.extend(peer.map(|p| NodeId::new(p, 7946).unwrap()));
-        let id = NodeId::new("127.0.0.1", port).unwrap();
+        // Its name: its own address where it has one.
+        let name = if bind == "127.0.0.1" { bind } else { "192.0.2.7" };
+        let id = NodeId::new(name, port).unwrap();
         match GossipAgent::new(id.clone(), cfg.clone()).preflight() {
             Err(GossipError::InvalidField { field: "tls", reason }) => {
                 for named in [out, "allow_plaintext_mesh", "[tls]", "GOSSIP_ALLOW_PLAINTEXT_MESH"] {
@@ -20266,7 +20292,8 @@ async fn a_plaintext_mesh_beyond_this_host_refuses_to_start_unless_it_is_named()
             other => panic!("{bind} {peer:?} without [tls] must be refused, got {other:?}"),
         }
         cfg.allow_plaintext_mesh = true;
-        cfg.advertise_address = Some("127.0.0.1".into());
+        // On loopback it has no name for the others to dial: to say one is refused (`a_node_bound_to…`).
+        cfg.advertise_address = (bind != "127.0.0.1").then(|| name.into());
         assert!(matches!(mesh_exposure(&cfg), MeshExposure::Waived(_)), "{bind} {peer:?}");
         GossipAgent::new(id, cfg.clone()).preflight().unwrap_or_else(|e| panic!("{bind} {peer:?} named: {e}"));
         cfg.allow_plaintext_mesh = false;
@@ -20278,14 +20305,22 @@ async fn a_plaintext_mesh_beyond_this_host_refuses_to_start_unless_it_is_named()
     let mut cfg = GossipConfig::default();
     cfg.bind_address = "0.0.0.0".into();
     cfg.bind_port = port;
-    let id = NodeId::new("127.0.0.1", port).unwrap();
+    let id = NodeId::new("192.0.2.7", port).unwrap();
     let err = GossipAgent::new(id.clone(), cfg.clone()).start().await.expect_err("refused");
     assert!(matches!(err, GossipError::InvalidField { field: "tls", .. }), "{err}");
     cfg.allow_plaintext_mesh = true;
-    cfg.advertise_address = Some("127.0.0.1".into());
+    cfg.advertise_address = Some("192.0.2.7".into());
     let agent = GossipAgent::new(id, cfg);
     agent.start().await.expect("named, it starts");
     agent.shutdown_with_timeout(Duration::from_secs(5)).await;
+    // It listens on loopback, and has the others reach it elsewhere, through something that forwards.
+    let mut cfg = GossipConfig::default();
+    cfg.advertise_address = Some("10.0.0.5".into());
+    let a = GossipAgent::new(cfg.node_id().unwrap(), cfg);
+    match a.preflight() {
+        Err(GossipError::InvalidField { field: "tls", reason }) => assert!(reason.contains("10.0.0.5"), "{reason}"),
+        other => panic!("known elsewhere, it reaches out: {other:?}"),
+    }
     // Loopback, and peers on loopback: nothing to name.
     let mut cfg = GossipConfig::default();
     cfg.bind_port = alloc_port();
@@ -20409,6 +20444,26 @@ async fn a_node_with_tls_and_one_without_say_so_of_each_other() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A token that may do everything, beside an evaluator, is named to the operator of a node without `[persistence]`, and not refused; one that says `grant:issue` is refused.
+#[cfg(feature = "compliance")]
+#[test]
+fn a_token_that_may_issue_grants_is_warned_about_and_one_that_says_so_refused() {
+    use crate::agent::guarantee::{may_need_memory, needs_memory};
+    let node = |scope: &str, evaluator: bool, remembers: bool| {
+        let mut cfg = GossipConfig::default();
+        cfg.gateway_named_tokens = vec![crate::config::GatewayNamedToken::new("ops", "t", vec![scope.into()])];
+        cfg.persistence = remembers.then(crate::test_util::memory);
+        let a = GossipAgent::new(cfg.node_id().unwrap(), cfg);
+        if evaluator { a.with_action_evaluator(Arc::new(crate::ReferenceEvaluator::new("rev-issue"))); }
+        (needs_memory(&a.task_ctx).is_some(), may_need_memory(&a.task_ctx).is_some())
+    };
+    assert_eq!(node("grant:issue", true, false), (true, false));
+    assert_eq!(node("*", true, false), (false, true));
+    for (scope, evaluator, remembers) in [("*", true, true), ("grant:issue", true, true), ("*", false, false), ("grant:issue", false, false), ("kv:read", true, false)] {
+        assert_eq!(node(scope, evaluator, remembers), (false, false), "{scope} {evaluator} {remembers}");
+    }
+}
+
 /// **Call mandates asked for on a node without an identity are refused**: nothing would be minted, and the operator would believe that calls can
 /// be cancelled. Seen failing first: the node started, and minted none.
 #[cfg(all(feature = "gateway", feature = "tls"))]
@@ -20447,9 +20502,14 @@ async fn a_node_bound_to_every_interface_needs_a_name_of_its_own() {
             other => panic!("{bind} {advertise:?} names no machine, got {other:?}"),
         }
     }
-    let (a, _) = node("0.0.0.0", Some("127.0.0.1"), "0.0.0.0");
+    let (a, _) = node("0.0.0.0", Some("192.0.2.7"), "0.0.0.0");
     assert!(matches!(a.start().await, Err(GossipError::NodeIdMismatch { .. })), "the name is the configuration's");
-    let (a, named) = node("0.0.0.0", Some("127.0.0.1"), "127.0.0.1");
+    let (a, _) = node("0.0.0.0", Some("127.0.0.1"), "127.0.0.1");
+    match a.start().await {
+        Err(GossipError::InvalidField { field: "advertise_address", reason }) => assert!(reason.contains("loopback"), "{reason}"),
+        other => panic!("on other machines that name is their own, got {other:?}"),
+    }
+    let (a, named) = node("0.0.0.0", Some("192.0.2.7"), "192.0.2.7");
     assert_eq!(named.as_deref(), Some(a.node_id().as_str()));
     a.start().await.expect("named, it starts");
     a.shutdown_with_timeout(Duration::from_secs(5)).await;
@@ -20470,7 +20530,12 @@ async fn a_node_that_decides_for_others_does_not_start_without_persistence() {
         let rule = if scope == HistoryScope::EnforcementPoint { rule } else { rule.scoped(scope, "calls") };
         a.with_action_evaluator(Arc::new(ReferenceEvaluator::new("rev-memory").allow(rule)));
     }
-    let cases: [(&str, Tune, Attach, Option<&str>); 6] = [
+    let cases: [(&str, Tune, Attach, Option<&str>); 7] = [
+        ("issues grants", |c| {
+            c.http_port = Some(alloc_port());
+            c.gateway_identity_issuer = Some("gw".into());
+            c.gateway_consent_principals = vec![crate::config::GatewayConsentPrincipal::new("decider", "tty")];
+        }, |_| {}, Some("gateway_consent_principals")),
         ("electorate", |c| c.consensus_electorate = Some("council".into()), |_| {}, Some("consensus_electorate")),
         ("mandates", |c| {
             c.gateway_mint_call_mandates = true;

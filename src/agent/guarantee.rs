@@ -840,13 +840,16 @@ pub(crate) enum MeshExposure {
 /// far, since `validate()` refuses a `bind_address` that is not an IP and a [`NodeId`](crate::NodeId) holds one.
 ///
 /// A node that listens on loopback and names a peer elsewhere dials it, and the connection it opens carries gossip both
-/// ways, so a bootstrap peer that is not on loopback reaches out as much as a listener does.
+/// ways, so a bootstrap peer that is not on loopback reaches out as much as a listener does. So does one that tells the others to
+/// reach it elsewhere (`advertise_address`): something forwards to its port.
 pub(crate) fn mesh_exposure(cfg: &crate::config::GossipConfig) -> MeshExposure {
     if cfg.tls.is_some() {
         return MeshExposure::Tls;
     }
     let out = if !binds_loopback_only(&cfg.bind_address) {
         format!("it listens on `{}`", cfg.bind_address)
+    } else if let Some(address) = cfg.advertise_address.as_ref().filter(|a| !binds_loopback_only(a)) {
+        format!("it is known to the others as `{address}`, its `advertise_address`")
     } else if let Some(peer) = cfg.bootstrap_peers.iter().find(|p| !p.to_socket_addr().ip().to_canonical().is_loopback()) {
         format!("its bootstrap peer `{peer}` is on another host")
     } else {
@@ -875,6 +878,9 @@ pub(crate) fn needs_memory(ctx: &super::TaskCtx) -> Option<&'static str> {
         if ctx.execution_authority.get().is_some() {
             return Some("it decides which grants may be used (`with_execution_authority`), and after a restart a grant that was used could be used again");
         }
+        if issues_grants(ctx) {
+            return Some("its gateway issues grants (`gateway_consent_principals`, or a token with the scope `grant:issue`), and after a restart it would not know which it had issued, refused or revoked");
+        }
         if let Some(scope) = ctx.action_evaluator.get().and_then(|e| e.counts_at())
             && scope != HistoryScope::EnforcementPoint
         {
@@ -882,6 +888,42 @@ pub(crate) fn needs_memory(ctx: &super::TaskCtx) -> Option<&'static str> {
         }
     }
     None
+}
+
+/// What a start and the doctor say of a node without `[persistence]` that may issue grants without anything that says so: a token that may do everything, beside an evaluator.
+pub(crate) fn may_need_memory(ctx: &super::TaskCtx) -> Option<&'static str> {
+    #[cfg(feature = "compliance")]
+    {
+        let all = |scopes: &[String]| scopes.iter().any(|s| s == "*");
+        if ctx.config.persistence.is_none()
+            && ctx.action_evaluator.get().is_some()
+            && (ctx.config.gateway_named_tokens.iter().any(|t| all(&t.scopes)) || ctx.config.gateway_scoped_tokens.iter().any(|t| all(&t.scopes)))
+        {
+            return Some(
+                "a gateway token may do everything (`*`), the issue of grants included, and this node has no [persistence]: after a restart it would not know which grants it had \
+                 issued, refused or revoked. If grants are issued here, give it [persistence]",
+            );
+        }
+    }
+    let _ = ctx;
+    None
+}
+
+/// Whether the configuration names somebody who may have this gateway issue grants: a consent principal, or a token whose scopes say `grant:issue`. A token that may do
+/// everything (`*`) is not read so: most have nothing to do with grants.
+#[cfg(all(feature = "gateway", feature = "tls"))]
+fn issues_grants(ctx: &super::TaskCtx) -> bool {
+    if !ctx.config.gateway_consent_principals.is_empty() {
+        return true;
+    }
+    #[cfg(feature = "compliance")]
+    {
+        let says = |scopes: &[String]| scopes.iter().any(|s| s == "grant:issue");
+        ctx.action_evaluator.get().is_some()
+            && (ctx.config.gateway_named_tokens.iter().any(|t| says(&t.scopes)) || ctx.config.gateway_scoped_tokens.iter().any(|t| says(&t.scopes)))
+    }
+    #[cfg(not(feature = "compliance"))]
+    false
 }
 
 /// How a configured gateway is exposed, and what `start()` does about it (plan `post-360-hardening.md`
