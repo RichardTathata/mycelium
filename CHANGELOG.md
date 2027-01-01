@@ -297,6 +297,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   failed write, and so is every later one until a restart; the audit head journal goes on by itself once its own file is back. Before, a grant's use
   was recorded in the moved file, and no start knew of it. ***Check:*** nothing that rotates logs may move the files under
   `<base_path>/<node>/` or the evidence journal while the node runs, nor shorten them in place (`copytruncate`), which no node notices.
+- **A cancel of a call stands against what a member writes** (#1225): the gateway writes it at two keys and keeps both, and forwards what it
+  had cancelled again after a restart; a provider begins no call where anything stands at the second key. ***Check:*** `barred` is a new
+  cause beside `revoked`, and `CancelRefusal::NotStanding` a new refusal (`deprecations.md` §299).
 - **What a node keeps on disk is its own user's alone to read**, where the platform has modes: its files are 0600 and its own
   directory 0700, whatever the umask, and what an earlier release left open under `<base_path>/<node>/` is closed at the start. The KV's log and
   snapshot, the lock files, the journals, the ledgers, and the logs of the tuple space and the blackboard; the reasoning blobs; a new effects

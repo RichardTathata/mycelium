@@ -1626,6 +1626,9 @@ async fn decide_cancel(state: &A2aState, call: &Arc<super::call_cancel::CallSink
     }
     if let Err(e) = recorded {
         warn!("A2A tasks/cancel: the call's cancel was not recorded: {e}");
+        if matches!(e, super::call_cancel::CancelRefusal::NotStanding { .. }) {
+            return DoorSettled::Record(format!("{e}; the task is kept, cancel it again").into());
+        }
         return DoorSettled::Record(format!("the cancel could not be recorded; the task is kept, cancel it again: {e}").into());
     }
     record_canceled(state, task_id);

@@ -107,7 +107,25 @@ work.
   - After one failed write the journal takes nothing more: each new call is refused `call_mandate_not_durable` until a restart, and
     `call_journal.open` is `false`. Behind thousands of calls that wait for the disk, a cancel can take longer than its entry may, and is
     answered as not durable; the provider has it all the same.
-  - The gateway cancels nothing by itself when it comes back.
+  - The gateway cancels no call by itself when it comes back. A cancel it had made is forwarded again after each restart, while the call's
+    window lasts, since the journal does not say whether the provider heard of it. The provider answers what it did.
+  - An entry that the disk took too late to be answered is refused, and its call is not sent, but it is on the disk. After a restart its id
+    means that call, which nobody runs, and no longer the earlier call of the same id.
+- **No member can hide a cancel from a provider for long** ([`call_cancel_kept_tests.rs`](../../src/agent/call_cancel_kept_tests.rs)).
+  The gateway writes the signed revocation at two keys, over the call's checkpoint and at `call/{gateway}/{term}/revoked-{tag}`. Whatever stands at the
+  second refuses a call that has not begun, a deletion too, under any rule (cause `barred`). A call that runs is stopped by the gateway's signature
+  alone. The gateway writes both again while the call's window lasts: at once, then after 1 s, 2 s, 4 s and so on to 30 s, however often a member writes.
+  - `cancel_call` answers `NotStanding`, and A2A `-32603`, where the cancel is made and forwarded and the KV does not hold it: the
+    store has no room, or a member keeps writing. Asked again it says so again. It is written again meanwhile.
+  - A gateway without `[persistence]`, or whose journal cannot be read, does this only until it stops. While the gateway is down nothing is written
+    or forwarded again: a member can hide a cancel that has not reached the provider, and the call runs to the end of its window.
+  - The `tag` is a hash of the signature on the call's mandate. No record says it, so nobody can write there for a call to come. The gateway and the
+    provider know it, and a node that relays the call: that one can end the call, if its write reaches the provider before the call does.
+  - Without its journal a restarted gateway does not know the tag: it writes the cancel over the checkpoint alone, or also at the second key where it finds
+    an earlier cancel of its own, among the 256 newest records there. A member that copied that cancel to another tag has the copy taken for the
+    real one, and the gateway keeps that key instead. Nor does it know the provider, and `NotStanding` says that nothing was forwarded.
+  - After a restart the cancels made before go out at once, 64 waiting for an answer at a time. For a call that had finished the answer
+    is `Forgotten`: a repeated cancel cannot tell a finished call from a stopped one.
   Tests: [`src/agent/call_journal_tests.rs`](../../src/agent/call_journal_tests.rs).
 - **An unanswered cancel-forward is sent again** (identity-and-lifecycle §9 O13, the maintainer's decision of
   2026-11-22): the forward is a best-effort signal on the gateway's outbound queues, which drop a frame when full, so
@@ -165,16 +183,12 @@ work.
   gateway sends cancellable calls to, idle-evicted, against the provider's `max_connections_per_source` (allow 2 per node). Tests:
   [`src/agent/call_cancel_lane_tests.rs`](../../src/agent/call_cancel_lane_tests.rs).
 - **Not built, for the `call:` mandate:** a receipt on the A2A or MCP wire (by decision, Q2: the doors answer what
-  the gateway did); after a gateway restart, the gateway re-asserts nothing and forwards nothing for the calls it
-  minted before (`NotForwarded`: the KV carries the cancel). The authority's half and the provider's admission are
+  the gateway did). The authority's half and the provider's admission are
   built ([provider enforcement](provider-enforcement.md))
   ([I4](../plans/identity-and-lifecycle.md#3--rows), row I4, *The build*; [§100](../guide/deprecations.md#100-the-execution-authority-verifies-a-call-mandate-a-call-mandate-in-the-first-slot-is-never-established-the-call-key-family-is-owned-2410-identity-and-lifecycle-i4-pr-1a)).
 - **A `call:` checkpoint in the KV is verified at read:** a copy its gateway did not sign, or that names another
   call, is treated as absent and counted in `GET /stats` `call_checkpoints_refused`; an older copy written back and
-  a tombstone are counted in `call_checkpoints_stale` and `call_checkpoints_missing`. A member that overwrites the
-  key can no longer deny a cancel the gateway forwards (PR 3: the forward does not go through the KV); it still can,
-  until the mandate's window ends, where nothing is forwarded — after a gateway restart — unless the minting gateway
-  writes its checkpoint back first (PR 2's re-assertion)
+  a tombstone are counted in `call_checkpoints_stale` and `call_checkpoints_missing`. What is left to a member
   ([ledger](../operations/what-is-proven.md#call-checkpoint-replay))
   ([§100](../guide/deprecations.md#100-the-execution-authority-verifies-a-call-mandate-a-call-mandate-in-the-first-slot-is-never-established-the-call-key-family-is-owned-2410-identity-and-lifecycle-i4-pr-1a)).
 - **Evidence:** the ledger rows [running work stops](../operations/what-is-proven.md#running-work-stops) and

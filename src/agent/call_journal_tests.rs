@@ -5,7 +5,7 @@ use super::call_cancel_tests::mcp;
 use super::call_issuer::{self, call_window_key};
 use super::call_journal::{self, CallHandle, CallJournal};
 use super::call_mint_tests::{node, pair_on_own_runtimes, released, test_dir, until, Opts, N};
-use super::gateway_authority::call_checkpoint_key;
+use super::gateway_authority::{call_checkpoint_key, CallTag};
 use crate::node_id::NodeId;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
@@ -23,6 +23,10 @@ fn cancel_of(id: u64) -> serde_json::Value {
 /// Two tools of the provider's that run longer than any test here: a tool serves one call at a time, so two calls that are to run
 /// need two.
 const LONG: [&str; 2] = ["long-1", "long-2"];
+
+fn tag() -> CallTag {
+    CallTag::from_hex(&"5a".repeat(16)).unwrap()
+}
 
 fn sees(g: &N, p: &N, tool: &str) -> bool {
     g.kv(&format!("tools/{tool}/{}", p.a.node_id())).is_some() && super::gateway_caller::gateway_sends_to(g.ctx(), p.a.node_id())
@@ -103,6 +107,7 @@ async fn after_a_restart_a_call_is_cancelled_at_every_door_whatever_a_member_wro
     let (terms, gateway) = (g.ctx().call_issuer.issued_terms(), g.gateway());
     assert_eq!(terms.len(), 2 + tasks);
     let me = g.a.node_id().clone();
+    let own: Vec<String> = terms.iter().map(|t| call_issuer::revocation_key(g.ctx(), t).unwrap()).collect();
 
     let g = restarted(g, &p, &again, |dir| {
         // Neither the principal nor what the client called its call is on the disk.
@@ -152,6 +157,11 @@ async fn after_a_restart_a_call_is_cancelled_at_every_door_whatever_a_member_wro
         assert_eq!(v["error"]["code"], -32004, "now it is alice's here: {v}");
     }
     assert_eq!(p.finished.load(Ordering::SeqCst), 0, "none finished");
+    // At the keys the calls had before, which the mandates they were sent with tell: after a restart and under another key too.
+    for key in &own {
+        let v: serde_json::Value = serde_json::from_slice(&g.kv(key).unwrap_or_else(|| panic!("nothing at {key}"))).unwrap();
+        assert_eq!(v["checkpoint"]["seq"], 2, "{key}");
+    }
 
     // The cancels are on disk too: a second restart holds the calls as revoked.
     let g = restarted(g, &p, &again, |_| {}).await;
@@ -298,7 +308,7 @@ async fn no_call_waits_for_the_others_time() {
     let mut calls = tokio::task::JoinSet::new();
     for n in 0..1_500 {
         let (j, target) = (Arc::clone(&j), target.clone());
-        calls.spawn(async move { j.issued(&format!("c{n}"), &target, 1_000, 9_000, None).await });
+        calls.spawn(async move { j.issued(&format!("c{n}"), &target, tag(), 1_000, 9_000, None).await });
     }
     let sent = calls.join_all().await.into_iter().filter(Result::is_ok).count();
     let took = began.elapsed();
@@ -344,7 +354,7 @@ async fn a_burst_of_calls_waits_for_a_place() {
     let mut calls = tokio::task::JoinSet::new();
     for n in 0..5_000 {
         let (j, target) = (Arc::clone(&j), target.clone());
-        calls.spawn(async move { j.issued(&format!("c{n}"), &target, 1_000, 9_000, None).await });
+        calls.spawn(async move { j.issued(&format!("c{n}"), &target, tag(), 1_000, 9_000, None).await });
     }
     let refused = calls.join_all().await.into_iter().filter_map(Result::err).collect::<Vec<_>>();
     drop(j.close());
@@ -371,12 +381,12 @@ async fn the_file_gives_back_the_calls_that_have_not_ended() {
     assert!(j.earlier(&handle("alice", "1")).is_none());
     // Enough that ended to be worth a rewrite, and two first calls at once: one salt serves both.
     let (a, b) = (handle("alice", "1"), handle("alice", "2"));
-    let (first, second) = tokio::join!(j.issued("c1", &target, 1_000, 9_000, Some(&a)), j.issued("c2", &target, 1_001, 9_000, Some(&b)));
+    let (first, second) = tokio::join!(j.issued("c1", &target, tag(), 1_000, 9_000, Some(&a)), j.issued("c2", &target, tag(), 1_001, 9_000, Some(&b)));
     first.and(second).unwrap();
-    j.issued("anonymous", &target, 1_002, 9_000, None).await.unwrap();
+    j.issued("anonymous", &target, tag(), 1_002, 9_000, None).await.unwrap();
     j.revoked("c2", 2, 1_500, 9_000).await.unwrap();
     for n in 0..1_100 {
-        j.issued(&format!("ended{n}"), &target, 1_000, 2_000, Some(&handle("alice", "gone"))).await.unwrap();
+        j.issued(&format!("ended{n}"), &target, tag(), 1_000, 2_000, Some(&handle("alice", "gone"))).await.unwrap();
     }
     assert!(j.earlier(&a).is_none(), "a call of this process is found in the door's table, not here");
     drop(j.close());
@@ -404,7 +414,7 @@ async fn the_file_gives_back_the_calls_that_have_not_ended() {
     let before = std::fs::metadata(&path).unwrap().len();
     j.trim(3, 5_000, 10).await;
     assert!(std::fs::metadata(&path).unwrap().len() * 100 < before, "rewritten to what is held");
-    j.issued("after", &target, 5_000, 9_000, None).await.unwrap();
+    j.issued("after", &target, tag(), 5_000, 9_000, None).await.unwrap();
     drop(j.close());
 
     let (j, calls) = read(5_000).await;
@@ -422,4 +432,24 @@ async fn the_file_gives_back_the_calls_that_have_not_ended() {
     assert_eq!((calls.len(), j.undecoded.load(Ordering::Relaxed)), (0, 1), "past their windows and the skew none is held");
     drop(j.close());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// **The doctor says so where it cannot look**: behind a directory that is the node's user's alone another user sees no file, which is not the same as
+/// there being none. Seen failing first: nothing was said.
+#[cfg(unix)]
+#[test]
+fn the_doctor_says_that_it_cannot_see_the_file() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let d = test_dir(&format!("unseen-{}", crate::test_util::alloc_port()));
+    let own = d.join("calls");
+    std::fs::create_dir_all(&own).unwrap();
+    let path = own.join("issued.journal");
+    std::fs::write(&path, b"").unwrap();
+    std::fs::set_permissions(&own, std::fs::Permissions::from_mode(0o000)).unwrap();
+    // Root sees everything.
+    let sees = std::fs::read_dir(&own).is_ok();
+    let said = call_journal::finding(&path);
+    std::fs::set_permissions(&own, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let _ = std::fs::remove_dir_all(&d);
+    assert!(sees || said.as_ref().is_some_and(|s| s.contains("cannot be seen from this user")), "{said:?}");
 }

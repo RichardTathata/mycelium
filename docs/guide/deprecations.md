@@ -239,6 +239,7 @@ the notice.
 | 295 | a gateway that issues grants without `[persistence]`; a client that reads the state of its grant (`barred` is new); whoever shows a holder who revoked a grant and why; a program that reads `grant/…/revoked` | 3.0.0 (#1167, #1219) | give it `[persistence]`; treat `barred` as `revoked`; read who and why with `audit:read` at the node that issued the grant |
 | 296 | Rust code that matches `ClientError` or builds `ClientError::Egress`, `ClientError::Transport` or `TlsRefusal::PinMismatch`; a caller of `POST /gateway/federation/call` that reads `delivery` or `error`; an alert on federated calls recorded `failed` | 3.0.0 | treat `outcome-unknown` as a call that may have run ([§296](#296-a-partners-answer-that-does-not-know-is-unknown-not-a-refusal-300)) | the three variants only |
 | 298 | **a backup job, a sidecar, a log shipper or a person that reads a node's files as another user**; a node that is not always run as the same user | 3.0.0 | run the reader as the node's user ([§298](#298-what-a-node-keeps-on-disk-is-its-own-users-alone-to-read-300)) | **No** — the reader is refused by the file system |
+| 299 | code that calls `ExecutionAuthority::assess_call`, or matches `CancelRefusal`; whoever matches the cause of a refused `call:` mandate | 3.0.0 (#1225) | return what the store holds, a deletion included; treat `barred` as `revoked`; cancel again on `NotStanding` ([§299](#299-a-cancel-stands-against-what-a-member-writes-300-1225)) | **Yes** for `assess_call`; **no** for the two names |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -13736,3 +13737,26 @@ could hold a lock file and keep the node from starting.
 
 - ***Check:*** `find <base_path>/<node> -type f -perm +077` prints nothing after the first start, run as the node's user (GNU `find`: `-perm /077`).
 - **Code:** `mycelium-core/src/owner_only.rs`, the one place that does it.
+
+## 299. A cancel stands against what a member writes (3.0.0, #1225)
+
+A member could hide the cancel of a call by writing the call's first checkpoint back. The gateway writes a cancel at two keys now, and
+keeps both: [how](../features/mandates.md).
+
+**A change of behaviour under every rule.** A provider refuses a call where anything stands at the second key, also under a rule that is not
+`cancellable`. That a write by somebody else than the gateway can keep a call from beginning is new: a value the gateway did not sign used to
+count as absent, and the call ran. Only who has seen the mandate knows the key: the gateway, the provider and a node that relays the call. Under such a rule a call whose `call:` mandate does not establish for another reason still runs.
+
+| Before | Now |
+|---|---|
+| a cancel at `call/{gateway}/{term}/checkpoint` | there and at `call/{gateway}/{term}/revoked-{tag}`, the tag a hash of the signature on the call's mandate; anything at the second refuses a call that has not begun |
+| `data.cause` of a refused `call:` mandate, and the label of `mycelium_provider_call_mandate_refusals_total`: nine names | `barred` beside them: the call may have been cancelled, and did not run, whatever its rule |
+| `cancel_call` answered with a receipt where the KV did not take the cancel, and without `[persistence]` that it was not on disk | `CancelRefusal::NotStanding { forwarded }`, each time it is asked; A2A `-32603` |
+| `ExecutionAuthority::assess_call(…, read_local: FnOnce(&str) -> Option<Bytes>)` | `Fn(&str) -> Option<Option<Bytes>>`, called for both keys: `None` where nothing was ever written, `Some(None)` for a deletion |
+| `call_checkpoints_reasserted` counts calls | it counts records, two for a cancel |
+| a restarted gateway forwarded a cancel only when asked | it forwards what it cancelled before, at once after each restart; for a call that had finished the answer is `Forgotten` |
+
+**Will the compiler tell me?** Yes for `assess_call`. No for the names: `CancelRefusal` is `non_exhaustive`.
+
+- ***Check:*** `curl -s http://GATEWAY:HTTP_PORT/stats | jq .call_checkpoints_reasserted`: a number that keeps rising means a member writes over this gateway's records.
+- **Code:** `src/agent/call_issuer.rs` (`write_cancel`, `look_at`, `forward_again`), `src/agent/gateway_authority.rs` (`assess_call`).
