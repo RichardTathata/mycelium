@@ -8,7 +8,7 @@
 //! (`mycelium_core::framing`), `CaCommitment::sign`, the revocation records, the identity proof, the OIDC exchange, the
 //! grant records. They sign through the same `sign_bytes` /
 //! `Signer::sign`, which the core's vectors pin. **Not here at all:** the federation's records, AgentFacts, the contract
-//! net's, the knowledge layer's and the rights ledger's head, signed in the envelope (`mycelium_core::sig`), whose vectors are `tests/fixtures/sig-v3/`.
+//! net's, the knowledge layer's, the audit log's and the rights ledger's head, signed in the envelope (`mycelium_core::sig`), whose vectors are `tests/fixtures/sig-v3/`.
 
 use ed25519_dalek::SigningKey;
 use mycelium_core::NodeId;
