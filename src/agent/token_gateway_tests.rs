@@ -117,6 +117,7 @@ async fn a_token_of_one_gateway_counts_from_no_other_node() {
     let mut others = Vec::new();
     for who in ["token:fleet/ops", "oidc:https://idp.example/alice"] { others.push(f.call(&f.member, who, MINE).await); }
     let member = f.member.node_id().to_string();
+    let counted = (f.provider.task_ctx.unnamed_gateways.other_tokens(), f.provider.task_ctx.unnamed_gateways.to_json());
     f.down().await;
     assert!(honest.contains("hello") && ran_honest == 1, "plant: {honest}");
     assert_eq!(ran_forged, 0, "RAN: for a member that named the gateway's token: {forged}");
@@ -127,6 +128,7 @@ async fn a_token_of_one_gateway_counts_from_no_other_node() {
     assert_eq!(mine.0, ops, "plant");
     assert!(mine.1.contains(TOKEN_OF_ANOTHER_GATEWAY) && mine.1.contains(&member), "TAKEN by the application's loop: {}", mine.1);
     assert_eq!(of_its_own, format!("token:{member}/ops"), "a member may check tokens of its own");
+    assert_eq!(counted, (json!({&member: 2}), json!({"refused": {}, "taken": {}})), "counted by its sender");
     assert_eq!(others, ["token:fleet/ops", "oidc:https://idp.example/alice"]);
 }
 

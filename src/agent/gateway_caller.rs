@@ -130,13 +130,25 @@ pub(crate) const TOKEN_OF_ANOTHER_GATEWAY: &str = "token_of_another_gateway";
 /// The name of [`CallerError::NotANamedGateway`].
 pub(crate) const NOT_A_NAMED_GATEWAY: &str = "not_a_named_gateway";
 
-/// Does an envelope of `via` that names `principal` need `via` to be a named gateway, and is it none? A node speaks for itself, and
-/// this node for its own clients. Asked of an envelope whose signature holds: without [tls] no sender is known.
+/// Does `principal` name a node other than `via`, which sent it? A node speaks for itself alone, and no gateway for another node: refused
+/// at every provider, with a list of gateways or without.
+fn of_another_node(via: &NodeId, principal: &str) -> bool {
+    principal.starts_with("node:") && principal != node_principal(via)
+}
+
+/// Does an envelope of `via` that names a client need `via` to be a named gateway, and is it none? This node speaks for its own
+/// clients. Asked of an envelope whose signature holds: without [tls] no sender is known.
 fn from_no_named_gateway(ctx: &TaskCtx, via: &NodeId, principal: &str) -> bool {
-    if via == &ctx.node_id || principal == node_principal(via) {
-        return false;
+    via != &ctx.node_id && !principal.starts_with("node:") && !ctx.config.gateways.as_ref().is_some_and(|named| named.contains(via))
+}
+
+/// A name that a member wrote, for an answer or a log line: no control character, no line break, and no more of it than a reader needs.
+fn shown(principal: &str) -> String {
+    let mut out: String = principal.chars().take(128).flat_map(char::escape_debug).collect();
+    if principal.chars().nth(128).is_some() {
+        out.push('…');
     }
-    principal.starts_with("node:") || !ctx.config.gateways.as_ref().is_some_and(|named| named.contains(via))
+    out
 }
 
 /// Is such an envelope refused here, or taken and counted? Refused where the gateways are given, and where this node decides by the
@@ -149,33 +161,51 @@ fn unnamed_gateways_refused(ctx: &TaskCtx) -> bool {
     ctx.config.gateways.is_some()
 }
 
-/// What a node says at its start, and `mycelium doctor` before it, that refuses the clients of every other node: it has provider
-/// enforcement on and is given no gateways.
+/// What a node says at its start, and `mycelium doctor` before it, that is given no gateways: whose word it takes for a client's name.
 pub(crate) fn no_gateways_named(ctx: &TaskCtx) -> Option<String> {
-    (ctx.config.gateways.is_none() && ctx.config.tls.is_some() && unnamed_gateways_refused(ctx)).then(|| {
-        "provider enforcement is on and `gateways` is not set: this node refuses each call that another node sends for a client \
-         (not_a_named_gateway). Write the ids of the fleet's gateways into `gateways`, or `gateways = []` if none speaks for a client here"
-            .to_string()
+    (ctx.config.gateways.is_none() && ctx.config.tls.is_some()).then(|| {
+        let then = if unnamed_gateways_refused(ctx) {
+            "provider enforcement is on and `gateways` is not set: this node refuses each call that another node sends for a client (not_a_named_gateway)"
+        } else {
+            "`gateways` is not set: this node takes a client's name from any member"
+        };
+        format!("{then}. Write the ids of the fleet's gateways into `gateways`, or `gateways = []` if no other node speaks for a client here")
     })
 }
 
-/// Calls that came for a client from a node not named as a gateway, by that node: `GET /stats` `calls_from_unnamed_gateways`.
+/// What became of a call that named a client its sender does not speak for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Unvouched {
+    /// The sender is no named gateway, or named another node: refused.
+    Refused,
+    /// The sender is no named gateway, and this node takes the call.
+    Taken,
+    /// The token is another gateway's: refused.
+    OtherToken,
+}
+
+/// Calls that named a client their sender does not speak for, by the sender: `GET /stats` `calls_from_unnamed_gateways` and
+/// `calls_with_another_gateways_token`.
 #[derive(Default)]
 pub(crate) struct UnnamedGateways {
-    /// (refused, taken), by sender. The senders are members, each known by its signature; past [`Self::MOST`] of them a new one is
+    /// By sender, one count for each [`Unvouched`]. Past [`Self::MOST`] of them a new one is
     /// counted in `others`.
-    by_node: papaya::HashMap<NodeId, [std::sync::atomic::AtomicU64; 2]>,
-    others: [std::sync::atomic::AtomicU64; 2],
+    by_node: papaya::HashMap<NodeId, [std::sync::atomic::AtomicU64; 3]>,
+    others: [std::sync::atomic::AtomicU64; 3],
 }
 
 impl UnnamedGateways {
     const MOST: usize = 256;
 
-    fn note(&self, via: &NodeId, principal: &str, refused: bool) {
+    fn note(&self, via: &NodeId, principal: &str, what: Unvouched) {
         use std::sync::atomic::Ordering::Relaxed;
-        let which = usize::from(!refused);
+        let which = what as usize;
         #[cfg(feature = "metrics")]
-        metrics::counter!("mycelium_calls_from_unnamed_gateways_total", "outcome" => if refused { "refused" } else { "taken" }).increment(1);
+        metrics::counter!("mycelium_calls_from_unnamed_gateways_total", "outcome" => match what {
+            Unvouched::Refused => "refused",
+            Unvouched::Taken => "taken",
+            Unvouched::OtherToken => "token_of_another_gateway",
+        }).increment(1);
         let by_node = self.by_node.pin();
         let before = if by_node.contains_key(via) || by_node.len() < Self::MOST {
             by_node.get_or_insert_with(via.clone(), Default::default)[which].fetch_add(1, Relaxed)
@@ -183,25 +213,34 @@ impl UnnamedGateways {
             self.others[which].fetch_add(1, Relaxed)
         };
         // A refusal is logged by the loop that answers it; a call that was taken says so once for each node.
-        if before == 0 && !refused {
-            tracing::warn!(%via, principal, "took a call for a client from a node that is not named as a gateway: set `gateways` to refuse the others");
+        if before == 0 && what == Unvouched::Taken {
+            tracing::warn!(%via, principal = shown(principal), "took a call for a client from a node that is not named as a gateway: set `gateways` to refuse the others");
         }
     }
 
     #[cfg(any(feature = "gateway", test))]
-    pub(crate) fn to_json(&self) -> serde_json::Value {
+    fn counts(&self, which: usize) -> std::collections::BTreeMap<String, u64> {
         use std::sync::atomic::Ordering::Relaxed;
-        let side = |which: usize| {
-            let others = self.others[which].load(Relaxed);
-            let by_node = self.by_node.pin();
-            let mut of: std::collections::BTreeMap<String, u64> =
-                by_node.iter().map(|(node, n)| (node.to_string(), n[which].load(Relaxed))).filter(|(_, n)| *n > 0).collect();
-            if others > 0 {
-                of.insert("others".into(), others);
-            }
-            of
-        };
-        serde_json::json!({ "refused": side(0), "taken": side(1) })
+        let others = self.others[which].load(Relaxed);
+        let by_node = self.by_node.pin();
+        let mut of: std::collections::BTreeMap<String, u64> =
+            by_node.iter().map(|(node, n)| (node.to_string(), n[which].load(Relaxed))).filter(|(_, n)| *n > 0).collect();
+        if others > 0 {
+            of.insert("others".into(), others);
+        }
+        of
+    }
+
+    #[cfg(any(feature = "gateway", test))]
+    pub(crate) fn to_json(&self) -> serde_json::Value {
+        let side = |which: usize| self.counts(which);
+        serde_json::json!({ "refused": side(Unvouched::Refused as usize), "taken": side(Unvouched::Taken as usize) })
+    }
+
+    /// The refusals of a token another gateway checked, by sender.
+    #[cfg(any(feature = "gateway", test))]
+    pub(crate) fn other_tokens(&self) -> serde_json::Value {
+        serde_json::json!(self.counts(Unvouched::OtherToken as usize))
     }
 }
 
@@ -505,12 +544,13 @@ impl std::fmt::Display for CallerError {
                  address, the same one on each gateway that shares its tokens"
             ),
             CallerError::NotANamedGateway { sender, principal } if principal.starts_with("node:") => {
-                write!(f, "caller context names {principal}, and {sender} sent it: a node speaks for itself alone")
+                write!(f, "caller context names {}, and {sender} sent it: a node speaks for itself alone", shown(principal))
             }
             CallerError::NotANamedGateway { sender, principal } => write!(
                 f,
-                "caller context names {principal}, and {sender}, which sent it, is not named as a gateway here. If it is one of yours, add \
-                 \"{sender}\" to `gateways` in this node's configuration"
+                "caller context names {}, and {sender}, which sent it, is not named as a gateway here. If it is one of yours, add \
+                 \"{sender}\" to `gateways` in this node's configuration",
+                shown(principal)
             ),
             CallerError::Unsigned => f.write_str("caller context is unsigned on an authenticated mesh"),
             CallerError::UnknownSigner => f.write_str("caller context signer is not a trusted key for the gateway"),
@@ -2065,6 +2105,9 @@ fn verify_at(ctx: &TaskCtx, req: &RpcRequest, now_ms: u64) -> Result<Option<Gate
     {
         return Err(CallerError::TokenOfAnotherGateway { issuer, sender: via });
     }
+    if of_another_node(&via, &env.p) {
+        return Err(CallerError::NotANamedGateway { sender: via, principal: env.p });
+    }
     // Before the envelope's id is kept, so that one refused here uses nothing up.
     if matches!(attestation, CallerAttestation::Signed { .. }) && unnamed_gateways_refused(ctx) && from_no_named_gateway(ctx, &via, &env.p) {
         return Err(CallerError::NotANamedGateway { sender: via, principal: env.p });
@@ -2149,7 +2192,9 @@ pub(crate) fn verify_received(ctx: &TaskCtx, req: &RpcRequest) -> Result<Option<
         } else if e.unanswered() {
             ctx.caller_replay.count_replay();
         } else if let CallerError::NotANamedGateway { sender, principal } = e {
-            ctx.unnamed_gateways.note(sender, principal, true);
+            ctx.unnamed_gateways.note(sender, principal, Unvouched::Refused);
+        } else if let CallerError::TokenOfAnotherGateway { sender, .. } = e {
+            ctx.unnamed_gateways.note(sender, "", Unvouched::OtherToken);
         }
     };
     let verified = verify_at(ctx, req, now_ms).inspect_err(count)?;
@@ -2184,7 +2229,7 @@ pub(crate) fn verify_received(ctx: &TaskCtx, req: &RpcRequest) -> Result<Option<
                 .map_err(|r| CallerError::ExchangedToken(r.code()))?;
         }
         if matches!(c.attestation, CallerAttestation::Signed { .. }) && from_no_named_gateway(ctx, &c.via, &c.principal) {
-            ctx.unnamed_gateways.note(&c.via, &c.principal, false);
+            ctx.unnamed_gateways.note(&c.via, &c.principal, Unvouched::Taken);
         }
         // X4: counted here, once per request, after the envelope verified — a forged one moves nothing.
         if c.misplaced_causal {

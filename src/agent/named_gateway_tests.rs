@@ -40,6 +40,8 @@ async fn only_a_named_gateway_speaks_for_a_client() {
         let answer = a.service().rpc_call(f.provider.node_id().clone(), MINE, Bytes::new(), Duration::from_secs(10)).await;
         itself.push(String::from_utf8(answer.expect("an answer").to_vec()).unwrap());
     }
+    let long = format!("token:fleet/{}", "x".repeat(4_096));
+    let written = [f.call(&f.member, "token:fleet/a\n2027-01-01 WARN forged line", MINE).await, f.call(&f.member, &long, MINE).await];
     let another_node = [f.call(&f.member, &format!("node:{gateway}"), MINE).await, f.call(&f.gateway, &format!("node:{member}"), MINE).await];
     let counted = f.provider.task_ctx.unnamed_gateways.to_json();
     f.down().await;
@@ -58,7 +60,10 @@ async fn only_a_named_gateway_speaks_for_a_client() {
     for answer in &another_node {
         assert!(answer.contains(NOT_A_NAMED_GATEWAY) && answer.contains("speaks for itself alone"), "TAKEN: a node for another node: {answer}");
     }
-    assert_eq!(counted, json!({"refused": {&member: 7, &gateway: 1}, "taken": {}}));
+    let said = |answer: &str| serde_json::from_str::<Value>(answer).map_or_else(|_| answer.to_string(), |v| v["error"].as_str().unwrap_or(answer).to_string());
+    assert!(said(&written[0]).contains(r"a\n2027") && !said(&written[0]).contains('\n'), "a name makes no line of its own: {}", written[0]);
+    assert!(written[1].contains('…') && written[1].len() < 1_024, "{}", written[1].len());
+    assert_eq!(counted, json!({"refused": {&member: 9, &gateway: 1}, "taken": {}}));
 }
 
 /// **Without the list, a provider that decides by names refuses, and any other takes the call and counts it.** An empty list refuses too.
@@ -78,17 +83,22 @@ async fn without_the_list_a_provider_with_enforcement_refuses_and_another_counts
             String::from_utf8(answer.expect("an answer").to_vec()).unwrap()
         };
         let gateway = f.gateway.node_id().to_string();
+        // No node speaks for another, whatever this one is given: not for a third, and not for this one.
+        for of in [f.member.node_id(), f.provider.node_id()] {
+            let forged = f.call(&f.gateway, &format!("node:{of}"), MINE).await;
+            assert!(forged.contains(NOT_A_NAMED_GATEWAY) && forged.contains("speaks for itself alone"), "{tag}: TAKEN as node:{of}: {forged}");
+        }
         let counted = f.provider.task_ctx.unnamed_gateways.to_json();
-        let warned = gateway_caller::no_gateways_named(&f.provider.task_ctx).is_some();
+        let warned = gateway_caller::no_gateways_named(&f.provider.task_ctx).map(|why| why.contains("from any member"));
         f.down().await;
         assert_eq!(own, CLIENTS[0], "{tag}: this node's own client");
         let refused = answers.iter().filter(|a| a.contains(NOT_A_NAMED_GATEWAY)).count();
         assert!(refused == 2 || answers == [CLIENTS[0], CLIENTS[0]], "{tag}: {answers:?}");
-        let want = if refused == 2 { json!({"refused": {&gateway: 2}, "taken": {}}) } else { json!({"refused": {}, "taken": {&gateway: 2}}) };
+        let want = if refused == 2 { json!({"refused": {&gateway: 4}, "taken": {}}) } else { json!({"refused": {&gateway: 2}, "taken": {&gateway: 2}}) };
         assert_eq!(counted, want, "{tag}");
         said.push((tag, refused, warned));
     }
-    assert_eq!(said, [("enforcing", 2, true), ("plain", 0, false), ("empty", 2, false)], "(refused, and told at its start)");
+    assert_eq!(said, [("enforcing", 2, Some(false)), ("plain", 0, Some(true)), ("empty", 2, None)], "(refused, and told at its start: that it takes any member's word)");
 }
 
 /// **A list nothing can hold to is refused at load**: without `[tls]` any sender can write any node's id. An entry that is no node's id fails

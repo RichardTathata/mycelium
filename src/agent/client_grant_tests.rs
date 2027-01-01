@@ -1738,6 +1738,9 @@ async fn an_issue_never_lowers_a_later_checkpoint() {
     a.shutdown().await;
     let journal = journal_of(&dir);
     let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(revoked.0, 200, "{}", revoked.1);
+    assert_eq!(code(&answer), (409, Some("already_revoked".into())), "MONOTONIC: {}", answer.1);
+    assert_eq!(held["checkpoint"]["seq"].as_u64(), Some(2), "the later checkpoint stands: {held}");
     use crate::agent::action_evaluator::{Execution, RecordKind};
     // The refused issue's own decision: the `Decided` record whose signed body names the second request.
     let second = journal
@@ -1747,9 +1750,6 @@ async fn an_issue_never_lowers_a_later_checkpoint() {
         .expect("the refused issue was decided");
     let executions: Vec<Execution> = journal.iter().filter(|r| r.kind == RecordKind::Execution && r.operation_id == second).map(|r| r.execution).collect();
     assert_eq!(executions, vec![Execution::None], "RECORDED: the refused issue's execution, nothing ran");
-    assert_eq!(revoked.0, 200, "{}", revoked.1);
-    assert_eq!(code(&answer), (409, Some("already_revoked".into())), "MONOTONIC: {}", answer.1);
-    assert_eq!(held["checkpoint"]["seq"].as_u64(), Some(2), "the later checkpoint stands: {held}");
 }
 
 

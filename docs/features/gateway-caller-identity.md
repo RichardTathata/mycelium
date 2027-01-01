@@ -50,11 +50,15 @@ one of three questions. The end-to-end run is a test in
 - **Guarantee:** [`gw.caller_profile`](../reference/guarantee-catalogue.md#gw.caller_profile) — a provider sees the
   gateway's client as the caller, attested by the gateway's identity; and
   [`prov.gateways_named`](../reference/guarantee-catalogue.md#prov.gateways_named) — only a node named as a gateway counts for a client.
+- **No node speaks for another.** A provider refuses a context that names `node:{id}` and comes from any other node, a named gateway included.
 - **Only a named gateway speaks for a client.** Any member can sign a caller context that names a client. A provider with `gateways` set takes one
   from the nodes on its list and refuses it from every other (`not_a_named_gateway`), before anything runs. The refusal names the node and the line to
   add. A node's own calls, and the clients of the provider's own gateway, need no entry.
   - **Without the list,** a provider with [provider enforcement](provider-enforcement.md) on refuses them all, since it decides by the caller's
-    name; it says so at its start, and `mycelium doctor` before it. Any other provider takes the call, counts it and warns once for each node.
+    name; it says so at its start, and `mycelium doctor` before it. Any other provider takes the call, counts it and warns once for each node; its start and `mycelium doctor` say that it
+    takes a client's name from any member.
+  - **Who has to be on it:** each node whose gateway a client uses for work on this node, and a node that runs the
+    [reason router](reason-router.md), which sends its clients' model calls on. The list is read at the start: restart the node after a change.
   - **See it:** `calls_from_unnamed_gateways` on `GET /stats` counts both, by node. The production profiles do not start without the list.
   - **Not covered: a gateway that is itself taken over.** It can name any client that does not sign its own calls. Take it off the list, or
     [remove it from the fleet](../operations/cert-rotation.md).
@@ -70,7 +74,11 @@ one of three questions. The end-to-end run is a test in
 - **A token counts only from the gateway that checked it**, where its issuer is a node's id, as by default: a provider refuses
   `token:{node}/…` from any other node (`token_of_another_gateway`), before anything runs, whether that node is a named
   gateway or not. An issuer that is a name, `oidc:`, `federation:` and `anonymous` count from each named gateway. Tests:
-  [`token_gateway_tests.rs`](../../src/agent/token_gateway_tests.rs).
+  [`token_gateway_tests.rs`](../../src/agent/token_gateway_tests.rs). Refusals are counted by node (`calls_with_another_gateways_token` on `GET /stats`).
+  **A gateway whose address can change needs a name** (`gateway_identity_issuer`): its tokens are called by its node id otherwise, and with the
+  address each rule that names one stops matching, without an error.
+- **If you write an evaluator,** compare the whole caller's name, byte for byte. Do not trim it or fold its case: a member could then write a name that
+  is another one to these checks and the same one to yours.
 - **The gateway sends only to a provider whose promise it has seen** (#802, [§115](../guide/deprecations.md)). The
   provider promises what it enforces by publishing its marker before it advertises work; the gateway judges only what
   it holds. Gossip can deliver a provider's `tools/` or `cap/` entry before its marker, so until the marker arrives

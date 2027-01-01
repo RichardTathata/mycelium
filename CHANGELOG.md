@@ -29,7 +29,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `secure` starts and is logged as having no effect. A provider allow-list that named the gateway node to admit those
   clients must list their principals; a companion's peer still sees the gateway node (§261, *Not covered*).
 - **Breaking: only a named gateway speaks for a client.** `gateways` (`GOSSIP_GATEWAYS`) lists the nodes from which a provider takes a client's name; from
-  any other it refuses the call (`not_a_named_gateway`). Without the list, a provider with provider enforcement on refuses them all, and any other takes the
+  any other it refuses the call (`not_a_named_gateway`). A name `node:{id}` counts from that node alone, everywhere. Without the list, a provider with provider enforcement on refuses them all, and any other takes the
   call, counts it by node (`calls_from_unnamed_gateways` on `GET /stats`) and warns. The production profiles require the list
   (`prov.gateways_named`; `secure-single-domain` rev 9, `secure-multi-domain` rev 5).
 - **Breaking: a token's name counts only from the gateway that checked the token.** A provider refuses a caller context that names
