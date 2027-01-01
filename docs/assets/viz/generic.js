@@ -303,10 +303,11 @@ export function position(c, layout) {
 /** Sizes in logical units, so that nothing renders below the floors at `scale` CSS px per logical unit. */
 export function sizes(scale) {
   const s = scale > 0 ? scale : 1;
+  const text = (TEXT_FLOOR_PX + 0.05) / s; // a little over, since a browser rounds the stage's width
   return {
     r: Math.max(22, RADIUS_FLOOR_PX / s),
-    name: Math.max(12, TEXT_FLOOR_PX / s),
-    mono: Math.max(11, TEXT_FLOOR_PX / s),
+    name: Math.max(12, text),
+    mono: Math.max(11, text),
   };
 }
 
