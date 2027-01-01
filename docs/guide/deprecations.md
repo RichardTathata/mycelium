@@ -13527,7 +13527,7 @@ the name of the process it is for, and any other refuses it ([service calls](../
 | both SDKs | `CalleeRestartedError`: a `TimeoutError` in Python, an error of that name in TypeScript |
 | `Signal`, `WireMessage::Signal`, `emit_request`, `emit_signal_while_awaited` | two fields more each (`process`, `named`; `from`, `to`); a parameter, `name` |
 | the caller envelope | a field, `op`, the process of the target, inside the signature |
-| `individual_frames_dropped`, door `relay_late` | gone: a relay may keep a frame until it can deliver it. A door more, `unnamed` |
+| `individual_frames_dropped`, door `relay_late` | gone: a relay may keep a frame until it can deliver it. Two doors more, `unnamed` and `question` |
 | the consensus vote and promise | a field, `asked_by`: they count only for the process of the proposer that asked |
 | `GET /stats` | `process_names`: `refused`, `turned_away`, `asked`, `records_refused`. The record `sys/process/{node}`, signed under `[tls]` as `identity/process` |
 
@@ -13536,7 +13536,8 @@ the name of the process it is for, and any other refuses it ([service calls](../
 - Handle `CalleeRestarted` where you handle a timeout. Send the call again only if it may run twice; the library never does by itself.
 - Whoever acts on a signal to a **group** or to **all** must be able to take it twice: such a signal names nobody, and a member that restarts can get it again.
 - `mesh().emit` to one node that has no direct link, and of which this node has heard nothing yet, holds the signal until it knows the name of the
-  target's process, a few milliseconds in a healthy fleet and ten seconds at most; it is lost after that, and counted `unnamed`.
+  target's process, a few milliseconds in a healthy fleet and ten seconds at most; it is lost after that, and counted `unnamed`. Sixteen are held for one target: the
+  seventeenth of a burst is lost if the name has not come by then.
 - Code that answers a request with `mesh().emit(kind, Individual(sig.sender), …)` still works. `rpc_respond` names the process that asked, and
   its next process never sees the answer.
 

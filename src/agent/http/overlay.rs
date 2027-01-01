@@ -850,11 +850,13 @@ const LEAVE_CLAIM_MS: u64 = 1_000;
 #[cfg(feature = "consensus")]
 pub(crate) async fn leave_log_groups(ctx: &Arc<TaskCtx>) {
     use mycelium_core::sim_seam::{deadline_ms, fence, FENCE_GIVEN_BACK};
-    if !ctx.soft_state_gate.has_claims() { return; }
-    if deadline_ms("clog/given-back", LEAVE_CLAIM_MS + 500).unless(ctx.soft_state_gate.claims_given_back()).await.is_none() {
-        tracing::warn!("shutdown: a log group's consumer did not give its claim back in time; its lease ends it");
+    if ctx.soft_state_gate.has_claims() {
+        if deadline_ms("clog/given-back", LEAVE_CLAIM_MS + 500).unless(ctx.soft_state_gate.claims_given_back()).await.is_none() {
+            tracing::warn!("shutdown: a log group's consumer did not give its claim back in time; its lease ends it");
+        }
+        fence(FENCE_GIVEN_BACK).await;
     }
-    fence(FENCE_GIVEN_BACK).await;
+    // Also with no consumer left: a claim can stand for one that ended before.
     release_log_claims(ctx);
 }
 
@@ -893,11 +895,13 @@ pub(super) fn log_group_task(
     let kv_state    = Arc::clone(&task_ctx.kv_state);
     let mut shutdown = task_ctx.shutdown_tx.subscribe();
     let (tx, rx) = tokio::sync::mpsc::channel::<(serde_json::Value, LogRow)>(capacity);
+    let claim_slot = format!("clog/{stream_name}/{group_name}/claim");
+    // One claim value for the consumer's life (`log_consumer`, no expiry inside it), so a re-propose is the
+    // "same value" the lease path re-endorses; the lease governs expiry + failover. Counted from here, and not from the task's first
+    // turn, which a busy machine gives it late: a shutdown in between would not wait for it.
+    let claim = LogClaim::new(&task_ctx, claim_slot.clone(), holder.clone());
     let task = tokio::spawn(async move {
-        let claim_slot = format!("clog/{stream_name}/{group_name}/claim");
-        // One claim value for the consumer's life (`log_consumer`, no expiry inside it), so a re-propose is the
-        // "same value" the lease path re-endorses; the lease governs expiry + failover.
-        let _claim = LogClaim::new(&task_ctx, claim_slot.clone(), holder.clone());
+        let _claim = claim;
         let lease_secs = lease.as_secs().max(1);
         // When this consumer must stop: the end of the lease that was decided, whatever a renewal in flight will come to
         // (#1201). A claim won again after that is a new one, and another consumer may have moved the group's position.

@@ -1,4 +1,4 @@
-use crate::framing::{addressed_frame, individual_work, write_frame, WireMessage};
+use crate::framing::{addressed_frame, lost_as, write_frame, WireMessage};
 use crate::node_id::NodeId;
 use crate::store::store_hash_acc;
 use crate::stream::GossipStream;
@@ -568,14 +568,18 @@ pub async fn run_peer_writer(
     // one failure after another and reaches the peer long after a copy that flooded.
     macro_rules! drop_after_failed_dial {
         ($frame:expr, $held:expr, $behind:expr, $why:expr) => {{
-            note_individual(crate::bounds::IndividualDoor::DialFailed, usize::from(individual_work(&$frame)));
+            let (work, mut questions) = lost_as(&$frame);
+            note_individual(crate::bounds::IndividualDoor::DialFailed, work);
             let mut behind = 0;
             for _ in 0..$behind {
                 let Some(f) = rx.try_recv_into(&mut $held) else { break };
                 count_never_left(1);
-                behind += usize::from(individual_work(&f));
+                let (work, question) = lost_as(&f);
+                behind += work;
+                questions += question;
             }
             note_individual(crate::bounds::IndividualDoor::Backoff, behind);
+            note_individual(crate::bounds::IndividualDoor::Question, questions);
             match dial_report.failed(crate::sim_seam::mono_now_ns(), $held.len()) {
                 Some((frames, dials)) => warn!("{}; {frames} frame(s) dropped since the last such warning, in {dials} failed dial(s)", $why),
                 None => debug!("{}; {} frame(s) dropped", $why, $held.len()),
@@ -1033,11 +1037,18 @@ pub async fn run_peer_writer(
         // interrupt the writes too; before, they were polled only between frames.
         let stall = timing.stall;
         // The batch's `Individual` frames, counted as each is put in the buffer.
-        let individual = std::sync::atomic::AtomicUsize::new(0);
-        let tally = |f: &[u8]| if individual_work(f) { individual.fetch_add(1, Ordering::Relaxed); };
-        let untally = |f: &[u8]| if individual_work(f) {
-            individual.fetch_sub(1, Ordering::Relaxed);
-            note_individual(crate::bounds::IndividualDoor::Oversize, 1);
+        let (individual, questions) = (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
+        let tally = |f: &[u8]| {
+            let (work, question) = lost_as(f);
+            individual.fetch_add(work, Ordering::Relaxed);
+            questions.fetch_add(question, Ordering::Relaxed);
+        };
+        let untally = |f: &[u8]| {
+            let (work, question) = lost_as(f);
+            individual.fetch_sub(work, Ordering::Relaxed);
+            questions.fetch_sub(question, Ordering::Relaxed);
+            note_individual(crate::bounds::IndividualDoor::Oversize, work);
+            note_individual(crate::bounds::IndividualDoor::Question, question);
         };
         #[cfg(feature = "tls")]
         let first = own_record.take();
@@ -1086,9 +1097,10 @@ pub async fn run_peer_writer(
         };
         // The batch's frames whose fate a failed or interrupted write leaves unknown: all it took but the oversize.
         let unknown = held.len().saturating_sub(oversize.load(Ordering::Relaxed));
-        let individual = individual.load(Ordering::Relaxed);
+        let (individual, questions) = (individual.load(Ordering::Relaxed), questions.load(Ordering::Relaxed));
         let Some(written) = written else {
             note_individual(crate::bounds::IndividualDoor::FateUnknown, individual);
+            note_individual(crate::bounds::IndividualDoor::Question, questions);
             break Stop::fate_unknown(held, unknown)
         };
 
@@ -1127,6 +1139,7 @@ pub async fn run_peer_writer(
             // queued behind it is taken during the backoff and dropped there (row 2), or goes on a new connection.
             count_fate_unknown(unknown);
             note_individual(crate::bounds::IndividualDoor::FateUnknown, individual);
+            note_individual(crate::bounds::IndividualDoor::Question, questions);
             if backs_off {
                 last_fail = Some((crate::sim_seam::mono_now_ns(), jittered(backoff), jittered(REDIAL_GAP_MOST)));
             }
@@ -1170,12 +1183,15 @@ pub async fn run_peer_writer(
     }
     rx.close();
     let mut queued = Vec::new();
-    let mut individual = stop.individual;
+    let (mut individual, mut questions) = stop.individual;
     while let Some((frame, h)) = rx.recv().await {
-        individual += usize::from(individual_work(&frame));
+        let (work, question) = lost_as(&frame);
+        individual += work;
+        questions += question;
         queued.push(h);
     }
     note_individual(crate::bounds::IndividualDoor::WriterStopped, individual);
+    note_individual(crate::bounds::IndividualDoor::Question, questions);
     let never_left = stop.never_left + queued.len();
     count_never_left(never_left);
     if lane.is_none()
@@ -1205,8 +1221,8 @@ struct Stop {
     #[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
     yielded:    bool,
     never_left: usize,
-    /// Of `never_left`, the `Individual` frames.
-    individual: usize,
+    /// Of `never_left`, the `Individual` frames, and the questions for a name ([`lost_as`]).
+    individual: (usize, usize),
     unknown:    usize,
     _held:      Option<crate::outbound::Held>,
 }
@@ -1214,7 +1230,7 @@ struct Stop {
 impl Stop {
     /// The frame(s) in hand, never written.
     fn never_left(held: crate::outbound::Held, frame: &[u8]) -> Self {
-        Self { never_left: held.len(), individual: usize::from(!held.is_empty() && individual_work(frame)), _held: Some(held), ..Self::default() }
+        Self { never_left: held.len(), individual: if held.is_empty() { (0, 0) } else { lost_as(frame) }, _held: Some(held), ..Self::default() }
     }
 
     /// A batch whose write was interrupted: `unknown` of its frames (the rest were oversize, counted already).
@@ -3104,7 +3120,7 @@ mod tests {
         // A question for a name, and its answer, are addressed, and their loss is nobody's.
         let about = |kind: &str| crate::codec::wire_to_bytes(&WireMessage::Signal {
             ttl: 3, nonce: 1, from: 1, to: 0, sender: id(1), scope: SignalScope::Individual(id(2)), kind: Arc::from(kind), payload: Bytes::new(), hlc_seq: None });
-        for kind in [crate::process::PROCESS_ASK, crate::process::PROCESS_IS] { assert!(addressed_frame(&about(kind)) && !individual_work(&about(kind)), "{kind}"); }
-        assert!(individual_work(&about("sys.process")) && individual_work(&f) && !individual_work(&long));
+        for kind in [crate::process::PROCESS_ASK, crate::process::PROCESS_IS] { assert!(addressed_frame(&about(kind)) && lost_as(&about(kind)) == (0, 1), "{kind}"); }
+        assert_eq!((lost_as(&about("sys.process")), lost_as(&f), lost_as(&long), lost_as(&ping)), ((1, 0), (1, 0), (0, 0), (0, 0)));
     }
 }

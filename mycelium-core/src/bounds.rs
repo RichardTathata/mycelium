@@ -217,6 +217,9 @@ pub enum IndividualDoor {
     /// Not handed to the target's own writer, which is backing off, because relays have it and the target may be alive. Lost
     /// if no relay reaches the target either; no node can tell.
     LeftToRelays,
+    /// The question for the name of a peer's process, or its answer ([`process::about_names`](crate::process::about_names)), lost at any of the other
+    /// doors: nobody's work, and asked again.
+    Question,
 }
 
 impl IndividualDoor {
@@ -225,8 +228,13 @@ impl IndividualDoor {
         IndividualDoor::NoRoute, IndividualDoor::RelayNoRoute, IndividualDoor::ShardFull, IndividualDoor::WriterFull,
         IndividualDoor::Backoff, IndividualDoor::DialFailed, IndividualDoor::WriterStopped, IndividualDoor::FateUnknown,
         IndividualDoor::HopsSpent, IndividualDoor::Oversize,
-        IndividualDoor::RateLimited, IndividualDoor::Unnamed, IndividualDoor::LeftToRelays,
+        IndividualDoor::RateLimited, IndividualDoor::Unnamed, IndividualDoor::LeftToRelays, IndividualDoor::Question,
     ];
+
+    /// The door a frame lost here is counted at: its own if it is `about_names`.
+    pub const fn of(self, about_names: bool) -> Self {
+        if about_names { IndividualDoor::Question } else { self }
+    }
 
     /// The door's name on `/stats` (`individual_frames_dropped`) and as the metric's `door` label.
     pub const fn name(self) -> &'static str {
@@ -244,11 +252,12 @@ impl IndividualDoor {
             IndividualDoor::RateLimited => "rate_limited",
             IndividualDoor::Unnamed => "unnamed",
             IndividualDoor::LeftToRelays => "left_to_relays",
+            IndividualDoor::Question => "question",
         }
     }
 }
 
-const INDIVIDUAL_DOORS: usize = 13;
+const INDIVIDUAL_DOORS: usize = 14;
 // One counter per door: a door added to `ALL` without one fails the build here.
 const _: () = assert!(IndividualDoor::ALL.len() == INDIVIDUAL_DOORS);
 

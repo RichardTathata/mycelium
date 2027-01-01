@@ -38,6 +38,9 @@ pub fn about_names(kind: &[u8]) -> bool {
 /// How many peers' names are kept. One that is not is read from its record, or asked for.
 const KNOWN_MAX: usize = 16_384;
 
+/// How long a question has before another goes to the same peer, and the most that grows to.
+pub const ASK_AGAIN_NS: u64 = 250_000_000;
+const ASK_AT_MOST_NS: u64 = 2_000_000_000;
 /// How many questions are open at a time, one for each peer.
 const OPEN_MAX: usize = 256;
 /// How long a record that did not verify is not looked at again: its node may have a newer key that is not here yet.
@@ -64,7 +67,8 @@ pub struct Names {
     started_ms: AtomicU64,
     known:      papaya::HashMap<NodeId, Known>,
     /// The peers a question is open to, and since when, in monotonic nanoseconds: one at a time for each.
-    open:       papaya::HashMap<NodeId, u64>,
+    /// And how many have gone to it in a row with no answer.
+    open:       papaya::HashMap<NodeId, (u64, u32)>,
     /// Raised with every name learned, for whoever waits for one.
     learned:    tokio::sync::watch::Sender<u64>,
     /// The records last found not signed by their node, and when.
@@ -157,20 +161,26 @@ impl Names {
         self.known.pin().remove(peer);
     }
 
-    /// Whether to ask `peer` now: no question to it is open, or the last one is older than `again_ns`.
-    pub fn may_ask(&self, peer: &NodeId, again_ns: u64) -> bool {
+    /// Whether to ask `peer` now: no question to it is open, or the last one has had its time. That is a quarter of a second for a call that `waits`; for
+    /// a signal nobody waits for it doubles with each question that was not answered, to two seconds: a peer that is not there, or was never, would
+    /// draw a flood of them.
+    pub fn may_ask(&self, peer: &NodeId, waits: bool) -> bool {
         let now = crate::sim_seam::mono_now_ns();
         let may = std::cell::Cell::new(false);
         let open = self.open.pin();
         // The oldest leaves: its peer has had the longest to answer.
         if open.len() >= OPEN_MAX && !open.contains_key(peer)
-            && let Some(oldest) = open.iter().min_by_key(|(_, at)| **at).map(|(p, _)| p.clone())
+            && let Some(oldest) = open.iter().min_by_key(|(_, (at, _))| *at).map(|(p, _)| p.clone())
         {
             open.remove(&oldest);
         }
-        open.compute(peer.clone(), |cur| match cur {
-            Some((_, at)) if now.saturating_sub(*at) < again_ns => { may.set(false); papaya::Operation::Abort(()) }
-            _ => { may.set(true); papaya::Operation::Insert(now) }
+        open.compute(peer.clone(), |cur| {
+            let (since, unanswered) = cur.map_or((u64::MAX, 0), |(_, (at, n))| (now.saturating_sub(*at), *n));
+            let again = if waits { ASK_AGAIN_NS } else { (ASK_AGAIN_NS << unanswered.saturating_sub(1).min(3)).min(ASK_AT_MOST_NS) };
+            if since < again { may.set(false); return papaya::Operation::Abort(()); }
+            may.set(true);
+            // After a long silence it starts again.
+            papaya::Operation::Insert((now, if since > 10 * ASK_AT_MOST_NS { 1 } else { unanswered.saturating_add(1) }))
         });
         may.get()
     }
@@ -286,18 +296,27 @@ mod tests {
     #[test]
     fn one_question_is_open_to_a_peer_at_a_time() {
         let n = Names::default();
-        let long = 60_000_000_000;
-        assert!(n.may_ask(&id(1), long) && n.may_ask(&id(2), long));
-        assert!(!n.may_ask(&id(1), long));
+        assert!(n.may_ask(&id(1), true) && n.may_ask(&id(2), true));
+        assert!(!n.may_ask(&id(1), true));
         assert!(!n.answered_question(&id(3), 9, &n.answer(&[])), "nobody asked it");
         assert_eq!(n.of(&id(3)), None);
         assert!(n.answered_question(&id(1), 7, &n.answer(&[])) && !n.answered_question(&id(1), 8, &n.answer(&[])));
         assert_eq!(n.of(&id(1)), Some(7), "a question has one answer");
-        assert!(n.may_ask(&id(1), long), "answered, it may be asked again");
-        assert!(n.may_ask(&id(2), 0), "one that was not answered is asked again after a time");
-        for p in 0..OPEN_MAX as u16 { assert!(n.may_ask(&id(1_000 + p), long)); }
+        assert!(n.may_ask(&id(1), true), "answered, it may be asked again");
+        // One that is not answered is asked again after a quarter of a second, and for a signal nobody waits for ever later.
+        let asked_ago = |p: u16, ns: u64, n_: u32| { n.open.pin().insert(id(p), (crate::sim_seam::mono_now_ns().saturating_sub(ns), n_)); };
+        for (unanswered, again_ms) in [(1, 250), (2, 500), (3, 1_000), (4, 2_000), (9, 2_000)] {
+            asked_ago(2, (again_ms - 100) * 1_000_000, unanswered);
+            assert!(!n.may_ask(&id(2), false), "{unanswered} unanswered, {} ms ago", again_ms - 100);
+            asked_ago(2, again_ms * 1_000_000, unanswered);
+            assert!(n.may_ask(&id(2), false), "{unanswered} unanswered, {again_ms} ms ago");
+            assert_eq!(n.open.pin().get(&id(2)).unwrap().1, unanswered + 1);
+            asked_ago(2, 250_000_000, unanswered);
+            assert!(n.may_ask(&id(2), true), "a call that waits does not wait longer for it");
+        }
+        for p in 0..OPEN_MAX as u16 { assert!(n.may_ask(&id(1_000 + p), true)); }
         assert_eq!(n.open.pin().len(), OPEN_MAX);
-        assert!(n.may_ask(&id(1), long), "the oldest has left");
+        assert!(n.may_ask(&id(1), true), "the oldest has left");
     }
 
     #[test]

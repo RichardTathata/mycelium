@@ -209,9 +209,13 @@ pub(crate) fn individual_frame(frame: &[u8]) -> bool {
     individual_scope_at(frame).is_some()
 }
 
-/// Whether an encoded frame is a signal to one node whose loss is somebody's.
-pub(crate) fn individual_work(frame: &[u8]) -> bool {
-    individual_frame(frame) && !about_names(frame)
+/// What a lost frame is counted as: a signal to one node, or the question for a process's name or its answer, which is nobody's work.
+pub(crate) fn lost_as(frame: &[u8]) -> (usize, usize) {
+    match (individual_frame(frame), about_names(frame)) {
+        (true, false) => (1, 0),
+        (true, true) => (0, 1),
+        _ => (0, 0),
+    }
 }
 
 /// Whether an encoded frame is the question for a process's name, or its answer ([`process::about_names`](crate::process::about_names)).
@@ -498,8 +502,6 @@ pub enum CallName {
     StraightOnly,
     /// Nothing is signed, and nobody could wait for a name: the shard takes the one the node knows, and holds the frame while it knows none.
     AsKnown,
-    /// As [`AsKnown`](Self::AsKnown), and nobody asks for the name: the answer to a sender that named no process, or made-up ones would draw questions.
-    IfHeard,
 }
 
 /// Constructs a [`GossipUpdate`] for a locally-originated KV write or tombstone.
