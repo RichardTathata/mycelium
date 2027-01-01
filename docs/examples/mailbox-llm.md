@@ -17,11 +17,12 @@ The depot that takes in the food does not decide this. It puts a question into t
 on with its work. That depot takes the questions out one after the other, asks a language model for advice, and puts
 each answer into the mailbox of the one who asked.
 
-A plain message is gone when nobody listens at that moment. What lies in a mailbox waits until it is taken out.
+A plain message is gone when nobody listens at that moment. What lies in a mailbox waits until the node it is for hands
+it to a program there.
 
 In this example you will:
 
-- offer a prompt and a model as a skill that other nodes can call by name;
+- offer a prompt and a model as a skill, which other nodes can call by name;
 - put three questions into another node's mailbox;
 - take them out in order, and call the skill for each;
 - get three answers back, in order.
@@ -62,20 +63,19 @@ need no model and no key. From the repository root:
 cargo run -p mycelium-coop-examples --bin mailbox_llm
 ```
 
-**You should see** the three depots start, three questions and three answers. These are the last lines:
+**You should see** the three depots start, three questions and three answers, and as the last line:
 
+<!-- output: examples/coop/ci_smoke.sh::mailbox_llm -->
 ```text
-[depot-intake] ← triage replied: [2] echo: Route this donation to the nearest community kitchen: donation #2 — 12 crates mixed veg from borough-market (origin: southwark)
-[depot-intake] ← triage replied: [3] echo: Route this donation to the nearest community kitchen: donation #3 — 12 crates mixed veg from borough-market (origin: southwark)
 All assertions passed — 3 donations routed via the mailbox, in order.
 ```
 
-The answer repeats the question, because the model is a stand-in.
+Each answer repeats its question, because the model is a stand-in.
 
 ## What this run shows, and what it does not
 
 **What it asserts.** The run stops with an error unless each of these holds. Each of the three questions gets an
-answer. Each answer names the food it is about, so it went through the skill. The answers come out in the order of
+answer. Each answer names the food of its own question, so it went through the skill and belongs there. The answers come out in the order of
 their time stamps.
 
 **What is a stand-in.** The model is an echo: it gives back the text it was sent, after `echo:`. No kitchen is chosen.
@@ -87,8 +87,8 @@ away.
 
 **What it does not exercise.**
 
-- **Limitation:** a node that is away when a question comes, or that stops while it holds one. A question that a program
-  has received and not finished is lost with that program, because it is deleted when it is handed over
+- **Limitation:** a program that stops with questions in hand. The mailbox hands questions over ahead of the work, here up
+  to 64 of them, and deletes each one as it does. Those that the program has not worked on yet are lost with it
   ([the mailbox: what it guarantees, and what it does not](../features/mailbox.md#what-it-guarantees-and-what-it-does-not)).
 - **Limitation:** an answer that comes twice. After a restart an event can be handed over again
   ([the same page](../features/mailbox.md#what-it-guarantees-and-what-it-does-not)).
@@ -131,8 +131,8 @@ let _skill = router.agent.llm()
 
 <!-- snippet: examples/coop/src/bin/mailbox_llm.rs#ask -->
 ```rust title="examples/coop/src/bin/mailbox_llm.rs"
-for id in 1..=N_DONATIONS {
-    let donation = Donation::new(id, "borough-market", "12 crates mixed veg", "southwark");
+for (id, items) in (1..).zip(ITEMS) {
+    let donation = Donation::new(id, "borough-market", items, "southwark");
     let queued = intake.agent.service().deliver_event(&triage_id, "triage.ask", donation.to_bytes());
     println!("[{}] → asked triage to route {}  (queued={queued})", intake.name, donation.summary());
 }
@@ -172,7 +172,7 @@ let processor = tokio::spawn(async move {
 <a class="flow-step" id="step-4" href="#mailbox-flow" data-flow-step="4">▶ Show this step</a>
 
 In the same loop, `call_prompt_skill` finds a node that offers `routing/suggest`, sends it the text and waits up to five
-seconds. If the call fails, the answer says so: the asker is not left without one.
+seconds. If the call fails, the answer says so. Only an event that is no donation at all is left without one.
 
 ### ⑤ The answer comes back
 
@@ -182,7 +182,7 @@ The answer is an event too, of the kind `triage.reply`. `depot-intake` opened a 
 
 <!-- snippet: examples/coop/src/bin/mailbox_llm.rs#replies -->
 ```rust title="examples/coop/src/bin/mailbox_llm.rs"
-for _ in 0..N_DONATIONS {
+for _ in ITEMS {
     match tokio::time::timeout(Duration::from_secs(10), reply_rx.recv()).await {
         Ok(Some(ev)) => {
             let text = String::from_utf8_lossy(&ev.payload).to_string();
@@ -191,7 +191,17 @@ for _ in 0..N_DONATIONS {
         }
 ```
 
-At the end the program sorts the answers by time stamp and checks that this changes nothing:
+At the end the program looks for one answer to each question, about the food that was asked about:
+
+<!-- snippet: examples/coop/src/bin/mailbox_llm.rs#belongs -->
+```rust title="examples/coop/src/bin/mailbox_llm.rs"
+for (id, items) in (1..).zip(ITEMS) {
+    let about = replies.iter().filter(|(_, t)| t.starts_with(&format!("[{id}] ")) && t.contains(items)).count();
+    assert_eq!(about, 1, "one reply to donation {id}, and it is about {items}");
+}
+```
+
+Then it sorts the answers by time stamp and checks that this changes nothing:
 
 <!-- snippet: examples/coop/src/bin/mailbox_llm.rs#in-order -->
 ```rust title="examples/coop/src/bin/mailbox_llm.rs"
@@ -204,8 +214,8 @@ assert_eq!(ordered, replies, "replies were delivered in causal (HLC) order");
 
 - Change the text in `user_template`. Every answer changes with it, because the echo gives back the filled-in prompt.
 - Register a model of your own in place of the echo
-  ([how a model becomes a skill](../features/model-serving.md)). The last check still holds if its answers repeat the
-  food they are about, and otherwise you have to change it.
+  ([how a model becomes a skill](../features/model-serving.md)). The run checks that each answer repeats the food it was
+  asked about. A model that says it in other words does not pass, and you have to change that check.
 
 ## Where this matters
 

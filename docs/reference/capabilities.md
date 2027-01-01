@@ -76,10 +76,10 @@ example shows it on its own.
 | <a id="gc9"></a>Programs started from a declaration | [Declared activation](../features/declared-activation.md) | [`model_deploy`](../../examples/README.md#the-capability-matrix) |
 | <a id="gc10"></a>Programs confined to what they need | [Confined activations](../features/confined-activations.md) | — |
 | <a id="gc11"></a>A proxy that holds a program to the hosts it may reach | [Activation egress proxy](../features/activation-egress-proxy.md) | — |
-| <a id="gc12"></a>Serving a model as a skill | [Serving a model as a skill](../features/model-serving.md) | [`reheal_deploy`](../../examples/README.md#the-capability-matrix), [`reheal_node`](../../examples/README.md#the-capability-matrix), [`fleet_reasoning`](../../examples/README.md#the-capability-matrix) |
+| <a id="gc12"></a>Serving a model as a skill | [Serving a model as a skill](../features/model-serving.md) | [`reheal_deploy`](../../examples/README.md#the-capability-matrix), [`reheal_node`](../examples/fleet-reasoning.md), [`fleet_reasoning`](../examples/fleet-reasoning.md) |
 | <a id="gc13"></a>WASM components | [Hosted WASM components](../features/hosted-components.md) | [`mcp_toolgrowth`](../../examples/README.md#the-capability-matrix) |
 | <a id="gc14"></a>What a host agrees to install, and from whom | — | [`provisioning`](../../examples/README.md#the-capability-matrix), [`catalog`](../examples/catalog.md) |
-| <a id="gc15"></a>Replacing a provider that stopped | — | [`rotation`](../../examples/README.md#the-capability-matrix), [`reheal_node`](../../examples/README.md#the-capability-matrix), [`provisioning`](../../examples/README.md#the-capability-matrix) |
+| <a id="gc15"></a>Replacing a provider that stopped | — | [`rotation`](../../examples/README.md#the-capability-matrix), [`reheal_node`](../examples/fleet-reasoning.md), [`provisioning`](../../examples/README.md#the-capability-matrix) |
 | <a id="gc16"></a>Unit files, and checking that they fit | [Unit files and wire-check](../features/unit-files-and-wire-check.md) | [`compare_stem_observations`](../../examples/README.md#the-capability-matrix) |
 | <a id="gc17"></a>`mycelium declare`: units kept current at a gateway | [Declare](../features/declare.md) | — |
 | <a id="gc18"></a>Comparing what was declared with what is there | — | [`compare_stem_observations`](../../examples/README.md#the-capability-matrix) |
@@ -120,7 +120,7 @@ example shows it on its own.
 | <a id="se1"></a>Encrypted links and signed writes | [Mesh mTLS and signed writes](../features/mesh-mtls.md), [Signing envelope](../features/signing-envelope.md) | — |
 | <a id="se2"></a>Node identity, and ending a key | [Node identity, proofs and revocation](../features/node-identity.md) | [`identity_one_record`](../../examples/README.md#the-capability-matrix) |
 | <a id="se3"></a>The certificate authority off the node, and its successor | — | — |
-| <a id="se4"></a>Certificates for services, and signed calls | [Client certificates for services](../features/client-certificates.md) | [`eve_fleet_node`](../../examples/README.md#the-capability-matrix) |
+| <a id="se4"></a>Certificates for services, and signed calls | [Client certificates for services](../features/client-certificates.md) | [`eve_fleet_node`](../examples/eve-weather.md) |
 | <a id="se5"></a>Certificates for a developer's consent | [Developer consent certificates](../features/consent-certificates.md) | — |
 | <a id="se6"></a>The HTTP gateway and its tokens | [The HTTP gateway and its credentials](../features/http-gateway.md) | — |
 | <a id="se7"></a>Single sign-on | [Single sign-on at the gateway (OIDC)](../features/gateway-sso.md) | — |
@@ -170,17 +170,17 @@ example shows it on its own.
 |---|---|---|
 | <a id="ex1"></a>The tuple space: a queue with stages | [Tuple space](../features/tuple-space.md) | [`llm_pipeline`](../../examples/README.md#the-capability-matrix), [`redistribution`](../../examples/README.md#the-capability-matrix) |
 | <a id="ex2"></a>The blackboard: facts that many read and one uses | [Blackboard](../features/blackboard.md) | [`microgrid`](../examples/microgrid.md) |
-| <a id="ex3"></a>Routing a request to a model | [The reason router](../features/reason-router.md) | [`fleet_reasoning`](../../examples/README.md#the-capability-matrix), [`reason_node`](../../examples/README.md#the-capability-matrix) |
+| <a id="ex3"></a>Routing a request to a model | [The reason router](../features/reason-router.md) | [`fleet_reasoning`](../examples/fleet-reasoning.md), [`reason_node`](../examples/fleet-reasoning.md) |
 | <a id="ex4"></a>Choosing what a model gets to read | [Context selection](../features/context-selection.md) | — |
 | <a id="ex5"></a>Knowledge that keeps its source and its disagreements | [Knowledge layer](../features/knowledge-layer.md) | [`knowledge_layer`](../../examples/README.md#the-capability-matrix) |
-| <a id="ex6"></a>A wiki that agents write | [Wiki substrate (git store, mirror, curator)](../features/wiki-substrate.md) | [`wiki_chat`](../../examples/README.md#the-capability-matrix) |
+| <a id="ex6"></a>A wiki that agents write | [Wiki substrate (git store, mirror, curator)](../features/wiki-substrate.md) | [`wiki_chat`](../examples/wiki-chat.md) |
 | <a id="ex7"></a>Pipelines that slow down instead of filling up | — | [`fluid_pipeline`](../../examples/README.md#the-capability-matrix) |
 | <a id="ex8"></a>Several prompts that decide together | — | [`llm_council`](../../examples/README.md#the-capability-matrix) |
 | <a id="ex9"></a>Models on your own machine | — | [`ollama_serve`](../../examples/README.md#the-capability-matrix), [`openai_serve`](../../examples/README.md#the-capability-matrix) |
-| <a id="ex10"></a>Python | — | [`langgraph`](../../examples/README.md#the-capability-matrix), [`a2a_langchain`](../../examples/README.md#the-capability-matrix) |
+| <a id="ex10"></a>Python | — | [`langgraph`](../examples/langgraph.md), [`a2a_langchain`](../../examples/README.md#the-capability-matrix) |
 | <a id="ex11"></a>TypeScript | — | — |
-| <a id="ex12"></a>LangGraph checkpoints | — | [`langgraph`](../../examples/README.md#the-capability-matrix) |
-| <a id="ex13"></a>Strands sessions | — | [`strands_fleet_node`](../../examples/README.md#the-capability-matrix) |
+| <a id="ex12"></a>LangGraph checkpoints | — | [`langgraph`](../examples/langgraph.md) |
+| <a id="ex13"></a>Strands sessions | — | [`strands_fleet_node`](../examples/strands-fleet.md) |
 | <a id="ex14"></a>A2A: agents of other frameworks | [A2A interoperability](../features/a2a.md) | [`a2a_skill_authority`](../../examples/README.md#the-capability-matrix), [`a2a_langchain`](../../examples/README.md#the-capability-matrix) |
-| <a id="ex15"></a>Eve agents | [The Eve loader](../features/eve-loader.md) | [`eve_fleet_node`](../../examples/README.md#the-capability-matrix) |
+| <a id="ex15"></a>Eve agents | [The Eve loader](../features/eve-loader.md) | [`eve_fleet_node`](../examples/eve-weather.md) |
 | <a id="ex16"></a>What each adapter carries | [The adapter contract](../features/adapter-contract.md) | — |

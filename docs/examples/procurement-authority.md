@@ -14,7 +14,7 @@ ci: "✓"
 ## In brief
 
 The Community Kitchen of Riverside lets an agent order food. It may buy up to a limit, and nothing else. Every request
-passes a gateway, and the gateway asks a set of rules before it lets anything through.
+passes a gateway, the one door to the supplier, and the gateway asks a set of rules before it lets anything through.
 
 Three answers are possible, and not two. Yes. No, because somebody decided so. And: nobody has decided this. The third
 one is also refused, but it must not be reported as if the agent had broken a rule.
@@ -62,8 +62,10 @@ You need a Rust toolchain (the repository pins it in `rust-toolchain.toml`). Fro
 cargo run -p mycelium-coop-examples --bin procurement_authority
 ```
 
-**You should see** six numbered parts, each with the answer and the reason for it. The run ends with this line:
+**You should see** six numbered parts. The first four have the answer and the reason for it, the last two what the journal
+holds. The run ends with this line:
 
+<!-- output: examples/coop/ci_smoke.sh::procurement_authority -->
 ```text
 All assertions passed — a remit enforced at one route, and the gap where it is not.
 ```
@@ -73,7 +75,8 @@ All assertions passed — a remit enforced at one route, and the gap where it is
 **What it asserts.** The run stops with an error unless each of these holds. The purchase under the limit is allowed.
 The one over it is denied. The request without a rule is refused as not decided, and not as denied. The steward's
 request is allowed. The journal on disk holds, for the same purchase, that it was denied and that it was carried out.
-After the correction both records are there. The rules pass the tests that the library has for such a set of rules.
+After the correction both records are there. The library's own evaluator, the part that applies the rules, passes the
+library's tests for evaluators. Those tests bring rules of their own; the kitchen's three are not tested by them.
 
 **What is a stand-in.** No node, no gateway and no supplier run. The program builds each request itself and asks the same
 check that a gateway asks. Nobody buys anything, and the program also writes the records of what "happened". The diagram
@@ -116,7 +119,9 @@ ReferenceEvaluator::new(POLICY_REVISION)
     )),
 ```
 
-A request says who asks, what for, and with which values. This one is under the limit:
+A request says who asks, what for, and with which values. It has to say `over_ceiling` every time, also when the answer is
+no: a rule that asks for a value also applies to a request that leaves the value out. Forget it, and the rule against
+large purchases refuses every purchase. This one is under the limit, and says so:
 
 <!-- snippet: examples/coop/src/bin/procurement_authority.rs#within -->
 ```rust title="examples/coop/src/bin/procurement_authority.rs"
@@ -198,8 +203,8 @@ corrected.kind = RecordKind::Execution;
 let corrected = corrected.correcting(&first_hash);
 ```
 
-At the end the program runs the library's tests for a set of rules. If you write an evaluator of your own, run them on
-it before you trust it:
+An evaluator is the part that applies rules to a request. At the end the program runs the library's tests for evaluators
+on the one it used. If you write an evaluator of your own, run them on it before you trust it:
 
 <!-- snippet: examples/coop/src/bin/procurement_authority.rs#contract -->
 ```rust title="examples/coop/src/bin/procurement_authority.rs"
@@ -217,7 +222,7 @@ let report = ae_contract::run(&ReferenceUnderTest);
 
 - [Security](../secure/README.md): say what an agent may do, and keep "no" apart from "nobody said".
 - [Audit](../audit/README.md): the records show a way around the gateway, and how a mistake was corrected.
-- [Developer](../develop/README.md): test your own rules against the library's cases.
+- [Developer](../develop/README.md): test an evaluator of your own against the library's cases.
 - Go deeper: [the guide on authorising actions](../guide/20-authorising-actions.md) and
   [the evidence journal](../features/evidence-journal.md).
 - Next: [stop an agent at the door of the work](guardrail-fleet.md).

@@ -48,6 +48,11 @@ nav:
       - Operate · Ask any node what is wrong: docs/examples/diagnostics.md
       - Operate · Which card an agent runs under: docs/examples/card-feed.md
       - Extend · A microgrid with no dispatcher: docs/examples/microgrid.md
+      - Extend · Ask for a model by name: docs/examples/fleet-reasoning.md
+      - Extend · Answers from a wiki: docs/examples/wiki-chat.md
+      - Extend · A conversation moves: docs/examples/langgraph.md
+      - Extend · Several agents, one plan: docs/examples/strands-fleet.md
+      - Extend · A tool from elsewhere: docs/examples/eve-weather.md
   - Examples:
       - Every example: examples/README.md
       - How to read the diagrams: docs/examples/reading-the-diagrams.md

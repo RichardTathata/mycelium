@@ -19,32 +19,19 @@ transport, energy, planning, budget) into a fresh store on startup, then serves 
 
 ## `wiki_chat`
 
-**Objective.** A CLI that imports a corpus of documents into the shared wiki, then answers questions
-grounded in it. One binary serves both driving use cases unchanged — an organisation "twin" (a domain
-canon a chat agent answers from) and a community council (decisions a resident navigates by chat) —
-you point it at a different corpus directory, nothing else changes.
+[Ask the council what it decided, and get the decision](../../docs/examples/wiki-chat.md) shows this run as a moving
+diagram, walks through its code, and says what it does not show.
 
-**How to run.**
+The same program works on documents of your own, with a model or without:
+
 ```bash
-cargo run -p mycelium-wiki --example wiki_chat --features llm
-# import a corpus, then ask / chat against the shared store:
-#   wiki_chat import --store DIR --group G --corpus mycelium-wiki/examples/corpus/council
-#   wiki_chat ask    --store DIR --group G [--mock] "what was decided about the Elm Street bike lane?"
-#   wiki_chat chat   --store DIR --group G [--mock]        # interactive REPL
+cargo run -p mycelium-wiki --example wiki_chat --features llm -- import --store DIR --group G --corpus mycelium-wiki/examples/corpus/council
+cargo run -p mycelium-wiki --example wiki_chat --features llm -- ask    --store DIR --group G --mock "what was decided about the Elm Street bike lane?"
+cargo run -p mycelium-wiki --example wiki_chat --features llm -- chat   --store DIR --group G --mock
 ```
-`--mock` uses a deterministic **in-process echo backend** that returns the retrieved wiki context
-verbatim — no network, no API key (this is what CI's `ci_smoke.sh` asserts against). For a real backend,
-set `WIKI_CHAT_LLM_KEY` (plus optional `WIKI_CHAT_LLM_URL`, `WIKI_CHAT_LLM_MODEL`) to any
-OpenAI-compatible endpoint — a local Ollama (see [shared setup](../../examples/README.md#shared-setup))
-works as well as a hosted API. With no key and no `--mock`, it falls back to a trivial echo so the
-pipeline still runs.
 
-**What it demonstrates.** The two planes of the wiki, each used as intended: `import` is a **writer** on
-the control plane — a curator drains proposals and applies them to the store — while `ask`/`chat` are
-**readers** on the data plane, opening the store and reading in parallel with no node and no curator. The
-reader's only extra dependency is an LLM to *phrase* the answer; retrieval is keyword-overlap over the
-curated text (structured recall of the exact curated wiki, not embedding similarity), and the prompt
-instructs the model to answer **only** from the wiki context and cite the section headings.
+For a model, leave out `--mock` and set `WIKI_CHAT_LLM_KEY`, and if needed `WIKI_CHAT_LLM_URL` and `WIKI_CHAT_LLM_MODEL`,
+to any service that speaks the OpenAI protocol.
 
 ## `wiki_council_viz` ★
 

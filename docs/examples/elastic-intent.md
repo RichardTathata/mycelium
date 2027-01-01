@@ -69,9 +69,10 @@ You need a Rust toolchain (the repository pins it in `rust-toolchain.toml`) and 
 cargo run -p mycelium-coop-examples --bin elastic_intent
 ```
 
-**You should see** a few lines for each of three phases, with the number of members each time. The run takes about half
-a minute, and ends with this line:
+**You should see** a few lines for each of three phases, with the number of members each time. The run can take a
+minute or two, and ends with this line:
 
+<!-- output: examples/coop/ci_smoke.sh::elastic_intent -->
 ```text
 All assertions passed — elastic band held by intent + local self-election, no coordinator.
 ```
@@ -106,8 +107,8 @@ four seconds, which is faster than the library's own setting. The wish counts fo
 
 <a class="flow-step" id="step-1" href="#pool-flow" data-flow-step="1">▶ Show this step</a>
 
-Each depot says that it can help in the rush, and starts its governor. That is the part of a node that decides whether
-the node steps in or out.
+Each depot says that it can help in the rush. Then it starts its governor: a small loop in the node that looks at the pool
+every few seconds and decides whether this node steps in or out.
 
 <!-- snippet: examples/coop/src/bin/elastic_intent.rs#offer -->
 ```rust title="examples/coop/src/bin/elastic_intent.rs"
@@ -137,7 +138,7 @@ let _grp = operator.agent.capabilities().define_capability_group(
 
 <a class="flow-step" id="step-2" href="#pool-flow" data-flow-step="2">▶ Show this step</a>
 
-`MIN` is two and `MAX` is three. The coordinator publishes that and does nothing else for the rest of the run.
+`MIN` is two and `MAX` is three. The coordinator publishes that once. Its node also keeps the description of the pool fresh, as long as it runs.
 
 <!-- snippet: examples/coop/src/bin/elastic_intent.rs#band -->
 ```rust title="examples/coop/src/bin/elastic_intent.rs"

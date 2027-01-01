@@ -45,12 +45,9 @@ From TypeScript, with `mycelium-ts` (`import … from "mycelium-ts"`), against a
 
 ## See it work
 
-The [example index](../../examples/README.md#the-capability-matrix) lists
-[`eve_fleet_node`](../../examples/README.md#the-capability-matrix): Eve's own weather example, its `agent/` directory
-compared byte for byte with the one the installed package prints, loaded and run on three nodes. Its tool is called
-through `/mcp`, permitted for one token and refused for another, the refusal read back with `mycelium explain`, and a
-grant on the tool held across a restart by `mycelium test --faults grant`. CI runs it in the `eve-fleet` job, which
-fails unless the run prints `EVE FLEET OK`.
+[Use a tool that was written for something else](../examples/eve-weather.md) shows it as a moving diagram and
+walks through [`eve_fleet_node`](../../examples/README.md#the-capability-matrix) and its script, which CI runs on
+every change.
 
 ## What it guarantees, and what it does not
 

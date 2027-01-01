@@ -160,8 +160,8 @@ not to raw source. The suite READMEs carry the per-example walkthrough + the exa
 | [`authority_drain`](../docs/design/authority-at-execution.md#4-what-this-does-not-claim) · [src](authority_drain.rs) | · | · | · | ● | Adv | CLI | · | ✓ | · | ✓ | · |
 | [`composed_commit`](../docs/design/composed-effect.md#9-enforced-at-the-destination-2026-09-29) · [src](composed_commit.rs) | · | · | · | ● | Adv | CLI | · | ✓ | · | ✓ | · |
 | [`confined_fleet_node`](../docs/operations/confined-fleet.md#1-before-you-start-does-your-cni-enforce-networkpolicy) · [src](confined_fleet_node.rs) | ○ | · | · | ● | Adv | CLI | · | ✓ | · | ✓ᵖ | [✓](units/confined_fleet_node/) |
-| [`strands_fleet_node`](strands_fleet/README.md) · [src](strands_fleet_node.rs) | ● | · | ○ | ● | Adv | CLI | · | ✓ | · | ✓ | · |
-| [`eve_fleet_node`](eve_weather/README.md) · [src](eve_fleet_node.rs) | ○ | · | · | ● | Adv | CLI | · | ✓ | · | ✓ | · |
+| [`strands_fleet_node`](../docs/examples/strands-fleet.md) · [src](strands_fleet_node.rs) | ● | · | ○ | ● | Adv | CLI | · | ✓ | · | ✓ | · |
+| [`eve_fleet_node`](../docs/examples/eve-weather.md) · [src](eve_fleet_node.rs) | ○ | · | · | ● | Adv | CLI | · | ✓ | · | ✓ | · |
 | **Coordination & identity integrity** | | | | | | | | | | | |
 | [`coordination_integrity`](../docs/develop/agreeing.md#choose-a-leader) · [src](coordination_integrity.rs) | · | · | ● | ○ | Adv | CLI | · | · | · | ✓ | · |
 | [`coordinator_by_accretion`](../docs/examples/coordinator-by-accretion.md) · [src](coordinator_by_accretion.rs) | · | · | ○ | ● | Adv | CLI | · | · | · | ✓ | · |
@@ -195,12 +195,12 @@ not to raw source. The suite READMEs carry the per-example walkthrough + the exa
 | [`redistribution_viz`](../mycelium-tuple-space/examples/README.md#redistribution_viz) · [src](../mycelium-tuple-space/examples/redistribution_viz.rs) | ○ | · | · | ● | Adv | Web | · | · | ✓ | · | · |
 | [`admission`](../docs/operations/admission-control.md#the-example) · [src](../mycelium-tuple-space/examples/admission.rs) | ○ | · | · | ● | Adv | CLI | · | · | · | · | · |
 | [`fluid_pipeline`](fluid_pipeline/README.md#how-to-run) · [src](fluid_pipeline) | · | · | · | ● | Adv | CLI | · | · | · | ✓ | · |
-| [`wiki_chat`](../mycelium-wiki/examples/README.md#wiki_chat) · [src](../mycelium-wiki/examples/wiki_chat.rs) | ○ | · | · | ● | Adv | CLI | mock | · | · | ✓ | · |
-| [`wiki_council_viz`](../mycelium-wiki/examples/README.md#wiki_council_viz-) · [src](../mycelium-wiki/examples/wiki_council_viz.rs) ★ | ○ | · | · | ● | Adv | Web | real | · | ✓ | · | · |
+| [`wiki_chat`](../docs/examples/wiki-chat.md) · [src](../mycelium-wiki/examples/wiki_chat.rs) | ○ | · | · | ● | Adv | CLI | mock | · | · | ✓ | · |
+| [`wiki_council_viz`](../docs/examples/wiki-chat.md) · [src](../mycelium-wiki/examples/wiki_council_viz.rs) ★ | ○ | · | · | ● | Adv | Web | real | · | ✓ | · | · |
 | **Reasoning** — [`mycelium-reason/examples/README.md`](../mycelium-reason/examples/README.md) | | | | | | | | | | | |
-| [`fleet_reasoning`](../mycelium-reason/examples/README.md#fleet_reasoning) · [src](../mycelium-reason/examples/fleet_reasoning.rs) | · | · | · | ● | Adv | CLI | mock | · | · | ✓ | · |
-| [`reason_node`](../mycelium-reason/examples/README.md#reason_node) · [src](../mycelium-reason/examples/reason_node.rs) | ○ | · | · | ● | Adv | CLI | mock | · | · | ✓ | · |
-| [`reheal_node`](../mycelium-reason/examples/README.md#reheal_node) · [src](../mycelium-reason/examples/reheal_node.rs) | ○ | · | ○ | ● | Adv | CLI | mock | · | · | ✓ | · |
+| [`fleet_reasoning`](../docs/examples/fleet-reasoning.md) · [src](../mycelium-reason/examples/fleet_reasoning.rs) | · | · | · | ● | Adv | CLI | mock | · | · | ✓ | · |
+| [`reason_node`](../docs/examples/fleet-reasoning.md) · [src](../mycelium-reason/examples/reason_node.rs) | ○ | · | · | ● | Adv | CLI | mock | · | · | ✓ | · |
+| [`reheal_node`](../docs/examples/fleet-reasoning.md) · [src](../mycelium-reason/examples/reheal_node.rs) | ○ | · | ○ | ● | Adv | CLI | mock | · | · | ✓ | · |
 | [`ollama_serve`](../mycelium-reason/examples/README.md#ollama_serve) · [src](../mycelium-reason/examples/ollama_serve.rs) | · | · | · | ● | Adv | CLI | real | · | · | · | · |
 | [`openai_serve`](../mycelium-reason/examples/README.md#openai_serve) · [src](../mycelium-reason/examples/openai_serve.rs) | · | · | · | ● | Adv | CLI | real | · | · | · | · |
 | **Guardrails** — [`mycelium-guardrails/examples/README.md`](../mycelium-guardrails/examples/README.md) | | | | | | | | | | | |
@@ -209,7 +209,7 @@ not to raw source. The suite READMEs carry the per-example walkthrough + the exa
 | [`guardrail_viz`](../docs/examples/guardrail-fleet.md) · [src](../mycelium-guardrails/examples/guardrail_viz.rs) ★ | · | · | · | ● | Adv | Web | · | ✓ | ✓ | · | · |
 | **Python interop** — external agents & skills | | | | | | | | | | | |
 | [`a2a_langchain`](a2a_langchain/README.md#4--run-the-langchain-agent) · [src](a2a_langchain) | · | · | · | ● | Adv | CLI | real | · | · | · | · |
-| [`langgraph`](langgraph/README.md#how-to-run) · [src](langgraph) | ○ | · | ○ | ● | Adv | CLI | mock | · | · | ✓ | · |
+| [`langgraph`](../docs/examples/langgraph.md) · [src](langgraph) | ○ | · | ○ | ● | Adv | CLI | mock | · | · | ✓ | · |
 | [`community`](../docs/examples/community.md) · [src](community) | · | · | · | ● | Adv | Web | real | ✓ | · | ✓ | · |
 
 **Harness binaries — deliberately not rows above.** `federation_node` (the one binary of the
@@ -243,7 +243,7 @@ links to its walkthrough README.
 | [`llm_council_viz`](coop/README.md) | `:8094` | `cargo run -p mycelium-coop-examples --bin llm_council_viz --features metrics` |
 | [`provisioning_viz`](coop/README.md) ★ | `:8101` | `cargo run -p mycelium-coop-examples --features wasm,metrics --bin provisioning_viz` |
 | [`catalog_viz`](../docs/examples/catalog.md) | `:8098` | `cargo run -p mycelium-coop-examples --features wasm,metrics --bin catalog_viz` |
-| [`wiki_council_viz`](../mycelium-wiki/examples/README.md) ★ | `:8095` | `cargo run -p mycelium-wiki --example wiki_council_viz --features gateway,llm,metrics` |
+| [`wiki_council_viz`](../docs/examples/wiki-chat.md) ★ | `:8095` | `cargo run -p mycelium-wiki --example wiki_council_viz --features gateway,llm,metrics` |
 | [`guardrail_viz`](../docs/examples/guardrail-fleet.md) ★ | `:8097` | `cargo run -p mycelium-guardrails --example guardrail_viz --features compliance,gateway,metrics-export` |
 | [`conway`](../docs/develop/sharing-state.md) | `:8090` | `cargo run --example conway --features metrics` |
 | [`coordination_viz`](../docs/examples/coordinator-by-accretion.md) | `:8100` | `cargo run --example coordination_viz --features metrics` |

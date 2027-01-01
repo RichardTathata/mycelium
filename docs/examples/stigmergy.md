@@ -24,7 +24,7 @@ In this example you will:
 
 - start three depots that each offer to take in food;
 - fill the queue of one of them and see it mark itself as busy;
-- see the dispatcher pass it over, from what it already holds;
+- see the dispatcher pass it over, without a question: each node has its own copy of what all nodes share;
 - empty the queue and see the depot come back by itself.
 
 <div class="flow-player" id="depots-flow"
@@ -65,6 +65,7 @@ cargo run -p mycelium-coop-examples --bin stigmergy
 
 **You should see** the run go through three phases. These are its last lines:
 
+<!-- output: examples/coop/ci_smoke.sh::stigmergy -->
 ```text
 [phase 3] draining depot-camden's queue …
 [phase 3] camden recovered; eligible again: 3 depots

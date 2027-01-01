@@ -46,9 +46,9 @@ every commit.
 
 ## See it work
 
-The [example index](../../examples/README.md#the-capability-matrix) lists
-[`wiki_chat`](../../examples/README.md#the-capability-matrix): agents propose edits and a curator reconciles them over a
-mock model; CI runs it. [`curator_handover`](../../examples/README.md#the-capability-matrix), also in CI, lets a
+[Ask the council what it decided, and get the decision](../examples/wiki-chat.md) shows it as a moving diagram
+and walks through the code of [`wiki_chat`](../../examples/README.md#the-capability-matrix): documents are proposed, a
+curator writes them, and a question is answered from them. CI runs it. [`curator_handover`](../../examples/README.md#the-capability-matrix), also in CI, lets a
 curator write after the appointment has moved: the write is refused and leaves nothing behind
 ([Hand over a job, and refuse the one who had it](../examples/curator-handover.md)). [`wiki_council_viz`](../../examples/README.md#the-capability-matrix) is the browser view.
 

@@ -17,6 +17,13 @@ Short sentences and plain words, for somebody who has read no other page. Say wh
 release, issue or plan numbers, no "used to". Say what it does not do as plainly as what it does. It is a library, not a
 platform. Every scene is in Riverside, a town of co-operatives: food, seeds, repairs, bikes, a small power grid.
 
+**True to the code**, in three places where a page goes wrong most easily:
+
+- A number said in words (half, more than half, always, only) is checked against the comparison in the code.
+- Where a setting does nothing without a Cargo feature, or a claim holds in one build only, the page names it.
+- What a run does not test stands under "What it does not exercise", or under Limitations. A rule at a gateway, for one,
+  holds only for calls that come in through it, unless the provider checks for itself.
+
 ## An example page
 
 1. Find the program's row in [`capabilities.toml`](../examples/capabilities.toml) and in the matrix of
@@ -28,8 +35,10 @@ platform. Every scene is in Riverside, a town of co-operatives: food, seeds, rep
 3. **Code.** Mark the lines to quote in the program with `// ANCHOR: name` and `// ANCHOR_END: name`. Each mark must be
    quoted by a page.
 4. **Page.** Copy [`example-page.md`](example-page.md) to `docs/examples/<slug>.md`. Leave the figure and the code fences
-   empty and let the scripts fill them. Take the output from the CI job's log, not from memory, and shorten what differs
-   from run to run to `…`.
+   empty and let the scripts fill them. Take the output from the CI job's log, not from memory, and name its case on the
+   line before the fence: `<!-- output: examples::redistribution_cn -->`. CI compares the two. `…` in a line stands for
+   what varies, and a line that is only `…` for lines left out. Where no log can show it: `<!-- output: not compared:
+   <why> -->`, which is listed at every run.
 5. **The README text it replaces** goes: the README, the guide and the feature page link the new page instead.
 
 ## A theme page

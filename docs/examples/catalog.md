@@ -23,7 +23,7 @@ of its bytes. So it does not matter who hands the bytes over: whoever fetches th
 In this example you will:
 
 - sign a component and put it into a library on disk;
-- let one node list it for all the others;
+- let one node, the librarian, list it for all the others;
 - install it on a second node, and call it from a third;
 - stop the first node, delete the library, and install the component on a new node.
 
@@ -69,6 +69,7 @@ cargo run -p mycelium-coop-examples --features wasm --bin catalog
 **You should see** one or two lines for each step. These are the last ones, here with the closing line shortened at
 `…`:
 
+<!-- output: examples/coop/ci_smoke.sh::catalog -->
 ```text
 [cluster] librarian dead + library deleted — origin tier is gone
 [late] joined after the origin died — installed from a peer cache and ran it
@@ -216,9 +217,10 @@ let late_source = MeshArtifactSource::resolving(
 
 ## What to try next
 
-- Leave out the two lines in step ③ where the installer offers its copy. The new node still finds the entry and finds
+- Leave out the two statements in step ③ with which the installer offers its copy, `_peer_serve` and `_peer_cap`. The new node still finds the entry and finds
   nobody who has the bytes, and the run stops there.
-- Sign the entry with `PairKey::for_demo(43)` and leave the trusted key as it is. The librarian and the installer do not
+- Write `.signed_by(&PairKey::for_demo(43))` in step ①, and leave `publisher_key` as it is, because the trusted key is made
+  from it. The librarian and the installer do not
   accept the entry, and the run stops where the installer looks for it.
 - Watch it: `cargo run -p mycelium-coop-examples --features wasm,metrics --bin catalog_viz`, then open
   `http://127.0.0.1:8098/`. It runs until you stop it.

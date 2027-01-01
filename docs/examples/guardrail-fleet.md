@@ -69,9 +69,10 @@ You need a Rust toolchain (the repository pins it in `rust-toolchain.toml`) and 
 cargo run -p mycelium-guardrails --features compliance --example guardrail_fleet
 ```
 
-**You should see** one line for each limit, and after the third one the record of the refusal. Here it is shortened at
-`…`:
+**You should see** one line for each limit, and after the third one the record of the refusal. The program calls the three
+limits tiers: A is the region, B the forbidden tool and C the list of callers. Here it is shortened at `…`:
 
+<!-- output: mycelium-guardrails/ci_smoke.sh::guardrail_fleet -->
 ```text
 mesh: 6 tls nodes formed (coordinator, north, south, planner, settlement, rogue)
 ✓ Tier A: region-north agent structurally ignored a region-south signal (boundary drop)
@@ -97,8 +98,8 @@ exactly one refusal in the chain, with the right caller and the right service, a
 **What is a stand-in.** The six nodes run in one process, each with its own port. No language model decides anything, no
 money moves and no tool is run: the program takes each step itself.
 
-**What was in force.** The nodes talk over TLS, with certificates made for this run. That is why the one who is called
-knows who calls. The build has the `compliance` feature, which keeps the signed audit chain.
+**What was in force.** The nodes talk over TLS, with certificates made for this run. The third limit needs that: without TLS
+the name of a caller is only what the caller says. The build has the `compliance` feature, which keeps the signed audit chain.
 
 **What it does not exercise.**
 

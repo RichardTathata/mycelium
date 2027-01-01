@@ -25,7 +25,8 @@ use std::time::Duration;
 use coop::common::{alloc_ports, know_each_other, spawn_depot, Donation, DepotOpts};
 use mycelium::{CapFilter, EchoBackend, LlmBackend, PromptTemplate};
 
-const N_DONATIONS: u64 = 3;
+/// Three different donations, so that an answer shows which question it belongs to.
+const ITEMS: [&str; 3] = ["12 crates mixed veg", "8 trays of eggs", "30 loaves of bread"];
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -170,10 +171,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Open the reply mailbox BEFORE delivering, so replies are caught as they arrive.
     let (_reply_mbox, mut reply_rx) = intake.agent.service().open_mailbox("triage.reply", 64);
 
-    // Deliver N donations to triage's mailbox — each an event addressed by NodeId + kind only.
+    // Deliver the donations to triage's mailbox — each an event addressed by NodeId + kind only.
     // ANCHOR: ask
-    for id in 1..=N_DONATIONS {
-        let donation = Donation::new(id, "borough-market", "12 crates mixed veg", "southwark");
+    for (id, items) in (1..).zip(ITEMS) {
+        let donation = Donation::new(id, "borough-market", items, "southwark");
         let queued = intake.agent.service().deliver_event(&triage_id, "triage.ask", donation.to_bytes());
         println!("[{}] → asked triage to route {}  (queued={queued})", intake.name, donation.summary());
     }
@@ -182,7 +183,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Collect the replies — at-least-once within the TTL window, delivered in HLC order.
     let mut replies = Vec::new();
     // ANCHOR: replies
-    for _ in 0..N_DONATIONS {
+    for _ in ITEMS {
         match tokio::time::timeout(Duration::from_secs(10), reply_rx.recv()).await {
             Ok(Some(ev)) => {
                 let text = String::from_utf8_lossy(&ev.payload).to_string();
@@ -196,17 +197,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // ── Assertions ──────────────────────────────────────────────────────────────
-    assert_eq!(replies.len() as u64, N_DONATIONS, "every donation got a routed reply");
-    assert!(
-        replies.iter().all(|(_, t)| t.contains("12 crates mixed veg")),
-        "the skill output echoes the donation it routed"
-    );
+    assert_eq!(replies.len(), ITEMS.len(), "every donation got a routed reply");
+    // ANCHOR: belongs
+    for (id, items) in (1..).zip(ITEMS) {
+        let about = replies.iter().filter(|(_, t)| t.starts_with(&format!("[{id}] ")) && t.contains(items)).count();
+        assert_eq!(about, 1, "one reply to donation {id}, and it is about {items}");
+    }
+    // ANCHOR_END: belongs
     // ANCHOR: in-order
     let mut ordered = replies.clone();
     ordered.sort_by_key(|(ts, _)| *ts);
     assert_eq!(ordered, replies, "replies were delivered in causal (HLC) order");
     // ANCHOR_END: in-order
-    println!("\nAll assertions passed — {N_DONATIONS} donations routed via the mailbox, in order.");
+    println!("\nAll assertions passed — {} donations routed via the mailbox, in order.", ITEMS.len());
 
     drop(_ask_mbox);
     processor.abort();
