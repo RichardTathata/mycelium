@@ -208,7 +208,7 @@ async fn busy_for_a_second_copy_does_not_speak_for_the_first() {
 fn a_signal_one_receiver_took_is_not_refused() {
     let me = NodeId::new("127.0.0.1", 1).unwrap();
     let h = crate::signal::SignalHandlers::new(Duration::from_secs(60));
-    let sig = crate::signal::Signal { kind: Arc::from("k"), scope: crate::signal::SignalScope::Individual(me.clone()), payload: Bytes::from_static(b"12345678"), sender: me, nonce: 1, process: 1, named: 1 };
+    let sig = crate::signal::Signal { kind: Arc::from("k"), scope: crate::signal::SignalScope::Individual(me.clone()), payload: Bytes::from_static(b"12345678"), sender: me, nonce: 1, process: 1, named: 1, straight: true };
     assert!(!h.deliver(&sig), "nobody serves the kind");
     let _tap = h.register_tap(Arc::from("k"), 8);
     let _one = h.register_with_capacity(Arc::from("k"), 1);

@@ -482,6 +482,12 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (`GET /gateway/identity/revoke`, new, scope `identity:write`). `tls issue --force` prints the key it replaces, and `tls revoke` asks before it
   notes the newest key on the CA's list for a node, which the node may sign with now (`--yes` in a script). JSON: `public_key` in `tls show`, `replaced_key` in `tls issue --force`, `node` in `identity revoke`.
 - **A revocation of an identity key is counted within a few passes, whatever else members write**: the CA's, and a node's own.
+- **The number of a call cannot be worked out from others.** Whoever holds it can answer the call, and a callee sees the numbers of every call it gets. They came from a generator whose
+  next number follows from the ones before. Under `tls` they come from a secret of the process now, as do those of signals, writes, bulk payloads, handles, A2A tasks and scheduled runs.
+- **Breaking: under `[tls]` a call counts only where its sender is shown** (`deprecations.md` §313). A call from a node that serves no HTTP carried no proof of its sender: a member
+  could call in that node's name, past role checks and caller lists. Now the connection it came on shows the sender, or a signature does, and a node signs a call only where it goes
+  by other nodes. A request built by hand as a signal is refused. Counted as `/stats` `rpc_requests.refused_sender_not_shown`. A node that changes its key makes its connections anew.
+  **Source break:** `Signal` literals (`straight`).
 - **A federated call that the partner does not know the end of is no longer recorded as failed** (#1226, `deprecations.md`
   §296). Every error a partner answered was `ClientError::Refused`: a provider that did not answer in time, or a call
   stopped while it ran, was recorded `failed` and answered `delivery: "refused"`, and a caller could send it again. It is

@@ -11,7 +11,7 @@ use crate::context::CoreCtx;
 use crate::framing::{
     CallName,
     dispatch_gossip_send, dispatch_gossip_try_send, make_gossip_update, make_gossip_update_stamped, make_kv_wire_msg,
-    sync_entry_from, ForwardHint, WireMessage,
+    sync_entry_from, ForwardHint, Sealed, WireMessage,
 };
 use crate::local_wait::LocalWait;
 use crate::signal::{Boundary, Signal, SignalHandlers, SignalScope};
@@ -211,7 +211,7 @@ fn own_hint(ctx: &CoreCtx, scope: &SignalScope) -> ForwardHint {
     match scope {
         SignalScope::Individual(peer) if *peer != ctx.node_id => {
             if known_process(ctx, peer).is_none() && !link_stands(ctx, peer) { ask_process(ctx, peer, false); }
-            ForwardHint::Own(peer.clone(), CallName::AsKnown, None)
+            ForwardHint::Own(peer.clone(), CallName::AsKnown, None, None)
         }
         _ => forward_hint(scope),
     }
@@ -221,7 +221,7 @@ fn own_hint(ctx: &CoreCtx, scope: &SignalScope) -> ForwardHint {
 /// than that ([`ForwardHint::Own`]). `name` as for [`emit_request`]. A best-effort send otherwise; [`emit_request`] is the one that waits for room.
 pub fn emit_signal_while_awaited(ctx: &CoreCtx, kind: Arc<str>, target: crate::node_id::NodeId, payload: Bytes, wait_ms: u64, name: CallName) -> bool {
     let until = crate::sim_seam::mono_now_ns().saturating_add(wait_ms.saturating_mul(1_000_000));
-    let hint = ForwardHint::Own(target.clone(), name, Some(until));
+    let hint = ForwardHint::Own(target.clone(), name, Some(until), None);
     let nonce = crate::busy::correlation_nonce(&payload);
     emit_signal_hinted(ctx, kind, SignalScope::Individual(target), payload, hint, 0, nonce)
 }
@@ -352,7 +352,7 @@ fn emit_signal_hinted(ctx: &CoreCtx, kind: Arc<str>, scope: SignalScope, payload
     ctx.seen.mark_and_check(nonce, ts);
     let sig = Signal {
         kind: Arc::clone(&kind), scope: scope.clone(),
-        payload, sender: ctx.node_id.clone(), nonce, process: ctx.names.mine(), named: 0,
+        payload, sender: ctx.node_id.clone(), nonce, process: ctx.names.mine(), named: 0, straight: true,
     };
     // Co-located rpc.result / bulk.result: the upper-registered interceptor claims the
     // reply (fires the waiting oneshot) and we skip the signal_handlers fan-out.
@@ -404,7 +404,7 @@ pub fn emit_signal_control(
     let scope = SignalScope::Individual(target.clone());
     let sig = Signal {
         kind: Arc::clone(&kind), scope: scope.clone(),
-        payload, sender: ctx.node_id.clone(), nonce, process: ctx.names.mine(), named: 0,
+        payload, sender: ctx.node_id.clone(), nonce, process: ctx.names.mine(), named: 0, straight: true,
     };
     let nonce_claimed = match ctx.reply_interceptor.as_ref() {
         Some(claim) => claim(&sig),
@@ -440,7 +440,7 @@ pub fn emit_signal_control(
     };
     let first = (!named).then(|| by_lane(frame.clone()));
     let shared = if first == Some(LaneVerdict::Sent) { false } else {
-        let hint = if named { forward_hint(&scope) } else { ForwardHint::Own(target.clone(), CallName::StraightOnly, None) };
+        let hint = if named { forward_hint(&scope) } else { ForwardHint::Own(target.clone(), CallName::StraightOnly, None, None) };
         let shared = crate::framing::dispatch_encoded_try_send(
             &ctx.gossip_txs, &kind, frame.clone(), ctx.node_id.id_hash(), hint, &ctx.kv_state.dropped_frames,
         );
@@ -514,7 +514,8 @@ pub enum RequestSend {
 ///
 /// A removed member is no data-path target (closure plan C5): its frame goes to the shard, which does not send it.
 ///
-/// `name`: the process it names if it leaves by relays, from [`name_for_call`], and the one its envelope is signed for.
+/// `name`: the process it names if it leaves by relays, from [`name_for_call`], and the one its envelope is signed for. `sealed`: the payload relays are
+/// given in place of `payload`, which is not signed ([`Sealed`]).
 pub async fn emit_request(
     ctx:     &CoreCtx,
     kind:    Arc<str>,
@@ -522,6 +523,7 @@ pub async fn emit_request(
     payload: Bytes,
     wait_ms: u64,
     name:    CallName,
+    sealed:  Option<Sealed>,
 ) -> RequestSend {
     let scope = SignalScope::Individual(target.clone());
     if target == ctx.node_id {
@@ -537,7 +539,7 @@ pub async fn emit_request(
     ctx.seen.mark_and_check(nonce, ts);
     // What `emit_signal` does before its dispatch, unchanged: the interceptor, then local delivery (which, for a frame
     // addressed elsewhere, only records the boundary's refusal).
-    let sig = Signal { kind: Arc::clone(&kind), scope: scope.clone(), payload, sender: ctx.node_id.clone(), nonce, process: ctx.names.mine(), named: 0 };
+    let sig = Signal { kind: Arc::clone(&kind), scope: scope.clone(), payload, sender: ctx.node_id.clone(), nonce, process: ctx.names.mine(), named: 0, straight: true };
     let nonce_claimed = match ctx.reply_interceptor.as_ref() {
         Some(claim) => claim(&sig),
         None => false,
@@ -548,7 +550,14 @@ pub async fn emit_request(
         ttl: ctx.default_ttl, nonce, from: sig.process, to, sender: ctx.node_id.clone(), scope: scope.clone(),
         kind: Arc::clone(&kind), payload: sig.payload, hlc_seq: None,
     });
-    let sent = offer_request(ctx, &kind, &target, frame, wait_ms, name).await;
+    // The same signal with the signed payload in it, for the process it was signed for.
+    let sealed = sealed.zip(match name { CallName::Process(p) | CallName::Again(p) => Some(p), _ => None }).map(|(payload, to)| {
+        let (ttl, from, sender, scope, kind) = (ctx.default_ttl, sig.process, ctx.node_id.clone(), scope.clone(), Arc::clone(&kind));
+        Sealed::new(move || crate::codec::wire_to_bytes(&WireMessage::Signal {
+            ttl, nonce, from, to, sender: sender.clone(), scope: scope.clone(), kind: Arc::clone(&kind), payload: payload.bytes(), hlc_seq: None,
+        }))
+    });
+    let sent = offer_request(ctx, &kind, &target, frame, wait_ms, name, sealed).await;
     if sent == RequestSend::NotSent {
         ctx.signal_handlers.count_drop(&kind, crate::signal::SignalDropDoor::OutboundUnqueued);
     }
@@ -570,6 +579,7 @@ async fn offer_request(
     frame:   Bytes,
     wait_ms: u64,
     name:    CallName,
+    sealed:  Option<Sealed>,
 ) -> RequestSend {
     use crate::outbound::RoomVerdict;
     use crate::sim_seam::ChanVerdict;
@@ -602,7 +612,7 @@ async fn offer_request(
     };
     let shard = crate::framing::shard_for_key(kind, ctx.gossip_txs.len());
     let until = started.saturating_add(wait_ms.saturating_mul(1_000_000));
-    let item = (frame, ctx.node_id.id_hash(), ForwardHint::Own(target.clone(), name, Some(until)));
+    let item = (frame, ctx.node_id.id_hash(), ForwardHint::Own(target.clone(), name, Some(until), sealed));
     match ctx.gossip_txs.try_send_counted(shard, &crate::framing::gossip_stream(shard), item.clone()) {
         ChanVerdict::Sent => RequestSend::ViaShard { unconnected },
         ChanVerdict::Closed => RequestSend::NotSent,
@@ -626,7 +636,7 @@ pub fn emit_signal_ordered(
     ctx.seen.mark_and_check(nonce, ts);
     let sig = Signal {
         kind: Arc::clone(&kind), scope: scope.clone(),
-        payload, sender: ctx.node_id.clone(), nonce, process: ctx.names.mine(), named: 0,
+        payload, sender: ctx.node_id.clone(), nonce, process: ctx.names.mine(), named: 0, straight: true,
     };
     let nonce_claimed = match ctx.reply_interceptor.as_ref() {
         Some(claim) => claim(&sig),
@@ -665,7 +675,7 @@ pub async fn emit_signal_async(
     ctx.seen.mark_and_check(nonce, ts);
     let sig = Signal {
         kind: Arc::clone(&kind), scope: scope.clone(),
-        payload: payload.clone(), sender: ctx.node_id.clone(), nonce, process: ctx.names.mine(), named: 0,
+        payload: payload.clone(), sender: ctx.node_id.clone(), nonce, process: ctx.names.mine(), named: 0, straight: true,
     };
     let nonce_claimed = match ctx.reply_interceptor.as_ref() {
         Some(claim) => claim(&sig),
@@ -1235,7 +1245,7 @@ mod delivery_shed_tests {
     use std::time::Duration;
 
     fn sig(kind: &str, scope: SignalScope, sender: NodeId) -> Signal {
-        Signal { kind: Arc::from(kind), scope, payload: Bytes::new(), sender, nonce: 1, process: 0, named: 0 }
+        Signal { kind: Arc::from(kind), scope, payload: Bytes::new(), sender, nonce: 1, process: 0, named: 0, straight: true }
     }
 
     /// Regression for the opacity-governor flake (`test_manage_opacity_gate_vetoes_then_library_overrides`,

@@ -995,6 +995,10 @@ mod late_joiner_tests;
 #[cfg(all(test, feature = "tls"))]
 mod restarted_tls_tests;
 
+/// Under `[tls]` a request counts as its sender's only where the connection or a signature shows it.
+#[cfg(all(test, feature = "tls"))]
+mod own_connection_tests;
+
 #[cfg(test)]
 mod inbound_room_tests;
 

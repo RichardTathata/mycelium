@@ -5653,7 +5653,7 @@ async fn a_caller_envelope_is_for_one_provider_and_one_fleet() {
         bytes::BufMut::put(&mut buf, f);
         let req = crate::RpcRequest::from(crate::signal::Signal {
             kind: Arc::from("k"), scope: crate::signal::SignalScope::Individual(to.clone()),
-            payload: buf.freeze(), sender: a.node_id().clone(), nonce: 7, process: 0, named: 0
+            payload: buf.freeze(), sender: a.node_id().clone(), nonce: 7, process: 0, named: 0, straight: true
         });
         x.receive_gateway_caller(&req).map(|_| ()).map_err(|e| e.code())
     };

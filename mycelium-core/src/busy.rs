@@ -220,6 +220,8 @@ fn claim(ctx: &CoreCtx, callee: &NodeId, process: u64, nonce: u64) -> bool {
     ctx.reply_interceptor.as_ref().is_some_and(|claim| claim(&Signal {
         kind: Arc::from(CALL_BUSY), scope: SignalScope::Individual(ctx.node_id.clone()), payload: Bytes::copy_from_slice(&nonce.to_le_bytes()),
         sender: callee.clone(), nonce, process, named: ctx.names.mine(),
+        // Its signature was checked above.
+        straight: true,
     }))
 }
 
@@ -240,7 +242,7 @@ mod tests {
     #[test]
     fn busy_is_said_of_a_call_alone() {
         let me = NodeId::new("127.0.0.1", 1).unwrap();
-        let sig = |kind: &str, scope, payload: &'static [u8]| Signal { kind: Arc::from(kind), scope, payload: Bytes::from_static(payload), sender: me.clone(), nonce: 1, process: 1, named: 1 };
+        let sig = |kind: &str, scope, payload: &'static [u8]| Signal { kind: Arc::from(kind), scope, payload: Bytes::from_static(payload), sender: me.clone(), nonce: 1, process: 1, named: 1, straight: true };
         let one = || SignalScope::Individual(me.clone());
         assert_eq!(call_nonce(&sig("k", one(), b"\x05\0\0\0\0\0\0\0x")), Some(5));
         for not in [sig("k", SignalScope::Cluster, b"12345678"), sig("k", one(), b"1234567"), sig("rpc.result", one(), b"12345678"), sig("consensus.vote", one(), b"12345678"), sig(CALL_BUSY, one(), b"12345678")] {

@@ -160,7 +160,8 @@ reconnect backoff, which drops what it takes) the request goes through a shard a
   [what-is-proven](../operations/what-is-proven.md#a-call-runs-in-the-process-it-names).
 - **Counted** on `GET /stats` as `rpc_requests`: `direct` (handed to the target's writer), `room_waits` (of those,
   after waiting for room), `via_shard` and `via_shard_unconnected` (no connected writer; the second, a writer without
-  a socket), `not_sent`.
+  a socket), `not_sent`; and, of the calls made *to* this node, `refused_sender_not_shown`
+  ([whose call it is](../guide/09-security.md#whose-call-it-is); gate: `src/own_connection_tests.rs`).
 - **To a target that restarted, or that this node does not know yet,** a request or a reply goes out all the same: on a new
   connection when the old one has closed, or once a route appears: within 10 s for a reply, while the caller waits for a
   request ([signal mesh](signal-mesh.md)).

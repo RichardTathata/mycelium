@@ -213,6 +213,7 @@ async fn main() {
         nonce:   fastrand::u64(1..),
         process: 0,
         named:   0,
+        straight: true,
     };
 
     let from_orchestrator = make_task_signal(&orchestrator);

@@ -1510,7 +1510,7 @@ async fn a_cancel_is_not_signed_anew_on_anothers_word() {
             let payload = [nonce.to_le_bytes(), u64::MAX.to_le_bytes()].concat();
             assert!(!claim(&crate::signal::Signal {
                 kind: Arc::from(mycelium_core::process::PROCESS_IS), scope: crate::signal::SignalScope::Individual(g.a.node_id().clone()), payload: Bytes::from(payload),
-                sender: stranger.clone(), nonce: 1, process: 0xbad, named: 0,
+                sender: stranger.clone(), nonce: 1, process: 0xbad, named: 0, straight: true,
             }), "not the word of the one it was sent to");
             told += 1;
         }

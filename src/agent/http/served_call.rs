@@ -482,7 +482,7 @@ mod tests {
             scope: crate::signal::SignalScope::Cluster,
             payload: Bytes::from(payload),
             sender: crate::node_id::NodeId::new("127.0.0.1", 7001).unwrap(),
-            nonce: 5, process: 0, named: 0
+            nonce: 5, process: 0, named: 0, straight: true
         });
         let kept = slim(&req);
         assert_eq!((kept.nonce(), kept.sender(), kept.kind()), (req.nonce(), req.sender(), req.kind()));

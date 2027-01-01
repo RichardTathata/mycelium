@@ -154,7 +154,7 @@ impl MeshHandle {
         result_kind: impl Into<Arc<str>>,
         timeout:     Duration,
     ) -> impl std::future::Future<Output = Option<Signal>> {
-        let nonce: u64 = fastrand::u64(1..);
+        let nonce = crate::sim_seam::rng_u64_from("call-nonce", 1);
         let payload_bytes: Bytes = payload.into();
         let mut buf = BytesMut::with_capacity(8 + payload_bytes.len());
         buf.put_u64_le(nonce);
@@ -411,7 +411,7 @@ mod tests {
         let sender_b = NodeId::new("127.0.0.1", 1002).unwrap();
         let sig = |sender: NodeId, nonce: u64| Signal {
             kind: Arc::clone(&kind), scope: SignalScope::Cluster,
-            payload: Bytes::new(), sender, nonce, process: 0, named: 0
+            payload: Bytes::new(), sender, nonce, process: 0, named: 0, straight: true
         };
         handlers.deliver(&sig(sender_a.clone(), 1));
         handlers.deliver(&sig(sender_a.clone(), 2));
