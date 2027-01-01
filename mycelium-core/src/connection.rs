@@ -892,6 +892,7 @@ pub async fn handle_connection(
                     is_new
                 };
                 stamp_alive(&task_ctx, sender.id_hash());
+                task_ctx.transport_bounds.route_asks.pings.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 // The ping-back answers a sender new to `peers` OR, with SWIM off, a connection's first Ping. `peers`
                 // also fills from other nodes' `known_peers`, so a sender heard of second-hand before its own Ping
                 // arrived was not new, got no ping-back, and did not list this node — its bootstrap peer — until this
@@ -1204,9 +1205,10 @@ pub async fn handle_connection(
                     signal_handlers.count_inbound_frame();
                     task_ctx.transport_bounds.route_asks.forwarded();
                 }
-                // #922: a member nobody forwards to asks for itself, on its own connection. It ends here, for no handler and no relay.
+                // #922: a member nobody forwards to asks for itself, on its own connection. It ends here, for no handler and no relay. Without SWIM it
+                // may have left this node's list, for the same reason: it is taken at its word, as by a Ping.
                 if &*kind == crate::route_ask::ROUTE_ASK {
-                    if addressed_here && its_own() && peers.pin().contains_key(&sender)
+                    if addressed_here && its_own() && (!task_ctx.config.swim_failure_detector || peers.pin().contains_key(&sender))
                         && let Some(ticks) = payload.first_chunk::<4>()
                     {
                         task_ctx.transport_bounds.route_asks.askers.ask(&sender, u32::from_le_bytes(*ticks));

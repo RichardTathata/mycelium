@@ -24,6 +24,8 @@ pub(super) struct InboundRoute {
     /// `RouteAsks::frames` at the last tick, and for how many ticks it has not risen.
     frames: u64,
     silent: u64,
+    /// `RouteAsks::pings` at the last tick.
+    pings:  u64,
     /// `RouteAsks::missed` at the last tick, and whether it rose in this silence, or since the last request.
     missed: u64,
     shown:  bool,
@@ -35,12 +37,17 @@ pub(super) struct InboundRoute {
 
 impl InboundRoute {
     /// One health tick: the requests to send, each with the member it goes to.
-    pub(super) fn tick(&mut self, asks: &RouteAsks, now_ms: u64, members: &AHashSet<NodeId>, (me, process): (&NodeId, u64), ttl: u8) -> Vec<(NodeId, Bytes)> {
+    pub(super) fn tick(&mut self, asks: &RouteAsks, now_ms: u64, members: &AHashSet<NodeId>, (me, process): (&NodeId, u64), (ttl, swim): (u8, bool)) -> Vec<(NodeId, Bytes)> {
         let (frames, missed) = (asks.frames.load(Ordering::Relaxed), asks.missed.load(Ordering::Relaxed));
         self.known = if members.is_empty() { 0 } else { self.known + 1 };
         // A node that joins is not silent yet: the others learn of it and take it into their sets at their next ticks. What they
         // write until then reaches it by its pulls alone, though they forward to it a moment later.
-        self.silent = if frames != self.frames || self.known <= JOINS_WITHIN { 0 } else { self.silent + 1 };
+        // **Without SWIM the sign is another, and surer**: whoever forwards to a node Pings it at every tick, so a tick without one says that nobody
+        // does, whatever the others write. It has to be seen at once, for a peer not heard for three ticks is dropped, and then there is nobody to ask.
+        let pings = asks.pings.load(Ordering::Relaxed);
+        let (heard, joins) = if swim { (frames != self.frames, JOINS_WITHIN) } else { (pings != self.pings, 1) };
+        self.pings = pings;
+        self.silent = if heard || self.known <= joins { 0 } else { self.silent + 1 };
         let silent = self.silent;
         // As with a node that joins: what is written before the routes it asked for stand does not say that they do not help.
         let not_yet = silent <= 1 || self.stands > 0;
@@ -48,7 +55,8 @@ impl InboundRoute {
         if not_yet { asks.silent_since.store(now_ms, Ordering::Relaxed); self.shown = false; } else if missed != self.missed { self.shown = true; }
         (self.frames, self.missed) = (frames, missed);
         if self.waits && silent == 0 { asks.helped.fetch_add(1, Ordering::Relaxed); self.waits = false; }
-        let ask = self.asking.tick(silent == 0, silent >= SILENT_TICKS && self.shown);
+        let (needs, patience) = if swim { (silent >= SILENT_TICKS && self.shown, SILENT_TICKS) } else { (silent >= 1, 1) };
+        let ask = self.asking.tick(silent == 0, needs, patience);
         asks.holds.store(self.asking.holds(), Ordering::Relaxed);
         self.waits &= self.asking.holds();
         let Some(ask) = ask else { return Vec::new() };
@@ -104,7 +112,7 @@ mod tests {
                 deaf += 1;
                 for off in clocks { asks.pulled((now - 5_000).checked_add_signed(*off).unwrap()); }
             }
-            let sent = route.tick(&asks, now, &members, (&me, 1), 5);
+            let sent = route.tick(&asks, now, &members, (&me, 1), (5, true));
             if let Some((_, frame)) = sent.first() {
                 first.get_or_insert(t);
                 let Ok(WireMessage::Signal { payload, .. }) = mycelium_core::codec::decode_wire(frame) else { panic!("a signal") };
@@ -142,7 +150,7 @@ mod tests {
         for t in 1..=50u64 {
             let now = 1_000_000_000 + t * TICK;
             if (2..=4).contains(&t) { asks.pulled(now - TICK - 5_000); }
-            asked += route.tick(&asks, now, &members, (&me, 1), 5).len();
+            asked += route.tick(&asks, now, &members, (&me, 1), (5, true)).len();
         }
         assert_eq!(asked, 0, "NOISE: a node that has just joined asked");
     }
@@ -159,7 +167,7 @@ mod tests {
                 let now = 1_000_000_000 + t * TICK;
                 // The request goes out at tick 6. The tick after, a pull brings what was written just after it.
                 if t <= 7 || goes_on { asks.pulled(now - 5_000); }
-                route.tick(&asks, now, &members, (&me, 1), 5);
+                route.tick(&asks, now, &members, (&me, 1), (5, true));
             }
             assert_eq!(asks.asked.load(Ordering::Relaxed), requests, "the members asked never forward: {goes_on}");
         }
@@ -177,8 +185,31 @@ mod tests {
             let now = 1_000_000_000 + t * TICK;
             if t == 6 { asks.pulled(now - 45_000 + 30_000); }
             if t > 9 { asks.frames.fetch_add(1, Ordering::Relaxed); }
-            asked += route.tick(&asks, now, &members, (&me, 1), 5).len();
+            asked += route.tick(&asks, now, &members, (&me, 1), (5, true)).len();
         }
         assert_eq!(asked, ASKED, "one request, to three members");
+    }
+
+    /// **Without SWIM a node that nobody forwards to asks before its list of peers empties, and never lets it empty again**: a peer not heard for three
+    /// ticks is dropped. Those asked Ping it from the next tick on, for as long as it asked.
+    #[test]
+    fn without_swim_a_node_asks_before_its_list_empties() {
+        let (mut route, asks) = (InboundRoute::default(), RouteAsks::default());
+        let me = NodeId::new("127.0.0.1", 1).unwrap();
+        let members: AHashSet<NodeId> = (2..12).map(|p| NodeId::new("127.0.0.1", p).unwrap()).collect();
+        let (mut kept, mut without, mut longest, mut first) = (0u32, 0u32, 0u32, None);
+        for t in 1..=10_000u64 {
+            // The answers to its greeting come in the first tick.
+            if t == 1 || kept > 0 { asks.pings.fetch_add(1, Ordering::Relaxed); without = 0; } else { without += 1; }
+            kept = kept.saturating_sub(1);
+            longest = longest.max(without);
+            if let Some((_, frame)) = route.tick(&asks, 1_000_000_000 + t * TICK, &members, (&me, 1), (5, false)).first() {
+                first.get_or_insert(t);
+                let Ok(WireMessage::Signal { payload, .. }) = mycelium_core::codec::decode_wire(frame) else { panic!("a signal") };
+                kept = u32::from_le_bytes(payload[..4].try_into().unwrap());
+            }
+        }
+        assert_eq!(first, Some(2), "LATE");
+        assert_eq!(longest, 1, "EMPTIED: so many ticks without a Ping");
     }
 }

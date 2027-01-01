@@ -1378,22 +1378,24 @@ pub(super) async fn run_health_monitor(ctx: HealthMonitorContext) {
                 signal_handlers.set_inbound_silent_rounds(inbound_silent_rounds);
                 #[cfg(feature = "metrics")]
                 metrics::gauge!("gossip_inbound_signal_silent_rounds").set(inbound_silent_rounds as f64);
-                // #922: nobody forwards to this node, and its pulls show that others talk. With SWIM only: without it nothing takes a
-                // peer that every node knows out of every set.
-                if swim_enabled {
-                    for (member, frame) in route_asking.tick(&route_asks, hlc.decision_now_ms(), &current_peer_set, (&node_id, names.mine()), own_ttl) {
-                        if let Some(tx) = mycelium_core::writer::get_or_spawn_writer(
-                            &member, &peer_writers, hot.writer_depth(), backoff, &idle_timeout,
-                            &shutdown_tx, &dropped_frames, tls.clone(), &unsent,
-                        ) {
-                            // A member that lost this node from its view learns it again by the `Ping`.
+                // #922: nobody forwards to this node, and its pulls show that others talk. With SWIM it is a seed that every set gave up; without, a
+                // node that joined when every set was full, since nothing is shuffled there.
+                let whom = if swim_enabled || !current_peer_set.is_empty() { &current_peer_set } else { &bootstrap_no_self };
+                for (member, frame) in route_asking.tick(&route_asks, hlc.decision_now_ms(), whom, (&node_id, names.mine()), (own_ttl, swim_enabled)) {
+                    if let Some(tx) = mycelium_core::writer::get_or_spawn_writer(
+                        &member, &peer_writers, hot.writer_depth(), backoff, &idle_timeout,
+                        &shutdown_tx, &dropped_frames, tls.clone(), &unsent,
+                    ) {
+                        // A member that lost this node from its view learns it again by the `Ping`; without SWIM the request says it itself, and a
+                        // Ping would pass for one of a member that forwards.
+                        if swim_enabled {
                             let mut some: Vec<NodeId> = current_peer_set.iter().cloned().collect();
                             some.sort_by(|a, b| a.as_str().cmp(b.as_str()));
                             some.truncate(ping_peer_sample_size);
                             let hello = WireMessage::Ping { sender: node_id.clone(), known_peers: some };
                             let _ = tx.try_send_counted("writer/route-ask", mycelium_core::codec::wire_to_bytes(&hello));
-                            let _ = tx.try_send_counted("writer/route-ask", frame);
                         }
+                        let _ = tx.try_send_counted("writer/route-ask", frame);
                     }
                 }
                 let view_changed = current_peer_set != last_peer_set;
@@ -1437,15 +1439,14 @@ pub(super) async fn run_health_monitor(ctx: HealthMonitorContext) {
                 #[cfg(test)]
                 if TEST_NO_KEEPERS.pin().contains(node_id.as_str()) { bootstrap_keeps.clear(); }
                 // The peers that asked this node to forward to them, beside the kept bootstrap peers and within the same bound (#922).
-                let bootstrap_keeps = if swim_enabled {
+                let bootstrap_keeps = {
                     let mut kept = bootstrap_keeps.clone();
                     for p in route_asks.askers.tick() {
                         if kept.len() + 1 >= k { break; }
-                        if current_peer_set.contains(&p) { kept.insert(p); }
+                        // Without SWIM also one that has left this node's list: nobody it forwards to may be this node, and our Ping brings it back.
+                        if !swim_enabled || current_peer_set.contains(&p) { kept.insert(p); }
                     }
                     kept
-                } else {
-                    AHashSet::new()
                 };
                 // Without SWIM: keep the seed pinned until we've discovered a healthy number
                 // of peers (absolute floor), then de-pin — small clusters stay full mesh.
@@ -1524,10 +1525,8 @@ pub(super) async fn run_health_monitor(ctx: HealthMonitorContext) {
                 // reconcile as the retained set, so the trim never drops them; a node that keeps none
                 // reconciles exactly as before.
                 let mut pinned_now: Vec<NodeId> = Vec::new();
-                if swim_enabled {
-                    for b in &bootstrap_keeps {
-                        if cached_ping_targets.insert(b.clone()) { pinned_now.push(b.clone()); }
-                    }
+                for b in &bootstrap_keeps {
+                    if cached_ping_targets.insert(b.clone()) { pinned_now.push(b.clone()); }
                 }
                 let (mut added, removed) = if depin_active {
                     let mut pool = current_peer_set.clone();
@@ -1538,8 +1537,14 @@ pub(super) async fn run_health_monitor(ctx: HealthMonitorContext) {
                 } else if swim_enabled {
                     reconcile_active_targets(&mut cached_ping_targets, &current_peer_set, &bootstrap_keeps, k, true)
                 } else {
-                    reconcile_active_targets(
-                        &mut cached_ping_targets, &current_peer_set, &bootstrap_no_self, k, retain_bootstrap)
+                    // Who asked has its place, three at most; for it somebody else goes, a configured peer last. While this node still
+                    // discovers, it keeps the configured peers whether it has heard them or not.
+                    let mut kept = bootstrap_keeps.clone();
+                    for b in bootstrap_peers.iter() {
+                        if kept.len() < k && cached_ping_targets.contains(b) { kept.insert(b.clone()); }
+                    }
+                    if retain_bootstrap { kept.extend(bootstrap_no_self.iter().cloned()); }
+                    reconcile_active_targets(&mut cached_ping_targets, &current_peer_set, &kept, k, true)
                 };
                 added.extend(pinned_now);
                 // Reconcile draws from every member, so it may have picked the shuffled one again — always, in a fleet no

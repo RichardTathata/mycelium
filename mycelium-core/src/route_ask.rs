@@ -22,34 +22,54 @@ pub const LONGEST: u32 = 48;
 /// Of the requests of a node that needs its route for good, every this many-th is let run out, to see whether it still does.
 const LET_GO_EVERY: u32 = 8;
 
-/// The peers this node keeps in its forwarding set because they asked, and for how many ticks more.
+/// The peers this node keeps in its forwarding set because they asked.
+///
+/// **Who asks all the time keeps nobody out for good.** A place is its holder's for [`LONGEST`] ticks without a break; from then on the next to ask
+/// while none is free takes the place held longest, whatever its holder has renewed. So three that never stop asking hold up a fourth for that long
+/// at most, here; it asks other members meanwhile.
 #[derive(Debug, Default)]
 pub struct Askers {
-    left: papaya::HashMap<NodeId, AtomicU32>,
+    places: papaya::HashMap<NodeId, Place>,
+}
+
+/// One asker's place: for how many ticks more, and for how many already.
+#[derive(Debug, Default)]
+struct Place {
+    left: AtomicU32,
+    held: AtomicU32,
 }
 
 impl Askers {
-    /// `who`, a member, asked on its own connection for `ticks`. `false`: this node keeps [`ASKERS_MAX`] others already.
+    /// `who`, a member, asked on its own connection for `ticks`. `false`: [`ASKERS_MAX`] others have their places still.
     pub fn ask(&self, who: &NodeId, ticks: u32) -> bool {
-        let left = self.left.pin();
+        let places = self.places.pin();
         let ticks = ticks.clamp(1, LONGEST);
-        if let Some(l) = left.get(who) { l.store(ticks, Ordering::Relaxed); return true; }
-        if left.len() >= ASKERS_MAX { return false; }
-        left.insert(who.clone(), AtomicU32::new(ticks));
+        if let Some(p) = places.get(who) { p.left.store(ticks, Ordering::Relaxed); return true; }
+        if places.len() >= ASKERS_MAX {
+            let longest = places.iter().map(|(n, p)| (p.held.load(Ordering::Relaxed), n.clone())).max_by(|a, b| (a.0, b.1.as_str()).cmp(&(b.0, a.1.as_str())));
+            match longest {
+                Some((held, n)) if held >= LONGEST => { places.remove(&n); }
+                _ => return false,
+            }
+        }
+        places.insert(who.clone(), Place { left: AtomicU32::new(ticks), held: AtomicU32::new(0) });
         // Two that came at once on two connections: the later one goes.
-        if left.len() > ASKERS_MAX { left.remove(who); return false; }
+        if places.len() > ASKERS_MAX { places.remove(who); return false; }
         true
     }
 
     /// One health tick: whom to keep during it.
     pub fn tick(&self) -> Vec<NodeId> {
-        let left = self.left.pin();
+        let places = self.places.pin();
         let (mut kept, mut over) = (Vec::new(), Vec::new());
-        for (who, l) in left.iter() {
-            let n = l.load(Ordering::Relaxed);
-            if n == 0 { over.push(who.clone()); } else { l.store(n - 1, Ordering::Relaxed); kept.push(who.clone()); }
+        for (who, p) in places.iter() {
+            let n = p.left.load(Ordering::Relaxed);
+            if n == 0 { over.push(who.clone()); continue; }
+            p.left.store(n - 1, Ordering::Relaxed);
+            p.held.fetch_add(1, Ordering::Relaxed);
+            kept.push(who.clone());
         }
-        for who in over { left.remove(&who); }
+        for who in over { places.remove(&who); }
         kept.sort_by(|a, b| a.as_str().cmp(b.as_str()));
         kept
     }
@@ -80,13 +100,14 @@ pub enum Ask {
 }
 
 impl Asking {
-    /// `hears`: a forwarded frame came since the last tick. `needs`: no forwarded frame for [`SILENT_TICKS`], and a pull brought what no frame had.
-    pub fn tick(&mut self, hears: bool, needs: bool) -> Option<Ask> {
+    /// `hears`: a forwarded frame came since the last tick (without SWIM, a Ping). `needs`: nobody forwards to this node, by the signs it has.
+    /// `patience`: how many ticks a request is given before others are asked.
+    pub fn tick(&mut self, hears: bool, needs: bool, patience: u64) -> Option<Ask> {
         if self.left > 0 {
             self.since = self.since.saturating_add(1);
             self.left -= 1;
             // It did not help: those asked refused, or are gone.
-            if needs && u64::from(self.since) > SILENT_TICKS { return Some(self.anew()); }
+            if needs && u64::from(self.since) > patience { return Some(self.anew()); }
             if self.lasting && self.left == LONGEST / 2 && self.renewed + 1 < LET_GO_EVERY {
                 self.renewed += 1;
                 self.left = LONGEST;
@@ -127,6 +148,8 @@ pub struct RouteAsks {
     pub askers: Askers,
     /// Frames a member forwarded to this node: writes and signals, but no call or reply its sender brought here itself.
     pub frames: AtomicU64,
+    /// Pings that came. Without SWIM whoever forwards to this node Pings it at every tick.
+    pub pings:  AtomicU64,
     /// Entries a state pull brought that no frame had ([`pulled`](Self::pulled)).
     pub missed: AtomicU64,
     /// Since when no frame has come, in milliseconds of the node's clock.
@@ -181,6 +204,22 @@ mod tests {
         assert!(a.ask(&id(4), 6));
     }
 
+    /// **Three that ask again at every tick hold a fourth up for the longest time and no longer**, and the fourth has the same time then.
+    #[test]
+    fn who_asks_all_the_time_keeps_nobody_out_for_good() {
+        let a = Askers::default();
+        let (mut in_at, mut out_at) = (None, None);
+        for t in 0..3 * LONGEST {
+            for n in 1..=3 { a.ask(&id(n), LONGEST); }
+            if in_at.is_none() && a.ask(&id(4), LONGEST) { in_at = Some(t); }
+            let kept = a.tick();
+            assert!(kept.len() <= ASKERS_MAX, "CROWDED: {kept:?}");
+            if in_at.is_some() && out_at.is_none() && !kept.contains(&id(4)) { out_at = Some(t); }
+        }
+        assert_eq!(in_at, Some(LONGEST), "KEPT OUT: the fourth");
+        assert!(out_at.is_none_or(|t| t >= 2 * LONGEST - 1), "PUSHED OUT: at tick {out_at:?}");
+    }
+
     /// Runs `ticks` of a node whose peers forward to it only while it is kept (`on_its_own`: always). Returns the ticks it was
     /// deaf, and what it asked.
     fn run(ticks: u32, on_its_own: impl Fn(u32) -> bool) -> (u32, Vec<(u32, Ask)>) {
@@ -190,7 +229,7 @@ mod tests {
             kept = kept.saturating_sub(1);
             silent = if heard { 0 } else { silent + 1 };
             deaf += u32::from(!heard);
-            if let Some(ask) = a.tick(heard, silent >= SILENT_TICKS) {
+            if let Some(ask) = a.tick(heard, silent >= SILENT_TICKS, SILENT_TICKS) {
                 let (Ask::Anew(n) | Ask::Again(n)) = ask;
                 kept = n;
                 asks.push((t, ask));
@@ -221,7 +260,7 @@ mod tests {
     #[test]
     fn a_request_that_does_not_help_is_made_anew() {
         let mut a = Asking::default();
-        let made: Vec<u32> = (0..12).filter(|_| a.tick(false, true).is_some()).collect();
+        let made: Vec<u32> = (0..12).filter(|_| a.tick(false, true, SILENT_TICKS).is_some()).collect();
         assert_eq!(made, [0, 4, 8], "one in four ticks");
         assert!(a.holds());
     }

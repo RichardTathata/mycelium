@@ -326,3 +326,97 @@ async fn a_call_brought_straight_does_not_count_as_forwarded() {
     a.shutdown().await;
     assert_eq!(counted, [0, 1], "HIDDEN: a caller's own call, then one that another brought");
 }
+
+/// **A node that joins a settled fleet hears it, without SWIM too** (#922). Nothing is shuffled there, so once every member's forwarding set is full a
+/// newcomer stays in none of them: it gets no fleet-wide signal, for good. The seed is no such case without SWIM: nobody takes it out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_node_that_joins_a_settled_fleet_without_swim_is_forwarded_to() {
+    const N: usize = 14;
+    let ids: Vec<NodeId> = (0..=N).map(|_| NodeId::new("127.0.0.1", alloc_port()).unwrap()).collect();
+    let make = |i: usize| {
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = ids[i].to_socket_addr().port();
+        cfg.bootstrap_peers = if i == 0 { vec![] } else { vec![ids[0].clone()] };
+        cfg.health_check_interval_secs = 1;
+        cfg.health_check_max_jitter_ms = 50;
+        cfg.swim_failure_detector = false;
+        Arc::new(GossipAgent::new(ids[i].clone(), cfg))
+    };
+    let mut agents: Vec<_> = (0..N).map(make).collect();
+    for a in &agents { a.start().await.unwrap(); }
+    assert!(until(Duration::from_secs(60), || agents.iter().all(|a| a.peers().len() == N - 1)).await, "membership never converged");
+    assert!(until(Duration::from_secs(60), || agents.iter().all(|a| a.peer_list_tx.borrow().len() >= 8)).await, "the sets never filled");
+    let mut seed = usize::MAX;
+    for _ in 0..100 { seed = seed.min(forward_to(&agents, &ids[0])); tokio::time::sleep(Duration::from_millis(100)).await; }
+    agents.push(make(N));
+    let (late, others) = (Arc::clone(&agents[N]), agents[..N].to_vec());
+    let mut tap = late.task_ctx.signal_handlers.register_tap(Arc::from("seed922"), 4096);
+    late.start().await.unwrap();
+    let joined = std::time::Instant::now();
+    let (mut heard, mut line) = (None, String::new());
+    for t in 0..400u32 {
+        if t % 5 == 0 {
+            let from = &others[1 + (t as usize / 5) % (N - 1)];
+            let _ = from.mesh().emit("seed922", SignalScope::Cluster, Bytes::from(t.to_be_bytes().to_vec()));
+            let _ = from.kv().set(format!("seed922/{t}"), t.to_be_bytes().to_vec());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let mut now = false;
+        while tap.try_recv().is_ok() { now = true; }
+        if now && heard.is_none() { heard = Some(joined.elapsed()); }
+        if t % 10 == 9 { line.push(char::from_digit(forward_to(&others, &ids[N]).min(9) as u32, 10).unwrap()); }
+    }
+    let (kept, s) = (forward_to(&others, &ids[N]), late.system_stats());
+    println!("MEASURED without SWIM: the seed stands in {seed} sets of {} at least; a newcomer heard the fleet after {heard:?}, asked {}, and stands in {line} sets, second by second", N - 1, s.inbound_route_asked);
+    for a in agents { a.shutdown().await; }
+    assert!(seed >= 1, "the seed was left out");
+    assert!(heard.is_some() && kept >= 1, "DEAF: nobody forwards to a node that joined 40 s ago");
+}
+
+/// **Ten nodes that join a fleet of fourteen at once all hear it, and no forwarding set grows beyond its bound** (#922): without SWIM, with two configured
+/// peers, which every node that was there before keeps.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn ten_nodes_that_join_at_once_without_swim_all_hear_the_fleet() {
+    const OLD: usize = 14;
+    const ALL: usize = 24;
+    let ids: Vec<NodeId> = (0..ALL).map(|_| NodeId::new("127.0.0.1", alloc_port()).unwrap()).collect();
+    let agents: Vec<_> = (0..ALL).map(|i| {
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = ids[i].to_socket_addr().port();
+        cfg.bootstrap_peers = ids[..2].iter().filter(|p| **p != ids[i]).cloned().collect();
+        cfg.health_check_interval_secs = 1;
+        cfg.health_check_max_jitter_ms = 50;
+        cfg.swim_failure_detector = false;
+        // The bound stays what it is when the fleet grows, so that no place comes free by itself.
+        cfg.max_active_connections = 8;
+        Arc::new(GossipAgent::new(ids[i].clone(), cfg))
+    }).collect();
+    for a in &agents[..OLD] { a.start().await.unwrap(); }
+    assert!(until(Duration::from_secs(60), || agents[..OLD].iter().all(|a| a.peers().len() == OLD - 1 && a.peer_list_tx.borrow().len() == 8)).await, "the fourteen never settled");
+    let mut taps: Vec<_> = agents[OLD..].iter().map(|a| a.task_ctx.signal_handlers.register_tap(Arc::from("join922"), 4096)).collect();
+    for a in &agents[OLD..] { a.start().await.unwrap(); }
+    let joined = std::time::Instant::now();
+    let (mut heard, mut largest, mut without) = (vec![None; ALL - OLD], 0, 0);
+    for t in 0..600u32 {
+        if t % 5 == 0 {
+            let from = &agents[(t as usize / 5) % OLD];
+            let _ = from.mesh().emit("join922", SignalScope::Cluster, Bytes::from(t.to_be_bytes().to_vec()));
+            let _ = from.kv().set(format!("join922/{t}"), t.to_be_bytes().to_vec());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        for (tap, h) in taps.iter_mut().zip(heard.iter_mut()) {
+            while tap.try_recv().is_ok() { h.get_or_insert(joined.elapsed().as_millis()); }
+        }
+        largest = largest.max(agents.iter().map(|a| a.peer_list_tx.borrow().len()).max().unwrap_or(0));
+        without += agents[..OLD].iter().enumerate().filter(|(i, a)| (0..2).any(|s| s != *i && !a.peer_list_tx.borrow().contains(&ids[s]))).count();
+    }
+    let late = heard.iter().flatten().max().copied();
+    let degree: Vec<usize> = ids[OLD..].iter().map(|p| forward_to(&agents, p)).collect();
+    println!("MEASURED ten join fourteen without SWIM: {} heard, the last after {late:?} ms of {heard:?}; the largest set {largest}; {degree:?} forward to each at the end; \
+        looks at a set without a configured peer {without}", heard.iter().flatten().count());
+    for a in agents { a.shutdown().await; }
+    assert!(heard.iter().all(Option::is_some), "DEAF: {heard:?}");
+    assert!(late.unwrap() < 30_000, "LATE: {late:?} ms");
+    assert!(largest <= 8, "GROWN: a set of {largest}");
+    assert_eq!(without, 0, "PUSHED OUT: a configured peer");
+}
