@@ -180,6 +180,7 @@ fn spawn_handler_on(
     let (shutdown_tx_inner, _) = tokio::sync::watch::channel(false);
     let core_ctx = Arc::new(CoreCtx {
             names: Arc::default(),
+            busy: Arc::default(),
         #[cfg(feature = "tls")]
         sig_keys: Default::default(),
         node_id: node_id.clone(),
@@ -5854,6 +5855,7 @@ async fn test_subscribe_notified_via_gossip() {
         let (shutdown_tx_inner2, _) = tokio::sync::watch::channel(false);
         let core_ctx = Arc::new(CoreCtx {
             names: Arc::default(),
+            busy: Arc::default(),
             #[cfg(feature = "tls")]
             sig_keys: Default::default(),
             node_id: node_id.clone(),

@@ -370,6 +370,8 @@ registry! {
     IDENTITY_ROLE = "identity/role", Ed25519, Fleet, Live;
     /// The name of a node's process.
     IDENTITY_PROCESS = "identity/process", Ed25519, Fleet, Live;
+    /// The calls a node that is full did not run.
+    CALL_BUSY = "call/busy", Ed25519, Fleet, Live;
     /// One audit record.
     AUDIT_RECORD = "audit/record", Ed25519, Fleet, History;
     /// A checkpoint of an audit stream.

@@ -704,6 +704,8 @@ const CLASSIFIED: &[(&str, Class)] = &[
     ("sys.call-cancel.v1", Class::Refused),
     // The names of a node's processes: the reader takes both, for no handler.
     ("sys.process-ask.v1", Class::Refused), ("sys.process-is.v1", Class::Refused),
+    // The word of a node that is full, taken by the reader for no handler.
+    ("sys.call-busy.v1", Class::Refused),
     // The bulk transport: its ticket's nonce is the credential for the staged payload.
     ("invoke.bulk", Class::Refused),
     // RPC replies: claimed on a nonce and the sender, which an emit through the gateway supplies.

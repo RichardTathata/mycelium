@@ -360,6 +360,9 @@ pub enum RpcError {
     /// (`mycelium_core::process`). The one the call was for may have run it before it ended: **unknown**, as
     /// [`Timeout`](Self::Timeout), never a negative; only known sooner. The library does not send the call again by itself.
     CalleeRestarted,
+    /// **The target is full and did not run the call** (`mycelium_core::busy`): every queue of its receivers for the kind was. A negative, and it comes at
+    /// once: the call may be sent again, after a pause, and runs once. Under `[tls]` the target has signed it. The library does not send the call again by itself.
+    Busy,
 }
 
 /// **This node's own RPC requests, by how each left** (#864, `docs/design/gateway-own-flood.md`): `GET /stats`
@@ -468,9 +471,10 @@ impl Drop for PendingReply<'_> {
     }
 }
 
-/// What came back under a call's nonce: its reply, or the word of the target's new process that it did not run it.
+/// What came back under a call's nonce: its reply, the word of the target's new process that it did not run it, or the target's that it is full.
 fn answered(sig: &Signal) -> Result<Bytes, RpcError> {
     if &*sig.kind == mycelium_core::process::PROCESS_IS { return Err(RpcError::CalleeRestarted); }
+    if &*sig.kind == mycelium_core::busy::CALL_BUSY { return Err(RpcError::Busy); }
     Ok(sig.payload.slice(8..))
 }
 
@@ -596,6 +600,7 @@ impl std::fmt::Display for RpcError {
         match self {
             RpcError::Timeout => f.write_str("rpc call timed out — no reply from target"),
             RpcError::ContextTooLarge => f.write_str("rpc call not sent — the caller envelope with its mandate is over the size limit"),
+            RpcError::Busy => f.write_str("the target is full and did not run the call; it may be sent again"),
             RpcError::CalleeRestarted => f.write_str("rpc call unanswered — the target restarted; its last process may have run the call, its new one did not"),
             RpcError::NotSent => f.write_str("rpc call not sent — no queue toward the target took the request before the timeout (this node's writer to it stayed full); nothing ran there"),
         }

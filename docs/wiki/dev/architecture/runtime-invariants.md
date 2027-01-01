@@ -706,6 +706,10 @@ setting or constant with a counter (`SystemStats`, `docs/operations/metrics.md`)
   - *Forwarding stays unconditional for every frame that names a process.* A relay ends one that names none, the third carve-out beside the frame
     at its target and the removed member's. No question or answer about names counts as a lost frame (`process::about_names`).
   - *A frame draws no question*: a sender that names no process is answered without one, or made-up senders would flood the fleet.
+- **`busy` is a negative, so it is said only where nothing took the call** (`mycelium_core::busy`). `SignalHandlers::deliver` returns `true` if each
+  receiver that bears work was full; a tap's copy is no work. A new place that drops a call for want of room calls `busy::refuse`, **before** anything of it
+  has begun. The caller sends again on it, so under `[tls]` it is signed; never map an unsigned word, or a timeout, to it. A later copy of an
+  envelope that ends in `busy` says nothing of the copies before (`gateway_caller::Copies`).
 - **Whether a frame for a backing-off peer floods depends on how the writer's last try ended** (`PeerLink::found_gone`,
   `direct_route_usable!` in `src/agent/tasks.rs`). **One copy either way, never a copy beside the flood.**
   - *The process was gone* — its port refused or reset the dial, it closed the connection, or it cut **one** TLS handshake off

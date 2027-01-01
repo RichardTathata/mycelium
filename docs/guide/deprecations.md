@@ -235,6 +235,7 @@ the notice.
 | 288 | an alert or a dashboard on the reading `legacy` of `GET /stats` `grant_use` or `mycelium_grant_use_reads_total`, or on `GET /stats` `grant_markers_without_window` | 3.0.0 | remove it; watch `unverifiable` | **No** — the names are no longer there ([§288](#288-the-reading-legacy-of-a-grants-use-marker-and-the-counter-of-markers-without-a-window-are-gone-300)) |
 | 289 | Rust code that signs, checks or stores knowledge records, stream heads, cohort declarations or rights heads; **an application that publishes stream heads, at each rotation and start**; **an operator that signs cohort declarations, for each fleet**; **a program with a `DurableKnowledgeStore` that 2.x wrote**; a tool that signs or checks these outside Mycelium; a node that publishes a signed rights head without `[tls]` | 3.0.0 | sign with `SignedRecord::sign`, `sign_knowledge_head`, `SignedCohortDeclaration::sign`; pass `GossipAgent::fleet_id()` to each reader; move the old record journal away and have the records signed again; send `own_knowledge_heads()` again after each rotation and start; sign cohorts for the fleet's id (`mycelium tls show`) | **Yes** for Rust; **no** for the journal, which refuses to open and says why, nor for the rights head without `[tls]`, which goes out unsigned with a warning ([§289](#289-knowledge-records-cohort-declarations-and-rights-heads-are-signed-in-the-signing-envelope-300)) |
 | 297 | **every caller that treats a call without an answer**; whoever acts on a signal to a group or to all; Rust code that builds a `Signal`, or matches `BulkError` in full | 3.0.0 | treat `CalleeRestarted`, `504 callee_restarted` and `CalleeRestartedError` as a timeout: the call may have run | the literals and the match only ([§297](#297-a-call-that-leaves-by-relays-names-the-process-it-is-for-and-a-call-can-end-as-calleerestarted-300)) |
+| 300 | code that matches `BulkError` in full, or reads every failed call as a timeout; a client of the gateway that branches on a code | 3.0.0 | treat `Busy` / `busy` as not run, and send the call again after a pause ([§300](#300-a-node-that-is-full-answers-busy-and-the-call-did-not-run-300)) | for `BulkError` only |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -13544,3 +13545,24 @@ the name of the process it is for, and any other refuses it ([service calls](../
 - ***Check:*** `cargo test --lib --features tls -- process_name_tests`.
 - **Code:** `mycelium-core/src/process.rs`, `mycelium-core/src/ops.rs` (`name_for_call`), `mycelium-core/src/connection.rs`
   (`refuse_for_another_process`), `src/agent/tasks.rs` (`run_gossip_shard`), `src/agent/rpc.rs`, `src/agent/gateway_caller.rs` (`named_in`).
+
+## 300. A node that is full answers `busy`, and the call did not run (3.0.0)
+
+A call to a node whose receivers of the kind were all full was dropped there, counted, and its caller waited out its timeout. The node answers now.
+
+| Where | What |
+|---|---|
+| `RpcError`, `BulkError` (`RpcError` is `#[non_exhaustive]`) | a variant more, `Busy`: **not run**, and safe to send again |
+| the gateway's doors | `503` with `"error": "busy"`; JSON-RPC `-32029` with `data.reason` `busy`; the reliable emit answers `{"ack": "timeout"}` |
+| both SDKs | `CalleeBusyError` |
+| the tuple space, the blackboard | `Backpressure`, and `Busy`: both `503` over HTTP |
+| the evidence, a grant | nothing ran, and the grant's use is given back |
+| `SignalHandlers::deliver` | returns whether the node was full |
+| `GET /stats` | `busy_calls`: `told`, `untold`, `heard`, `refused` |
+
+**What you do.** Send a call that ended as `Busy` again after a pause, longer each time. Nothing else ends so, and the library never sends a call again for it.
+
+**Will the compiler tell me?** For a full match on `BulkError`, yes. For the new way a call can end, no.
+
+- ***Check:*** `cargo test --lib --features tls,gateway -- callee_busy_tests`.
+- **Code:** `mycelium-core/src/busy.rs`, `mycelium-core/src/signal.rs` (`deliver_to_handlers`), `src/agent/rpc.rs`, `src/agent/gateway_caller.rs`.

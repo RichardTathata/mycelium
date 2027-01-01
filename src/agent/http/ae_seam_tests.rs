@@ -584,6 +584,7 @@ fn a_timeout_or_transport_error_is_unknown_never_failed() {
         ))),
         Execution::None
     );
+    assert_eq!(observed_execution(&Err(GatewayDispatchError::Busy)), Execution::None, "the provider did not run it");
     assert_eq!(observed_execution(&Ok(Bytes::from_static(b"{}"))), Execution::Completed);
 }
 

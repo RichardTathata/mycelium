@@ -71,7 +71,7 @@ async fn a_call_for_another_process_is_refused_with_this_ones_name() {
 }
 
 /// Four nodes, the last outside the first one's forwarding set for as long as the guard lives: the first's calls to it go by two relays.
-async fn by_relays(tune: impl Fn(&mut crate::GossipConfig) + Copy) -> (Vec<Arc<GossipAgent>>, Vec<u16>, tokio::task::JoinHandle<()>) {
+pub(crate) async fn by_relays(tune: impl Fn(&mut crate::GossipConfig) + Copy) -> (Vec<Arc<GossipAgent>>, Vec<u16>, tokio::task::JoinHandle<()>) {
     let ports: Vec<u16> = (0..4).map(|_| alloc_port()).collect();
     let mut nodes = Vec::new();
     for i in 0..4 { nodes.push(node(ports[i], &others(&ports, i), |c| {

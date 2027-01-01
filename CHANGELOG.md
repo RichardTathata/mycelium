@@ -99,6 +99,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **A node that is full says so** (#1230, `deprecations.md` §300). A call that no receiver of its kind could take is answered `busy` at once, signed
+  under `[tls]`: it did not run, and may be sent again. It ended as a timeout before. `RpcError::Busy`, `503 busy` and JSON-RPC `-32029` at the
+  gateway, `CalleeBusyError` in both SDKs; `GET /stats` `busy_calls`.
 - **A catalogue line expires, and its size is signed** (2026-12-27, `deprecations.md` §282). A line is good for a year, or for
   `publish --expires-in-days`; then no node installs from it (`line_expired`), and what it installed stays. Hosts warn thirty days
   before (`mycelium_artifact_lines_expiring`, `mycelium_artifact_lines_expired`), and publishing again renews it.

@@ -102,6 +102,11 @@ class CalleeRestartedError(TimeoutError):
     """
 
 
+class CalleeBusyError(RuntimeError):
+    """The node a call went to is full and **did not run it** (HTTP 503 ``busy``). Sending the call again is safe: it runs once.
+    Wait a moment first, and longer each time; the SDK does not send it again by itself."""
+
+
 class CancelNotReceivedError(RuntimeError):
     """:meth:`MyceliumAgent.rpc_confirm_stopped` was called for a request whose stream never received a ``cancel``
     event for it (identity-and-lifecycle I4; the maintainer's decision of 2026-11-17): the SDK never claims a stop it
@@ -1334,6 +1339,7 @@ class MyceliumAgent:
         Raises:
             TimeoutError: If the node does not respond within ``timeout_secs``.
             CalleeRestartedError: If the node restarted meanwhile; a :class:`TimeoutError`, and as unknown.
+            CalleeBusyError: If the node is full and did not run the call: sending it again is safe.
             httpx.HTTPStatusError: For other HTTP errors.
         """
         secs = whole_seconds(timeout_secs)
@@ -1346,6 +1352,8 @@ class MyceliumAgent:
         with self._pool.sync(timeout=secs + 5.0) as c:
             resp = c.post("/gateway/rpc/call", json=body)
             _raise_if_protected(resp)
+            if resp.status_code == 503 and _error_word(resp) == "busy":
+                raise CalleeBusyError(f"{target} is full and did not run the call")
             if resp.status_code == 504:
                 if _error_word(resp) == "callee_restarted":
                     raise CalleeRestartedError(f"{target} restarted during rpc_call: it may have run, or not")

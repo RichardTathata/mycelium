@@ -1799,7 +1799,8 @@ pub(crate) fn observed_execution(
         | Err(GatewayDispatchError::CallNotDurable)
         | Err(GatewayDispatchError::StoreFull)
         | Err(GatewayDispatchError::CancelledBeforeSent)
-        | Err(GatewayDispatchError::NotSent) => Execution::None,
+        | Err(GatewayDispatchError::NotSent)
+        | Err(GatewayDispatchError::Busy) => Execution::None,
         Err(_) => Execution::Unknown,
     }
 }
@@ -2086,6 +2087,8 @@ pub(super) fn dispatch_refused(e: GatewayDispatchError) -> Response {
         // #864: this gateway's own queue to the provider stayed full until the call's timeout — the node's state, not
         // the request's; nothing was sent, so a retry is safe.
         GatewayDispatchError::NotSent => StatusCode::SERVICE_UNAVAILABLE,
+        // The provider is full, and nothing ran.
+        GatewayDispatchError::Busy => StatusCode::SERVICE_UNAVAILABLE,
         // No answer to a call that was sent: unknown, never a refusal.
         GatewayDispatchError::Rpc(_) => StatusCode::GATEWAY_TIMEOUT,
         GatewayDispatchError::MissingContext | GatewayDispatchError::ProviderWithoutContext(_) => StatusCode::PRECONDITION_FAILED,

@@ -328,6 +328,7 @@ client.send("depot/dispatch", message, correlation="run-7", parent=decision_hash
 
 Blocking point-to-point RPC call. Raises `TimeoutError` if no reply arrives, and `CalleeRestartedError`, a
 `TimeoutError` too, if the target restarted meanwhile. Either way the call may have run.
+`CalleeBusyError` says that the target was full and did **not** run it: send it again after a pause.
 
 ```python
 result = agent.rpc_call("127.0.0.1:57001", "echo", b"hello", timeout_secs=5)

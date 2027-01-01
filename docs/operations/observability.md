@@ -52,6 +52,9 @@ curl -s http://node:8080/stats | jq
   the frame. It counts copies, and a frame that flooded may have arrived by another. Each door also logs a warning, at most
   one every ten seconds, with the number since the last. A frame lost at its target is counted there: `rate_limited` here,
   or `signal_handler_drops` when the handler's queue was full.
+- `busy_calls` — calls not run because their target was full ([service calls](../features/service-calls.md)): `told` and `untold`, refused here, by
+  whether the caller was told; `heard`, this node's calls that a peer refused so; `refused`, such words that did not verify. `signal_handler_drops`
+  counts each full queue, so it is higher where a kind has several receivers.
 - `process_names` — calls that name a process ([service calls](../features/service-calls.md)): `refused`, here, for another process of this node;
   `turned_away`, this node's calls that a peer refused so, each answered `callee_restarted`; `asked`, questions sent for a name this node did not
   know; `records_refused`, records of a name that their node had not signed (`[tls]`), read as absent. All stand still in a fleet where
