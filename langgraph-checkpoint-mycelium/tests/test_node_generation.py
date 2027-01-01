@@ -93,19 +93,21 @@ def test_the_version_is_the_packages():
     assert re.search(r'^version\s*= "(.*)"', text, re.M).group(1) == _node.VERSION
 
 
-def test_an_answer_without_the_gateways_word_is_an_error_and_not_no_checkpoint(port, monkeypatch):
+@pytest.mark.parametrize("body", [{"status": "ok"}, {"found": "false"}, {"found": None}, {"found": True}])
+def test_an_answer_without_the_gateways_word_is_an_error_and_not_no_checkpoint(port, body):
     """A proxy's 200 of its own. ``None`` would start the thread over."""
     import httpx
 
     def own_page(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={"status": "ok"})
+        return httpx.Response(200, json=body)
 
     saver = MyceliumCheckpointSaver("127.0.0.1", port)
     saver._client = httpx.Client(base_url="http://test", transport=httpx.MockTransport(own_page))
     saver._aclient = httpx.AsyncClient(base_url="http://test", transport=httpx.MockTransport(own_page))
     named = {"configurable": {**CONFIG["configurable"], "checkpoint_id": "c"}}
-    for config in (CONFIG, named):
-        with pytest.raises(KeyError):
+    # Without an id the saver lists the keys first, and that answer has no "keys"; with one it reads the row.
+    for config, error in ((CONFIG, pytest.raises(KeyError, match="keys")), (named, pytest.raises(ValueError, match="does not say"))):
+        with error:
             saver.get_tuple(config)
-        with pytest.raises(KeyError):
+        with error:
             asyncio.run(saver.aget_tuple(config))

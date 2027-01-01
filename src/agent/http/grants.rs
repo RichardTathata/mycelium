@@ -699,7 +699,7 @@ fn shown_field(shown: &crate::agent::grant_decision::Shown, field: &str) -> Stri
 /// signed block), is compared field by field with the record — the digest byte for byte,
 /// never recomputed — and a difference is `409 decision_names_another_request`, naming the field, counted; a block
 /// whose `request_expires_at_ms` has passed is `410 expired`, from the signed value. The route refuses a decision
-/// naming nothing before this, unless the gateway accepts one (D2); the `grant` fault class passes `None`.
+/// naming nothing before this; the `grant` fault class passes `None`.
 ///
 /// A refusal on authority grounds before the preflight is recorded, counted and logged ([`record_refusal`], #911),
 /// with the bearer as its subject: the relay of a signed decision (`relayed`), else `caller`.

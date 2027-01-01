@@ -73,6 +73,7 @@ def test_an_audit_record_counts_only_where_it_is_attested():
 def test_an_answer_that_does_not_say_whether_a_key_was_found_is_an_error() -> None:
     """A proxy's 200 of its own. ``None`` would read as no such key, and a session store on it as no session."""
     for path, read in (("/gateway/kv", "get"), ("/gateway/overlay/consistent/get", "consistent_get")):
-        ANSWERS[path] = (200, {"status": "ok"})
-        with pytest.raises(KeyError):
-            getattr(MyceliumAgent("gw"), read)("k")
+        for body in ({"status": "ok"}, {"found": "false"}, {"found": None}, {"found": 1, "value_b64": ""}, {"found": True}, []):
+            ANSWERS[path] = (200, body)
+            with pytest.raises(ValueError, match="does not say"):
+                getattr(MyceliumAgent("gw"), read)("k")

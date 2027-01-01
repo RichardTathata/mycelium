@@ -214,6 +214,17 @@ class WriteNotOnDisk(Exception):
         )
 
 
+def _found(data: Any, route: str) -> bytes | None:
+    """The value of a read, ``None`` where the gateway says ``"found": false``. Any other answer is not the gateway's: an error."""
+    import base64
+    found = data.get("found") if isinstance(data, dict) else None
+    if found is False:
+        return None
+    if found is True and isinstance(data.get("value_b64"), str):
+        return base64.b64decode(data["value_b64"])
+    raise ValueError(f"GET {route}: the answer does not say whether the key was found")
+
+
 def _route_error(resp: httpx.Response) -> str | None:
     """The blob route's own ``{"error": …}`` word, or ``None`` if the body is not the route's."""
     try:
@@ -415,13 +426,9 @@ class MyceliumCheckpointSaver(BaseCheckpointSaver[int]):
     # ── Gateway primitives (sync) ────────────────────────────────────────────
 
     def _kv_get(self, key: str) -> bytes | None:
-        import base64
         resp = self._client.get("/gateway/kv", params={"key": key})
         resp.raise_for_status()
-        data = resp.json()
-        if not data["found"]:  # an answer without the word is not the gateway's, and never "no such row"
-            return None
-        return base64.b64decode(data.get("value_b64", ""))
+        return _found(resp.json(), "/gateway/kv")
 
     def _kv_set(self, key: str, value: bytes) -> WriteReceipt:
         import base64
@@ -493,13 +500,9 @@ class MyceliumCheckpointSaver(BaseCheckpointSaver[int]):
     # ── Gateway primitives (async) ───────────────────────────────────────────
 
     async def _akv_get(self, key: str) -> bytes | None:
-        import base64
         resp = await self._aclient.get("/gateway/kv", params={"key": key})
         resp.raise_for_status()
-        data = resp.json()
-        if not data["found"]:  # an answer without the word is not the gateway's, and never "no such row"
-            return None
-        return base64.b64decode(data.get("value_b64", ""))
+        return _found(resp.json(), "/gateway/kv")
 
     async def _akv_set(self, key: str, value: bytes) -> WriteReceipt:
         import base64

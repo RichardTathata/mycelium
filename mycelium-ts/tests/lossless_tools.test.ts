@@ -1,6 +1,7 @@
 /** Numbers beyond 2^53 in a tool call: exact both ways, for the caller and for the tool. No node: fetch is replaced. */
 import { McpClient, MyceliumAgent } from "../src/index";
 import { answer, type EveAgent } from "../src/eve";
+import { stringifyLossless } from "../src/json";
 
 const BIG = "12345678901234567890";
 const realFetch = globalThis.fetch;
@@ -42,6 +43,27 @@ test("a text that looks like the writer's own mark stays a text", async () => {
   const args = { a: "\u0000bigint:5", b: "bigint:5", c: 5n, d: [-7n, "7"] };
   await new McpClient("http://gw").callTool("t", args);
   expect(JSON.parse(sent).params.arguments).toEqual({ a: "\u0000bigint:5", b: "bigint:5", c: 5, d: [-7, "7"] });
+});
+
+test("a long text costs no more than its length, and no mark is ever sent", () => {
+  const long = "x".repeat(100_000) + "bigint:5";
+  const start = Date.now();
+  expect(stringifyLossless({ long })).toBe(JSON.stringify({ long }));
+  expect(stringifyLossless({ long, n: -5n, more: [7n, "7", { [long]: 2n ** 64n }], end: '"' }))
+    .toBe(`{"long":"${long}","n":-5,"more":[7,"7",{"${long}":18446744073709551616}],"end":"\\""}`);
+  expect(Date.now() - start).toBeLessThan(1_000);
+});
+
+test("a mark that stands in a text is drawn again", () => {
+  const draws = [0.1, 0.1, 0.1, 0.1, 0.7, 0.3, 0.9, 0.6, 0.8];
+  const first = draws.slice(0, 4).map((d) => d.toString(36).slice(2)).join("").slice(0, 24);
+  const random = jest.spyOn(Math, "random").mockImplementation(() => draws.shift() ?? 0.123456789);
+  try {
+    expect(stringifyLossless({ text: first + "5", n: 5n })).toBe(`{"text":"${first}5","n":5}`);
+    expect(random.mock.calls.length).toBeGreaterThan(Math.ceil(24 / (0.1).toString(36).slice(2).length));
+  } finally {
+    random.mockRestore();
+  }
 });
 
 test("an answer that does not say whether a key was found is an error, and never an absent key", async () => {

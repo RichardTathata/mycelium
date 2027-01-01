@@ -223,6 +223,16 @@ def _raise_if_serve_refused(resp: httpx.Response) -> None:
         raise ProtectedKindError(str(data.get("kind", "")), str(data.get("message", data.get("error"))))
 
 
+def _found(data: Any, route: str) -> Optional[bytes]:
+    """The value of a read, ``None`` where the gateway says ``"found": false``. Any other answer is not the gateway's: an error."""
+    found = data.get("found") if isinstance(data, dict) else None
+    if found is False:
+        return None
+    if found is True and isinstance(data.get("value_b64"), str):
+        return base64.b64decode(data["value_b64"])
+    raise ValueError(f"GET {route}: the answer does not say whether the key was found")
+
+
 def _raise_if_protected(
     resp: httpx.Response, *, key: Optional[str] = None, stream: Optional[str] = None,
     slot: Optional[str] = None,
@@ -1372,10 +1382,7 @@ class MyceliumAgent:
             resp = c.get("/gateway/kv", params={"key": key})
             _raise_if_protected(resp, key=key)
             resp.raise_for_status()
-            data = resp.json()
-            if not data["found"]:  # an answer without the word is not the gateway's, and never "no such key"
-                return None
-            return base64.b64decode(data.get("value_b64", ""))
+            return _found(resp.json(), "/gateway/kv")
 
     def set(
         self,
@@ -2045,9 +2052,7 @@ class MyceliumAgent:
             resp = c.get("/gateway/overlay/consistent/get", params={"key": key})
             _raise_if_protected(resp, key=key)
             data = resp.raise_for_status().json()
-        if data["found"]:
-            return base64.b64decode(data["value_b64"])
-        return None
+        return _found(data, "/gateway/overlay/consistent/get")
 
     # ── Overlay: distributed lock ───────────────────────────────────────────
 
