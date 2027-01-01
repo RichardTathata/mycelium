@@ -351,6 +351,7 @@ export class FlowPlayer {
 //        data-flow-scene="examples/scenes/x.scene.jsonl"      (authored, checked in; always there)
 //        data-flow-trace="examples/traces/x.jsonl"            (recorded at site-build time; may be absent)
 //        data-flow-lead="recorded"                            (which leads when both load; default authored)
+//        data-flow-size="small"                                (beside other text: play, the step's name, and no more)
 //        data-flow-label="…"></div>
 // A recording that is missing or refused leaves the authored scene leading, with the reason shown; when
 // both load, a switch shows the other. The current step's text is the caption, visible and announced politely; every
@@ -399,6 +400,8 @@ export class ScenePlayer {
     const r = this.root;
     r.textContent = '';
     r.classList.add('flow-player--ready', 'flow-player--scene');
+    this.small = r.dataset.flowSize === 'small';
+    if (this.small) r.classList.add('flow-player--small');
     r.setAttribute('role', 'group');
     r.setAttribute('aria-roledescription', 'animated diagram');
     r.tabIndex = 0;
@@ -575,7 +578,8 @@ export class ScenePlayer {
     this.clock.textContent = `${(this.tl.t / 1000).toFixed(1)} s`;
     const cap = list.find((i) => i.type === 'caption');
     const n = cap ? cap.step : 0;
-    const text = n ? `Step ${n} of ${this.tl.model.steps.length}: ${cap.text}${cap.rules.length ? ` (${cap.rules.join(', ')})` : ''}` : 'Before the first step.';
+    const said = cap && this.small ? this.tl.model.steps[n - 1]?.label : cap?.text;
+    const text = n ? `Step ${n} of ${this.tl.model.steps.length}: ${said}${cap.rules.length && !this.small ? ` (${cap.rules.join(', ')})` : ''}` : 'Before the first step.';
     if (this.caption.textContent !== text) this.caption.textContent = text;
     this.svg.setAttribute('aria-label', `${sceneLabel(this.tl.model.header)} ${text}`);
     if (n !== this.shownStep) {

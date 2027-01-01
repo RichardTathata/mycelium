@@ -51,10 +51,10 @@ colour tokens.
 | `surface` | `#e9ebe3` | `#1a1d17` | Code blocks, hover fills |
 | `raised` | `#fafbf7` | `#171a13` | Cards and figures above the paper |
 | `line` | `#cdd1c4` | `#2e3329` | Every rule and border |
-| `ink` | `#191b16` | `#e3e6dc` | Text, the mark, the hero thread's strokes, primary buttons |
+| `ink` | `#191b16` | `#e3e6dc` | Text, the mark, a thread's strokes, primary buttons |
 | `muted` | `#53584c` | `#9da394` | Secondary text |
 | `link-rule` | `#828778` | `#646a5b` | Link underlines; never text |
-| `accent` | `#7f7e3b` | `#9c9c65` | The four uses below; never text |
+| `accent` | `#7f7e3b` | `#9c9c65` | The three uses below; never text |
 | `on-ink` | `#f4f5f0` | `#11130f` | Text on an ink fill |
 | `focus` | `#7f7e3b` | `#9c9c65` | The 2 px focus ring: the accent |
 
@@ -70,12 +70,11 @@ raised (the table below). It never sits on `line`.
 
 Against the diagrams' layer colours, it sits 33° from Layer II amber and 40° from Layer III green in light mode, and
 28° and about 37° in dark. Its chroma is 0.76× amber's and 0.64× green's in light mode, and 0.53× and 0.41× in dark,
-so it never reads as a layer. It has four uses and no others:
+so it never reads as a layer. It has three uses and no others:
 
 1. the mark's growing tip;
-2. the hero thread's tip;
-3. the current-page marker in the navigation;
-4. the focus ring.
+2. the current-page marker in the navigation;
+3. the focus ring.
 
 ### Contrast
 
@@ -137,12 +136,13 @@ use the fixed cut for the ground: `mark-light.svg` on a light ground, `mark-dark
 
 ## The thread
 
-The thread appears in three places:
+The thread appears in two places:
 
 - the mark;
-- the home hero, where it grows in once on load, branch by branch, ending in the tip, and never loops; with reduced
-  motion it is drawn still;
 - once under a chapter's title, as a short ink thread.
+
+The home page shows the thing itself in its place: the moving diagram of a fleet that grows what it lacks, which plays
+once and is still under reduced motion.
 
 It never appears:
 

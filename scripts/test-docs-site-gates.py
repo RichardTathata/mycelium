@@ -140,6 +140,12 @@ def lists_and_tables_are_laid_out_for_the_generator():
 
 
 @case
+def front_matter_is_left_alone():
+    top = '---\nhide:\n  - toc\n---\n'
+    assert stage(top + '\n# One\n')[1]['docs/guide/one.md'].startswith(top)
+
+
+@case
 def another_directory_is_never_removed():
     with repo({**SITE, 'out/mine.txt': 'x'}) as root:
         try:

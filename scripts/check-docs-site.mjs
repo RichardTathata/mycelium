@@ -6,7 +6,7 @@
 // It asserts:
 //   - every page at 360 px: no sideways scrolling, and no visible text under 11 px (SVG text scaled by its transform);
 //   - the pages in LOOKED_AT at 360, 768 and 1280 px, light and dark: the same, and on a page with a player that it has
-//     drawn, no glyph has a radius under 16 px and every button of the player is at least 40 by 40. --shots keeps a
+//     drawn, no glyph has a radius under 16 px, no printed output is cut off, and every button of the player is at least 40 by 40. --shots keeps a
 //     picture of each for a person to look at;
 //   - first-stem-fleet, motion allowed: exactly one diagram visible (the player has drawn; the Mermaid figure is
 //     clipped to 1 px), and the "Text description" disclosure is closed;
@@ -120,8 +120,9 @@ const DIAGRAMS = `(async () => {
 const PLAYER = `(() => { const svg = document.querySelector('.flow-player__svg');
   const k = svg ? svg.getScreenCTM().a : 1;
   const radii = [...document.querySelectorAll('.flow-player__svg .flow-glyph circle[r]')].filter((c) => +c.getAttribute('r') > 12).map((c) => +c.getAttribute('r') * k);
-  const small = [...document.querySelectorAll('.flow-player--scene button')].map((x) => [x, x.getBoundingClientRect()]).filter(([, r]) => r.width < 39.9 || r.height < 39.9).map(([x]) => x.textContent);
+  const small = [...document.querySelectorAll('.flow-player--scene button')].filter((x) => x.offsetParent).map((x) => [x, x.getBoundingClientRect()]).filter(([, r]) => r.width < 39.9 || r.height < 39.9).map(([x]) => x.textContent);
   return { players: document.querySelectorAll('[data-flow-scene]').length, painted: document.querySelectorAll('.flow-player--painted').length,
+    cut: [...document.querySelectorAll('.md-content:has(.flow-player) .language-text pre > code')].filter((c) => c.scrollWidth > c.clientWidth + 1).length,
     radius: radii.length ? Math.round(Math.min(...radii) * 10) / 10 : null, small }; })()`;
 
 async function open(b, origin, page, motion, { width = WIDTH, scheme = 'light', quick = false } = {}) {
@@ -164,6 +165,7 @@ try {
       if (t.min < 11) wrong.push(`${at}: ${t.min} px text in ${t.at}`);
       if (p.painted < p.players) wrong.push(`${at}: ${p.painted} of ${p.players} players have drawn`);
       if (p.radius !== null && p.radius < 16) wrong.push(`${at}: a glyph of radius ${p.radius}`);
+      if (p.cut) wrong.push(`${at}: ${p.cut} block(s) of output cut off at the right`);
       if (p.small.length) wrong.push(`${at}: buttons under 40 px: ${p.small}`);
       if (SHOTS) {
         const shot = await b.send('Page.captureScreenshot', { format: 'jpeg', quality: 70, captureBeyondViewport: true,

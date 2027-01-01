@@ -1,4 +1,12 @@
+---
+hide:
+  - navigation
+  - toc
+---
+
 <div class="brand-hero" markdown>
+
+<div class="brand-hero__say" markdown>
 
 <p class="brand-hero__label">Embedded Rust library · no coordinator · no daemon</p>
 
@@ -6,8 +14,47 @@
 
 <p class="brand-hero__sub">Mycelium is an embedded library for agent fleets with no coordinator. Generic nodes install signed capabilities when demand goes unmet and re-heal what they declared when a provider dies. Where you configure an enforcement point, it checks authority before work runs and records what it decided; a recorded run replays.</p>
 
-<svg class="brand-thread brand-thread--wide" viewBox="0 0 1000 110" preserveAspectRatio="xMinYMid meet" aria-hidden="true" focusable="false"><path class="brand-thread__main" pathLength="1" d="M0 74C110 74 190 44 310 52S520 92 640 66S850 34 900 40"/><path pathLength="1" style="animation-delay:.72s" d="M300 51C334 31 374 18 430 14"/><path pathLength="1" style="animation-delay:1.2s" d="M556 80C596 96 640 104 700 106"/><path pathLength="1" style="animation-delay:1.6s" d="M770 46C798 34 816 20 834 6"/><path class="brand-thread__tip" pathLength="1" style="animation-delay:2s" d="M900 40C925 43 950 46 972 49"/></svg>
-<svg class="brand-thread brand-thread--narrow" viewBox="0 0 400 110" preserveAspectRatio="xMinYMid meet" aria-hidden="true" focusable="false"><path class="brand-thread__main" pathLength="1" d="M0 74C60 74 110 44 170 52S270 88 320 62"/><path pathLength="1" style="animation-delay:.9s" d="M166 51C186 36 206 26 236 22"/><path class="brand-thread__tip" pathLength="1" style="animation-delay:2s" d="M320 62C334 55 350 50 368 47"/></svg>
+</div>
+
+<div class="brand-hero__see" markdown>
+
+<div class="flow-player" id="home-flow"
+     data-flow-renderer="generic"
+     data-flow-size="small"
+     data-flow-scene="examples/scenes/first-stem-fleet.scene.jsonl"
+     data-flow-label="A fleet grows a capability it lacks, and restores it">
+<p>On the documentation site an animated diagram plays here. The figure below shows the same steps.</p>
+</div>
+
+```mermaid
+flowchart LR
+  accTitle: A stem fleet grows the capability it lacks, and re-heals it
+  accDescr: Three stems share one unit file that asks for two providers of demo/echo. Two elect themselves, install the signed component from the catalogue and serve it. When one stops, the third installs it and the floor of two is met again.
+  subgraph c_stems["stems ×3 · one unit file"]
+    c_s0(("stem-0"))
+    c_s1(("stem-1"))
+    c_s2(("stem-2"))
+  end
+  c_seed(("seed · caller"))
+  c_cat[("signed catalogue")]
+  c_cat -->|"① publish"| c_s0
+  c_cat -->|"① publish"| c_s1
+  c_cat -->|"① publish"| c_s2
+  c_s0 -->|"② self-elect"| c_s0
+  c_cat -->|"③ signed install"| c_s0
+  c_cat -->|"③ signed install"| c_s1
+  c_s0 -->|"④ serve: gossip"| c_seed
+  c_s1 -->|"④ serve: gossip"| c_seed
+  c_seed -->|"④ serve: call"| c_s0
+  c_s0 -->|"④ serve: answer"| c_seed
+  c_s0 -->|"⑤ provider stops"| c_s0
+  c_cat -->|"⑥ re-heal: install"| c_s2
+  c_s2 -->|"⑥ re-heal: gossip"| c_seed
+```
+
+[What you see here, step by step](examples/first-stem-fleet.md)
+
+</div>
 
 </div>
 

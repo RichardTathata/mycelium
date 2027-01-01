@@ -72,18 +72,18 @@ From the repository root:
 cargo run -p mycelium-commitment --example redistribution_cn
 ```
 
-**You should see** this; only the part of each receipt after the `#` differs from run to run:
+**You should see** this. Here the last part of each receipt is shortened to `…`; it differs from run to run:
 
 ```text
 hub: announced 6 pickups
 drivers: 8 offers made
 hub: closed 6 pickups after the deadline
-hub: awarded pickup-0 → driver-a (receipt cn/pickup-0/award#81c2cb2585f8b4e7, durability NotConfigured)
-hub: awarded pickup-1 → driver-b (receipt cn/pickup-1/award#24a4f3596e081722, durability NotConfigured)
-hub: awarded pickup-2 → driver-c (receipt cn/pickup-2/award#79b89c3a1a897fe9, durability NotConfigured)
-hub: awarded pickup-3 → driver-a (receipt cn/pickup-3/award#278c930c2a472cf7, durability NotConfigured)
-hub: awarded pickup-4 → driver-b (receipt cn/pickup-4/award#fa043dbe93c12133, durability NotConfigured)
-hub: awarded pickup-5 → driver-c (receipt cn/pickup-5/award#e5b294f9de27ad1f, durability NotConfigured)
+hub: awarded pickup-0 → driver-a (receipt cn/pickup-0/award#…, durability NotConfigured)
+hub: awarded pickup-1 → driver-b (receipt cn/pickup-1/award#…, durability NotConfigured)
+hub: awarded pickup-2 → driver-c (receipt cn/pickup-2/award#…, durability NotConfigured)
+hub: awarded pickup-3 → driver-a (receipt cn/pickup-3/award#…, durability NotConfigured)
+hub: awarded pickup-4 → driver-b (receipt cn/pickup-4/award#…, durability NotConfigured)
+hub: awarded pickup-5 → driver-c (receipt cn/pickup-5/award#…, durability NotConfigured)
 hub: a second award of pickup-0 refused — it stands with driver-a
 hub: a forged offer naming driver-a was not a candidate — pickup-forged → driver-b
 6 pickups: announced, offered, awarded once each with a receipt, reported, and assessed by a third party.

@@ -55,7 +55,7 @@
   --md-primary-bg-color: var(--brand-ink);
   --md-primary-bg-color--light: var(--brand-muted);
   /* The theme's "accent" colours hovers and links; in the brand those are ink. The brand accent is used below,
-     by name, for its four uses only. */
+     by name, for its three uses only. */
   --md-accent-fg-color: var(--brand-ink);
   --md-accent-fg-color--transparent: color-mix(in srgb, var(--brand-ink) 8%, transparent);
   --md-accent-bg-color: var(--brand-paper);
@@ -209,22 +209,16 @@
 .md-typeset hr { border-bottom: 1px solid var(--brand-line); }
 .md-typeset .admonition, .md-typeset details { border-radius: 0; box-shadow: none; }
 
-/* ── The home hero: the thread grows in once, on load ───── */
+/* ── The home hero: what it is, and beside it the fleet that grows what it lacks ── */
 .brand-hero { margin: 0 0 1.6rem; }
 .brand-hero__label { font-family: var(--brand-font-mono); font-size: 0.65rem; letter-spacing: 0.06em; text-transform: uppercase; color: var(--brand-muted); }
 .md-typeset .brand-hero h1 { margin: 0.4rem 0 0.8rem; max-width: 34ch; font-size: clamp(1.15rem, 0.95rem + 1.05vw, 1.6rem); }
 .md-typeset .brand-hero__sub { color: var(--brand-muted); max-width: 62ch; }
-.brand-thread { display: block; width: 100%; height: auto; margin: 0.8rem 0; overflow: visible; }
-.brand-thread--wide { aspect-ratio: 1000 / 110; }
-.brand-thread--narrow { aspect-ratio: 400 / 110; display: none; }
-@media (max-width: 34.99em) { .brand-thread--wide { display: none; } .brand-thread--narrow { display: block; } }
-.brand-thread path { fill: none; stroke: var(--brand-ink); stroke-width: 1.4; stroke-linecap: round; }
-.brand-thread path.brand-thread__tip { stroke: var(--brand-accent); stroke-width: 2.4; }
-@media (prefers-reduced-motion: no-preference) {
-  .brand-thread path { stroke-dasharray: 1; animation: brand-draw 600ms cubic-bezier(.3, 0, .2, 1) both; }
-  .brand-thread path.brand-thread__main { animation-duration: 1.8s; animation-timing-function: linear; animation-delay: .2s; }
+.md-typeset .brand-hero__see > p { margin: 0.4rem 0 0; font-size: 0.7rem; }
+@media screen and (min-width: 60em) {
+  .brand-hero { display: grid; grid-template-columns: 5fr 6fr; gap: 1.6rem; align-items: start; }
+  .brand-hero__see { min-width: 0; }
 }
-@keyframes brand-draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
 
 /* ── The flow player ────────────────────────────────────── */
 .flow-player {
@@ -286,6 +280,10 @@
 .flow-player__svg { display: block; width: 100%; height: auto; }
 .flow-player--scene button, .flow-player--scene select { min-width: 40px; min-height: 40px; }
 .flow-player--scene .flow-player__scrub { min-width: 0; height: 24px; }
+/* A small player: the picture, play, the step's name and the text description. */
+.flow-player--small { margin: 0; }
+.flow-player--small .flow-player__steps, .flow-player--small .flow-player__scrub, .flow-player--small .flow-player__clock,
+.flow-player--small select, .flow-player--small.flow-player--painted + .mermaid { display: none; }
 .flow-player__sources { display: flex; gap: 0.4rem; margin: 0 0 0.5rem; font-size: 0.75rem; }
 .flow-player__note { font-weight: 400; }
 .flow-player__alts { margin: 0.4rem 0 0 1.2rem; padding: 0; font-size: 0.75rem; color: var(--md-default-fg-color--light); }
@@ -337,9 +335,12 @@
 }
 
 /* The home page's three doors, and the line at the foot of a page that names its source. */
-.brand-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: 0.8rem; margin: 1.2rem 0; }
+.brand-cards { display: grid; grid-template-columns: 1fr; gap: 0.8rem; margin: 1.2rem 0; }
+@media screen and (min-width: 45em) { .brand-cards { grid-template-columns: repeat(3, 1fr); } }
 .md-typeset .brand-cards p { margin: 0; padding: 0.8rem; border: 1px solid var(--brand-line); background: var(--brand-raised); }
 .md-typeset .brand-cards p a { display: block; font-family: var(--brand-font-display); font-stretch: var(--brand-display-width); font-weight: 500; margin-bottom: 0.3rem; }
 .md-typeset .page-source { margin-top: 2.4rem; padding-top: 0.6rem; border-top: 1px solid var(--brand-line); font-size: 0.7rem; color: var(--brand-muted); }
 /* A step link is the step's anchor, so it stops below the fixed header. */
 .md-typeset a.flow-step { scroll-margin-top: 6rem; }
+/* What a program prints, on a page with a diagram: long lines wrap, so nothing is cut off. */
+.md-content:has(.flow-player) .language-text pre > code { white-space: pre-wrap; overflow-wrap: anywhere; }

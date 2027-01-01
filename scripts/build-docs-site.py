@@ -179,10 +179,11 @@ class Stage:
             block.clear()
 
         fence, comment, front = None, False, bool(lines) and lines[0] == '---'
+        head: list[str] = []  # the front matter, as it is
         for n, line in enumerate(lines):
             m = FENCE.match(line)
             if front:
-                out.append(line)
+                head.append(line)
                 front = not (n and line == '---')
             elif fence:
                 out.append(line)
@@ -202,7 +203,7 @@ class Stage:
             else:
                 block.append(line)
         close()
-        return '\n'.join(relist(out)) + '\n'
+        return '\n'.join(head + relist(out)) + '\n'
 
 
 def relist(lines: list[str]) -> list[str]:
