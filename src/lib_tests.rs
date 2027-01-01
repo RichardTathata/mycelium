@@ -4554,7 +4554,13 @@ async fn a_revocation_that_does_not_prove_itself_is_refused_like_any_other_write
 #[tokio::test]
 async fn junk_revocations_cost_a_bounded_number_of_checks_and_hold_up_no_genuine_one() {
     use crate::agent::revocation_record::SignedRevocation;
-    let (a, b, c, _nb, nc, dir) = three_signed_nodes("own-proof-flood", false).await;
+    let (a, b, c, nb, nc, dir) = three_signed_nodes("own-proof-flood", false).await;
+    // **C has a connection of its own to B: that is the condition under which the promise holds.** The checks are counted for each connection. Where a record of C's comes by A alone, a flood by A delays it
+    // until B's next pull of the state, as is meant: an honest relay passes on only what it could prove, so who fills a connection with junk is the peer on it, who could as well drop the record.
+    c.connect_peer(nb.clone());
+    let linked = || c.peer_writers.pin().get(&nb).is_some_and(|w| w.connected.load(Ordering::SeqCst));
+    let _ = c.kv().set("own-proof-flood/hello", b"v".to_vec());
+    let own = eventually(linked).await;
     let tls = Arc::clone(c.task_ctx.tls.get().unwrap());
     let k0 = tls.verifying_key_bytes();
     hold_back(&b, vec![format!("sys/identity-cert/{nc}/")]);
@@ -4580,7 +4586,7 @@ async fn junk_revocations_cost_a_bounded_number_of_checks_and_hold_up_no_genuine
     let (n, most) = (checked() - before, 64 + started.elapsed().as_millis() / 250 + 8);
     a.shutdown().await; b.shutdown().await; c.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(ended && through, "setup: {ended} {through}");
+    assert!(own && ended && through, "setup: {own} {ended} {through}");
     assert!(next, "HELD UP: C's next key change did not reach B through the junk");
     assert!((64..=most).contains(&u128::from(n)), "{n} checks, at most {most}");
 }
