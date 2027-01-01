@@ -386,9 +386,13 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `delivery` they do not know as `unknown`.
 - **A federated call gives its slot back however it ends.** An egress refusal, and a caller that stopped waiting, kept it:
   after `slots_per_partner` of them, 1 say, every call to that partner's gateway was refused `NoCapacity` until a restart.
-- **A node that nobody forwards to asks for a route** (#922, `deprecations.md` §292). A seed that every node names could end up in no
-  node's forwarding set, and then received no fleet-wide signal and no consensus proposal. It asks three members now, each of which
-  forwards to it for a limited time, and says so in `inbound_route` on `GET /stats`.
+- **A node that nobody forwards to asks for a route** (#922, `deprecations.md` §292): three members, each of which forwards to it for a limited time.
+  `inbound_route` on `GET /stats` says so. It happened in two ways:
+  - **With SWIM, a seed that every node names** could end up in no node's forwarding set. It received no fleet-wide signal and no consensus proposal.
+  - **With `swim_failure_detector = false`, a node that joined a fleet of nine or more** found every set full and stood in none for good. It heard no
+    fleet-wide signal, and its list of peers emptied.
+- **With `group_aware_forwarding = false` a node's own call goes straight to its target too** (#922). It went to the forwarding set alone, and a first call
+  to a node that had just joined was lost, uncounted.
 - **A first call to a node that has just joined, and one that it makes, is answered in a fleet of any size** (#1194). Past about nine nodes
   a newcomer is in no node's forwarding set until a health tick, and half of the first calls to one were lost, with no counter. A
   node's own call goes straight to its target now, over a link that closes after 2 s idle, 64 at most beside those that are closing, and only to a node it has
@@ -396,7 +400,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **`shutdown()` returns with the SWIM port free**, which a probe under way held for 275 ms longer; a stopping node answers no probe.
 - **A node that many others call makes room for its members** (#1194). `max_connections` was one pool: with
   every slot held, a member could not connect, nor its writes arrive. When the last eighth is taken, the idlest connection that
-  carried nothing but calls is closed without losing one, and a caller in one of those slots leaves after its first call. `SystemStats::inbound_call_links_closed` counts them (`deprecations.md`
+  carried nothing but calls is closed, with none lost that it reads within a second, and a caller in one of those slots leaves after its first call. `SystemStats::inbound_call_links_closed` counts them (`deprecations.md`
   §285).
 - **Rights whose allocation is in doubt are not given out twice** (#1191). When the disk did not answer in time, `RightsLedger` told
   the allocator `DeliveryUnknown` and went on. If the record landed after all, the next open counted it as live, beside the right the

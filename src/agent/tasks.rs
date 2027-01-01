@@ -721,7 +721,9 @@ pub(super) async fn run_gossip_shard(
                 // Empty: for the peer's own writer alone, if that writer began to back off since it was looked at above.
                 let relayed = by_relays.unwrap_or_default();
 
-                if !group_aware_forwarding {
+                // Without group-aware forwarding every frame goes to the whole set; but this node's own call to a peer outside it would end there.
+                let own_road = own_call && matches!(&hint, ForwardHint::Individual(t) if !targets.contains(t));
+                if !group_aware_forwarding && !own_road {
                     for peer in targets.iter().filter(|p| p.id_hash() != sender_hash && !relayed.is_empty()) {
                         send_to_peer!(peer, relayed);
                     }
@@ -1380,8 +1382,14 @@ pub(super) async fn run_health_monitor(ctx: HealthMonitorContext) {
                 metrics::gauge!("gossip_inbound_signal_silent_rounds").set(inbound_silent_rounds as f64);
                 // #922: nobody forwards to this node, and its pulls show that others talk. With SWIM it is a seed that every set gave up; without, a
                 // node that joined when every set was full, since nothing is shuffled there.
-                let whom = if swim_enabled || !current_peer_set.is_empty() { &current_peer_set } else { &bootstrap_no_self };
-                for (member, frame) in route_asking.tick(&route_asks, hlc.decision_now_ms(), whom, (&node_id, names.mine()), (own_ttl, swim_enabled)) {
+                // Who knows nobody asks its configured peers, if no `Ping` comes. Not at once as a late joiner does, or a whole fleet would take the seed's
+                // three places as it starts.
+                let (whom, set) = if swim_enabled || !current_peer_set.is_empty() {
+                    (&current_peer_set, crate::config::resolved_fanout(gossip_fanout, max_active_connections, current_peer_set.len()))
+                } else {
+                    (&bootstrap_no_self, usize::MAX)
+                };
+                for (member, frame) in route_asking.tick(&route_asks, hlc.decision_now_ms(), whom, (&node_id, names.mine()), (own_ttl, swim_enabled, set)) {
                     if let Some(tx) = mycelium_core::writer::get_or_spawn_writer(
                         &member, &peer_writers, hot.writer_depth(), backoff, &idle_timeout,
                         &shutdown_tx, &dropped_frames, tls.clone(), &unsent,

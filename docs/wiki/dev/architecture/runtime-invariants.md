@@ -375,7 +375,10 @@ of consecutive health ticks with no signal frame from a peer. **And it asks** (#
   - *Clocks:* the silence's beginning stays while it goes on, so a clock that is behind delays the sign and does not prevent it.
   - *Who:* the frame's sender, on its sender's own connection, a member; the payload holds the time and no name.
   - *How it ends:* by itself. While it holds, the node cannot see whether it still needs it. A rule that stops when all is well swings.
-  - *The cost:* three links for such a node, an idle fleet's seed included; a member keeps three askers.
+  - *The cost:* three links for such a node, an idle fleet's seed included; a member keeps three askers. One that renews all the time yields after 48 ticks.
+  - *Without SWIM* nothing de-pins and nothing shuffles, so it is a node that joined when every set was full (`reconcile_active_targets` only fills and trims).
+    It asks at once when it knows more peers than a set holds; for whoever drops out later the sign is a tick without a `Ping`: whoever forwards Pings, and a peer not heard for three ticks leaves the list, so it has to ask at once. The member
+    asked keeps it whether it is listed or not.
 
 A
 node keeps at most `k − 1` bootstrap peers (none at `k = 1`), so its active set stays within `k`. The seed's inbound load is three

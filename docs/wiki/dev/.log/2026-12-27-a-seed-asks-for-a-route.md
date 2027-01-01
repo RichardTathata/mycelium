@@ -14,3 +14,14 @@
 
 Pages: `architecture/runtime-invariants.md`, `docs/features/signal-mesh.md`, `docs/operations/{what-is-proven,metrics,observability}.md`,
 `docs/guide/deprecations.md` §292.
+
+## [2027-01-01] ingest | 3.0: without SWIM it is the late joiner that asks
+
+The de-pin runs under SWIM alone, and so does the shuffle. Without them a seed stays in every set, and a node that joins when every set is full stays in none,
+for good. It was read in `reconcile_active_targets` and then measured: none of ten joiners heard a fleet signal in 60 s, though they forwarded to each other.
+
+- The sign there is a tick without a `Ping`, not a silent pull: whoever forwards Pings, and a peer not heard for three ticks is dropped, after which there
+  would be nobody left to ask.
+- At its first tick a node knows nobody. Asking the configured peers then took the seed's three places as the fleet started, and a late joiner was refused
+  there; found because the time at the default tick was measured and did not fit the reckoning.
+- No greeting beside the request: it would pass for the Ping of a member that forwards.

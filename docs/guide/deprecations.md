@@ -13410,11 +13410,16 @@ them after a restart. Announce again what was open: its offers must be made agai
 ([signal mesh](../features/signal-mesh.md)). Past about nine nodes a first call to a node that had just joined was lost, half of them
 in a fleet of seventeen, and so was the reply to one that called first. For such a call the node opens a link, which closes after
 2 s without a frame; 64 at most. It opens one only to a node it has reason to know, so a client of the gateway cannot make it dial an
-address of its choosing.
+address of its choosing. With `group_aware_forwarding = false` too, where everything else a node sends still goes to its whole set.
+
+**The first call to a peer outside the set that has just restarted ends as `CalleeRestarted`**, although nothing ran it, until the name of its new
+process has reached the caller (12 of 12 in a test). The caller cannot tell that from a call that ran: send it again at once if it may run twice, else ask the peer
+first what became of it.
 
 When the last eighth of a node's `max_connections` is taken, it closes the inbound connection idle longest among those that carried
 nothing but calls to it, and a caller that gets one of those slots is served and leaves after its first call. That makes room for a
-member; it does not promise one ([measured](../operations/what-is-proven.md#callers-do-not-crowd-members-out)). The caller loses no call and dials again at its next one.
+member; it does not promise one ([measured](../operations/what-is-proven.md#callers-do-not-crowd-members-out)). The caller loses none that the node reads within a
+second, and dials again at its next one. A member's control lane that carried only calls can be asked to leave too; it opens again.
 `SystemStats::inbound_call_links_closed` and the metric `gossip_inbound_call_links_closed_total` count them.
 
 `shutdown()` returns with the SWIM port free: a probe the node was making for another member held it for 275 ms longer, and an
@@ -13630,11 +13635,17 @@ group signal, consensus proposals among them, and could only report it. Now it a
 forwarded frame (six after it joined), when a state pull has brought something written meanwhile, it asks three members, and each forwards to it for 6
 ticks. It asks for longer when it needs the route again ([signal mesh](../features/signal-mesh.md)).
 
+**Without SWIM** the seed is safe, and a node that joins late is not: nothing is shuffled there, so one that joined when every forwarding set was full stood in
+none for good, heard no fleet-wide signal and dropped its peers after three ticks. It asks as soon as it knows more peers than
+a set holds, and later whenever a whole tick brings no `Ping`. In three runs at the defaults one that joined fourteen nodes heard the fleet after 15 to 19 s: its
+second tick, and then the next tick of a member it asked. A shorter `health_check_interval_secs` shortens that. Until then it has the fleet's writes by its own pulls.
+
 **What you see.** `GET /stats` has `inbound_route`: `asked`, `helped` and `holds`. `asked` that rises while `helped` does not says
 that the members asked do not reach the node. `inbound_signal_silent_rounds` leaves out a call or a reply that its sender brought to
 the node itself, so an alert on it can fire on a node that is called and that nobody forwards to.
 
-**What it costs.** Three links for a node that nobody keeps, in an idle fleet too. A member keeps three such peers at most.
+**What it costs.** Three links for a node that nobody keeps, in an idle fleet too. A member keeps three such peers at most. One that never stops asking gives its place up after 48 ticks if
+another asks, and a configured peer is the last to go for one.
 
 **Who is affected.** Rust code that builds a `SystemStats` literal (three new fields).
 

@@ -24,6 +24,8 @@ pub(super) struct InboundRoute {
     /// `RouteAsks::frames` at the last tick, and for how many ticks it has not risen.
     frames: u64,
     silent: u64,
+    /// Whether it has asked as one that has just come.
+    came:   bool,
     /// `RouteAsks::pings` at the last tick.
     pings:  u64,
     /// `RouteAsks::missed` at the last tick, and whether it rose in this silence, or since the last request.
@@ -37,7 +39,7 @@ pub(super) struct InboundRoute {
 
 impl InboundRoute {
     /// One health tick: the requests to send, each with the member it goes to.
-    pub(super) fn tick(&mut self, asks: &RouteAsks, now_ms: u64, members: &AHashSet<NodeId>, (me, process): (&NodeId, u64), (ttl, swim): (u8, bool)) -> Vec<(NodeId, Bytes)> {
+    pub(super) fn tick(&mut self, asks: &RouteAsks, now_ms: u64, members: &AHashSet<NodeId>, (me, process): (&NodeId, u64), (ttl, swim, set): (u8, bool, usize)) -> Vec<(NodeId, Bytes)> {
         let (frames, missed) = (asks.frames.load(Ordering::Relaxed), asks.missed.load(Ordering::Relaxed));
         self.known = if members.is_empty() { 0 } else { self.known + 1 };
         // A node that joins is not silent yet: the others learn of it and take it into their sets at their next ticks. What they
@@ -56,7 +58,13 @@ impl InboundRoute {
         (self.frames, self.missed) = (frames, missed);
         if self.waits && silent == 0 { asks.helped.fetch_add(1, Ordering::Relaxed); self.waits = false; }
         let (needs, patience) = if swim { (silent >= SILENT_TICKS && self.shown, SILENT_TICKS) } else { (silent >= 1, 1) };
-        let ask = self.asking.tick(silent == 0, needs, patience);
+        // And one that has just come, to more peers than a forwarding set holds (`set`), asks at once: no set has a place for it. Thirty seconds at the
+        // defaults are long for whoever joins. In a smaller fleet every set takes it in.
+        // Its first ticks can find the seed alone in its list; and the answers to its own greetings are Pings too, which hide the other sign meanwhile.
+        if self.known == 0 { self.came = false; }
+        let comes_late = !swim && !self.came && self.known > 0 && self.known <= JOINS_WITHIN && members.len() > set;
+        self.came |= comes_late;
+        let ask = self.asking.tick(silent == 0 && !comes_late, needs || comes_late, patience);
         asks.holds.store(self.asking.holds(), Ordering::Relaxed);
         self.waits &= self.asking.holds();
         let Some(ask) = ask else { return Vec::new() };
@@ -112,7 +120,7 @@ mod tests {
                 deaf += 1;
                 for off in clocks { asks.pulled((now - 5_000).checked_add_signed(*off).unwrap()); }
             }
-            let sent = route.tick(&asks, now, &members, (&me, 1), (5, true));
+            let sent = route.tick(&asks, now, &members, (&me, 1), (5, true, 8));
             if let Some((_, frame)) = sent.first() {
                 first.get_or_insert(t);
                 let Ok(WireMessage::Signal { payload, .. }) = mycelium_core::codec::decode_wire(frame) else { panic!("a signal") };
@@ -150,7 +158,7 @@ mod tests {
         for t in 1..=50u64 {
             let now = 1_000_000_000 + t * TICK;
             if (2..=4).contains(&t) { asks.pulled(now - TICK - 5_000); }
-            asked += route.tick(&asks, now, &members, (&me, 1), (5, true)).len();
+            asked += route.tick(&asks, now, &members, (&me, 1), (5, true, 8)).len();
         }
         assert_eq!(asked, 0, "NOISE: a node that has just joined asked");
     }
@@ -167,7 +175,7 @@ mod tests {
                 let now = 1_000_000_000 + t * TICK;
                 // The request goes out at tick 6. The tick after, a pull brings what was written just after it.
                 if t <= 7 || goes_on { asks.pulled(now - 5_000); }
-                route.tick(&asks, now, &members, (&me, 1), (5, true));
+                route.tick(&asks, now, &members, (&me, 1), (5, true, 8));
             }
             assert_eq!(asks.asked.load(Ordering::Relaxed), requests, "the members asked never forward: {goes_on}");
         }
@@ -185,7 +193,7 @@ mod tests {
             let now = 1_000_000_000 + t * TICK;
             if t == 6 { asks.pulled(now - 45_000 + 30_000); }
             if t > 9 { asks.frames.fetch_add(1, Ordering::Relaxed); }
-            asked += route.tick(&asks, now, &members, (&me, 1), (5, true)).len();
+            asked += route.tick(&asks, now, &members, (&me, 1), (5, true, 8)).len();
         }
         assert_eq!(asked, ASKED, "one request, to three members");
     }
@@ -194,22 +202,32 @@ mod tests {
     /// ticks is dropped. Those asked Ping it from the next tick on, for as long as it asked.
     #[test]
     fn without_swim_a_node_asks_before_its_list_empties() {
-        let (mut route, asks) = (InboundRoute::default(), RouteAsks::default());
-        let me = NodeId::new("127.0.0.1", 1).unwrap();
-        let members: AHashSet<NodeId> = (2..12).map(|p| NodeId::new("127.0.0.1", p).unwrap()).collect();
-        let (mut kept, mut without, mut longest, mut first) = (0u32, 0u32, 0u32, None);
-        for t in 1..=10_000u64 {
-            // The answers to its greeting come in the first tick.
-            if t == 1 || kept > 0 { asks.pings.fetch_add(1, Ordering::Relaxed); without = 0; } else { without += 1; }
-            kept = kept.saturating_sub(1);
-            longest = longest.max(without);
-            if let Some((_, frame)) = route.tick(&asks, 1_000_000_000 + t * TICK, &members, (&me, 1), (5, false)).first() {
-                first.get_or_insert(t);
-                let Ok(WireMessage::Signal { payload, .. }) = mycelium_core::codec::decode_wire(frame) else { panic!("a signal") };
-                kept = u32::from_le_bytes(payload[..4].try_into().unwrap());
+        for (set, asks_at) in [(8, 1), (10, 2)] {
+            let (mut route, asks) = (InboundRoute::default(), RouteAsks::default());
+            let me = NodeId::new("127.0.0.1", 1).unwrap();
+            let members: AHashSet<NodeId> = (2..12).map(|p| NodeId::new("127.0.0.1", p).unwrap()).collect();
+            let (mut kept, mut without, mut longest, mut first) = (0u32, 0u32, 0u32, None);
+            for t in 1..=10_000u64 {
+                // The answers to its greeting come in the first tick.
+                if t == 1 || kept > 0 { asks.pings.fetch_add(1, Ordering::Relaxed); without = 0; } else { without += 1; }
+                kept = kept.saturating_sub(1);
+                longest = longest.max(without);
+                if let Some((_, frame)) = route.tick(&asks, 1_000_000_000 + t * TICK, &members, (&me, 1), (5, false, set)).first() {
+                    first.get_or_insert(t);
+                    let Ok(WireMessage::Signal { payload, .. }) = mycelium_core::codec::decode_wire(frame) else { panic!("a signal") };
+                    kept = u32::from_le_bytes(payload[..4].try_into().unwrap());
+                }
             }
+            assert_eq!(first, Some(asks_at), "LATE: ten members, sets of {set}");
+            assert_eq!(longest, 1, "EMPTIED: so many ticks without a Ping");
         }
-        assert_eq!(first, Some(2), "LATE");
-        assert_eq!(longest, 1, "EMPTIED: so many ticks without a Ping");
+        // Its first tick finds the seed alone, and the answers to its greetings come for three ticks.
+        let (mut route, asks) = (InboundRoute::default(), RouteAsks::default());
+        let asked: Vec<u64> = (1..=3u64).filter(|t| {
+            asks.pings.fetch_add(1, Ordering::Relaxed);
+            let members: AHashSet<NodeId> = (2..if *t == 1 { 3 } else { 12 }).map(|p| NodeId::new("127.0.0.1", p).unwrap()).collect();
+            !route.tick(&asks, 1_000_000_000 + t * TICK, &members, (&NodeId::new("127.0.0.1", 1).unwrap(), 1), (5, false, 8)).is_empty()
+        }).collect();
+        assert_eq!(asked, [2], "LATE: it asks as soon as it knows how many there are");
     }
 }
