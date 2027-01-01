@@ -2730,14 +2730,10 @@ impl GossipAgent {
             let (ctx, sweeper) = (Arc::clone(&self.task_ctx), Arc::clone(&authority));
             let mut shutdown = self.task_ctx.shutdown_tx.subscribe();
             self.task_ctx.spawn_task(async move {
-                loop {
-                    let interval = sweeper.sweep_interval_ms();
-                    tokio::select! {
-                        biased;
-                        _ = capability_ops::await_shutdown(&mut shutdown) => break,
-                        _ = mycelium_core::sim_seam::sleep_ms("authority/sweep", interval) => {}
-                    }
-                    sweeper.sweep(ctx.hlc.decision_now_ms());
+                tokio::select! {
+                    biased;
+                    _ = capability_ops::await_shutdown(&mut shutdown) => {}
+                    _ = sweeper.keep_sweeping(|| ctx.hlc.decision_now_ms()) => {}
                 }
             });
         }
