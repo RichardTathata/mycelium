@@ -666,13 +666,15 @@ At 1 000 nodes × 10 signals/s × 180 s = 1 800 000 entries — raise `max_seen_
 
 When more than `max_seen_entries` are held, the older ones go first, but none within 60 s of its last
 copy. At twice `max_seen_entries`, and never below 4,194,304 (some 300 MB), no more frames are read until
-there is room: the senders wait and nothing is dropped (`seen_set_waits` on `/stats`). From half of that the
-connection that brings most waits first.
+there is room: the senders wait and nothing is dropped (`seen_set_waits` on `/stats`). From half of that a
+member that brings more than 262,144 frames in a minute, over all its connections, waits first; under TLS a
+member is the node its certificate names, else the address it comes from. One that brings no more than 4,096 is always read.
 
-**What a flood of more than 40,000 new frames a second does to a fleet:** nodes read their loudest connections late, for up to a
+**What a flood does to a fleet.** One member alone can fill half the memory. Then every member that brings more than 262,144 frames a
+minute is read late, an honest one too. Several together, past 40,000 new frames a second, can fill it: then nodes read all but the
+quietest connections late, for up to a
 minute at a time, and so learn of writes, revocations and votes that come by those connections late; a write still comes by another
-peer or by anti-entropy, and a consensus round can time out and be tried again. Nobody is taken for dead by it, and the
-[control lane](../design/control-lane.md), a connection of its own, is read on until the memory is full.
+peer or by anti-entropy, and a consensus round can time out and be tried again. Nobody is taken for dead by it.
 
 ---
 

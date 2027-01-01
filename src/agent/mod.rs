@@ -1151,8 +1151,9 @@ pub struct SystemStats {
 /// from that node claims the entry; only its owner removes it.
 pub(crate) type RpcPending = Arc<std::sync::Mutex<std::collections::HashMap<u64, Pending>>>;
 
-/// Who is to answer a call, where the answer goes, the registration's id, and when it was made, in monotonic nanoseconds.
-pub(crate) type Pending = (crate::node_id::NodeId, ReplyTo, u64, u64);
+/// Who is to answer a call, where the answer goes, the registration's id, when it was made, in monotonic nanoseconds, and the name of the target's process as known when
+/// the call was sent; 0 for none.
+pub(crate) type Pending = (crate::node_id::NodeId, ReplyTo, u64, u64, u64);
 
 /// Where the reply to a registered call goes.
 pub(crate) enum ReplyTo {
@@ -2202,19 +2203,23 @@ impl GossipAgent {
                             names.answered(&sig.sender, sig.process, started);
                         }
                         // Said of a call that began long ago it may be of a frame made up since the callee forgot this one (`busy`).
+                        // Nor where it was not known which process the call was for. Another process of the target does not know what the one before it
+                        // ran: its word says that the target restarted, and no more.
+                        let mut said = std::borrow::Cow::Borrowed(sig);
                         if sig.kind.as_ref() == mycelium_core::busy::CALL_BUSY
-                            && pending.get(&call_nonce).is_some_and(|(.., at)| mycelium_core::sim_seam::mono_since(*at) >= mycelium_core::busy::BELIEVED_FOR)
+                            && let Some((.., at, process)) = pending.get(&call_nonce)
                         {
-                            return false;
+                            if *process == 0 || mycelium_core::sim_seam::mono_since(*at) >= mycelium_core::busy::BELIEVED_FOR { return false; }
+                            if *process != sig.process { said.to_mut().kind = Arc::from(mycelium_core::process::PROCESS_IS); }
                         }
                         match pending.get(&call_nonce) {
                             Some((expected, ReplyTo::Every(tx), ..)) if *expected == sig.sender => {
-                                let _ = tx.try_send(sig.clone());
+                                let _ = tx.try_send(said.into_owned());
                                 return true;
                             }
                             Some((expected, ..)) if *expected == sig.sender => {
                                 if let Some((_, ReplyTo::Once(tx), ..)) = pending.remove(&call_nonce) {
-                                    let _ = tx.send(sig.clone());
+                                    let _ = tx.send(said.into_owned());
                                 }
                                 return true;
                             }

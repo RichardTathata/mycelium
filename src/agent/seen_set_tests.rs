@@ -43,7 +43,6 @@ async fn a_late_second_copy_to_a_quiet_node_is_dropped() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_peer_that_is_not_read_for_want_of_room_stays_a_peer() {
     let b = node(alloc_port(), &[], |c| { c.swim_failure_detector = false; c.health_check_interval_secs = 1; }).await;
-    let mut rx = b.mesh().signal_rx("t.once");
     let (caller, me) = (id(alloc_port()), b.node_id().clone());
     // Somebody listens there, so the peer is silent and not gone.
     let _listens = tokio::net::TcpListener::bind(caller.to_socket_addr()).await.unwrap();
@@ -54,24 +53,26 @@ async fn a_peer_that_is_not_read_for_want_of_room_stays_a_peer() {
         let now = mycelium_core::seen::now_ms();
         for n in 0..4_200_000u64 { seen.mark_and_check((n | 1 << 40).wrapping_mul(0x9E37_79B9_7F4A_7C15), now); }
     }).await.unwrap();
-    for nonce in 1..=300u64 {
+    // More than a member may bring in a minute and be read whatever is held.
+    for nonce in 1..=6_000u64 {
         let ping = WireMessage::Ping { sender: caller.clone(), known_peers: Vec::new() };
         let signal = WireMessage::Signal {
             ttl: 3, nonce, from: 0xF0, to: b.task_ctx.names.mine(), sender: caller.clone(), scope: SignalScope::Individual(me.clone()), kind: Arc::from("t.once"),
             payload: Bytes::from_static(b"x"), hlc_seq: None,
         };
-        send(&mut wire, if nonce == 1 { &ping } else { &signal }).await;
+        // It is heard until it is not read, however slowly this runs.
+        if nonce % 50 == 1 { send(&mut wire, &ping).await; }
+        send(&mut wire, &signal).await;
     }
-    let waits = crate::restarted_peer_tests::until(Duration::from_secs(30), || b.system_stats().seen_set_waits == 1).await;
+    let waits = crate::restarted_peer_tests::until(Duration::from_secs(60), || b.system_stats().seen_set_waits == 1).await;
     let (begun, mut stayed) = (Instant::now(), true);
     while begun.elapsed() < Duration::from_secs(8) {
         stayed &= b.peers().contains(&caller);
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let mut read = 0;
-    while rx.try_recv().is_ok() { read += 1; }
+    let read_on = b.task_ctx.seen.contains(6_000);
     b.shutdown().await;
     assert!(waits, "the connection was read on");
-    assert!(read < 299, "{read} signals were read past the bound");
+    assert!(!read_on, "it was read on past the bound");
     assert!(stayed, "DROPPED: a peer this node did not listen to was taken out as silent");
 }

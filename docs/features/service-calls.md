@@ -142,7 +142,8 @@ reconnect backoff, which drops what it takes) the request goes through a shard a
     long, some are told late or not at all, and end as a timeout (`GET /stats` `busy_calls.untold`).
   - Under `[tls]` the target signs it (`call/busy`), and one that does not verify is ignored: a made-up one would have a call sent again that ran. It names
     the call's frame by its nonce, which the target takes once, so a member that knows the nonce cannot have the target say it of a call that runs. The caller
-    believes it for 30 s after the call began, and the target remembers a nonce for 60 s at the least, whatever floods it. A member that knows the nonce
+    believes it for 30 s after the call began (a caller whose machine sleeps meanwhile counts them too slowly), from the process it sent the call to; what
+    the target's next process says of it reads as `CalleeRestarted`, and where no process was known it is not believed. The target remembers a nonce for 60 s at the least, whatever floods it. A member that knows the nonce
     and is faster than the call can keep it from running, as a relay can by dropping it; it never runs twice by that. In plaintext a member on the call's path can make one up, as it can any reply.
   - The word to a caller the target has no link to goes by relays, as any answer does: to at most 16 callers in 5 ms.
   - Not covered: a kind the target does not serve, or suppresses, is answered by nobody, as before. A copy of a refused call that a relay holds for longer than the

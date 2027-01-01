@@ -498,13 +498,25 @@ fn enter_pending(ctx: &TaskCtx, target: &NodeId, to: super::ReplyTo, mut draw: i
             break nonce;
         }
     };
-    pending.insert(nonce, (target.clone(), to, registration, mycelium_core::sim_seam::mono_now_ns()));
+    pending.insert(nonce, (target.clone(), to, registration, mycelium_core::sim_seam::mono_now_ns(), 0));
     (nonce, registration)
+}
+
+/// The call registered under `nonce` is about to be sent to `target` under `name`: its entry keeps the process it is for, whose word alone is believed that it
+/// did not run it.
+pub(crate) fn goes_to(ctx: &TaskCtx, target: &NodeId, nonce: u64, name: mycelium_core::framing::CallName) {
+    use mycelium_core::framing::CallName;
+    let process = match name {
+        CallName::Process(p) | CallName::Again(p) => p,
+        _ if *target == ctx.node_id => ctx.names.mine(),
+        _ => mycelium_core::ops::known_process(ctx, target).unwrap_or(0),
+    };
+    if let Some(entry) = ctx.rpc_pending.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&nonce) { entry.4 = process; }
 }
 
 fn leave_pending(ctx: &TaskCtx, nonce: u64, registration: u64) {
     let mut pending = ctx.rpc_pending.lock().unwrap_or_else(|e| e.into_inner());
-    if pending.get(&nonce).is_some_and(|(_, _, held, _)| *held == registration) {
+    if pending.get(&nonce).is_some_and(|(_, _, held, ..)| *held == registration) {
         pending.remove(&nonce);
     }
 }
@@ -761,6 +773,7 @@ pub(crate) async fn send_request(ctx: &TaskCtx, target: &NodeId, kind: Arc<str>,
         mycelium_core::framing::CallName::Process(process) if again => mycelium_core::framing::CallName::Again(process),
         name => name,
     };
+    goes_to(ctx, target, nonce, name);
     // The caller's time runs on: the frame is held no longer than it waits.
     let wait = wait.saturating_sub(mycelium_core::sim_seam::mono_instant().saturating_duration_since(begun));
     let mut buf = BytesMut::with_capacity(8 + payload.len());
@@ -798,6 +811,10 @@ async fn call_framed(
         let mut buf = BytesMut::with_capacity(8 + payload.len());
         buf.put_u64_le(reply.nonce());
         buf.put(payload);
+        goes_to(ctx, &target, reply.nonce(), match frame {
+            mycelium_core::control_lane::ControlFrame::RequestFor(name) if name != 0 => mycelium_core::framing::CallName::Process(name),
+            _ => mycelium_core::framing::CallName::AsKnown,
+        });
         let _ = mycelium_core::ops::emit_signal_control(ctx, kind, target.clone(), buf.freeze(), frame);
         #[cfg(test)]
         after_emit::run(&ctx.node_id);

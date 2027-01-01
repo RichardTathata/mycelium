@@ -11,6 +11,8 @@ pub struct ShardedSeen {
     mask: usize,
     /// When a reader that waits for room may next clear the old ones out, by [`now_ms`]: one of them, once a second.
     clears_at: std::sync::atomic::AtomicU64,
+    /// What each member has brought in its minute: since when, and how many frames.
+    brought: papaya::HashMap<u64, (u64, u64)>,
 }
 
 /// How many nonces are held at the most, or twice `max_seen_entries` if that is more: some 70 bytes each, 300 MB. **Past it no connection is read until the
@@ -18,15 +20,15 @@ pub struct ShardedSeen {
 /// 40,000 new frames a second for the 100 s between two ticks.
 const AT_MOST: usize = 4_194_304;
 
-/// What one connection may bring in a minute once half of that is held: the one that fills the memory waits before the others do.
+/// What one member may bring in a minute, over all its connections, once half of that is held: the one that fills the memory waits before the others do.
 const FROM_ONE: u64 = 262_144;
+
+/// What a member may bring in a minute and is always read: a vote, a revocation or a cancel does not wait for another member's flood.
+const LITTLE: u64 = 4_096;
 
 /// A connection looks whether it must wait each time it has read so many frames.
 pub const LOOK_EVERY: u64 = 256;
 
-/// What one connection has brought in this minute.
-#[derive(Debug, Default)]
-pub struct Brought { since: u64, frames: u64 }
 
 /// **How long a nonce is remembered at the least**, under any flood and any configuration. A node takes one frame of a nonce in that time; what
 /// [`busy`](crate::busy) says rests on it.
@@ -82,6 +84,7 @@ impl ShardedSeen {
                 .into_boxed_slice(),
             mask: n - 1,
             clears_at: std::sync::atomic::AtomicU64::new(0),
+            brought: papaya::HashMap::new(),
         }
     }
 
@@ -155,6 +158,9 @@ impl ShardedSeen {
     ///
     /// Returns `true` if it came to the last.
     pub fn collect(&self, now: u64, max_entries: usize, window_ms: u64) -> bool {
+        let brought = self.brought.pin();
+        let over: Vec<u64> = brought.iter().filter(|(_, (since, _))| now.saturating_sub(*since) >= AT_LEAST_MS).map(|(who, _)| *who).collect();
+        for who in over { brought.remove(&who); }
         let older_than = |ms: u64| now.saturating_sub(ms.max(AT_LEAST_MS));
         let over = self.len() > max_entries;
         self.evict_below(older_than(if over { window_ms / 2 } else { window_ms }));
@@ -163,14 +169,13 @@ impl ShardedSeen {
         over
     }
 
-    /// Whether a connection that has read [`LOOK_EVERY`] frames more must wait before the next: too many nonces are held, or many, and it `brought` more than
-    /// its share. Asked again with `more` 0 while it waits; it clears out what is old enough meanwhile.
-    pub fn must_wait(&self, now: u64, brought: &mut Brought, more: u64, max_entries: usize) -> bool {
-        if now.saturating_sub(brought.since) >= AT_LEAST_MS { *brought = Brought { since: now, frames: 0 }; }
-        brought.frames += more;
+    /// Whether a connection of the member `who` that has read `more` frames must wait before the next: too many nonces are held, or many, and that member has
+    /// brought more than its share. Asked again with `more` 0 while it waits; it clears out what is old enough meanwhile.
+    pub fn must_wait(&self, now: u64, who: u64, more: u64, max_entries: usize) -> bool {
+        let brought = self.brought.pin().update_or_insert(who, |(since, n)| if now.saturating_sub(*since) >= AT_LEAST_MS { (now, more) } else { (*since, n + more) }, (now, more)).1;
         let at_most = AT_MOST.max(max_entries.saturating_mul(2));
         let held = self.len();
-        if held < at_most / 2 || held < at_most && brought.frames <= FROM_ONE { return false; }
+        if held < at_most / 2 || brought <= if held < at_most { FROM_ONE } else { LITTLE } { return false; }
         use std::sync::atomic::Ordering::Relaxed;
         let due = self.clears_at.load(Relaxed);
         if now >= due && self.clears_at.compare_exchange(due, now + 1_000, Relaxed, Relaxed).is_ok() { self.collect(now, 0, 0); }
@@ -258,27 +263,30 @@ mod tests {
         }
     }
 
-    /// **The memory has a bound, and nothing is forgotten early for it**: the connection that fills it waits first, then every one, until the oldest are a minute
-    /// old.
+    /// **The memory has a bound, and nothing is forgotten early for it**: the member that fills it waits first, over all its connections, then every one that
+    /// brings much, until the oldest are a minute old. One that brings little is always read.
     #[test]
     fn a_full_memory_has_connections_wait() {
         let (seen, max) = (ShardedSeen::new(16), 1_000);
-        let (mut flood, mut honest) = (Brought::default(), Brought::default());
+        let (flood, honest, quiet) = (1, 2, 3);
         let mut n = 0u64;
         let mut fill = |to: usize| while n < to as u64 { n += 1; seen.mark_and_check(n.wrapping_mul(0x9E37_79B9_7F4A_7C15), 1_000); };
         fill(AT_MOST / 2 - 1);
-        assert!(!seen.must_wait(1_000, &mut flood, FROM_ONE + 1, max), "there is room");
+        // A thousand connections of one member, each with no more than one may bring.
+        for _ in 0..1_000 { assert!(!seen.must_wait(1_000, flood, FROM_ONE / 500, max), "there is room"); }
         fill(AT_MOST / 2);
-        assert!(seen.must_wait(1_000, &mut flood, 0, max), "FLOOD: it brought more than its share");
-        assert!(!seen.must_wait(1_000, &mut honest, LOOK_EVERY, max), "an honest connection is read on");
+        assert!(seen.must_wait(1_000, flood, 0, max), "FLOOD: it brought more than its share");
+        assert!(!seen.must_wait(1_000, honest, FROM_ONE, max) && !seen.must_wait(1_000, quiet, LITTLE, max), "the others are read on");
         fill(AT_MOST);
-        assert!(seen.must_wait(1_000, &mut honest, LOOK_EVERY, max), "FULL: nobody is read");
-        assert!(!seen.must_wait(1_000, &mut honest, 0, AT_MOST + 1), "a node set to hold more does");
+        assert!(seen.must_wait(1_000, honest, 0, max), "FULL: who brings much waits");
+        assert!(!seen.must_wait(1_000, quiet, 0, max), "WAITS: one that brings little");
+        assert!(!seen.must_wait(1_000, honest, 0, AT_MOST + 1), "a node set to hold more reads on");
         // Shortly before the minute nothing has gone; then all has.
-        assert!(seen.must_wait(AT_LEAST_MS + 999, &mut honest, 0, max));
+        assert!(seen.must_wait(AT_LEAST_MS + 999, honest, 0, max));
         assert_eq!(seen.len(), AT_MOST, "forgotten early");
-        assert!(seen.must_wait(AT_LEAST_MS + 2_000, &mut honest, 0, max), "it clears the old ones out");
-        assert!(!seen.must_wait(AT_LEAST_MS + 2_100, &mut honest, 0, max) && !seen.must_wait(AT_LEAST_MS + 2_100, &mut flood, 0, max));
+        seen.collect(AT_LEAST_MS + 1_000, max, 0);
+        assert!(seen.is_empty() && !seen.must_wait(AT_LEAST_MS + 1_000, flood, LOOK_EVERY, max));
+        assert_eq!(seen.brought.pin().len(), 1, "what was brought a minute ago is forgotten");
     }
 
     /// What a frame pays here, and a nonce holds. Release only, by hand.

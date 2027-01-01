@@ -226,13 +226,30 @@ pub(crate) fn posing_as(sender: &NodeId, from: u64, via: &Arc<GossipAgent>, to: 
     mycelium_core::framing::dispatch_gossip_try_send(&via.task_ctx.gossip_txs, word, via.node_id().id_hash(), ForwardHint::Individual(to.node_id().clone()), &via.task_ctx.kv_state.dropped_frames);
 }
 
+/// `callee` answers a call of `caller`, by a connection that stands: a first call between two nodes that have just met can be lost on a slow machine.
+pub(crate) async fn reached(caller: &Arc<GossipAgent>, callee: &Arc<GossipAgent>) {
+    let mut rx = callee.service().rpc_rx("t.warm");
+    let answers = { let b = Arc::clone(callee); tokio::spawn(async move { while let Some(r) = rx.recv().await { b.service().rpc_respond(&r, r.payload()); } }) };
+    let mut met = false;
+    for _ in 0..60 {
+        met = caller.service().rpc_call(callee.node_id().clone(), "t.warm", Bytes::from_static(b"w"), Duration::from_secs(2)).await.is_ok()
+            && crate::restarted_peer_tests::connected(caller, callee.node_id());
+        if met { break; }
+    }
+    answers.abort();
+    assert!(met, "precondition: a call is answered, by a connection that stands");
+}
+
 /// C, a member that knows the nonce of a call of `caller` that runs at `callee`, tries to have `callee` say that it did not run it: it fills the kind's
 /// queue there and sends the call's nonce in the caller's name, in a frame of its own and in one with the call's nonce. Returns once `callee` has read both.
 #[cfg(feature = "tls")]
 pub(crate) async fn has_a_running_call_refused(c: &Arc<GossipAgent>, caller: &Arc<GossipAgent>, callee: &Arc<GossipAgent>, kind: &'static str, call: u64) {
-    for i in 0..QUEUE { let _ = c.mesh().emit(kind, crate::signal::SignalScope::Individual(callee.node_id().clone()), Bytes::from(format!("{i:08}"))); }
     let of = Arc::from(kind);
-    assert!(until(LONG, || callee.task_ctx.signal_handlers.fill_ratio(&of) >= 1.0).await, "precondition: the queue is full");
+    let full = until(LONG, || {
+        for _ in 0..8 { let _ = c.mesh().emit(kind, crate::signal::SignalScope::Individual(callee.node_id().clone()), Bytes::from_static(b"12345678")); }
+        callee.task_ctx.signal_handlers.fill_ratio(&of) >= 1.0
+    }).await;
+    assert!(full, "precondition: the queue is full");
     // Below the RPC layer, where a node with rules of its own may refuse it.
     let mut seen = callee.mesh().signal_rx("t.behind");
     for nonce in [777_001, call] { posing_as(caller.node_id(), caller.task_ctx.names.mine(), c, callee, kind, nonce, Bytes::copy_from_slice(&call.to_le_bytes())); }
@@ -248,6 +265,7 @@ pub(crate) async fn has_a_running_call_refused(c: &Arc<GossipAgent>, caller: &Ar
 async fn a_member_cannot_have_a_running_call_refused() {
     let (nodes, _) = fleet(3, crate::restarted_tls_tests::over(crate::restarted_tls_tests::tls_dir("oracle"))).await;
     let (a, b, c) = (&nodes[0], &nodes[1], &nodes[2]);
+    reached(a, b).await;
     let mut rx = b.service().rpc_rx(SLOW);
     let calling = { let (a, b) = (Arc::clone(a), b.node_id().clone()); tokio::spawn(async move { a.service().rpc_call(b, SLOW, Bytes::from_static(b"pay"), LONG).await }) };
     let req = tokio::time::timeout(LONG, rx.recv()).await.unwrap().unwrap();
@@ -345,6 +363,29 @@ async fn a_call_when_free_outlasts_a_full_queue() {
     assert_eq!(never, Err(RpcError::Busy));
     assert!((Duration::from_millis(700)..Duration::from_secs(20)).contains(&gave_up), "{gave_up:?}");
     assert_eq!((answer, ran), (Ok(Bytes::from_static(b"yes")), 1));
+}
+
+/// **Nor can the process after it**: the callee ran the call and restarted, so it remembers no nonce. What it says of the call is that it restarted, and the call may have run.
+#[cfg(feature = "tls")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restarted_callee_does_not_speak_for_the_process_before_it() {
+    let over = crate::restarted_tls_tests::over(crate::restarted_tls_tests::tls_dir("oracle-restarted"));
+    let (nodes, ports) = fleet(3, over).await;
+    let [a, b, c]: [_; 3] = nodes.try_into().ok().unwrap();
+    reached(&a, &b).await;
+    let mut rx = b.service().rpc_rx(SLOW);
+    let calling = { let (a, b) = (Arc::clone(&a), b.node_id().clone()); tokio::spawn(async move { a.service().rpc_call(b, SLOW, Bytes::from_static(b"pay"), LONG).await }) };
+    let call = tokio::time::timeout(LONG, rx.recv()).await.unwrap().unwrap().nonce();
+    drop(rx);
+    b.shutdown().await;
+    drop(b);
+    let b = node(ports[1], &crate::restarted_peer_tests::others(&ports, 1), over).await;
+    let _unread = b.service().rpc_rx(SLOW);
+    assert!(until(LONG, || b.peers().len() == 2 && c.connected_peers().contains(b.node_id())).await, "precondition: the new process is met");
+    has_a_running_call_refused(&c, &a, &b, SLOW, call).await;
+    let answer = tokio::time::timeout(LONG, calling).await.unwrap().unwrap();
+    for n in [&a, &b, &c] { n.shutdown().await; }
+    assert!(matches!(answer, Err(RpcError::CalleeRestarted | RpcError::Timeout)), "TWICE: told of a call the last process ran: {answer:?}");
 }
 
 /// **Nor of a call that a node makes to itself**, which goes by no connection.

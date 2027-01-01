@@ -569,6 +569,17 @@ pub async fn handle_connection(
     let session_nodes: Vec<String> = session.as_ref().and_then(|(_, der)| crate::tls::cert_identity(der)).map_or_else(Vec::new, |id| {
         id.node_uris.iter().filter_map(|u| u.strip_prefix("mycelium://")).map(str::to_owned).collect()
     });
+    // The member whose frames these count as: the node its certificate names, or where it comes from.
+    let whose = {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        #[cfg(feature = "tls")]
+        let named = session_nodes.first();
+        #[cfg(not(feature = "tls"))]
+        let named: Option<&String> = None;
+        match named { Some(node) => node.hash(&mut h), None => peer_addr.ip().hash(&mut h) }
+        h.finish()
+    };
     let mut socket = BufReader::with_capacity(8_192, crate::stall::StallGuard::new(socket));
     let frame_progress = crate::stall::StallBound::read_from_config(&task_ctx.config);
     let mut shutdown_rx = shutdown.subscribe();
@@ -619,7 +630,7 @@ pub async fn handle_connection(
         n => Some(Duration::from_secs(n)),
     };
     let mut spoke = false;
-    let (mut frames_read, mut brought) = (0u64, crate::seen::Brought::default());
+    let mut frames_read = 0u64;
     // The node whose `Ping` came here last.
     let mut pinged_by: Option<NodeId> = None;
     // Whether this connection's peer has been answered: its first Ping here gets the ping-back whether or not its
@@ -694,8 +705,8 @@ pub async fn handle_connection(
         // The nonces this node holds have a bound (`seen`). Past it this connection is not read until there is room, and its peer waits.
         frames_read += 1;
         if frames_read.is_multiple_of(crate::seen::LOOK_EVERY) {
-            let full = |brought: &mut crate::seen::Brought, more| seen.must_wait(crate::seen::now_ms(), brought, more, task_ctx.config.max_seen_entries);
-            let mut waits = full(&mut brought, crate::seen::LOOK_EVERY);
+            let full = |more| seen.must_wait(crate::seen::now_ms(), whose, more, task_ctx.config.max_seen_entries);
+            let mut waits = full(crate::seen::LOOK_EVERY);
             if waits { task_ctx.transport_bounds.count_seen_set_wait(&peer_addr); }
             while waits && !*shutdown_rx.borrow() {
                 // It is this node that does not listen: its peer, perhaps a relay that only passes a flood on, is not silent, and not taken out of the peers for it.
@@ -704,7 +715,7 @@ pub async fn handle_connection(
                     stamp_alive(&task_ctx, peer.id_hash());
                 }
                 crate::sim_seam::sleep_ms("connection/seen-set-room", 100).await;
-                waits = full(&mut brought, 0);
+                waits = full(0);
             }
         }
 
