@@ -188,7 +188,8 @@ async fn a_gateway_without_its_journal_reads_a_bounded_number_and_says_what_it_d
     let cancel = n.kv(&own).unwrap();
     let forged = Bytes::from(String::from_utf8_lossy(&cancel).replacen("\"seq\":2", "\"seq\":3", 1));
     assert_ne!(forged, cancel);
-    // As after a restart; its own loop writes nothing for a call it does not hold.
+    // As after a restart, and without its own loop, which writes again what it holds.
+    n.a.shutdown().await;
     call_issuer::test_forget_issued(n.ctx(), &term);
     for key in [&at, &window] {
         member_writes(&n, key, None, 1_000);
@@ -208,7 +209,6 @@ async fn a_gateway_without_its_journal_reads_a_bounded_number_and_says_what_it_d
     let pending = call_issuer::begin_revoke(n.ctx(), &term).unwrap();
     crate::store::apply_and_notify(&n.ctx().kv_state, &crate::framing::make_gossip_update_stamped(&member, 5, Arc::from(at.as_str()), Bytes::from_static(b"~"), false, u64::MAX));
     let held = call_issuer::finish_revoke(n.ctx(), &pending).await;
-    n.a.shutdown().await;
     cleared(&[&n.dir]);
     assert_eq!(found, Ok(true), "its own, among 200 newer ones");
     assert_eq!(hidden, Err(RevokeRefusal::UnknownTerm), "behind 300");
