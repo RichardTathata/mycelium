@@ -189,7 +189,7 @@ impl RouteAsks {
 mod tests {
     use super::*;
 
-    fn id(n: u16) -> NodeId { NodeId::new("127.0.0.1", 20_000 + n).unwrap() }
+    fn id(n: u16) -> NodeId { NodeId::new("127.0.0.1", 15_700 + n).unwrap() }
 
     /// **A member keeps three askers and no more, each for the time it asked, 48 ticks at most.**
     #[test]
