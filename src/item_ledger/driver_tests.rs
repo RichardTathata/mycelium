@@ -795,7 +795,7 @@ impl Played {
         let a = Arc::clone(&agent);
         runtime.block_on(async move {
             a.start().await.unwrap();
-            let mut requests = a.service().rpc_rx("shop.orders");
+            let mut requests = a.service().rpc_rx("shop.orders.store");
             tokio::spawn(async move {
                 while let Some(request) = requests.recv().await {
                     let _ = tell.send(request);
@@ -816,7 +816,7 @@ impl Played {
     fn tell(&self, to: &NodeId) {
         let message = wire::request::<Text>(&Request::State { claim: self.claim.clone(), list: false }).unwrap();
         let (agent, to) = (Arc::clone(&self.agent), to.clone());
-        self.runtime.spawn(async move { agent.service().rpc_call(to, "shop.orders", message, Duration::from_secs(5)).await });
+        self.runtime.spawn(async move { agent.service().rpc_call(to, "shop.orders.store", message, Duration::from_secs(5)).await });
     }
 
     /// The next question what this one is, in less than half a look of the store that asks.
