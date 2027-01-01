@@ -1758,7 +1758,8 @@ pub(crate) fn signed_by_node(ctx: &TaskCtx, domain: &sig::Domain<sig::Fleet>, no
 /// that are to be collected.** `made_ms` is the record's
 /// own word, so whoever kept a copy of a retired key can date a record back and have it taken here. For these that wins nothing: a
 /// use read so is still a use, a release the door's memory does not hold reads as a replayed one, a grant is read here only to
-/// be ended, and what is collected is past the age at which any grant has ended, by the checkpoint's own time and this node's memory. A call's window or checkpoint read so hid its cancel, and a grant's checkpoint blocked its issue: those count under
+/// be ended, and what is collected is past the age at which any grant has ended, by the checkpoint's own time and this node's memory. (A gateway also takes the
+/// records of a call **its memory says is over** for its own so, to delete them.) A call's window or checkpoint read so hid its cancel, and a grant's checkpoint blocked its issue: those count under
 /// today's keys alone.
 #[cfg(all(feature = "gateway", feature = "tls"))]
 pub(crate) fn signed_by_node_once(ctx: &TaskCtx, domain: &sig::Domain<sig::Fleet>, node: &NodeId, payload: &[u8], carried: &str, made_ms: u64) -> bool {

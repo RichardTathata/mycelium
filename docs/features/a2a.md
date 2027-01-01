@@ -71,7 +71,8 @@ is a manual run with a real model.
   recorded on disk before `canceled` is answered, then forwarded to the provider; only the task's creator can cancel
   it, and a cancelled task stays cancelled; a pre-0.2 re-send of a pending task is answered the pending task and
   starts no second call. The answer says what the gateway did, never that the provider stopped —
-  that is `GossipAgent::cancel_call`'s receipt and `GET /stats` `call_cancel_receipts`.
+  that is `GossipAgent::cancel_call`'s receipt and `GET /stats` `call_cancel_receipts`. **After the gateway has restarted**
+  the creator can still cancel, under `[persistence]` ([mandates](mandates.md)); a caller without an identity cannot.
 - **A call withdrawn while it runs is an error, not a result.** When a call's authority lapses, by a cancel or by its caller's
   mandate, before the skill has answered, the send is answered `-32003` with the reason `cancelled`: some or all of the work
   may have been done. A stream ends `failed`, naming it. A skill that ignores the stop, or finishes just after the lapse, is

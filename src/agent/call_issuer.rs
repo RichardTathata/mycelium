@@ -14,9 +14,10 @@
 //! with no round trip.
 //!
 //! The order is the plan's: the gateway's preflight has decided (a refused call never reaches the dispatch); the mint
-//! is drawn inside framing, once the envelope's id is known; then **the first checkpoint and the `window` record are
-//! written durably** (`call/{gateway}/c{n}/checkpoint` and `…/window`); only then is the envelope sent. A write the
-//! disk will not take refuses the dispatch by name (`call_mandate_not_durable`): nothing is sent.
+//! is drawn inside framing, once the envelope's id is known; then **the call is on the gateway's disk**, one synced entry of its own
+//! journal ([`call_journal`](super::call_journal)), and its first checkpoint and `window` record are in the KV
+//! (`call/{gateway}/c{n}/checkpoint` and `…/window`); only then is the envelope sent. An entry the disk will not take
+//! refuses the dispatch by name (`call_mandate_not_durable`): nothing is sent.
 //!
 //! A gateway mints for every protected kind, whatever its own preflight said about `cancellable` (the provider's rule
 //! decides, Q5). It mints nothing it cannot: without a TLS identity, for a call whose operation cannot be derived
@@ -32,13 +33,14 @@
 //!   ([`verified_window`]).
 //!
 //! A record that fails reads as **absent**. `window` has two readers. To the collector its absence moves the floor later,
-//! never earlier: a forged record can only delay collection, never hasten it. To [`begin_revoke`], for a call this process no
-//! longer holds — after a restart —, it says that the call was this gateway's, as the call's checkpoint does: a member that
-//! writes over **both** makes the cancel answer [`RevokeRefusal::UnknownTerm`], and the call runs to the end of its window.
+//! never earlier: a forged record can only delay collection, never hasten it. To [`begin_revoke`], for a call this process does not
+//! hold — after a restart of a gateway without its journal —, it says that the call was this gateway's, as the call's checkpoint does:
+//! a member that writes over **both** then makes the cancel answer [`RevokeRefusal::UnknownTerm`], and the call runs to the end of
+//! its window. With the journal a cancel reads neither.
 //!
 //! # The revoke and the re-assertion
 //!
-//! [`revoke_call`] writes the call's next checkpoint (sequence 2, its term revoked) durably and offers it to this node's
+//! [`revoke_call`] puts the call's next checkpoint (sequence 2, its term revoked) on disk, in the journal, then in the KV, and offers it to this node's
 //! own authority. A provider learns it from the KV (its feeder reads the key only for a window it holds) and its sweep
 //! stops the work — bound 1. The cancel doors (A2A `tasks/cancel`, MCP `notifications/cancelled`,
 //! `GossipAgent::cancel_call`) take the revoke in its two steps: [`begin_revoke`] signs the revoking checkpoint and
@@ -51,8 +53,8 @@
 //! **The gateway re-asserts its checkpoint** (#775's review, H1): it watches its own `call/{self}/` keys, and when one
 //! holds anything but what it wrote — another member's value, a tombstone, its own first checkpoint written back over
 //! the revoking one — it writes its newest again, at a later stamp. What it holds is in memory ([`Issued`], at most
-//! [`MAX_ISSUED_CALLS`]); after a restart it holds nothing and re-asserts nothing (D-4: the KV is the record), which is
-//! stated, not closed.
+//! [`MAX_ISSUED_CALLS`]); after a restart it holds again what its journal says ([`restore`]), and writes both KV records of each
+//! such call again where they are missing or not its own ([`assert_restored`]).
 //!
 //! # The collector (D-5), owner-only
 //!
@@ -198,7 +200,7 @@ pub(crate) struct Issued {
     /// fsync, so a checkpoint in the KV is not, by itself, a checkpoint on disk.
     durable_seq: u64,
     /// The provider the call was sent to — where the cancel-forward goes (I4, PR 3). `None` for a term this process
-    /// learned from the KV after a restart (D-4: nothing is kept), so its cancel reaches the provider only by the KV.
+    /// learned from the KV after a restart without the journal, so its cancel reaches the provider only by the KV.
     target: Option<NodeId>,
 }
 
@@ -207,6 +209,11 @@ pub(crate) struct Issued {
 pub(crate) struct CallIssuer {
     /// Each term this gateway minted and holds, until its window's end + 2·skew.
     issued: papaya::HashMap<String, Issued>,
+    /// Calls whose window has ended and whose KV records are not deleted yet: when each ended. Not counted against
+    /// [`MAX_ISSUED_CALLS`]; at most what was minted within `max_drain_secs` and two collections.
+    ended: papaya::HashMap<String, u64>,
+    /// The same calls on this node's disk, for the next process.
+    pub(crate) journal: super::call_journal::CallJournal,
     /// The collector's and the re-assertion's tasks are started once.
     collector: AtomicBool,
     watcher: AtomicBool,
@@ -299,6 +306,7 @@ pub(crate) fn test_hold_issued(ctx: &TaskCtx, term: &str, until_ms: u64) {
 #[cfg(all(test, feature = "compliance"))]
 pub(crate) fn test_forget_issued(ctx: &TaskCtx, term: &str) {
     ctx.call_issuer.issued.pin().remove(term);
+    ctx.call_issuer.ended.pin().remove(term);
 }
 
 /// Test hook: the checkpoint `seq` of `term` this gateway would sign, written nowhere.
@@ -363,15 +371,41 @@ pub(super) async fn write_durable(ctx: &TaskCtx, key: String, value: Vec<u8>) ->
     written.map(|_| ())
 }
 
-/// **Write a mint's two records durably and hold the call as issued** — before its envelope is sent. `Err`: a record
-/// is not on disk, and the call must not be sent.
+/// Write one of this gateway's own records where the journal already holds what it says: applied and gossiped, without a sync.
+fn write_again(ctx: &TaskCtx, key: String, value: Vec<u8>) -> Result<(), mycelium_core::receipt::ReceiptError> {
+    let key: Arc<str> = Arc::from(key);
+    match mycelium_core::ops::kv_set_reporting(ctx, Arc::clone(&key), Bytes::from(value)).1 {
+        Some(mycelium_core::receipt::LocalApplication::Refused) => {
+            Err(mycelium_core::receipt::ReceiptError::StoreFull { key, cap: ctx.kv_state.max_store_entries })
+        }
+        _ => Ok(()),
+    }
+}
+
+/// **Put a mint on disk and hold the call as issued** — before its envelope is sent. `Err`: it is not on disk, and the call must
+/// not be sent.
+///
+/// On disk it is one entry of the gateway's own journal ([`call_journal`](super::call_journal)), with the provider and the digest of
+/// what the door calls it; the two KV records follow unsynced, since a restart makes them again from that. A gateway without
+/// the journal writes the two records synced instead, as `[persistence]` lets it.
 /// `Err(StoreFull)`: the store refused a record at its live-entry cap (ER43's review, M3) — answered `store_full`.
 pub(crate) async fn record(ctx: &TaskCtx, minted: Minted) -> Result<(), mycelium_core::receipt::ReceiptError> {
     let gateway = node_principal(&ctx.node_id);
     #[cfg(test)]
     let started = mycelium_core::sim_seam::mono_instant();
-    write_durable(ctx, call_checkpoint_key(&gateway, &minted.term), minted.checkpoint).await?;
-    write_durable(ctx, call_window_key(&gateway, &minted.term), minted.window).await?;
+    let (cp_key, window_key) = (call_checkpoint_key(&gateway, &minted.term), call_window_key(&gateway, &minted.term));
+    let journal = &ctx.call_issuer.journal;
+    if journal.is_open() {
+        let handle = super::call_cancel::door_handle();
+        journal.issued(&minted.term, &minted.target, minted.at_ms, minted.until_ms, handle.as_ref()).await.map_err(|e| {
+            mycelium_core::receipt::ReceiptError::DurabilityNotEstablished { persistence_configured: true, reason: e.to_string() }
+        })?;
+        write_again(ctx, cp_key, minted.checkpoint)?;
+        write_again(ctx, window_key, minted.window)?;
+    } else {
+        write_durable(ctx, cp_key, minted.checkpoint).await?;
+        write_durable(ctx, window_key, minted.window).await?;
+    }
     #[cfg(test)]
     test_hooks::note_record_latency(&ctx.node_id, started.elapsed());
     ctx.call_issuer.issued.pin().insert(
@@ -401,10 +435,9 @@ pub(crate) enum RevokeRefusal {
 /// this call wrote the revoking checkpoint to disk; `Ok(false)`: this process had already written it durably. A revoke
 /// whose write the disk refused is answered `NotDurable` and stands in this process only; called again it writes the
 /// same checkpoint (its signature is deterministic) and answers `Ok(true)` once the disk takes it — whatever the KV
-/// holds meanwhile, since the re-assertion writes without an fsync (#794's review, K1). After a restart the term is
-/// written again for the same reason.
+/// holds meanwhile, since the re-assertion writes without an fsync (#794's review, K1).
 ///
-/// The term is known from memory, or — after a restart, which keeps nothing in memory (D-4) — from this gateway's
+/// The term is known from memory, which a restart fills from the gateway's journal, or — without the journal — from this gateway's
 /// own verified `window` record and checkpoint in the KV. Two revokes of one term at once make one checkpoint: the
 /// transition to revoked is one papaya `compute` (retry-safe: it reads only its input), and the loser writes the
 /// winner's.
@@ -431,6 +464,7 @@ pub(crate) struct PendingRevoke {
     /// When this gateway reads the call's window as ended (`hlc.decision_now_ms()`): its `valid_until_ms` and twice the
     /// skew, the same past-its-window test as [`reassert`]'s. The cancel-forward is not re-sent past it.
     pub(crate) window_end_ms: u64,
+    until_ms: u64,
     /// Its sequence, and whether this process has written it durably already (then [`finish_revoke`] writes nothing).
     seq: u64,
     on_disk: bool,
@@ -471,7 +505,7 @@ pub(crate) fn begin_revoke(ctx: &TaskCtx, term: &str) -> Result<PendingRevoke, R
                 // What the KV holds after a restart may have come back by gossip from a copy this gateway never
                 // fsynced: nothing is taken as on disk until this process writes it.
                 durable_seq: 0,
-                // Not kept across a restart (D-4): this cancel reaches the provider by the KV only.
+                // The KV does not say it: this cancel reaches the provider by the KV only.
                 target: None,
             };
             // Held from here, so what this process writes durably is remembered (and re-asserted).
@@ -504,11 +538,11 @@ pub(crate) fn begin_revoke(ctx: &TaskCtx, term: &str) -> Result<PendingRevoke, R
     // checkpoint because the re-assertion wrote it without an fsync.
     let on_disk = revoking.durable_seq >= revoking.seq;
     let window_end_ms = revoking.until_ms.saturating_add(2 * skew_ms(ctx));
-    Ok(PendingRevoke { term: term.to_string(), checkpoint: signed, target: revoking.target, window_end_ms, seq: revoking.seq, on_disk, repeat: !won })
+    Ok(PendingRevoke { term: term.to_string(), checkpoint: signed, target: revoking.target, window_end_ms, until_ms: revoking.until_ms, seq: revoking.seq, on_disk, repeat: !won })
 }
 
-/// **The revoke's second step: the revoking checkpoint on disk** — the WAL's required-sync write, which applies it to
-/// the KV and gossips it only once its sync returns. `Ok(true)`: written now; `Ok(false)`: this process had written it
+/// **The revoke's second step: the revoking checkpoint on disk** — an entry of the gateway's journal, synced, and then the KV
+/// record, applied and gossiped only once that sync returns; without the journal, the WAL's required-sync write of the record. `Ok(true)`: written now; `Ok(false)`: this process had written it
 /// durably already. `Err(NotDurable)`: not on disk — it stands in memory, here and wherever it was forwarded.
 pub(crate) async fn finish_revoke(ctx: &TaskCtx, pending: &PendingRevoke) -> Result<bool, RevokeRefusal> {
     if pending.on_disk {
@@ -522,7 +556,17 @@ pub(crate) async fn finish_revoke(ctx: &TaskCtx, pending: &PendingRevoke) -> Res
     }
     let bytes = serde_json::to_vec(&pending.checkpoint).map_err(|e| RevokeRefusal::NotDurable(e.to_string()))?;
     let cp_key = call_checkpoint_key(&node_principal(&ctx.node_id), &pending.term);
-    write_durable(ctx, cp_key, bytes).await.map_err(|e| RevokeRefusal::NotDurable(e.to_string()))?;
+    let journal = &ctx.call_issuer.journal;
+    if journal.is_open() {
+        let at_ms = pending.checkpoint.checkpoint.issued_at_ms;
+        journal.revoked(&pending.term, pending.seq, at_ms, pending.until_ms).await.map_err(|e| RevokeRefusal::NotDurable(e.to_string()))?;
+        // The cancel is on disk: a store that takes no more only leaves the provider to the forward.
+        if let Err(e) = write_again(ctx, cp_key, bytes) {
+            tracing::warn!(term = %pending.term, "a cancel is on disk and was forwarded, and the KV did not take it: {e}");
+        }
+    } else {
+        write_durable(ctx, cp_key, bytes).await.map_err(|e| RevokeRefusal::NotDurable(e.to_string()))?;
+    }
     let written = pending.seq;
     ctx.call_issuer.issued.pin().update(pending.term.clone(), move |i| Issued { durable_seq: i.durable_seq.max(written), ..i.clone() });
     #[cfg(feature = "metrics")]
@@ -566,6 +610,92 @@ pub(crate) fn reassert(ctx: &Arc<TaskCtx>, term: &str) -> bool {
     #[cfg(feature = "metrics")]
     metrics::counter!("mycelium_gateway_call_checkpoints_reasserted_total").increment(1);
     true
+}
+
+/// **Hold again the calls an earlier process issued** whose window has not ended, from the gateway's own journal, and when the others
+/// ended whose records are still to be deleted. Run once at start,
+/// before any door serves; [`assert_restored`] follows once this node can sign.
+pub(crate) fn restore(ctx: &TaskCtx, path: &std::path::Path) {
+    let (now, skew2) = (ctx.hlc.decision_now_ms(), 2 * skew_ms(ctx));
+    let calls = ctx.call_issuer.journal.open(path, now, kept_past_the_window_ms(ctx));
+    let (issued, ended) = (ctx.call_issuer.issued.pin(), ctx.call_issuer.ended.pin());
+    for c in calls {
+        if now > c.until_ms.saturating_add(skew2) {
+            ended.insert(c.term, c.until_ms);
+            continue;
+        }
+        ctx.call_issuer.journal.restored.fetch_add(1, Ordering::Relaxed);
+        let (seq, at_ms) = c.revoked.unwrap_or((1, c.at_ms));
+        issued.insert(c.term, Issued { seq, at_ms, revoked: c.revoked.is_some(), until_ms: c.until_ms, durable_seq: seq, target: Some(c.target) });
+    }
+}
+
+/// **The KV records of the calls [`restore`] took over, written again** where they are missing — they are not synced, so a crash can
+/// lose them — or written over since; and the journal trimmed. On a task of its own: the calls can be cancelled without it.
+pub(crate) fn assert_restored(ctx: &Arc<TaskCtx>) {
+    if ctx.call_issuer.journal.restored.load(Ordering::Relaxed) == 0 {
+        return;
+    }
+    let ctx2 = Arc::clone(ctx);
+    ctx.spawn_task(async move {
+        for (n, term) in ctx2.call_issuer.issued_terms().into_iter().enumerate() {
+            if n > 0 && n.is_multiple_of(COLLECT_PER_YIELD) {
+                tokio::task::yield_now().await;
+            }
+            take_newer(&ctx2, &term).await;
+            assert_again(&ctx2, &term);
+        }
+        trim(&ctx2).await;
+    });
+}
+
+/// **A cancel that the journal does not know and the KV does**: one made while the file could not be read. The checkpoint there counts under this gateway's
+/// present key alone, and only if its sequence is higher; else the gateway would go on from the first, and write it over the cancel when
+/// a member touches the key.
+async fn take_newer(ctx: &TaskCtx, term: &str) {
+    let key = call_checkpoint_key(&node_principal(&ctx.node_id), term);
+    let Some(c) = super::fleet_of(ctx).and_then(|fleet| verified_checkpoint(fleet, &key, &mycelium_core::ops::kv_get(ctx, &key)?, &record_keys(ctx))) else { return };
+    let revoked = c.revoked.iter().any(|t| t.as_str() == term);
+    let until_ms = {
+        let issued = ctx.call_issuer.issued.pin();
+        let taken = issued.compute(term.to_string(), |entry| match entry {
+            Some((_, i)) if i.seq < c.seq => papaya::Operation::Insert(Issued { seq: c.seq, at_ms: c.issued_at_ms, revoked, ..i.clone() }),
+            _ => papaya::Operation::Abort(()),
+        });
+        let papaya::Compute::Updated { new: (_, now), .. } = taken else { return };
+        now.until_ms
+    };
+    if revoked && ctx.call_issuer.journal.revoked(term, c.seq, c.issued_at_ms, until_ms).await.is_ok() {
+        let seq = c.seq;
+        ctx.call_issuer.issued.pin().update(term.to_string(), move |i| Issued { durable_seq: i.durable_seq.max(seq), ..i.clone() });
+    }
+}
+
+/// How long after its window's end this gateway knows of a call: until its KV records are deleted (D-5's floor).
+fn kept_past_the_window_ms(ctx: &TaskCtx) -> u64 {
+    2 * skew_ms(ctx) + ctx.config.max_drain_secs * 1_000
+}
+
+/// Rewrite the journal of the calls held, if it holds twice what they need.
+async fn trim(ctx: &TaskCtx) {
+    let held = ctx.call_issuer.issued.len() + ctx.call_issuer.ended.len();
+    ctx.call_issuer.journal.trim(held, ctx.hlc.decision_now_ms(), kept_past_the_window_ms(ctx)).await;
+}
+
+/// Is `bytes`, at one of the two keys of a call **that this gateway's memory says is over**, a record it signed, under whatever key it had
+/// then? Whoever kept a replaced key wins nothing by it: when the record goes is not the record's to say.
+fn was_own_call_record(ctx: &TaskCtx, key: &str, bytes: &[u8]) -> bool {
+    let Some((gateway, term)) = call_key_names(key) else { return false };
+    let once = |domain, payload: &[u8], sig: &str| super::gateway_caller::signed_by_node_once(ctx, domain, &ctx.node_id, payload, sig, 0);
+    if key.ends_with("/window") {
+        return serde_json::from_slice::<SignedCallWindow>(bytes)
+            .is_ok_and(|s| s.window.gateway == gateway && s.window.term == term && once(&sig::domain::CALL_WINDOW, &window_payload(&s.window), &s.sig));
+    }
+    key.ends_with("/checkpoint")
+        && serde_json::from_slice::<SignedRevocationCheckpoint>(bytes).is_ok_and(|s| {
+            let c = &s.checkpoint;
+            c.authority.as_str() == gateway && c.scope == format!("{CALL_SCOPE_PREFIX}{term}") && once(&sig::domain::MANDATE_CHECKPOINT, &c.canonical_bytes(), &s.signature.to_base64())
+        })
 }
 
 /// **Both records of a call this gateway holds, as it signs them now**: the checkpoint ([`reassert`]), and the window where the KV holds
@@ -664,7 +794,7 @@ pub(crate) async fn collect(ctx: &Arc<TaskCtx>, now_ms: u64) -> Collected {
         }
         // What this process holds says when the call ends, whatever a record says; and while it lasts, its records are kept as they
         // should be.
-        let held = ctx.call_issuer.issued.pin().get(&term).map(|i| i.until_ms);
+        let held = ctx.call_issuer.issued.pin().get(&term).map(|i| i.until_ms).or_else(|| ctx.call_issuer.ended.pin().get(&term).copied());
         if held.is_some_and(|until_ms| now_ms <= until_ms.saturating_add(skew2)) {
             assert_again(ctx, &term);
             continue;
@@ -689,7 +819,8 @@ pub(crate) async fn collect(ctx: &Arc<TaskCtx>, now_ms: u64) -> Collected {
         // Only the two records this gateway writes, and each only if it is this gateway's: a value another member
         // wrote at one of the keys is left alone — read so by the pass, or written there since.
         for (key, bytes, stamp) in &records {
-            let ours = (key.ends_with("/window") && verified_window(ctx, key, bytes).is_some())
+            let ours = (held.is_some() && was_own_call_record(ctx, key, bytes))
+                || (key.ends_with("/window") && verified_window(ctx, key, bytes).is_some())
                 || (key.ends_with("/checkpoint") && fleet.and_then(|f| verified_checkpoint(f, key, bytes, &members)).is_some());
             if ours {
                 if delete(key, *stamp) {
@@ -707,8 +838,17 @@ pub(crate) async fn collect(ctx: &Arc<TaskCtx>, now_ms: u64) -> Collected {
     // `iter` reads the masked pointer: collect the dead terms under one guard, remove them one by one.
     let dead: Vec<String> = ctx.call_issuer.issued.pin().iter().filter(|(_, i)| now_ms > i.until_ms.saturating_add(skew2)).map(|(t, _)| t.clone()).collect();
     for term in dead {
-        ctx.call_issuer.issued.pin().remove(&term);
+        // When it ended is remembered until its records are deleted: after a rotation they do not say so themselves, for the key they
+        // were signed under counts no more.
+        if let Some(i) = ctx.call_issuer.issued.pin().remove(&term) {
+            ctx.call_issuer.ended.pin().insert(term, i.until_ms);
+        }
     }
+    let gone: Vec<String> = ctx.call_issuer.ended.pin().iter().filter(|(_, until_ms)| now_ms > until_ms.saturating_add(skew2).saturating_add(drain_ms)).map(|(t, _)| t.clone()).collect();
+    for term in gone {
+        ctx.call_issuer.ended.pin().remove(&term);
+    }
+    ctx.call_issuer.journal.forget_ended(|term| ctx.call_issuer.issued.pin().contains_key(term));
 
     // `grant/`: this node's own issue records and its own door's markers and releases — only with
     // `collect_expired_records` on. The `call/` half above runs on a minting gateway too (#794's round-2 review, C3).
@@ -826,6 +966,7 @@ pub(crate) fn start_collector(ctx: &Arc<TaskCtx>) -> bool {
                 _ = mycelium_core::sim_seam::sleep_ms("authority/collect", COLLECT_INTERVAL_MS) => {}
             }
             let _ = collect(&ctx2, ctx2.hlc.decision_now_ms()).await;
+            trim(&ctx2).await;
         }
     });
     true

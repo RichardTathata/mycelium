@@ -74,6 +74,8 @@ pub(crate) mod grant_revocations;
 /// A grant request's refusal, signed by the node that answered (#1222).
 #[cfg(all(feature = "gateway", feature = "tls"))]
 pub(crate) mod grant_refusals;
+#[cfg(all(feature = "gateway", feature = "tls"))]
+pub(crate) mod call_journal;
 /// Identity-and-lifecycle I7-S, PR 2: the addressed node's own record of the answers it gave to grant requests — the
 /// spent-decision memory, and the start fence where it cannot remember.
 #[cfg(all(feature = "gateway", feature = "tls"))]
@@ -302,6 +304,9 @@ mod call_mint_tests;
 /// Identity-and-lifecycle I4, PR 3: the cancel doors — the cancel-forward, the receipt, MCP and A2A.
 #[cfg(all(test, feature = "compliance"))]
 mod call_cancel_tests;
+/// The gateway's journal of the calls it issued, over restarts and through the doors.
+#[cfg(all(test, feature = "compliance"))]
+mod call_journal_tests;
 /// B1, PR 2: the cancel-forward and its reply on the control lane.
 #[cfg(all(test, feature = "compliance"))]
 mod call_cancel_lane_tests;
@@ -566,7 +571,7 @@ pub use rbac::{role_key, RoleClaim, SignedRoleClaim, ROLE_PREFIX};
 pub use audit::{
     audit_key, audit_stream_prefix, verify_chain, verify_chain_keys, verify_linked, verify_stream_from_genesis,
     AuditAction, AuditOutcome, AuditRecord, AuditSegments, AuditSigners, AuditSink, AuditTally, AuditVerifyError, SignedAuditRecord,
-    AUDIT_PREFIX, KEY_LINK_TARGET,
+    AUDIT_PREFIX, KEY_LINK_TARGET, JOURNAL_CUT_TARGET,
 };
 #[cfg(feature = "compliance")]
 pub use audit_start::{AuditSealed, ExplainedBranch, BRANCH_TARGET};

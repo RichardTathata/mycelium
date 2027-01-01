@@ -597,7 +597,7 @@ fn reserve_task(
     #[cfg(all(test, feature = "gateway", feature = "tls"))]
     super::call_cancel::test_hooks::RESERVED_TASKS.pin().insert(task_id.to_string(), state.task_ctx.node_id.to_string());
     #[cfg(all(feature = "gateway", feature = "tls"))]
-    let call = Arc::new(super::call_cancel::CallSink::default());
+    let call = Arc::new(super::call_cancel::CallSink::of(super::call_cancel::DOOR_A2A, owner.as_deref(), [task_id, ""]));
     let guard = state.tasks.pin();
     let claimed = guard.compute(task_id.to_string(), |existing| match existing {
         Some((_, t)) if t.owner != *owner => papaya::Operation::Abort(Err(Unclaimable::Foreign)),
@@ -1443,6 +1443,8 @@ async fn handle_tasks_cancel_from(
 ) -> Value {
     let task_id = params.get("id").and_then(|v| v.as_str()).unwrap_or("");
     let owner = task_owner(caller);
+    #[cfg(all(feature = "gateway", feature = "tls"))]
+    take_up_earlier(state, task_id, &owner, asked);
     let render = |generation: Generation, context_id: &str| {
         let canceled = canceled_task(task_id);
         match generation {
@@ -1503,6 +1505,27 @@ async fn handle_tasks_cancel_from(
         Recorded::Gone => jsonrpc_error(id, -32001, "task not found"),
         Recorded::Canceled => jsonrpc_ok(id, render(generation, &context_id)),
     }
+}
+
+/// **A task an earlier process of this gateway sent**, taken up for its creator's cancel: `working`, as the gateway last knew it,
+/// with the handle of its call, so the cancel goes the way of any other. Nothing where the table has the id, or the gateway's
+/// journal holds no such call of `owner`'s that could still run: then the task is not found, as before. Its result is gone with
+/// the earlier process, so `tasks/get` does not take it up.
+#[cfg(all(feature = "gateway", feature = "tls"))]
+fn take_up_earlier(state: &A2aState, task_id: &str, owner: &Option<String>, asked: Option<Generation>) {
+    if state.tasks.pin().contains_key(task_id) {
+        return;
+    }
+    let Some(call) = super::call_cancel::earlier_call(&state.task_ctx, super::call_cancel::DOOR_A2A, owner.as_deref(), [task_id, ""]) else { return };
+    let _ = state.tasks.pin().try_insert(task_id.to_string(), A2aTask {
+        task: Task { id: task_id.to_string(), status: TaskStatus { state: "working".into() }, artifacts: vec![] },
+        context_id: task_id.to_string(),
+        generation: asked.unwrap_or(Generation::Legacy),
+        created_at: mycelium_core::sim_seam::mono_instant(),
+        owner: owner.clone(),
+        pending: Some(RESERVATION_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)),
+        call: Some(call),
+    });
 }
 
 /// What [`record_canceled`] found.
@@ -1586,6 +1609,19 @@ async fn decide_cancel(state: &A2aState, call: &Arc<super::call_cancel::CallSink
             // and the task is kept as it stands — unknown, never the `NotDurable` shape, unless the disk refused too.
             _ if recorded.is_ok() => return DoorSettled::Unknown,
             _ => {}
+        }
+    }
+    // An earlier process's call: nobody here saw how it ended, so the provider's answer says it. `canceled` is what it stopped.
+    // Where it had ended by itself there is no task here any more, as after any task's time.
+    if call.is_earlier() && recorded.is_ok() {
+        match call.forwarded_class(forwards_before, super::call_cancel::CANCEL_FORWARD_TIMEOUT_MS + 1_000).await {
+            Some(CancelClass::Stopped) => {}
+            Some(CancelClass::NotRunning) => {
+                call.forget_earlier(&state.task_ctx);
+                state.tasks.pin().remove(task_id);
+                return DoorSettled::Record("the task is not found".into());
+            }
+            _ => return DoorSettled::Unknown,
         }
     }
     if let Err(e) = recorded {

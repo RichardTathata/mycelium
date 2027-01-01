@@ -69,8 +69,8 @@ work.
   rather than promising none ([what-is-proven § the check-then-act window](../operations/what-is-proven.md#check-then-act-window)).
 - **The `call:` mandate's gateway half** ([§110](../guide/deprecations.md)): with
   [`gateway_mint_call_mandates`](../reference/configuration.md#gateway_mint_call_mandates) on, a gateway mints one
-  for each protected call it dispatches ([`mint`](../../src/agent/call_issuer.rs)), writes its checkpoint and
-  a signed `window` record durably before sending the call, re-asserts its checkpoint when another value lands at
+  for each protected call it dispatches ([`mint`](../../src/agent/call_issuer.rs)), puts the call on its own disk and writes its
+  checkpoint and a signed `window` record before sending it, re-asserts its checkpoint when another value lands at
   its key, and collects the `call/` and `grant/` families past D-5's floor (`max_drain_secs`,
   `grant_retention_secs`). Tests: [`src/agent/call_mint_tests.rs`](../../src/agent/call_mint_tests.rs).
 - **Cancelling a call** ([§114](../guide/deprecations.md)): A2A `tasks/cancel`, MCP `notifications/cancelled` at
@@ -92,6 +92,23 @@ work.
   negative), `Forgotten` where the provider saw the call and no longer keeps how it ended (#956). A `not_running`
   is read only from the first attempt of the term's first forward: answered to a repeated cancel or a re-send it is
   `Forgotten`, since the earlier forward may have stopped the work and the provider evicted that stop's record. Tests: [`src/agent/call_cancel_tests.rs`](../../src/agent/call_cancel_tests.rs).
+- **After a gateway's restart its calls can still be cancelled**, under `[persistence]`: by the same principal, with the task id or the
+  MCP session and request id it used, or by `cancel_call`, for as long as the call's window lasts. Before a call is sent the gateway
+  writes one synced entry to a journal of its own ([`call_journal.rs`](../../src/agent/call_journal.rs)): the call's term, its provider,
+  its window, and a salted digest of who asked for it under which id, never the names themselves. No member can write there, so a
+  member that writes over the call's records in the KV stops no cancel; the gateway writes them again.
+  - `tasks/cancel` answers `canceled` where the provider stopped the work, `-32001` where the work had ended by itself, and
+    delivery-unknown for anything else. The result of a call from before the restart is lost: `tasks/get` does not find it, and after a cancel whose
+    outcome is not known it reads `working`, as the gateway last knew it.
+  - An id given to another call after the restart means that call, once that call is on the gateway's disk. One that is refused leaves the
+    earlier call its name. A caller with no identity cannot cancel after a restart.
+  - Without `[persistence]`, or where the journal cannot be read, only `cancel_call` works, from the KV records, and it does not know the
+    provider: the revocation reaches it by gossip. The start is not refused; `GET /stats` `call_journal` and `mycelium doctor` say it.
+  - After one failed write the journal takes nothing more: each new call is refused `call_mandate_not_durable` until a restart, and
+    `call_journal.open` is `false`. Behind thousands of calls that wait for the disk, a cancel can take longer than its entry may, and is
+    answered as not durable; the provider has it all the same.
+  - The gateway cancels nothing by itself when it comes back.
+  Tests: [`src/agent/call_journal_tests.rs`](../../src/agent/call_journal_tests.rs).
 - **An unanswered cancel-forward is sent again** (identity-and-lifecycle §9 O13, the maintainer's decision of
   2026-11-22): the forward is a best-effort signal on the gateway's outbound queues, which drop a frame when full, so
   the gateway re-sends until the provider answers, on a back-off it paces itself: 500 ms, each gap twice the last, to
@@ -171,7 +188,7 @@ work.
   its caller **nothing** — no acknowledgement, not a "not durable" one — and has no record of the revocation after its
   restart; the provider holds it in memory only (D-4), and after a provider restart the call, presented again inside
   its window, is admitted. Such a cancel lasts as long as the provider process that holds it, at most to the call's
-  window. A cancel asked again writes it durably and the KV then stops the call
+  window. A cancel asked again writes it durably, forwards it, and stops the call
   (`a_gateway_crash_between_the_forward_and_the_sync_leaves_no_record_and_a_restarted_provider_admits_the_call_again`)
   ([ledger](../operations/what-is-proven.md#call-cancel-behind-collector)).
 - **Closed for the `call:` mandate by §9 O11** (identity-and-lifecycle): the revocation no longer waits a sync per

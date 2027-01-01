@@ -72,6 +72,9 @@ pub struct Persistence {
     /// The read-only bit of the path's mode when it exists; absent when it does not. The mode, not an
     /// access check: a directory another user owns can read writable here and refuse this one.
     pub mode_readonly: Option<bool>,
+    /// What the node could not read of a journal it starts without, and what that costs: the calls a gateway issued.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub issued_calls: Option<String>,
 }
 
 /// When a node's certificate ends.
@@ -276,6 +279,12 @@ fn run_inner(config_path: Option<&Path>, attach: Option<Attach<'_>>) -> Doctor {
     // then runs as the embedder wrote it (a journal it opens is opened). The same `preflight()` and `profile_check()`
     // that `start()` runs, in its order; the report taken between them as `start()` takes it — except that `started`
     // reads false here, which the report records.
+    #[cfg(all(feature = "gateway", feature = "tls"))]
+    if cfg.gateway_mint_call_mandates
+        && let Some(p) = &mut d.persistence
+    {
+        p.issued_calls = crate::agent::call_journal::finding(&crate::agent::call_journal::path(&p.base_path, &node));
+    }
     let agent = GossipAgent::new(node, cfg);
     let agent = match attach {
         Some(attach) => attach(agent),
@@ -474,6 +483,7 @@ fn inspect_persistence(base: &Path) -> Persistence {
         exists: meta.is_some(),
         is_dir: meta.as_ref().is_some_and(|m| m.is_dir()),
         mode_readonly: meta.map(|m| m.permissions().readonly()),
+        issued_calls: None,
     }
 }
 
@@ -580,6 +590,9 @@ impl Doctor {
                 if !p.exists { "absent (doctor creates nothing it keeps — a probe file is created and removed to test writability; start() would)" } else if !p.is_dir { "exists and is not a directory (start() would refuse)" } else { "exists" },
                 match p.mode_readonly { Some(true) => ", read-only by its mode bits", _ => "" }
             );
+            if let Some(finding) = &p.issued_calls {
+                let _ = writeln!(s, "  {finding}");
+            }
         }
         let _ = writeln!(s, "effective configuration ({} fields):", self.effective.len());
         for f in &self.effective {

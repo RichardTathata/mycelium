@@ -134,7 +134,7 @@ impl<'a> StartGuard<'a> {
         #[cfg(feature = "tls")]
         released.journals.extend([ctx.identity_ledger.close_journal(), ctx.client_certs.close_journal()].into_iter().flatten());
         #[cfg(all(feature = "gateway", feature = "tls"))]
-        released.journals.extend([ctx.grant_uses.close_journal(), ctx.grant_decisions_spent.close_journal()].into_iter().flatten());
+        released.journals.extend([ctx.grant_uses.close_journal(), ctx.grant_decisions_spent.close_journal(), ctx.call_issuer.journal.close()].into_iter().flatten());
         ctx.started.store(false, Ordering::Release);
         released.wal = self.wal.take();
         self.released = true;
@@ -948,6 +948,11 @@ impl GossipAgent {
                         reason: format!("the grant-decision journal {} cannot be opened: {e}", path.display()),
                     });
                 }
+                // The calls this gateway issued before the restart, held again before a door serves, so that they can be
+                // cancelled. A file that does not read never refuses the start.
+                if self.config.gateway_mint_call_mandates {
+                    super::call_issuer::restore(&self.task_ctx, &super::call_journal::path(&pcfg.base_path, &self.node_id));
+                }
             }
             wal_dir = Some((dir, ownership));
         }
@@ -1285,6 +1290,8 @@ impl GossipAgent {
         // overwrote its own genesis record (see `audit::restore_chain_head`).
         // (#995's head journal was read, and opened for a sink, by `start_prepare`, #1069.)
         #[cfg(feature = "compliance")]
+        let of_the_audit = audit_history.as_ref().map(|h| Arc::clone(&h.journal)).into_iter().chain(audit_head_journal.as_ref().and_then(|h| h.journal.clone())).collect();
+        #[cfg(feature = "compliance")]
         if self.task_ctx.tls.get().is_some() {
             if let Some(opened) = audit_history {
                 self.task_ctx.audit_history.install(opened);
@@ -1319,6 +1326,9 @@ impl GossipAgent {
         if let Some((socket, udp_addr)) = swim_socket {
             self.start_swim_listener(socket, udp_addr);
         }
+        // The calls the journal gave back are held already; their KV records are written again on a task.
+        #[cfg(all(feature = "gateway", feature = "tls"))]
+        super::call_issuer::assert_restored(&self.task_ctx);
         #[cfg(feature = "gateway")]
         if let Some((prepared, built)) = gateway {
             let srx   = self.shutdown_tx.subscribe();
@@ -1466,6 +1476,11 @@ impl GossipAgent {
                     ctx.audit_sink_unmirrored.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
             });
+        }
+        // Once the sink takes records, for it is to have these too.
+        #[cfg(feature = "compliance")]
+        if self.task_ctx.tls.get().is_some() {
+            super::audit::tell_what_was_cut(&self.task_ctx, of_the_audit);
         }
         // After the drain, so that a sink gets the record this may seal.
         #[cfg(feature = "compliance")]
@@ -2274,7 +2289,7 @@ impl GossipAgent {
         // Critique plan row CR2: and the grant-use journal; identity-and-lifecycle I7-S, PR 2: and the grant-decision
         // journal.
         #[cfg(all(feature = "gateway", feature = "tls"))]
-        journals.extend([self.task_ctx.grant_uses.close_journal(), self.task_ctx.grant_decisions_spent.close_journal()].into_iter().flatten());
+        journals.extend([self.task_ctx.grant_uses.close_journal(), self.task_ctx.grant_decisions_spent.close_journal(), self.task_ctx.call_issuer.journal.close()].into_iter().flatten());
         // #1069: an append still in flight (the revocation fold's anchor appends, a client certificate's publish) holds
         // its own handle, and the journal's lock goes only with the last one — waited for, bounded, so a new agent
         // over the same directory in this process is not refused the journal.

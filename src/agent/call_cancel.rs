@@ -19,8 +19,8 @@
 //!   that made no such promise is [`CancelClass::Unbounded`]: asked to stop, its end not the provider's to confirm.
 //! - **The receipt names its rung and nothing above it** (the receipts ADR, `docs/design/contracts-receipts.md`):
 //!   no answer in time is [`CancelClass::DeliveryUnknown`], never a negative — the revocation is recorded and
-//!   reaches the provider by the KV as well — and a gateway that does not know where the call went (it restarted:
-//!   D-4 keeps nothing) says [`CancelClass::NotForwarded`].
+//!   reaches the provider by the KV as well — and a gateway that does not know where the call went (it restarted without
+//!   its journal of calls, [`call_journal`](super::call_journal)) says [`CancelClass::NotForwarded`].
 //!
 //! # What a caller of `cancel_call` is answered (§9 O10)
 //!
@@ -31,7 +31,7 @@
 //! | on disk | answered | `Ok(CancelReceipt)`, the provider's class |
 //! | on disk | no answer in [`CANCEL_FORWARD_TIMEOUT_MS`], or not sent (no target known) | `Ok(CancelReceipt)`, `DeliveryUnknown` or `NotForwarded` — the KV carries it |
 //! | refused | answered, or not | `Err(CancelRefusal::NotDurableForwarded { class, .. })`: the provider's class beside the refusal (#821's review, F2); call again to write it (idempotent, the forward sent again) |
-//! | the gateway crashes before it returns | sent, perhaps answered | **no answer at all**: the revocation is in no KV after the restart, and the provider holds it in memory only (D-4) — after a provider restart the call, re-presented inside its window, is admitted |
+//! | the gateway crashes before it returns | sent, perhaps answered | **no answer at all**: the revocation is on no disk after the restart, and the provider holds it in memory only (D-4) — after a provider restart the call, re-presented inside its window, is admitted |
 //!
 //! A door ([`begin_door_cancel`]) forwards on a task of its own at once. **Its answer is bounded** (§9 O17, the
 //! maintainer's decision of 2026-12-17): the durable write runs on a task of its own and is never dropped by the bound —
@@ -72,6 +72,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use serde_json::{json, Value};
 
+use super::call_journal::CallHandle;
 use super::gateway_authority::CallRevocationHeld;
 use super::gateway_caller::node_principal;
 use super::TaskCtx;
@@ -283,8 +284,8 @@ pub enum CancelClass {
     /// No answer within [`CANCEL_FORWARD_TIMEOUT_MS`] — **not a negative**: the forward or its answer may be lost, or
     /// the provider may predate the cancel-forward. The revocation reaches it by the KV, within bound 1.
     DeliveryUnknown,
-    /// This gateway does not know which provider the call went to (it restarted since the mint: nothing is kept,
-    /// D-4), so nothing was forwarded; the revocation reaches the provider by the KV.
+    /// This gateway does not know which provider the call went to (it restarted since the mint, and has no journal of its
+    /// calls), so nothing was forwarded; the revocation reaches the provider by the KV.
     NotForwarded,
 }
 
@@ -861,6 +862,11 @@ pub(crate) enum Parked {
 #[derive(Default, Debug)]
 pub(crate) struct CallSink {
     term: OnceLock<String>,
+    /// What the door calls this call by, for the gateway's journal; `None` for a caller with no identity, which nobody could ask for
+    /// again.
+    handle: Option<CallHandle>,
+    /// The call is an earlier process's, so no send of it can answer here.
+    earlier: bool,
     cancelled: AtomicBool,
     /// What the provider answered each of the door's forwards, by the order they were noted (#821's review, F1): the
     /// `/a2a` door reads it to tell the stop's own answer from a call that completed on its own. Every forward's answer
@@ -889,6 +895,30 @@ pub(crate) struct CallSink {
 }
 
 impl CallSink {
+    /// The handle on a call `door` is about to dispatch for `principal`, which its client calls `names`.
+    pub(crate) fn of(door: &'static str, principal: Option<&str>, names: [&str; 2]) -> Self {
+        Self { handle: call_handle(door, principal, names), ..Self::default() }
+    }
+
+    /// The handle on a call an earlier process of this gateway sent.
+    fn of_earlier(term: String, handle: CallHandle) -> Self {
+        Self { term: OnceLock::from(term), earlier: true, handle: Some(handle), ..Self::default() }
+    }
+
+    /// What this call's client calls it names no call of an earlier process any more.
+    #[cfg_attr(not(feature = "a2a"), allow(dead_code))] // the `/a2a` door's, for a call that had ended
+    pub(crate) fn forget_earlier(&self, ctx: &TaskCtx) {
+        if let Some(handle) = &self.handle {
+            ctx.call_issuer.journal.forget(handle);
+        }
+    }
+
+    /// Whether an earlier process of this gateway sent the call.
+    #[cfg_attr(not(feature = "a2a"), allow(dead_code))] // read by the `/a2a` door's `decide_cancel`
+    pub(crate) fn is_earlier(&self) -> bool {
+        self.earlier
+    }
+
     /// The term the dispatch minted, once it has.
     pub(crate) fn term(&self) -> Option<&str> {
         self.term.get().map(String::as_str)
@@ -1158,6 +1188,30 @@ pub(crate) fn begin_door_cancel(ctx: &Arc<TaskCtx>, sink: &Arc<CallSink>) -> Res
     Ok(Some(pending))
 }
 
+/// What `door` calls a call of `principal`'s by. `None` for `anonymous`: whoever asked after a restart would be let cancel it.
+fn call_handle(door: &'static str, principal: Option<&str>, names: [&str; 2]) -> Option<CallHandle> {
+    let principal = principal.filter(|p| *p != super::gateway_caller::PRINCIPAL_ANONYMOUS)?;
+    Some(CallHandle { door, principal: principal.to_string(), names: names.map(str::to_string) })
+}
+
+/// What the door calls the call being dispatched by, if a door scoped it.
+pub(crate) fn door_handle() -> Option<CallHandle> {
+    CALL_SINK.try_with(|sink| sink.handle.clone()).ok().flatten()
+}
+
+/// **A call of an earlier process that `principal` names so at `door`**, as the door's own handle: its cancel is
+/// [`begin_door_cancel`]'s like any other.
+pub(crate) fn earlier_call(ctx: &TaskCtx, door: &'static str, principal: Option<&str>, names: [&str; 2]) -> Option<Arc<CallSink>> {
+    let handle = call_handle(door, principal, names)?;
+    let term = ctx.call_issuer.journal.earlier(&handle)?;
+    Some(Arc::new(CallSink::of_earlier(term, handle)))
+}
+
+/// The doors, as a [`CallHandle`] names them.
+#[cfg_attr(not(feature = "a2a"), allow(dead_code))]
+pub(crate) const DOOR_A2A: &str = "a2a";
+pub(crate) const DOOR_MCP: &str = "mcp";
+
 // ── the `/mcp` door's table ─────────────────────────────────────────────────────────────────────────────────────
 
 /// The `/mcp` door's key for one call: the caller's principal, the `Mcp-Session-Id` it sent (empty without one) and
@@ -1256,7 +1310,7 @@ pub(crate) fn register_mcp_call(ctx: &Arc<TaskCtx>, key: McpCallKey) -> Option<M
             return None;
         }
     }
-    let sink = Arc::new(CallSink::default());
+    let sink = Arc::new(CallSink::of(DOOR_MCP, Some(&key.0), [&key.1, &key.2]));
     match t.calls.pin().try_insert(key.clone(), McpCall { sink: Arc::clone(&sink), at_ms: now }) {
         Ok(_) => Some(McpRegistration { ctx: Arc::clone(ctx), key, sink }),
         Err(_) => {
@@ -1275,10 +1329,12 @@ fn reserve(count: &std::sync::atomic::AtomicUsize) -> bool {
 /// **`notifications/cancelled` at `/mcp`**: the caller's own call of that key is cancelled — its term revoked and
 /// forwarded at once, and its durable write started on a task of its own (§9 O17: the door's `202` names only
 /// "accepted", so it does not wait for the disk; the write is never dropped, and a refusal is logged). A key that
-/// names no call in flight (another principal's, a finished one) is counted and cancels nothing. `Ok(None)`: unmatched.
+/// names no call in flight (another principal's, a finished one) is counted and cancels nothing. `Ok(None)`: unmatched. After a
+/// restart the key finds a call of the earlier process too, until the client gives another call that id.
 pub(crate) fn cancel_mcp_call(ctx: &Arc<TaskCtx>, key: &McpCallKey) -> Result<Option<DoorCancel>, CancelRefusal> {
     let t = &ctx.call_issuer.mcp_cancels;
-    let Some(sink) = t.calls.pin().get(key).map(|c| Arc::clone(&c.sink)) else {
+    let held = t.calls.pin().get(key).map(|c| Arc::clone(&c.sink));
+    let Some(sink) = held.or_else(|| earlier_call(ctx, DOOR_MCP, Some(&key.0), [&key.1, &key.2])) else {
         t.unmatched.fetch_add(1, Ordering::Relaxed);
         #[cfg(feature = "metrics")]
         metrics::counter!("mycelium_gateway_mcp_cancels_unmatched_total").increment(1);
