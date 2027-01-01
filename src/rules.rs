@@ -37,7 +37,7 @@ pub static RULES: &[RuleDescriptor] = &[
         effects: &["delivery to local handlers; the sender log"],
         guards: &[Guard::Other], may_trigger: &["signal.suppression"], may_inhibit: &[], depends_on: &["signal.forwarding"],
         symbol: "ops::deliver_locally", docs: "docs/guide/03-signals.md",
-        tests: &["individual_scope_bypasses_opacity", "boundary_transition_signals_are_never_locally_shed", "test_group_quorum_excludes_ex_member"], trace: Partial("refusals and sheds only; an admitted signal is the hot path and records nothing"),
+        tests: &["individual_scope_bypasses_opacity", "boundary_transition_signals_are_never_locally_shed", "test_group_quorum_excludes_ex_member"], trace: Partial("refusals and sheds only; an admitted signal is the hot path and records nothing. Of those that arrived from another node, one record for each kind and scope a minute, and a count (`DecisionSink::repeats`)"),
         summary: "Admission is scoped (Cluster · Group · Individual) and shed under load — except Individual and the boundary transitions; shedding happens before the sender is recorded.",
     },
     RuleDescriptor {

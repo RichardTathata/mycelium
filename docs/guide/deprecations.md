@@ -14009,3 +14009,17 @@ import_2_x orders.sqlite --write
 
 - ***Check:*** the first open after the upgrade succeeds, and an operation of the past is answered `Replayed`.
 - **Code:** `src/effects/history.rs`, `mycelium-effects/src/sqlite.rs`, `mycelium-effects/examples/import_2_x.rs`.
+
+## 311. The decision trace says when a signal from another node was turned down (3.0.0)
+
+The trace of `signal.admission` held only signals that a node sent itself. One that arrived from another node and was refused, or shed under load, left
+nothing, so a node that ignored a peer said nothing about it. Now it is recorded: one record for each kind and scope a minute, and a count of those
+that followed (`DecisionSink::repeats`, and in `stats_json`).
+
+**What you do.** Nothing, unless your code writes out a `SinkStats` field by field: it has `repeated`, `repeat_no_room` and `repeat_contended`.
+They are not part of `DecisionSink::dropped`.
+
+**Will the compiler tell me?** Yes, for such a literal.
+
+- ***Check:*** with a sink attached, a signal to a group this node is not in leaves one `signal.admission` record, `scope_not_admitted`.
+- **Code:** `mycelium-core/src/decision.rs` (`record_repeating`), `mycelium-core/src/ops.rs` (`note_not_delivered`).

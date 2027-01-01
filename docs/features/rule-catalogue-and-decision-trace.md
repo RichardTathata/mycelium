@@ -36,6 +36,9 @@ This feature is turned on in code; the catalogue needs nothing.
   `explain_a_trace_as_json_matches_its_golden` in [`tests/cli_json.rs`](../../tests/cli_json.rs)).
 - A run recorded with `GOSSIP_RECORD_BUNDLE_DIR` — only in a binary built with `sim` — carries the trace into its
   bundle as `decisions.jsonl` beside `coverage.json` ([replay bundles](replay.md)).
+- [`DecisionSink::record_repeating`](../../mycelium-core/src/decision.rs): for a decision that others can cause as often as they like. One
+  record stands for all like it in a minute, and `DecisionSink::repeats` says how many followed; the first of the next minute says it too. Signals
+  that arrived from another node and were refused or shed are recorded so. `stats_json` carries the counts.
 - `admission_records_refusals_and_sheds_only_and_changes_no_delivery`, in
   [`mycelium-core/src/ops.rs`](../../mycelium-core/src/ops.rs): with a sink and without, the same delivery; a shed and
   a refusal recorded with their reasons, an admitted signal recording nothing.
@@ -56,6 +59,13 @@ fails when a descriptor moves and the checked-in catalogue does not.
   record that dropped inputs is `indeterminate`, counted against `reproduces()` (engineering review ER32).
 
 - No guarantee or rule id of its own: the catalogue lists the rules, and the trace changes none of them.
+- **A member cannot fill the trace with signals that a node turns down:** at most 64 kinds of them are told apart at once, and at most a sixteenth of
+  the trace's records are theirs until it is drained. After that a known kind is still counted, and a new one in `repeat_no_room`. Their text is cut
+  to 64 bytes (`ten_thousand_refused_signals_leave_one_record_and_change_no_delivery`, in [`src/lib_tests.rs`](../../src/lib_tests.rs)). Nor can it
+  make the trace lose other decisions, since counting takes a lock of its own
+  (`counting_a_repeating_decision_and_keeping_another_share_no_lock`). What it can do is to take the 64 places, so that other refusals are only
+  counted for a minute, or until the next drain. A signal
+  for another node is passed on and refused by nobody, so it leaves no record.
 - **Not built:** a trace of the rules marked catalogue only; a trace that is complete under load (it is a prefix
   with drop counts); a whole agent's replay decision for decision beyond what the scheduler seam covers
   ([what-is-proven § a persisted node's recording](../operations/what-is-proven.md#persisted-node-s-recording-replays-decision)).

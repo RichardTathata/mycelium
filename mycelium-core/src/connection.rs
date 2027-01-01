@@ -1227,6 +1227,7 @@ pub async fn handle_connection(
                 // channels fill up the boundary probabilistically blocks admission,
                 // shedding load to less-busy peers without coordination.
                 if signal_boundary.read().admits(&scope) {
+                    let mut fill = 0.0;
                     let admit = match &scope {
                         SignalScope::Individual(_) => true,
                         // Layer III's messages are never shed (`signal::never_shed`): a full channel still drops them,
@@ -1234,8 +1235,8 @@ pub async fn handle_connection(
                         _ if crate::signal::never_shed(&kind) => true,
                         _ => {
                             let handler_fill = signal_handlers.fill_ratio(&kind);
-                            let combined = handler_fill.max(crate::framing::gossip_shard_fill(&gossip_txs));
-                            combined == 0.0 || fastrand::f32() >= combined
+                            fill = handler_fill.max(crate::framing::gossip_shard_fill(&gossip_txs));
+                            fill == 0.0 || fastrand::f32() >= fill
                         }
                     };
                     if admit {
@@ -1290,7 +1291,10 @@ pub async fn handle_connection(
                         // Shed: no subscriber here sees it, and its nonce is already in the seen-set, so a
                         // relayed copy is a duplicate. Counted by door, and by kind for a watched kind.
                         signal_handlers.count_drop(&kind, crate::signal::SignalDropDoor::ShedInbound);
+                        crate::ops::note_not_delivered(&task_ctx, &kind, &scope, Some(fill));
                     }
+                } else {
+                    crate::ops::note_not_delivered(&task_ctx, &kind, &scope, None);
                 }
                 // Always forward — epidemic propagation regardless of scope.
                 // Signal frames have variable-length scope so TTL cannot be decremented

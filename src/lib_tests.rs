@@ -7182,6 +7182,86 @@ async fn a_signal_admission_record_carries_its_catalogued_revision() {
     crate::rules::assert_catalogued_revisions(&records, &["signal.admission"]);
 }
 
+/// The trace of a node that turned down what another sent (#1250): it held only refusals of the node's own signals, so a
+/// node that ignored a peer said nothing. Seen failing first, with the receive path's two calls taken out.
+#[tokio::test]
+async fn a_group_signal_from_another_node_that_is_refused_is_in_the_trace() {
+    let (port_a, port_b) = (alloc_port(), alloc_port());
+    let id_a = NodeId::new("127.0.0.1", port_a).unwrap();
+    let start = |port, contacts: Vec<NodeId>| {
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = port;
+        cfg.bootstrap_peers = contacts;
+        cfg.health_check_interval_secs = 1;
+        cfg.health_check_max_jitter_ms = 50;
+        GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg)
+    };
+    let (a, b) = (start(port_a, vec![]), start(port_b, vec![id_a]));
+    let sink = Arc::new(mycelium_core::decision::DecisionSink::default());
+    b.with_decision_trace(Arc::clone(&sink));
+    a.start().await.unwrap();
+    b.start().await.unwrap();
+    let recorded = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            // Again until the path is up: a signal sent before is lost.
+            let _ = a.mesh().emit("grid/charge", SignalScope::Group(Arc::from("batteries")), b"now".to_vec());
+            if let Some(r) = sink.snapshot().into_iter().find(|r| r.rule == "signal.admission") { break r; }
+            time::sleep(Duration::from_millis(50)).await;
+        }
+    }).await.expect("the refusal is recorded");
+    assert_eq!((recorded.reason.as_str(), recorded.target.as_deref()), ("scope_not_admitted", Some("grid/charge")));
+    assert_eq!(recorded.inputs.iter().map(|i| i.value.as_str()).collect::<Vec<_>>(), ["Group(batteries)"], "the scope, and no fill: nobody read one");
+    crate::rules::assert_catalogued_revisions(&[recorded], &["signal.admission"]);
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// What a peer can cause as often as it likes leaves one record with a count (#1250): ten thousand refused signals push out
+/// nothing, one for another node is no refusal, one shed on arrival is recorded as shed, and delivery is as before. Seen
+/// failing first, with the receive path's two calls taken out.
+#[tokio::test]
+async fn ten_thousand_refused_signals_leave_one_record_and_change_no_delivery() {
+    use mycelium_core::decision::{DecisionRecord, DecisionSink, OutcomeKind};
+    let port = alloc_port();
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = port;
+    let node = GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg);
+    let sink = Arc::new(DecisionSink::default());
+    sink.record(DecisionRecord::new("prov.self_election", 1, "round 1", OutcomeKind::Action, "elected")).unwrap();
+    node.with_decision_trace(Arc::clone(&sink));
+    let mut told = node.mesh().signal_rx("told");
+    let _full = node.mesh().signal_rx_with_capacity("work", 4);
+    node.start().await.unwrap();
+
+    let mut sock = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let sender = NodeId::new("127.0.0.1", 1).unwrap();
+    let signal = |kind: &str, scope: SignalScope| WireMessage::Signal {
+        ttl: 1, nonce: fastrand::u64(1..), from: 1, to: 0, sender: sender.clone(), scope,
+        kind: Arc::from(kind), payload: Bytes::from_static(b"x"), hlc_seq: None,
+    };
+    for _ in 0..10_000 {
+        send_wire(&mut sock, &signal("task", SignalScope::Group(Arc::from("not-mine")))).await;
+    }
+    send_wire(&mut sock, &signal("task", SignalScope::Individual(NodeId::new("127.0.0.1", 2).unwrap()))).await;
+    // The queue takes four and nobody reads it: from then on every one is shed.
+    for _ in 0..40 {
+        send_wire(&mut sock, &signal("work", SignalScope::Cluster)).await;
+    }
+    // One connection is read in order: when this has come, all of the above have been.
+    send_wire(&mut sock, &signal("told", SignalScope::Cluster)).await;
+    let last = tokio::time::timeout(Duration::from_secs(60), told.recv()).await.expect("delivered as before").unwrap();
+    assert_eq!(&*last.kind, "told");
+
+    let records = sink.snapshot();
+    let said: Vec<(&str, &str)> = records.iter().map(|r| (r.rule.as_str(), r.reason.as_str())).collect();
+    assert_eq!(said, [("prov.self_election", "elected"), ("signal.admission", "scope_not_admitted"), ("signal.admission", "shed_under_load")]);
+    let of = |reason: &str| sink.repeats().into_iter().find(|r| r.reason == reason).map_or(0, |r| r.followed);
+    assert_eq!(of("scope_not_admitted"), 9_999, "the signal for another node is not among them");
+    assert!(of("shed_under_load") >= 30, "{}", of("shed_under_load"));
+    assert_eq!(sink.dropped(), 0);
+    node.shutdown().await;
+}
+
 #[tokio::test]
 async fn test_signal_group_blocked_when_not_member() {
     let agent = make_agent();
