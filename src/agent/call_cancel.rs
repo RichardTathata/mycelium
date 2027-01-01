@@ -655,6 +655,11 @@ pub(super) async fn forward_once(
 /// verifies it as the first. It is signed afresh at [`CANCEL_FORWARD_RESIGN_AFTER_MS`], before the provider would
 /// refuse it as stale.
 ///
+/// **And when the provider has restarted since it was signed.** An envelope names the process it is for, and the one this gateway knew of can have gone: then the
+/// provider's new process refuses the copy and says who it is, and the same bytes would be refused each time. So the next attempt is signed for that one, and
+/// goes out at once. Only on the provider's own answer to an attempt of this forward, and only for a process that started later than the one it was
+/// signed for; one new signature for an answer, and at once the first time alone, so that a provider that restarts over and over costs no more attempts than one that is silent.
+///
 /// **A provider that does not know this node's key yet** refuses an attempt `unknown_signer` before it reads it (#753).
 /// That is no answer: the forward goes on, first after the waits a refused call is sent again after
 /// (`gateway_caller::UNKNOWN_SIGNER_RESEND_MS`), and the receipt is that refusal only if every attempt met it.
@@ -675,6 +680,8 @@ async fn forward(ctx: &Arc<TaskCtx>, target: NodeId, checkpoint: &SignedRevocati
     let resign_after = test_hooks::resign_after(&ctx.node_id).unwrap_or(CANCEL_FORWARD_RESIGN_AFTER_MS);
     // §9 O14: signed once, re-sent as the same bytes; signed again only near the provider's freshness bound.
     let mut signed: Option<(u64, Bytes)> = None;
+    // The process `signed` is for and when that started, as known then; and whether an attempt has gone out early for a new one.
+    let (mut signed_for, mut renamed) = ((0, 0), false);
     // A test stands in for a forward never sent: the receipt says `DeliveryUnknown` at once, and only the KV carries it.
     #[cfg(test)]
     test_hooks::forward_gate(&ctx.node_id).await;
@@ -719,10 +726,11 @@ async fn forward(ctx: &Arc<TaskCtx>, target: NodeId, checkpoint: &SignedRevocati
                 let framed = match &signed {
                     Some((at, framed)) if !needs_resign(*at, now_ms, resign_after) => framed.clone(),
                     _ => {
-                        if signed.is_some() {
+                        if sent > 0 {
                             stats.resigned.fetch_add(1, Ordering::Relaxed);
                         }
                         let _ = super::rpc::name_for(ctx, &target, Duration::from_millis(200)).await;
+                        signed_for = ctx.names.of_since(&target).unwrap_or_default();
                         let framed = super::rpc::frame_own(ctx, &target, CANCEL_RPC_KIND, payload.clone());
                         signed = Some((now_ms, framed.clone()));
                         framed
@@ -766,6 +774,13 @@ async fn forward(ctx: &Arc<TaskCtx>, target: NodeId, checkpoint: &SignedRevocati
             First::Other(Event::Superseded) => {
                 superseded = true;
                 break;
+            }
+            First::Other(Event::Attempt(Ok((_, Err(super::rpc::RpcError::CalleeRestarted))))) => {
+                let there = ctx.names.of_since(&target).unwrap_or_default();
+                // An answer to an older attempt finds the newer one signed for that process already.
+                if there.0 != signed_for.0 && there.1 > signed_for.1 && signed.take().is_some() && !std::mem::replace(&mut renamed, true) {
+                    retry = retry.take().map(|r| r.sooner(deadline_ms("authority/cancel-forward-retry", 1)));
+                }
             }
             First::Other(Event::Attempt(done)) => {
                 if let Ok((i, Ok(bytes))) = done {

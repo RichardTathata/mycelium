@@ -165,6 +165,8 @@ work.
   counters ([metrics](../operations/metrics.md#contracts-axis--receipts-control-envelope-authorisation)) are the
   evidence on which a lane of its own for control signals is to be decided
   ([ledger](../operations/what-is-proven.md#call-cancel-forward-resent)).
+  One that the provider answers as another process than it was signed for, because it has restarted, is signed anew for the process that is there and sent at once
+  (`a_cancel_signed_for_the_providers_last_process_is_signed_again_for_the_one_there`, `src/agent/call_cancel_tests.rs`): only on the provider's own answer, and only for a process that started later.
 - **The cancel-forward rides the [control lane](../guide/00-concepts.md#control-lane)** (B1, `docs/design/control-lane.md`,
   [deprecations §169](../guide/deprecations.md#169-the-cancel-forward-and-its-reply-ride-the-control-lane-a-gateways-cancel-opens-a-second-connection-to-the-provider-2410-b1-pr-2)): each attempt is sent by the shared path and, as the same encoded frame,
   on the gateway's second connection to the provider, so it waits behind none of the gateway's gossip in its writer nor
