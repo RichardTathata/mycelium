@@ -232,7 +232,7 @@ pub static RULES: &[RuleDescriptor] = &[
         outcomes: &[Outcome { kind: Action, reasons: &["advertised"] }],
         effects: &["`cap/` advertisement of the entry's capability, held by the install; tombstoned on withdrawal"],
         guards: &[], may_trigger: &["prov.demand_response"], may_inhibit: &[], depends_on: &["prov.install", "prov.probe"],
-        symbol: "provisioner::Provisioner::start_install_as", docs: "docs/guide/02-capabilities.md",
+        symbol: "provisioner::Provisioner::start_install_as", docs: "docs/develop/a-fleet-that-grows.md",
         tests: &["the_stem_fleet_fills_a_presence_floor_and_reheals"], trace: CatalogueOnly,
         summary: "A completed install advertises its capability to the mesh; the advertisement's lifetime is the install's.",
     },

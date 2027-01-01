@@ -95,7 +95,7 @@ local replica, in a browser.
 
 ## Go deeper
 
-- **Guide:** [01, gossip KV](../guide/01-gossip-kv.md).
+- **Guide:** [share state between nodes](../develop/sharing-state.md).
 - **Runbook:** [deployment § Seeds and bootstrapping](../operations/deployment.md#seeds--bootstrapping) and
   [tuning](../operations/tuning.md).
 - **Design:** the [runtime invariants](../wiki/dev/architecture/runtime-invariants.md); the HLC's design and limits

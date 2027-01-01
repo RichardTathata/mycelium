@@ -88,7 +88,7 @@ goes offline, and a member is killed; the governors self-elect and heal the coun
 
 ## Go deeper
 
-- **Guide:** [02, capabilities](../guide/02-capabilities.md) for groups;
+- **Guide:** [let the fleet provide what is missing](../develop/a-fleet-that-grows.md) for groups;
   [22, stability and control](../guide/22-stability-and-control.md) for the governor.
 - **Runbook:** [control profiles](../operations/control-profiles.md);
   [deployment § Rolling upgrades](../operations/deployment.md#rolling-upgrades) on `/gateway/govern/group`.

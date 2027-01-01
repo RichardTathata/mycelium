@@ -21,8 +21,9 @@ ROUTES = {
 }
 for deck in ('customer-pitch', 'presentation'):
     ROUTES[f'docs/publications/{deck}.html'] = ['../capabilities.md', '../../examples/README.md', '../operations/what-is-proven.md', '../operations/customer-pilot.md', 'research-guide.md']
-CHAPTERS = ['01-gossip-kv', '02-capabilities', '03-signals', '04-consensus', '05-skills', '06-tool-discovery', '07-pipelines', '08-a2a-interop', '11-semantic-coordination', '15-reasoning-and-langgraph', '16-guardrails', '17-federation', '18-contracts-and-receipts', '19-replay-and-simulation', '20-authorising-actions', '21-mandates', '22-stability-and-control', '23-knowledge', '24-commitments']
-ROUTES['docs/capabilities.md'] = [f'guide/{chapter}.md' for chapter in CHAPTERS]
+CHAPTERS = ['04-consensus', '05-skills', '06-tool-discovery', '07-pipelines', '08-a2a-interop', '11-semantic-coordination', '15-reasoning-and-langgraph', '16-guardrails', '17-federation', '18-contracts-and-receipts', '19-replay-and-simulation', '20-authorising-actions', '21-mandates', '22-stability-and-control', '23-knowledge', '24-commitments']
+THEME_PAGES = ['sharing-state', 'events-and-scopes', 'service-calls', 'a-fleet-that-grows']
+ROUTES['docs/capabilities.md'] = [f'guide/{chapter}.md' for chapter in CHAPTERS] + [f'develop/{page}.md' for page in THEME_PAGES]
 ROUTES['mycelium-wasm-host/README.md'] = ['../docs/guide/tutorials/01-first-stem-fleet.md']
 STALE = ['Every action runs under explicit authority and leaves a record you can replay.',
          'Every coordination system before Mycelium', 'always has an up-to-date view, on every node',

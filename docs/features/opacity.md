@@ -63,7 +63,7 @@ dispatcher reads the trail and routes around the busy one, and the depot rejoins
 
 ## Go deeper
 
-- **Guide:** [03 § Reference — the signal mesh in depth](../guide/03-signals.md#reference--the-signal-mesh-in-depth)
+- **Guide:** [send an event to the nodes it concerns](../develop/events-and-scopes.md#leave-a-busy-node-alone)
   (opacity versus inhibition, signals versus pheromone trails); [11, semantic coordination](../guide/11-semantic-coordination.md).
 - **Runbook:** [admission control](../operations/admission-control.md).
 - **Design:** [`adaptive-stability.md`](../design/adaptive-stability.md) for the release spacing.

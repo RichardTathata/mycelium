@@ -373,7 +373,7 @@ alertable scalar, the snapshot field is the relational detail, and the diagnosis
 - **Read:** gauge `mycelium_schema_mismatch` (`delta > 0`), or the `schema_mismatch` tripwire on
   `/stats`. Cross-reference registered schemas/migrations across nodes (`list_schemas()`).
 - **Do:** publish the missing `vN → vN+1`
-  [`SchemaMigration`](../guide/12-schema-lifecycle.md#detection-tier-2-and-registered-migrations-tier-3),
+  [`SchemaMigration`](../develop/logs-and-schemas.md#read-an-older-version),
   or roll the lagging producer/consumer to a compatible version. Never force-coerce across an
   unregistered gap.
 

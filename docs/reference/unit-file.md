@@ -1,7 +1,7 @@
 # The unit file — reference
 
 ↑ [Docs](../README.md) · workflow: [capability-lifecycle.md](../operations/capability-lifecycle.md) ·
-summary: [guide 02](../guide/02-capabilities.md) · code: `src/capability_config.rs`
+summary: [let the fleet provide what is missing](../develop/a-fleet-that-grows.md) · code: `src/capability_config.rs`
 
 A **unit file** is one TOML file per deployable unit. It says what the unit offers, what it needs,
 the groups it defines, the lanes it touches, the authority it expects, what it can host, and how a

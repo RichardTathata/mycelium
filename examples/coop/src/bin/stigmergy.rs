@@ -49,6 +49,7 @@ async fn spawn_worker(name: &str, zone: &str, ports: (u16, u16), seed: u16, cert
     .await
     .expect("worker depot starts");
 
+    // ANCHOR: govern
     // Hold an (undrained) queue for WORK so flooding it raises the fill ratio.
     let work_rx = depot.agent.mesh().signal_rx_with_capacity(WORK, QUEUE_CAP);
     // The adaptive governor: it writes the is_opaque pheromone once fill crosses threshold.
@@ -56,11 +57,13 @@ async fn spawn_worker(name: &str, zone: &str, ports: (u16, u16), seed: u16, cert
     // Advertise the capability the dispatcher resolves.
     let _advert = depot.agent.capabilities()
         .advertise_capability(Capability::new("depot", "intake"), Duration::from_secs(30));
+    // ANCHOR_END: govern
 
     println!("[{}] up ({zone}) — advertises depot/intake, governing {WORK}", depot.name);
     Worker { depot, _gov, _advert, work_rx }
 }
 
+// ANCHOR: route-around
 /// Dispatch's view of who can take intake right now: providers of `depot/intake` whose pheromone
 /// is *not* opaque. Pure read of the medium — no agent is asked anything.
 fn eligible(dispatch: &Arc<GossipAgent>, candidates: &[NodeId]) -> Vec<NodeId> {
@@ -73,6 +76,7 @@ fn eligible(dispatch: &Arc<GossipAgent>, candidates: &[NodeId]) -> Vec<NodeId> {
         .cloned()
         .collect()
 }
+// ANCHOR_END: route-around
 
 /// Poll until `cond` holds (structural, not a fixed sleep), up to `secs`.
 async fn wait_until(secs: u64, mut cond: impl FnMut() -> bool) -> bool {

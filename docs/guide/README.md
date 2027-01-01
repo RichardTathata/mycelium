@@ -162,9 +162,9 @@ live outside `examples/` and are easy to miss:
 | # | Concept | Runnable example | Time |
 |---|---------|-----------------|------|
 | [00](00-concepts.md) | **Concepts & vocabulary** — Capability vs Skill vs A2A/MCP/AgentFacts; native model vs edge standards. **Read first.** | — | 5 min |
-| [01](01-gossip-kv.md) | Gossip KV — shared state without a broker | `cargo run --example conway` | 30 s |
-| [02](02-capabilities.md) | Capability discovery — find nodes by what they do | `cargo run --example hello_capability` | 30 s |
-| [03](03-signals.md) | Signal mesh — ephemeral scoped events | `cargo run -p mycelium-coop-examples --bin mailbox_llm` | 30 s |
+| [share state between nodes](../develop/sharing-state.md) | Gossip KV — shared state without a broker | `cargo run --example conway` | 30 s |
+| [call a service by what it does](../develop/service-calls.md) | Capability discovery — find nodes by what they do | `cargo run --example hello_capability` | 30 s |
+| [send an event to the nodes it concerns](../develop/events-and-scopes.md) | Signal mesh — ephemeral scoped events | `cargo run -p mycelium-coop-examples --bin mailbox_llm` | 30 s |
 | [04](04-consensus.md) | Consensus overlay — quorum agreement on demand, and its supported profile | overlay scenarios in `three_node_demo` | 2 min |
 | [05](05-skills.md) | Skills — LLM agents on the mesh | `cd examples/community && ./demo.sh` | 5 min |
 | [06](06-tool-discovery.md) | MCP tool discovery — LLM finds tools dynamically | `./examples/chat/demo.sh` | 5 min |
@@ -173,7 +173,7 @@ live outside `examples/` and are easy to miss:
 | [09](09-security.md) | Security & compliance — mTLS, Ed25519, signed KV, RBAC + OAuth2 gateway ACLs, OIDC SSO, tamper-evident audit, data-at-rest/egress, hot key rotation | `--features tls` / `compliance` | — |
 | [10](10-language-bridges.md) | Language bridges — Python and TypeScript SDKs | `pip install mycelium-py` | 5 min |
 | [11](11-semantic-coordination.md) | Semantic coordination — schema versioning, payload schemas, sender auth | `cargo run --example semantic_coordination` | 5 min |
-| [12](12-schema-lifecycle.md) | Schema lifecycle — publish, conflict detection, CI gate, versioning | `agent.schemas().publish_schema(...)` | 10 min |
+| [keep a log, and change its format later](../develop/logs-and-schemas.md) | Schema lifecycle — publish, conflict detection, CI gate, versioning | `agent.schemas().publish_schema(...)` | 10 min |
 | [13](13-cluster-topology.md) | Cluster topology — seeds, partial mesh, sizing, partition recovery | — | 10 min |
 | [14](14-patterns-and-pitfalls.md) | **Patterns & pitfalls** — the right way vs the anti-pattern, grounded in the coop examples (with the *why*) | the [coop suite](../../examples/coop/) | 10 min |
 | [15](15-reasoning-and-langgraph.md) | **Reasoning & LangGraph** — LangGraph *on* Mycelium: routed inference (with the OpenAI-compatible endpoint any client can point at), fleet traces, the checkpointer, and the deploy/reheal flagship (a model that follows its thread across node death) | the [`examples/langgraph/`](../../examples/langgraph/) ladder | 15 min |

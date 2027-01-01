@@ -216,7 +216,7 @@ does not depend on membership).
 
 ## Go deeper
 
-- **Guide:** [03, signals and boundaries](../guide/03-signals.md).
+- **Guide:** [send an event to the nodes it concerns](../develop/events-and-scopes.md).
 - **Runbook:** [admission control](../operations/admission-control.md) and [observability](../operations/observability.md).
 - **Design:** the [runtime invariants](../wiki/dev/architecture/runtime-invariants.md): individual-scope forwarding is
   unconditional, and its two carve-outs.

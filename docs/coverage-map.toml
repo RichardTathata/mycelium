@@ -20,6 +20,11 @@
 "docs/brand/README.md" = { state = "old", fate = "kept" }
 "docs/capabilities.md" = { state = "old", fate = "replaced", into = ["docs/features/README.md", "examples/README.md"] }
 "docs/develop/README.md" = { state = "refreshed", fate = "new" }
+"docs/develop/a-fleet-that-grows.md" = { state = "refreshed", fate = "new" }
+"docs/develop/service-calls.md" = { state = "refreshed", fate = "new" }
+"docs/develop/sharing-state.md" = { state = "refreshed", fate = "new" }
+"docs/develop/events-and-scopes.md" = { state = "refreshed", fate = "new" }
+"docs/develop/logs-and-schemas.md" = { state = "refreshed", fate = "new" }
 "docs/examples/first-stem-fleet.md" = { state = "refreshed", fate = "new" }
 "docs/examples/microgrid.md" = { state = "old", fate = "new" }
 "docs/examples/reading-the-diagrams.md" = { state = "refreshed", fate = "new" }
@@ -111,9 +116,9 @@
 "docs/features/unit-files-and-wire-check.md" = { state = "old", fate = "kept" }
 "docs/features/wiki-substrate.md" = { state = "old", fate = "kept" }
 "docs/guide/00-concepts.md" = { state = "old", fate = "kept" }
-"docs/guide/01-gossip-kv.md" = { state = "old", fate = "replaced", into = ["docs/develop/sharing-state.md"] }
-"docs/guide/02-capabilities.md" = { state = "old", fate = "split", into = ["docs/develop/a-fleet-that-grows.md", "docs/develop/service-calls.md"] }
-"docs/guide/03-signals.md" = { state = "old", fate = "replaced", into = ["docs/develop/events-and-scopes.md"] }
+"docs/guide/01-gossip-kv.md" = { state = "refreshed", fate = "replaced", into = ["docs/develop/sharing-state.md"] }
+"docs/guide/02-capabilities.md" = { state = "refreshed", fate = "split", into = ["docs/develop/a-fleet-that-grows.md", "docs/develop/service-calls.md"] }
+"docs/guide/03-signals.md" = { state = "refreshed", fate = "replaced", into = ["docs/develop/events-and-scopes.md"] }
 "docs/guide/04-consensus.md" = { state = "old", fate = "replaced", into = ["docs/develop/agreeing.md"] }
 "docs/guide/05-skills.md" = { state = "old", fate = "merged", into = ["docs/develop/tools-and-agents.md"] }
 "docs/guide/06-tool-discovery.md" = { state = "old", fate = "merged", into = ["docs/develop/tools-and-agents.md"] }
@@ -122,7 +127,7 @@
 "docs/guide/09-security.md" = { state = "old", fate = "split", into = ["docs/secure/security-in-one-picture.md", "docs/secure/who-is-in.md", "docs/audit/the-audit-trail.md"] }
 "docs/guide/10-language-bridges.md" = { state = "old", fate = "replaced", into = ["docs/develop/sdks-and-frameworks.md"] }
 "docs/guide/11-semantic-coordination.md" = { state = "old", fate = "merged", into = ["docs/develop/meaning-and-knowledge.md"] }
-"docs/guide/12-schema-lifecycle.md" = { state = "old", fate = "replaced", into = ["docs/develop/logs-and-schemas.md"] }
+"docs/guide/12-schema-lifecycle.md" = { state = "refreshed", fate = "replaced", into = ["docs/develop/logs-and-schemas.md"] }
 "docs/guide/13-cluster-topology.md" = { state = "old", fate = "replaced", into = ["docs/operate/membership-and-topology.md"] }
 "docs/guide/14-patterns-and-pitfalls.md" = { state = "old", fate = "split", into = ["docs/develop/coordinating-work.md", "docs/develop/building-on-it.md"] }
 "docs/guide/15-reasoning-and-langgraph.md" = { state = "old", fate = "split", into = ["docs/develop/tools-and-agents.md", "docs/develop/sdks-and-frameworks.md"] }
@@ -253,18 +258,13 @@
 "docs/audit/the-audit-trail.md" = "the signed chain"
 "docs/audit/what-a-node-enforces.md" = "the guarantee report"
 "docs/audit/what-an-ack-proves.md" = "the rungs of a receipt, for an auditor"
-"docs/develop/a-fleet-that-grows.md" = "declaring capabilities and letting stems install them"
 "docs/develop/agreeing.md" = "consensus, locks and leaders"
 "docs/develop/building-on-it.md" = "errors, recipes and pitfalls"
 "docs/develop/coordinating-work.md" = "queues, boards, offers, and which to use"
-"docs/develop/events-and-scopes.md" = "signals, and who receives them"
 "docs/develop/first-hour.md" = "the first hour, without a toolchain"
-"docs/develop/logs-and-schemas.md" = "logs, and how a schema changes"
 "docs/develop/meaning-and-knowledge.md" = "coordination by meaning, and shared knowledge"
 "docs/develop/one-picture.md" = "the library in one picture"
 "docs/develop/sdks-and-frameworks.md" = "Python, TypeScript and the framework adapters"
-"docs/develop/service-calls.md" = "calls between nodes"
-"docs/develop/sharing-state.md" = "state that every node holds"
 "docs/develop/tools-and-agents.md" = "MCP, A2A, skills and agents"
 "docs/develop/what-an-answer-means.md" = "receipts, and what an answer proves"
 "docs/operate/before-go-live.md" = "the readiness checklist"

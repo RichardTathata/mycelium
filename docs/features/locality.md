@@ -103,7 +103,7 @@ commits a two-node, two-zone vote through the gateway whose proposer runs no lis
 
 ## Go deeper
 
-- The guide: [02 § Locality-Aware Resolution](../guide/02-capabilities.md#locality-aware-resolution) and the Hard
+- The guide: [call a service by what it does](../develop/service-calls.md#prefer-somebody-near) and the Hard
   topology note in [04 § Dev Notes](../guide/04-consensus.md#dev-notes); the operator's runbook for a refused commit,
   [diagnostics § Consensus refused](../operations/diagnostics.md#consensus-refused--topology_unsatisfied).
 - The withdrawal's plan row: [external-engineering-review-2026-11-26](../plans/external-engineering-review-2026-11-26.md)

@@ -11,7 +11,7 @@ For teams running fleets of AI agents: generic nodes find and install the capabi
 <!-- router:start -->
 - **Build a fleet** → the [developer guide](docs/guide/README.md) and its [tutorials](docs/guide/tutorials/README.md), starting with the [five steps below](#build-a-fleet--five-steps); with no toolchain, [the first hour](docs/guide/tutorials/07-the-first-hour.md) — the [published node](docs/features/published-node.md), a [scaffold in your language](docs/features/init.md), a refused call and a [readiness report](docs/features/doctor.md) (in 2.37.0), a grant and a lost acknowledgement recovered (in 2.38.0).
 - **Run a fleet** → the [operator journey](docs/operations/README.md#operator-journey): deploy, then the [production-readiness checklist](docs/operations/production-readiness.md), then [observability](docs/operations/observability.md).
-- **See it work** → [four examples](examples/README.md#what-do-you-want-to-see): the mesh ([`conway`](docs/guide/01-gossip-kv.md#the-example)) · self-provisioning ([`provisioning_viz`](examples/coop/README.md#browser-showcases)) · governed action ([`procurement_authority`](examples/coop/README.md#13--procurement_authority--the-governed-autonomy-flagship)) · operational insight ([`diagnostics`](examples/coop/README.md#12--diagnostics)).
+- **See it work** → [four examples](examples/README.md#what-do-you-want-to-see): the mesh ([`conway`](docs/develop/sharing-state.md#examples-that-show-this)) · self-provisioning ([`provisioning_viz`](examples/coop/README.md#browser-showcases)) · governed action ([`procurement_authority`](examples/coop/README.md#13--procurement_authority--the-governed-autonomy-flagship)) · operational insight ([`diagnostics`](examples/coop/README.md#12--diagnostics)).
 - **Check the evidence** → [`what-is-proven.md`](docs/operations/what-is-proven.md): what CI proves on every merge, what is demonstrated with its bound stated, and what is not yet shown.
 <!-- router:end -->
 
@@ -20,7 +20,7 @@ For teams running fleets of AI agents: generic nodes find and install the capabi
 <!-- compass:start -->
 | Area | In one line | Learn it |
 |---|---|---|
-| [Coordination](docs/capabilities.md) | Nodes share state by gossip, find each other by capability, signal, and agree by consensus where you ask for it. | [guide 01](docs/guide/01-gossip-kv.md) · [02](docs/guide/02-capabilities.md) · [04](docs/guide/04-consensus.md) |
+| [Coordination](docs/capabilities.md) | Nodes share state by gossip, find each other by capability, signal, and agree by consensus where you ask for it. | [share state between nodes](docs/develop/sharing-state.md) · [call a service by what it does](docs/develop/service-calls.md) · [04](docs/guide/04-consensus.md) |
 | [Tools and reasoning](docs/capabilities.md) | LLM skills and MCP tools are found and called by name across the mesh, outside agents reach them over A2A, and a companion routes inference across the fleet. | [guide 05](docs/guide/05-skills.md) · [06](docs/guide/06-tool-discovery.md) · [15](docs/guide/15-reasoning-and-langgraph.md) |
 | [Adaptive capabilities](docs/capabilities.md) | [Stem hosts](docs/guide/00-concepts.md#fleet-growth) install signed components from a catalogue when demand goes unmet and restore the presence floors they declared. | [first stem fleet](docs/guide/tutorials/01-first-stem-fleet.md) |
 | [Authority](docs/capabilities.md) | Where an enforcement point is configured, mandates and an evaluator decide before work runs; with an evidence journal attached, the decision is recorded. | [guide 20](docs/guide/20-authorising-actions.md) · [21](docs/guide/21-mandates.md) |
@@ -177,10 +177,10 @@ reference (API surface, observability, design notes) — one home per fact.
 
 | Layer / subsystem | What it gives you | Depth |
 |---|---|---|
-| **Layer I — gossip KV** | Broker-less shared state: LWW + HLC, Merkle anti-entropy, WAL persistence | [ch. 01](docs/guide/01-gossip-kv.md) |
-| **Layer II — signal mesh** | Ephemeral scoped events: unconditional forwarding, boundary-gated *action*, opacity & inhibition | [ch. 03](docs/guide/03-signals.md) |
+| **Layer I — gossip KV** | Broker-less shared state: LWW + HLC, Merkle anti-entropy, WAL persistence | [share state between nodes](docs/develop/sharing-state.md) |
+| **Layer II — signal mesh** | Ephemeral scoped events: unconditional forwarding, boundary-gated *action*, opacity & inhibition | [send an event to the nodes it concerns](docs/develop/events-and-scopes.md) |
 | **Layer III — consensus** | Opt-in agreement: ballots/quorum, `consistent_set`/`consistent_get`, locks, leader election, durable log + consumer groups | [ch. 04](docs/guide/04-consensus.md) |
-| **Capabilities** | Discovery by *what a node does*: advertise/resolve, schema registry, requirements & demand pressure, emergent groups, locality | [ch. 02](docs/guide/02-capabilities.md) |
+| **Capabilities** | Discovery by *what a node does*: advertise/resolve, schema registry, requirements & demand pressure, emergent groups, locality | [call a service by what it does](docs/develop/service-calls.md) |
 | **Service layer** | RPC, bulk transfer, scatter-gather, actor mailboxes — on the mesh, no broker | [cookbook](docs/guide/cookbook.md#reference--the-service-layer-rpc-bulk-scatter-gather-mailbox) |
 | **Skills & prompt skills** | LLM agents as mesh nodes (TOML manifests, composition) + LLM-backed capabilities in KV | [ch. 05](docs/guide/05-skills.md) |
 | **Contracts & receipts** | What an acknowledgement *proves*, by rung: applied here · on this node's disk · persisted by named peers · committed at a destination. A timeout is `DeliveryUnknown`, never a failure; a required-sync write **refuses** rather than applying an undurable one | [ch. 18](docs/guide/18-contracts-and-receipts.md) |

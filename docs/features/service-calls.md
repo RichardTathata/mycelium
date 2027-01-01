@@ -171,7 +171,7 @@ reconnect backoff, which drops what it takes) the request goes through a shard a
 ## Go deeper
 
 - **Guide:** [cookbook § The service layer](../guide/cookbook.md#reference--the-service-layer-rpc-bulk-scatter-gather-mailbox);
-  [03, signals](../guide/03-signals.md) for the kinds.
+  [send an event to the nodes it concerns](../develop/events-and-scopes.md) for the kinds.
 - **Runbook:** [gateway TLS](../operations/gateway-tls.md) for `bulk_ca_pem_path`; [rbac](../operations/rbac.md) for the
   scopes.
 - **Design:** [the gateway's own flood](../design/gateway-own-flood.md) (#864: why a request waits for room, and

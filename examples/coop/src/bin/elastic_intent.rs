@@ -83,6 +83,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         candidates.push(depot);
     }
 
+    // ANCHOR: group
     // The operator owns the group definition (it gossips to every candidate).
     let _grp = operator.agent.capabilities().define_capability_group(
         GROUP,
@@ -94,6 +95,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
         Duration::from_secs(60),
     );
+    // ANCHOR_END: group
     println!("{N_CANDIDATES} candidates eligible for {GROUP}; governors on, awaiting intent");
 
     // Structural readiness gate (not a fixed sleep): don't start the *timed* convergence phase
@@ -116,8 +118,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // ── Phase 1 — publish the band; the pool converges to a subset in [MIN, MAX] ─
     println!("\n[operator] intent: keep {GROUP} in [{MIN}, {MAX}]  (of {N_CANDIDATES} eligible)");
+    // ANCHOR: intent
     let _ = operator.agent
         .publish_membership_intent(MembershipIntent::new(GROUP, MIN, Some(MAX)));
+    // ANCHOR_END: intent
 
     let converged = wait_until(60, || (MIN..=MAX).contains(&members(&candidates))).await;
     let m1 = members(&candidates);

@@ -77,6 +77,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("[{}] up — gossip :{}", triage.name, triage.gossip_port);
 
     // Triage drains its inbound mailbox: for each ask, consult the router and reply to the sender.
+    // ANCHOR: open
     let (_ask_mbox, mut ask_rx) = triage.agent.service().open_mailbox("triage.ask", 64);
     let triage_agent = Arc::clone(&triage.agent);
     let processor = tokio::spawn(async move {
@@ -92,6 +93,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             triage_agent.service().deliver_event(&ev.sender, "triage.reply", reply.into_bytes());
         }
     });
+    // ANCHOR_END: open
 
     // ── depot-intake: receives donations, asks triage, collects replies ─────────
     let intake = spawn_depot(DepotOpts {
@@ -166,12 +168,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Open the reply mailbox BEFORE delivering, so replies are caught as they arrive.
     let (_reply_mbox, mut reply_rx) = intake.agent.service().open_mailbox("triage.reply", 64);
 
+    // ANCHOR: deliver
     // Deliver N donations to triage's mailbox — each an event addressed by NodeId + kind only.
     for id in 1..=N_DONATIONS {
         let donation = Donation::new(id, "borough-market", "12 crates mixed veg", "southwark");
         let queued = intake.agent.service().deliver_event(&triage_id, "triage.ask", donation.to_bytes());
         println!("[{}] → asked triage to route {}  (queued={queued})", intake.name, donation.summary());
     }
+    // ANCHOR_END: deliver
 
     // Collect the replies — at-least-once within the TTL window, delivered in HLC order.
     let mut replies = Vec::new();

@@ -51,7 +51,7 @@ let providers = agent.capabilities().resolve(&CapFilter::new("nlp","summarize"))
 Dropping `_reg` retracts it; it also evaporates if the node dies. Demos:
 [`provisioning`](../../examples/coop/src/bin/provisioning.rs),
 [`stigmergy`](../../examples/coop/src/bin/stigmergy.rs). Chapter:
-[02 · Capabilities](02-capabilities.md).
+[call a service by what it does](../develop/service-calls.md).
 
 ### How do I build an invokable Skill (LLM agent)?
 
@@ -133,7 +133,7 @@ one), with `node ∈ group(s) ⊆ cluster`. See [13 · Cluster Topology](13-clus
 - *Emergent (capability) group* — `agent.capabilities().define_capability_group("nlp",
   CapabilityGroupDef { filter, provides, requires, … }, ttl)`. Every node whose capabilities match
   `filter` **self-joins** — no coordinator, no join call. This is the one you usually want for agent
-  fleets. Chapter: [02 · Capabilities](02-capabilities.md#emergent-capability-groups).
+  fleets. Chapter: [let the fleet provide what is missing](../develop/a-fleet-that-grows.md#keep-a-group-at-a-size).
 
 **Monitor** — three angles for the three kinds of group:
 - *Who's in it* — `agent.mesh().group_members("nlp")` → `Vec<NodeId>` (live members from
