@@ -467,6 +467,42 @@ async fn a_grant_is_revoked_at_devs_prompt_and_what_is_revoked_is_shown() {
     assert!(text.find("arguments ") < text.find("holder "), "what the holder chose is above the lines that count:\n{text}");
 }
 
+/// **A revocation whose answer was lost reads as sent, not as not sent** (#1167): the connection breaks after the node took it. Asked again,
+/// the node says that it is revoked. Seen failing first: `gateway`, as for a gateway that cannot be reached, which is what one that is not there
+/// still reads.
+#[tokio::test]
+async fn a_revocation_whose_answer_is_lost_is_said_to_be_unknown() {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let (dir, http_port, a, enrolment, requests) = developers_node("dev-revoke-lost", 1).await;
+    let mut approver = Scripted::answering([Approval::Approve, Approval::Revoke]);
+    assert!(put(http_port, &enrolment, &mut approver, &requests[0], Some(600)).await.admitted());
+    // In between: it passes everything on, but the answer to a POST, where it closes the connection.
+    let between = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = between.local_addr().unwrap().port();
+    let passing = tokio::spawn(async move {
+        while let Ok((mut client, _)) = between.accept().await {
+            tokio::spawn(async move {
+                let mut node = tokio::net::TcpStream::connect(("127.0.0.1", http_port)).await.unwrap();
+                let (mut up, mut down, mut posted) = (vec![0; 65_536], vec![0; 65_536], false);
+                loop {
+                    tokio::select! {
+                        n = client.read(&mut up) => match n { Ok(n) if n > 0 => { posted |= up.starts_with(b"POST "); node.write_all(&up[..n]).await.unwrap(); } _ => return },
+                        n = node.read(&mut down) => match n { Ok(n) if n > 0 && !posted => client.write_all(&down[..n]).await.unwrap(), _ => return },
+                    }
+                }
+            });
+        }
+    });
+    let lost = put(port, &enrolment, &mut approver, &requests[0], None).await;
+    let again = put(http_port, &enrolment, &mut approver, &requests[0], None).await;
+    passing.abort();
+    a.shutdown().await;
+    let away = put(http_port, &enrolment, &mut approver, &requests[0], None).await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!((lost.word(), lost.admitted(), again.word(), away.word()), ("outcome_unknown", false, "already_revoked", "gateway"), "{lost:?}");
+    assert!(lost.line("r")["detail"].as_str().is_some_and(|d| d.contains("is safe")));
+}
+
 /// **What cannot be revoked is answered by name, with no prompt** (#1167): an id nobody asked for, a request nobody has answered,
 /// one that was refused, a grant that has ended, and one that is revoked. One that only a member's record ended is `barred`, not
 /// revoked: it is asked about, the prompt says so, and it is ended by its node.

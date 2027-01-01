@@ -181,6 +181,10 @@ request or the grant and signs what is typed. The macOS Secure Enclave key and i
     a grant the node signed for this request. A node with `[persistence]`
     goes by what it remembers issuing, so a member that removes or writes over the grant's record changes neither what is shown nor what is
     revoked ([grants](grants.md)).
+  - **`outcome_unknown`**: the revocation was sent and no answer was read, so the node may have taken it. Revoke again; that is safe, and the
+    answer is `already_revoked` if it did. `approve` answers the same of a decision. `gateway` says that nothing was sent.
+  - After `503` or `507` the node that issued the grant has revoked it and refuses it, and `already_revoked` is true of that node. Another provider
+    may not have the revocation yet: the node writes it again until it stands.
   - The person needs what an approver needs, an entry in `gateway_consent_principals`, and a rule that lets the
     principal do `grant.revoke` on the tool.
 

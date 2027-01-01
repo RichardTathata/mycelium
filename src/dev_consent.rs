@@ -742,7 +742,7 @@ impl NoGrant {
             NoGrant::NotIssued(state) if state == "pending" => "the request is still open, and no grant answers it: `dev consent approve` asks you about it".into(),
             NoGrant::NotIssued(state) => format!("no grant was issued: the request is {state}"),
             NoGrant::Ended => "the grant has ended by itself: there is nothing left to revoke".into(),
-            NoGrant::AlreadyRevoked => "the node that issued the grant has revoked it".into(),
+            NoGrant::AlreadyRevoked => "the node that issued the grant has revoked it, and refuses it. It writes the revocation again until it stands: after a 503 or a 507, or while a provider is away, another node may not have it yet".into(),
             NoGrant::IssuedElsewhere(issuer) => format!("{} issued the grant, and only that node can revoke it: name its gateway with --gateway", shown_id(issuer, ID_SHOWN_MAX)),
             NoGrant::Unreadable(why) => (*why).into(),
         }
@@ -1173,6 +1173,8 @@ pub enum Answer {
     RecordChanged,
     /// The key could not sign. Nothing was sent.
     NotSigned(String),
+    /// `dev` signed `decision` and sent it, and read no answer (`why`): whether the gateway took it is not known.
+    OutcomeUnknown { decision: &'static str, why: String },
     /// `dev` signed `decision` and sent it; `status` and `gateway` are **the gateway's answer**, quoted.
     Signed { decision: &'static str, status: u16, gateway: serde_json::Value },
 }
@@ -1190,6 +1192,7 @@ impl Answer {
             Answer::NoRecord(NoRecord::ArgumentsUnverified(_)) => "arguments_unverified",
             Answer::NoGrant(why) => why.word(),
             Answer::Gateway(_) => "gateway",
+            Answer::OutcomeUnknown { .. } => "outcome_unknown",
             Answer::Dismissed => "dismissed",
             Answer::NoTerminal => "no_terminal",
             Answer::RecordChanged => "record_changed",
@@ -1217,6 +1220,10 @@ impl Answer {
                 line["detail"] = why.as_str().into();
             }
             Answer::Gateway(why) | Answer::NotSigned(why) => line["detail"] = why.as_str().into(),
+            Answer::OutcomeUnknown { decision, why } => {
+                line["decision"] = (*decision).into();
+                line["detail"] = format!("sent, and no answer was read, so whether the node took it is not known. {}: {why}", if *decision == "revoke" { "Revoke it again: that is safe, and the answer is `already_revoked` if it did" } else { "Ask about the request again: that is safe, and it is no longer open if it did" }).into();
+            }
             Answer::Signed { decision, status, gateway } => {
                 line["decision"] = (*decision).into();
                 line["gateway_status"] = (*status).into();
@@ -1225,6 +1232,41 @@ impl Answer {
             _ => {}
         }
         line
+    }
+}
+
+/// No answer of a gateway was read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoAnswer {
+    /// The request may have reached the gateway: the connection was made.
+    pub may_have_arrived: bool,
+    /// What went wrong.
+    pub why: String,
+}
+
+impl NoAnswer {
+    /// The answer for a signed `decision` that got none.
+    fn to(self, decision: &'static str) -> Answer {
+        if self.may_have_arrived { Answer::OutcomeUnknown { decision, why: self.why } } else { Answer::Gateway(self.why) }
+    }
+}
+
+impl From<String> for NoAnswer {
+    /// The request was not made.
+    fn from(why: String) -> Self {
+        Self { may_have_arrived: false, why }
+    }
+}
+
+impl From<NoAnswer> for String {
+    fn from(none: NoAnswer) -> Self {
+        none.why
+    }
+}
+
+impl std::fmt::Display for NoAnswer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.why)
     }
 }
 
@@ -1252,17 +1294,19 @@ impl Gateway {
         &self.base
     }
 
-    async fn send(&self, req: reqwest::RequestBuilder) -> Result<(u16, serde_json::Value), String> {
+    async fn send(&self, req: reqwest::RequestBuilder) -> Result<(u16, serde_json::Value), NoAnswer> {
         let req = match &self.token {
             Some(t) => req.bearer_auth(t),
             None => req,
         };
-        let mut resp = req.send().await.map_err(|e| format!("{}: {e}", self.base))?;
+        // Without a connection nothing was sent. After that the gateway may have read all of it.
+        let broke = |e: reqwest::Error| NoAnswer { may_have_arrived: !(e.is_connect() || e.is_builder()), why: format!("{}: {e}", self.base) };
+        let mut resp = req.send().await.map_err(broke)?;
         let status = resp.status().as_u16();
         let mut body = Vec::new();
-        while let Some(chunk) = resp.chunk().await.map_err(|e| format!("{}: {e}", self.base))? {
+        while let Some(chunk) = resp.chunk().await.map_err(broke)? {
             if body.len() + chunk.len() > GATEWAY_ANSWER_MAX {
-                return Err(format!("{}: the answer is over {GATEWAY_ANSWER_MAX} bytes, and is not read further", self.base));
+                return Err(NoAnswer { may_have_arrived: true, why: format!("{}: the answer is over {GATEWAY_ANSWER_MAX} bytes, and is not read further", self.base) });
             }
             body.extend_from_slice(&chunk);
         }
@@ -1287,12 +1331,12 @@ impl Gateway {
     }
 
     /// Send a decision on `record` (`POST /gateway/grants/{holder segment}/{request}`): the gateway's status and body.
-    pub async fn decide(&self, record: &PromptRecord, body: &serde_json::Value) -> Result<(u16, serde_json::Value), String> {
+    pub async fn decide(&self, record: &PromptRecord, body: &serde_json::Value) -> Result<(u16, serde_json::Value), NoAnswer> {
         self.send(self.client.post(self.grants(&[record.holder_segment(), &record.request])?).json(body)).await
     }
 
     /// Send a revocation of `grant` (`POST /gateway/grants/{holder segment}/{request}/revoke`): the gateway's status and body.
-    pub async fn revoke(&self, grant: &GrantRecord, body: &serde_json::Value) -> Result<(u16, serde_json::Value), String> {
+    pub async fn revoke(&self, grant: &GrantRecord, body: &serde_json::Value) -> Result<(u16, serde_json::Value), NoAnswer> {
         self.send(self.client.post(self.grants(&[grant.holder_segment(), &grant.request, "revoke"])?).json(body)).await
     }
 
@@ -1317,7 +1361,7 @@ impl Gateway {
 
     /// Publish a consent certificate through the client-certificate door (`POST /gateway/identity/client-cert`).
     pub async fn publish(&self, cert_pem: &str) -> Result<(u16, serde_json::Value), String> {
-        self.send(self.client.post(format!("{}/gateway/identity/client-cert", self.base)).json(&serde_json::json!({ "cert_pem": cert_pem }))).await
+        self.send(self.client.post(format!("{}/gateway/identity/client-cert", self.base)).json(&serde_json::json!({ "cert_pem": cert_pem }))).await.map_err(String::from)
     }
 }
 
@@ -1368,7 +1412,7 @@ pub async fn answer_one(gateway: &Gateway, enrolment: &Enrolment, approver: &mut
     }
     match gateway.decide(&record, &body).await {
         Ok((status, gateway)) => Answer::Signed { decision, status, gateway },
-        Err(why) => Answer::Gateway(why),
+        Err(none) => none.to(decision),
     }
 }
 
@@ -1405,7 +1449,7 @@ pub async fn revoke_one(gateway: &Gateway, enrolment: &Enrolment, approver: &mut
     };
     match gateway.revoke(&grant, &serde_json::json!({ "reason": reason, "signed": signed })).await {
         Ok((status, gateway)) => Answer::Signed { decision: "revoke", status, gateway },
-        Err(why) => Answer::Gateway(why),
+        Err(none) => none.to("revoke"),
     }
 }
 
