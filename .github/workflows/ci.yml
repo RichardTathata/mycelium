@@ -105,6 +105,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: test   # the five build the same dependencies: one cache, written by `test-full`
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # `provisional-consent-grade` (I7, #800's review) and `provisional-ca-generation` (I2, PR 2a): test-only switches. Since the registered PEN arc (67762) every
       # build issues and reads both extensions; the features expose the switch that closes a gate on one thread and the test signer, and select the tests that use them.
       - run: ./scripts/ci-retest.sh --lib --features tls,metrics,a2a,llm,test-frame-filter,provisional-consent-grade,provisional-ca-generation
@@ -344,6 +345,8 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # The DEFAULT feature set (cli+gateway+consensus, no tls): an item live only under
       # `tls` is dead here — the matrix line below and `--no-default-features` both missed
       # `consensus::signer_authorized` (v2.4.1 release day finding).
@@ -509,6 +512,8 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -529,6 +534,8 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # --bins --tests too: the `mycelium` binary once failed to compile without `cli` (its tracing-subscriber) and
       # this line, being --lib only, never saw it.
       - run: cargo clippy --lib --bins --tests --no-default-features -- -D warnings
@@ -650,6 +657,8 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: ./scripts/ci-retest.sh -p mycelium-wasm-host
       # Every wasm-host test gated on `stem`, `gateway` or `llm` — `rule_catalogue` (the rule catalogue's gate,
       # claimed "gated in CI" since v2.20.0), `gateway` (signed entries across two nodes), the provisioner's
@@ -749,6 +758,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.97.0
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # `gateway`: the activation egress proxy's credential case attaches through the node's gate (rows L and M).
       # `peer_uid`: the proxy's accept-time owner check reads the kernel's `pcblist_n` here — its parser tests and
       # `the_kernel_names_this_users_own_loopback_connection` ran on Linux only until 2026-10-19 (v2.36.0's review).
@@ -777,6 +788,8 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: ./scripts/ci-retest.sh -p mycelium-agentfacts
       - run: cargo clippy -p mycelium-agentfacts --all-targets -- -D warnings
 
@@ -793,6 +806,8 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: ./scripts/ci-retest.sh -p mycelium-blackboard --features gateway
       - run: cargo clippy -p mycelium-blackboard --features gateway,metrics --all-targets -- -D warnings
       # The community-microgrid worked example (rd shared / in competitive), Docker-free.
@@ -816,6 +831,8 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: ./scripts/ci-retest.sh -p mycelium-effects --features tuple-space
       - run: cargo clippy -p mycelium-effects --all-targets -- -D warnings
       - run: cargo clippy -p mycelium-effects --features tuple-space --all-targets -- -D warnings
@@ -843,6 +860,8 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: ./scripts/ci-retest.sh -p mycelium-commitment
       - run: cargo clippy -p mycelium-commitment --all-targets -- -D warnings
       - run: scripts/example-case.sh cargo run -p mycelium-commitment --example redistribution_cn
@@ -860,6 +879,8 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: ./scripts/ci-retest.sh -p mycelium-wiki
       - run: cargo clippy -p mycelium-wiki --all-targets -- -D warnings
       # Phase 2 — the Mycelium control plane (curator election + failover, single-writer apply).
@@ -907,6 +928,8 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # Cross-node integration suites bind real sockets — route through the flake tier.
       - run: ./scripts/ci-retest.sh -p mycelium-reason --features llm
       - run: ./scripts/ci-retest.sh -p mycelium-reason --features llm,gateway,ollama,knowledge
@@ -932,6 +955,8 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # Cross-node integration suites bind real sockets — route through the flake tier.
       - run: ./scripts/ci-retest.sh -p mycelium-guardrails
       - run: ./scripts/ci-retest.sh -p mycelium-guardrails --features compliance
@@ -955,6 +980,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.97.0
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -982,6 +1009,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.97.0
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -1264,6 +1293,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.97.0
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo build -p mycelium-reason --features llm,gateway --example reason_node
       - uses: actions/setup-python@v5
         with:
@@ -1424,6 +1455,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.97.0
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo build --manifest-path examples/conway-gpu/Cargo.toml
 
   demo-smoke:
@@ -1435,6 +1468,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.97.0
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo build --bin skillrunner --features a2a
       # Scripted run of the community demo against a deterministic mock LLM.
       # Promoted to CI after a live run-through (2026-06-11) found four
@@ -1507,6 +1542,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.97.0
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo build --example three_node_demo
       # Both distribution modes of the AFN demo end-to-end as local processes:
       # pull (tuple-space take/complete — the canonical pattern) and push
@@ -1523,6 +1560,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.97.0
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # Pre-build the crate WITH `wasm` (provisioning + catalog pull wasmtime — a long first compile
       # cached by rust-cache) so the smoke's per-demo `cargo run`s are warm and the run-phase timing
       # isn't dominated by the build. `wasm` is opt-in (examples/coop/Cargo.toml) so the other ten
@@ -1578,6 +1617,8 @@ jobs:
       # run by hand it failed 9 of its 19 assertions against the gateway it was written for.
       - uses: dtolnay/rust-toolchain@1.97.0
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo build --bin mycelium
         working-directory: .
       - name: Start a node for the live suite
@@ -1627,6 +1668,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: fuzz
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # Explicit `tool:` form — the @cargo-fuzz tag shorthand resolved to no
       # tool at all on first run ("no such command: fuzz", exit 101).
       - uses: taiki-e/install-action@v2
@@ -1676,6 +1718,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.97.0
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: RUSTFLAGS="--cfg loom" cargo test -p loom-spike --release
 
   model:
@@ -1705,6 +1749,8 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # --locked: the lockfile holds `dashmap` at 6.1.0 so that no shared dependency moved; an unlocked resolve would move it.
       - run: cargo test -p mycelium-model --release --locked
       # The role machine against its model from seeds that no run has had: a fault that 80,000 runs from seed 0 pass by was found so.
@@ -1745,6 +1791,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.97.0
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -1808,6 +1856,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.97.0
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo build --example a2a_sdk_node --features a2a,compliance
       - uses: actions/setup-python@v5
         with:
@@ -1846,6 +1896,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.97.0
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo build --example observed_fleet --features metrics,compliance
       - run: bash scripts/ops-console-render.sh
 
@@ -1863,6 +1915,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.97.0
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo build --example strands_fleet_node --features tls,a2a,compliance
       - uses: actions/setup-python@v5
         with:
@@ -1888,6 +1942,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.97.0
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo build --example eve_fleet_node --features compliance,llm
       # The release's NODE_FEATURES (release.yml), so the exit run's gateway is the binary as it ships, in debug.
       - run: cargo build --bin mycelium --features cli,tls,compliance,a2a,llm,metrics
@@ -1948,6 +2004,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.97.0
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Start Keycloak 26.8.2 (pinned by digest)
         run: |
           docker run -d --name keycloak -p 127.0.0.1:14090:8080 \
