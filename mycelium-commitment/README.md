@@ -57,11 +57,8 @@ Built entirely on Mycelium's public API (`default-features = false`).
 cargo run -p mycelium-commitment --example redistribution_cn
 ```
 
-The surplus-food redistribution workload the tuple-space and blackboard examples also run: a hub
-announces six pickups, three drivers offer on what they can reach (one pickup contested), each pickup
-is awarded once with a receipt, a second award is refused, every awardee reports against its award's
-operation, and a food-bank auditor — not the hub — signs the assessments. Exits 0 with
-`All assertions passed`.
+[Share out six food pickups, and nobody hands out the work](../docs/examples/redistribution-cn.md) shows this run as a
+moving diagram, walks through its code, and says what it does not show.
 
 ## Two declarers (CN2)
 
