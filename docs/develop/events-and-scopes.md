@@ -18,7 +18,8 @@ flowchart LR
 A [signal](../guide/00-concepts.md#signal) is a short message of a named kind. It spreads from node to node and is stored
 nowhere. Each one has a scope, which says who acts on it: the whole fleet, a group, or one node.
 
-Every node passes signals on, also those it does not act on. What a node acts on is its
+A node passes on the signals that it gets, also those it does not act on. One for a group goes to the members that are known, and
+to a few other nodes that help to spread it. What a node acts on is its
 [boundary](../guide/00-concepts.md#boundary): the groups it has joined.
 
 ## Why it matters
@@ -188,7 +189,7 @@ back stays in every copy of the state until somebody deletes it. [The mailbox pa
 
 - **Limitation:** a signal can be lost. It is dropped at a full queue, and a node that is down when it is sent never gets
   it ([signal mesh](../features/signal-mesh.md#what-it-guarantees-and-what-it-does-not)).
-- **Limitation:** a scope is not a secret. Every node passes the signal on and can read it, and a node decides for itself
+- **Limitation:** a scope is not a secret. Nodes outside the group get some of its signals too and can read them, and a node decides for itself
   which groups it joins ([signal mesh](../features/signal-mesh.md#what-it-guarantees-and-what-it-does-not)).
 - **Limitation:** the name of the sender is not signed. `signal_rx_from` keeps out other names, not a member that lies
   about its name. Do not grant a right because of it
@@ -200,6 +201,7 @@ back stays in every copy of the state until somebody deletes it. [The mailbox pa
 
 ## Examples that show this
 
+- [Tell everybody, some, or one, and know who confirmed](../examples/ride-share-signals.md): a pantry and three drivers.
 - [Three stems install a service](../examples/first-stem-fleet.md#step-4): the call in step 4 is a signal for one node,
   and its answer comes back the same way.
 - [`stigmergy`](../../examples/coop/src/bin/stigmergy.rs): three depots, one of them busy. Work goes around it, and comes
