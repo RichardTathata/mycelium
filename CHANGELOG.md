@@ -362,6 +362,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Certificates are issued with rcgen 0.14** (0.13.2 → 0.14.12, 2026-12-26). The upgrade moved no byte of a certificate; what
   3.0 changes in one is §268's.
 
+- **Breaking: a call to one node runs in one process of it, also over a restart** (2026-12-27, `deprecations.md` §297). A call that
+  leaves by relays names the process it is for, and another refuses it; the caller hears `CalleeRestarted`, unknown as a timeout is (`504
+  callee_restarted`; `CalleeRestartedError` in both SDKs). Before, about one relayed call in ten around a restart ran twice on `main`. Signals to a
+  group or to all name nobody and can still reach a restarted member twice. **Source breaks:** `Signal` literals, a full match on `BulkError`.
+
 ### Fixed
 
 - **A federated call that the partner does not know the end of is no longer recorded as failed** (#1226, `deprecations.md`

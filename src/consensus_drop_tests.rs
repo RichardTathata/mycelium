@@ -116,7 +116,7 @@ async fn under_a_forced_shed_a_consensus_proposal_and_vote_are_delivered_and_ano
 #[test]
 fn a_consensus_signal_emitted_into_a_full_shard_is_delivered_locally_and_counted_unqueued() {
     const PROPOSE: &str = "consensus.propose";
-    let a = GossipAgent::new(NodeId::new("127.0.0.1", 0).unwrap(), config(|c| c.gossip_channel_capacity = 1));
+    let a = GossipAgent::new(NodeId::new("127.0.0.1", 0).unwrap(), config(|c| { c.gossip_channel_capacity = 1; c.gossip_shards = 1; }));
     let mut propose_tap = a.task_ctx.signal_handlers.register_tap(Arc::from(PROPOSE), 16);
     let mut other_tap = a.task_ctx.signal_handlers.register_tap(Arc::from("app.work"), 16);
     assert!(a.mesh().emit(PROPOSE, SignalScope::Cluster, Bytes::from_static(b"first")), "the first fits");
@@ -129,7 +129,8 @@ fn a_consensus_signal_emitted_into_a_full_shard_is_delivered_locally_and_counted
     let s = a.system_stats();
     assert_eq!(s.signals_shed_local, 1, "the one local shed is the other kind's");
     assert!(s.signal_emits_unqueued >= 1);
-    // An `Individual` frame the same shard refuses is counted by name as well; the Cluster ones above are not.
+    // An `Individual` frame the same shard refuses is counted by name as well; the Cluster ones above are not, nor the question for the
+    // peer's name that goes out beside it, which is asked again and is nobody's work.
     let named = || a.task_ctx.transport_bounds.individual_drops.at(mycelium_core::bounds::IndividualDoor::ShardFull);
     assert_eq!(named(), 0);
     assert!(!a.mesh().emit(PROPOSE, SignalScope::Individual(NodeId::new("127.0.0.1", 1).unwrap()), Bytes::from_static(b"reply")));

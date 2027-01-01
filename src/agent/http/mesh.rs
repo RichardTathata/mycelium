@@ -19,15 +19,15 @@ pub(super) const SERVED_RPC_SWEEP_EVERY: u64 = 1_024;
 #[derive(Default)]
 pub(super) struct ServedRpcs {
     /// `(sender, nonce, principal)` → `(streamed at ms, answered)`.
-    map: HashMap<(crate::node_id::NodeId, u64, String), (u64, bool)>,
+    map: HashMap<(crate::node_id::NodeId, u64, String), (u64, bool, u64)>,
     inserts: u64,
 }
 
 /// What `rpc/respond` may do with a request.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum ServedAnswer {
-    /// Streamed to this principal and not yet answered: answer it (now marked answered).
-    First,
+    /// Streamed to this principal and not yet answered: answer it (now marked answered), to the process of the sender that asked.
+    First(u64),
     /// Already answered by this principal: accept and drop.
     Duplicate,
     /// Never streamed to this principal, or past the window: refuse.
@@ -43,19 +43,19 @@ pub(super) fn gateway_rpc_timeout_ms(ms: u64) -> Duration {
 
 /// `gw_rpc_serve`'s record: this `principal` was handed the request `(sender, nonce)` now. A record
 /// that already exists is kept as it is (a second replica's stream must not un-answer it).
-pub(super) fn record_served_rpc(ctx: &HttpCtx, sender: &crate::node_id::NodeId, nonce: u64, principal: &str) {
+pub(super) fn record_served_rpc(ctx: &HttpCtx, sender: &crate::node_id::NodeId, nonce: u64, process: u64, principal: &str) {
     let now = ctx.agent_ctx.hlc.decision_now_ms();
     let mut served = ctx.served_rpcs.lock().unwrap_or_else(|e| e.into_inner());
     served.inserts = served.inserts.wrapping_add(1);
     if served.inserts.is_multiple_of(SERVED_RPC_SWEEP_EVERY) || served.map.len() >= SERVED_RPC_CAP {
-        served.map.retain(|_, (at, _)| now.saturating_sub(*at) <= SERVED_RPC_TTL_MS);
+        served.map.retain(|_, (at, ..)| now.saturating_sub(*at) <= SERVED_RPC_TTL_MS);
     }
     if served.map.len() >= SERVED_RPC_CAP
-        && let Some(oldest) = served.map.iter().min_by_key(|(_, (at, _))| *at).map(|(k, _)| k.clone())
+        && let Some(oldest) = served.map.iter().min_by_key(|(_, (at, ..))| *at).map(|(k, _)| k.clone())
     {
         served.map.remove(&oldest);
     }
-    served.map.entry((sender.clone(), nonce, principal.to_string())).or_insert((now, false));
+    served.map.entry((sender.clone(), nonce, principal.to_string())).or_insert((now, false, process));
 }
 
 /// `gw_rpc_respond`'s check: was `(sender, nonce)` streamed to `principal`, within the window, and
@@ -64,11 +64,11 @@ pub(super) fn answer_served_rpc(ctx: &HttpCtx, sender: &crate::node_id::NodeId, 
     let now = ctx.agent_ctx.hlc.decision_now_ms();
     let mut served = ctx.served_rpcs.lock().unwrap_or_else(|e| e.into_inner());
     match served.map.get_mut(&(sender.clone(), nonce, principal.to_string())) {
-        Some((at, _)) if now.saturating_sub(*at) > SERVED_RPC_TTL_MS => ServedAnswer::Unserved,
-        Some((_, answered)) if *answered => ServedAnswer::Duplicate,
-        Some((_, answered)) => {
+        Some((at, ..)) if now.saturating_sub(*at) > SERVED_RPC_TTL_MS => ServedAnswer::Unserved,
+        Some((_, answered, _)) if *answered => ServedAnswer::Duplicate,
+        Some((_, answered, process)) => {
             *answered = true;
-            ServedAnswer::First
+            ServedAnswer::First(*process)
         }
         None => ServedAnswer::Unserved,
     }
@@ -81,8 +81,8 @@ pub(super) fn served_rpc_answered(ctx: &HttpCtx, sender: &crate::node_id::NodeId
     let now = ctx.agent_ctx.hlc.decision_now_ms();
     let served = ctx.served_rpcs.lock().unwrap_or_else(|e| e.into_inner());
     match served.map.get(&(sender.clone(), nonce, principal.to_string())) {
-        Some((at, _)) if now.saturating_sub(*at) > SERVED_RPC_TTL_MS => None,
-        Some((_, answered)) => Some(*answered),
+        Some((at, ..)) if now.saturating_sub(*at) > SERVED_RPC_TTL_MS => None,
+        Some((_, answered, _)) => Some(*answered),
         None => None,
     }
 }
@@ -178,6 +178,7 @@ pub(super) async fn gw_rpc_call(
         Err(GatewayDispatchError::Rpc(super::rpc::RpcError::Timeout)) => {
             (StatusCode::GATEWAY_TIMEOUT, Json(json!({ "ok": false, "error": "timeout" }))).into_response()
         }
+        // A provider that restarted is answered there too: `504`, unknown as a timeout is.
         Err(e) => dispatch_refused(e),
     }
 }
@@ -374,7 +375,7 @@ pub(super) fn random_id(seam: &str) -> Option<u128> {
 fn serve_event(http_ctx: &HttpCtx, req: &super::rpc::RpcRequest, caller: Option<serde_json::Value>, principal: &str, stream: u128) -> Event {
     use base64::Engine as _;
     // Handed to this principal: the only one `rpc/respond` will take an answer from.
-    record_served_rpc(http_ctx, req.sender(), req.nonce(), principal);
+    record_served_rpc(http_ctx, req.sender(), req.nonce(), req.0.process, principal);
     let payload_b64 = base64::engine::general_purpose::STANDARD.encode(req.payload());
     let mut data = json!({
         "nonce_hex":   format!("{:016x}", req.nonce()),
@@ -694,7 +695,6 @@ pub(super) async fn gw_rpc_respond(
 /// answer's status).
 fn respond(ctx: &Arc<HttpCtx>, principal: &str, body: serde_json::Value) -> axum::response::Response {
     use base64::Engine as _;
-    use crate::signal::SignalScope;
 
     let nonce_hex = match body["nonce_hex"].as_str() {
         Some(s) => s,
@@ -756,8 +756,8 @@ fn respond(ctx: &Arc<HttpCtx>, principal: &str, body: serde_json::Value) -> axum
             "message": "\"stopped\" confirms a stop of a call this node cancelled and streamed to you, on the stream it names (\"stream\", the one the call went out on); this request is not one",
         }))).into_response();
     }
-    match answer_served_rpc(&ctx, &sender, nonce, &principal) {
-        ServedAnswer::First => {}
+    let process = match answer_served_rpc(&ctx, &sender, nonce, &principal) {
+        ServedAnswer::First(process) => process,
         // I4, PR 3b: the node stopped waiting for this call (its authority lapsed) and answered the requester
         // `cancelled`: a later answer is discarded, never sent — and assessed, if the subscriber declared it stops.
         #[cfg(all(feature = "gateway", feature = "tls"))]
@@ -783,7 +783,7 @@ fn respond(ctx: &Arc<HttpCtx>, principal: &str, body: serde_json::Value) -> axum
                 "message": "rpc/respond answers only a request your own rpc/serve stream delivered, within the gateway's 300 s window",
             }))).into_response();
         }
-    }
+    };
 
     // Closure plan C4: the SDK agent has replied, so the call is no longer in flight — its watcher releases what it
     // holds (I4, PR 3b: `served_call`).
@@ -795,12 +795,7 @@ fn respond(ctx: &Arc<HttpCtx>, principal: &str, body: serde_json::Value) -> axum
     let mut buf = BytesMut::with_capacity(8 + result.len());
     buf.put_u64_le(nonce);
     buf.put(result);
-    super::helpers::emit_signal(
-        &ctx.agent_ctx,
-        Arc::from(crate::signal::signal_kind::RPC_RESULT),
-        SignalScope::Individual(sender),
-        buf.freeze(),
-    );
+    mycelium_core::ops::emit_answer(&ctx.agent_ctx, Arc::from(crate::signal::signal_kind::RPC_RESULT), sender, process, buf.freeze());
 
     Json(json!({ "ok": true })).into_response()
 }
