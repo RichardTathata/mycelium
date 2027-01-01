@@ -216,6 +216,7 @@ doc-check-companions:
 ## wasmtime). Run it before every push.
 check:
 	cargo clippy --lib --tests -- -D warnings
+	cargo clippy --lib --no-default-features --features cli,gateway,consensus -- -D warnings  # the defaults without tls: an item live only under `tls` is dead here
 	cargo clippy --lib --tests --features test-frame-filter -- -D warnings
 	cargo clippy --lib --tests --features tls,metrics,a2a,llm -- -D warnings
 	$(PROVISIONAL_OIDS) cargo clippy --lib --bins --tests --features tls,metrics,a2a,llm,compliance,provisional-consent-grade,provisional-ca-generation -- -D warnings  # the consent tests (I7)

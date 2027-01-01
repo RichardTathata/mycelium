@@ -242,6 +242,7 @@ the notice.
 | 297 | **every caller that treats a call without an answer**; whoever acts on a signal to a group or to all; Rust code that builds a `Signal`, or matches `BulkError` in full | 3.0.0 | treat `CalleeRestarted`, `504 callee_restarted` and `CalleeRestartedError` as a timeout: the call may have run | the literals and the match only ([§297](#297-a-call-that-leaves-by-relays-names-the-process-it-is-for-and-a-call-can-end-as-calleerestarted-300)) |
 | 298 | **a backup job, a sidecar, a log shipper or a person that reads a node's files as another user**; a node that is not always run as the same user | 3.0.0 | run the reader as the node's user ([§298](#298-what-a-node-keeps-on-disk-is-its-own-users-alone-to-read-300)) | **No** — the reader is refused by the file system |
 | 299 | code that calls `ExecutionAuthority::assess_call`, or matches `CancelRefusal`; whoever matches the cause of a refused `call:` mandate | 3.0.0 (#1225) | return what the store holds, a deletion included; treat `barred` as `revoked`; cancel again on `NotStanding` ([§299](#299-a-cancel-stands-against-what-a-member-writes-300-1225)) | **Yes** for `assess_call`; **no** for the two names |
+| 306 | **a fleet without `[tls]` on more than one machine**; a node in a container with no certificate; `/a2a` served beyond loopback without an evaluator; a node without `[persistence]` that decides grants, issues call mandates, names `consensus_electorate` or limits across the fleet; a build that wants no TLS | 3.0.0 | give each node a certificate, or name the open mode; attach an evaluator; add `[persistence]`; build with `default-features = false` ([§306](#306-a-node-that-is-open-or-forgets-does-not-start-300)) | **No** — the start refuses, and says which line mends it |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -13834,3 +13835,41 @@ count as absent, and the call ran. Only who has seen the mandate knows the key: 
 
 - ***Check:*** `curl -s http://GATEWAY:HTTP_PORT/stats | jq .call_checkpoints_reasserted`: a number that keeps rising means a member writes over this gateway's records.
 - **Code:** `src/agent/call_issuer.rs` (`write_cancel`, `look_at`, `forward_again`), `src/agent/gateway_authority.rs` (`assess_call`).
+
+## 306. A node that is open or forgets does not start (3.0.0)
+
+What used to run with a warning, or with none, is refused at the start. Each refusal names its setting and what mends it, and
+`mycelium doctor` says the same before the start.
+
+| A node is refused where | Mend it with | Or say that it is meant |
+|---|---|---|
+| it has no `[tls]`, and `bind_address`, `advertise_address` or a bootstrap peer is not a loopback address (`0.0.0.0` and `::` are not) | `mycelium tls ca`, `mycelium tls issue` and `[tls]`, or `GOSSIP_TLS_CA_CERT_PEM`, `GOSSIP_TLS_CERT_PEM`, `GOSSIP_TLS_KEY_PEM` | `allow_plaintext_mesh = true` (`GOSSIP_ALLOW_PLAINTEXT_MESH=1`) |
+| it serves `/a2a` on an address that is not loopback, with no action evaluator attached before the start | `[authority]`, or `with_action_evaluator` | `gateway_allow_unauthenticated = true`. A token does not close this route |
+| it has no `[persistence]`, and names `consensus_electorate`, sets `gateway_mint_call_mandates`, has an execution authority or a gateway that issues grants, or has a policy that counts across the fleet | `[persistence]` with a `base_path` of its own | — |
+| it binds `0.0.0.0` or `::` and is not told its own address: every such node was called `0.0.0.0:<port>` | `advertise_address` (`GOSSIP_ADVERTISE_ADDRESS`), the address the others reach it at, not a loopback one. **In a container of our image always** | — |
+| `<base_path>/<node>/` holds files and nothing that a node writes | another `base_path` | — |
+| it sets `gateway_mint_call_mandates` without `[tls]`, or that or `protected_rpc_kinds` in a build without `gateway` and `tls` | `[tls]`; a build with both | — |
+| it sets `consensus_require_electorate` or `consensus_electorate` in a build without `consensus`, or a token table in one without `gateway` | a build with it | — |
+| `skillrunner`: the file lists `authorized_callers`, and the runner is built without `compliance`; or it has a key that the runner does not know | a build with `compliance`; the right key | — |
+
+**Also changed.**
+
+- A node's id is `GossipConfig::node_id()`; a program that builds its own gets `NodeIdMismatch` where that is another.
+- `tls` is a default feature. A build that names its features with `default-features = false` is as it was.
+- A node with `[tls]` and one without close each other's connections, and the one that is dialled says so in its log.
+- Under `[tls]` a node that SWIM hears of is listed among the peers once its certificate by the fleet's CA is here. A node of another fleet is
+  never listed, nor counted for a quorum.
+- The start warns where the gateway answers in plaintext beyond loopback, and where credentials are bound and `egress.allow_hosts` is empty.
+- `ActionEvaluator` has a new method, `counts_at`, with a default. An evaluator that wraps another forwards it.
+
+**Not refused, and to be known.** A node without `[persistence]` that a proposal without a fixed electorate asks for its vote forgets it at a restart, and then a second value can be decided. It warns at its first vote, and
+`/stats` counts them (`consensus_votes_without_persistence`). Give each node that votes `[persistence]`.
+
+**What you do.** Before you upgrade, run 3.0's `mycelium doctor` on each node's file, in the node's environment. For a fleet on your own machines
+`mycelium init <dir> --template lan-fleet` shows the whole of it: a CA, a certificate for each node, one configuration.
+
+**Will the compiler tell me?** No. The start does.
+
+- ***Check:*** `mycelium doctor node.toml` ends without `WOULD REFUSE`.
+- **Code:** `src/agent/guarantee.rs` (`mesh_exposure`, `needs_memory`), `src/agent/lifecycle.rs` (`preflight`), `mycelium-core/src/owner_only.rs`
+  (`anothers`), `mycelium-core/src/swim.rs` (`set_member`).

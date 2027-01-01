@@ -188,27 +188,31 @@ async fn a_gateway_without_its_journal_reads_a_bounded_number_and_says_what_it_d
     let cancel = n.kv(&own).unwrap();
     let forged = Bytes::from(String::from_utf8_lossy(&cancel).replacen("\"seq\":2", "\"seq\":3", 1));
     assert_ne!(forged, cancel);
-    // As after a restart, and without its own loop, which writes again what it holds.
-    n.a.shutdown().await;
+    // As after a restart with an empty disk: it holds nothing of the call, so its own loop writes nothing again.
     call_issuer::test_forget_issued(n.ctx(), &term);
     for key in [&at, &window] {
         member_writes(&n, key, None, 1_000);
     }
-    let forge = |from: u32, to: u32| for i in from..to {
+    let forge = |n_of_them: u32, ahead_ms: u64| for i in 0..n_of_them {
         let key = call_revocation_key(&n.gateway(), &term, &CallTag::from_hex(&format!("{i:032x}")).unwrap());
-        member_writes(&n, &key, Some(&forged), 1_000);
+        member_writes(&n, &key, Some(&forged), ahead_ms);
     };
-    forge(0, 200);
+    forge(200, 1_000);
     let found = call_issuer::begin_revoke(n.ctx(), &term).map(|p| p.repeat);
     call_issuer::test_forget_issued(n.ctx(), &term);
-    forge(200, 300);
+    // While it held the call its loop may have written the cancel again, at every key and newer than those: all of it is past once more.
+    for key in [&at, &window] {
+        member_writes(&n, key, None, 60_000);
+    }
+    forge(300, 60_000);
     let hidden = call_issuer::begin_revoke(n.ctx(), &term).map(|p| p.repeat);
     // The checkpoint alone is known, and then held.
-    member_writes(&n, &at, Some(&cancel), 2_000);
+    member_writes(&n, &at, Some(&cancel), 120_000);
     let member = NodeId::new("127.0.0.1", 1).unwrap();
     let pending = call_issuer::begin_revoke(n.ctx(), &term).unwrap();
     crate::store::apply_and_notify(&n.ctx().kv_state, &crate::framing::make_gossip_update_stamped(&member, 5, Arc::from(at.as_str()), Bytes::from_static(b"~"), false, u64::MAX));
     let held = call_issuer::finish_revoke(n.ctx(), &pending).await;
+    n.a.shutdown().await;
     cleared(&[&n.dir]);
     assert_eq!(found, Ok(true), "its own, among 200 newer ones");
     assert_eq!(hidden, Err(RevokeRefusal::UnknownTerm), "behind 300");

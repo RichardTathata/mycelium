@@ -103,6 +103,25 @@ pub fn acceptor_promises_forgotten() -> u64 {
     PROMISES_FORGOTTEN.load(Ordering::Relaxed)
 }
 
+/// Promises and acceptances this node gave in a proposal without a fixed electorate while it had no `[persistence]`. Above 0, its restart can let a second
+/// value be decided.
+pub fn consensus_votes_without_persistence() -> u64 {
+    VOTES_FORGOTTEN_AT_RESTART.load(Ordering::Relaxed)
+}
+
+static VOTES_FORGOTTEN_AT_RESTART: AtomicU64 = AtomicU64::new(0);
+
+/// A node cannot know at its start that it will be asked to vote, so this is said when it first does, once in a process, and counted each time.
+pub(crate) fn note_votes_forgotten_at_restart(ctx: &TaskCtx, slot: &str) {
+    if VOTES_FORGOTTEN_AT_RESTART.fetch_add(1, Ordering::Relaxed) == 0 {
+        tracing::warn!(
+            node = %ctx.node_id, slot,
+            "consensus: this node votes and has no [persistence]. After a restart it does not know what it voted, and a second value can be decided where the first stood. \
+             Give each node that votes [persistence]"
+        );
+    }
+}
+
 pub(crate) use super::electorate::PERSISTENCE_REQUIRED_DETAIL;
 
 /// Bound on each once-only notice set.

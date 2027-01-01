@@ -18,7 +18,7 @@ categories = ["network-programming", "asynchronous"]
 features = ["tls", "metrics", "a2a", "llm", "compliance"]
 
 [features]
-default = ["cli", "gateway", "consensus"]
+default = ["cli", "gateway", "consensus", "tls"]
 cli = ["dep:tracing-subscriber"]
 # Layer III epidemic consensus engine (ballots/quorum, system/group/cross_group
 # propose, GroupQuorum, leased commits, commit-conflict tripwire) + the consistency

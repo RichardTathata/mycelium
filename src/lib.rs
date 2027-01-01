@@ -561,7 +561,7 @@ pub use agent::{
 // Elastic group sizing (Track 2a).
 pub use agent::{MembershipAction, MembershipIntent, MEMBERSHIP_INTENT_TTL_MS, MEMBERSHIP_PREFIX};
 #[cfg(feature = "consensus")]
-pub use agent::{acceptor_memory_empty_for_electorate, acceptor_promises_forgotten, electorate_persistence_refused};
+pub use agent::{acceptor_memory_empty_for_electorate, acceptor_promises_forgotten, consensus_votes_without_persistence, electorate_persistence_refused};
 pub use agent::{
     electorate_records_refused, electorate_retirements_undecided, Completion, ElectorateDecl, ElectorateError, PredecessorDrop,
     Retirement, Superseded, ELECTORATE_CERT_PREFIX, ELECTORATE_SLOT_PREFIX, SAFETY_SLOT_FAMILIES,

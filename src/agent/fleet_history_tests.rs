@@ -51,6 +51,7 @@ fn unstarted_with(p: u16, peers: &[u16], policy: ReferenceEvaluator, tune: impl 
     cfg.bind_port = p;
     cfg.bootstrap_peers = peers.iter().map(|q| NodeId::new("127.0.0.1", *q).unwrap()).collect();
     tune(&mut cfg);
+    cfg.persistence.get_or_insert_with(crate::test_util::memory);
     let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", p).unwrap(), cfg));
     // **In memory, and `Strict`** (#926): the history a limited rule decides on is the journal's acknowledged records,
     // so with a file the verdict depends on fsync finishing inside the journal's 5 s under either profile (under
@@ -158,7 +159,8 @@ async fn the_consensus_scope_admits_at_most_n_across_three_gateways_under_concur
             h.seats[0].seat
         })
         .collect();
-    assert!(!seats.is_empty() && seats.len() <= 3, "at most three of twelve concurrent calls admitted: {seats:?}");
+    let refused: Vec<String> = outcomes.iter().filter_map(|o| match o { Preflight::Refuse(r) => Some(said(r)), _ => None }).collect();
+    assert!(!seats.is_empty() && seats.len() <= 3, "at most three of twelve concurrent calls admitted: {seats:?}; refused: {refused:#?}");
     let mut distinct = seats.clone();
     distinct.sort_unstable();
     distinct.dedup();
@@ -381,6 +383,7 @@ async fn the_mcp_door_counts_into_the_fleet_counter() {
         cfg.bind_port = p;
         cfg.http_port = http_port;
         cfg.bootstrap_peers = peers.iter().map(|q| NodeId::new("127.0.0.1", *q).unwrap()).collect();
+        cfg.persistence.get_or_insert_with(crate::test_util::memory);
         let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", p).unwrap(), cfg));
         // In memory and `Strict`, as in `node_with` (#926).
         agent.with_evidence_journal(EvidenceJournal::in_memory_for_test(EvidenceProfile::Strict));
@@ -857,6 +860,7 @@ async fn a_permit_not_recorded_schedules_no_release() {
     let mut cfg = GossipConfig::default();
     cfg.bind_address = "127.0.0.1".parse().unwrap();
     cfg.bind_port = p1;
+    cfg.persistence.get_or_insert_with(crate::test_util::memory);
     let a = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", p1).unwrap(), cfg));
     a.with_evidence_journal(EvidenceJournal::stalled(EvidenceProfile::Strict));
     a.with_action_evaluator(Arc::new(posts(1, 1_000, HistoryScope::FleetConsensus)));
@@ -1057,6 +1061,7 @@ async fn a_wrapper_that_hides_the_fleet_counters_is_not_established() {
     cfg.bind_address = "127.0.0.1".parse().unwrap();
     cfg.bind_port = p1;
     cfg.bootstrap_peers = Vec::new();
+    cfg.persistence.get_or_insert_with(crate::test_util::memory);
     let a = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", p1).unwrap(), cfg));
     let dir = std::env::temp_dir().join(format!("k2-wrapper-{p1}"));
     let _ = std::fs::remove_dir_all(&dir);
@@ -2012,6 +2017,7 @@ async fn an_mcp_timeout_tells_the_caller_nothing_about_the_mesh() {
     cfg.bind_address = "127.0.0.1".parse().unwrap();
     cfg.bind_port = p1;
     cfg.http_port = Some(http);
+    cfg.persistence.get_or_insert_with(crate::test_util::memory);
     let a = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", p1).unwrap(), cfg));
     a.start().await.unwrap();
     let me = a.node_id().to_string();
@@ -2406,6 +2412,7 @@ async fn a_fleet_counter_past_the_bounds_is_not_established_at_the_enforcement_p
     cfg.bind_address = "127.0.0.1".parse().unwrap();
     cfg.bind_port = p1;
     cfg.bootstrap_peers = Vec::new();
+    cfg.persistence.get_or_insert_with(crate::test_util::memory);
     let a = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", p1).unwrap(), cfg));
     // In memory and `Strict`, as in `node_with` (#926): it ends in a permit decided on a history-limited rule.
     a.with_evidence_journal(EvidenceJournal::in_memory_for_test(EvidenceProfile::Strict));

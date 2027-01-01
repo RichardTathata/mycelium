@@ -252,6 +252,7 @@ docker run -d \
     --name "$PROBE_NAME" \
     --network "$DOCKER_NETWORK" \
     -e MYCELIUM_ROLE=node \
+    -e GOSSIP_ALLOW_PLAINTEXT_MESH=1 \
     -e MYCELIUM_PORT=57000 \
     -e MYCELIUM_HTTP_PORT=8300 \
     -e MYCELIUM_PEERS=seed:57000 \

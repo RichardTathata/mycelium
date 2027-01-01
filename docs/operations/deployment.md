@@ -16,7 +16,10 @@ publish the gateway port your configuration sets. The image sets `GOSSIP_BIND_AD
 listener is reachable from outside the container (loopback inside a container reaches nothing). **Environment
 overrides apply after the file** (`GossipConfig::load_from_file` parses the file, then `apply_env_overrides`), so inside
 the image the gossip listener binds every address **whatever the file's `bind_address` says** — pass
-`-e GOSSIP_BIND_ADDRESS=…` to change it. The gateway is separate: it binds loopback unless the file sets `http_addr`, and
+`-e GOSSIP_BIND_ADDRESS=…` to change it. A node is known by its address and port, and `0.0.0.0` is nobody's: **give each container `GOSSIP_ADVERTISE_ADDRESS`**, the
+address the others reach it at (the machine's, where the port is published on it), or it does not start. Its certificate is issued for that address. **On any address but loopback a node starts only with `[tls]`**, in the file or
+from `GOSSIP_TLS_CA_CERT_PEM`, `GOSSIP_TLS_CERT_PEM` and `GOSSIP_TLS_KEY_PEM`; `GOSSIP_ALLOW_PLAINTEXT_MESH=1` waives that
+on a network that is itself the boundary. The gateway is separate: it binds loopback unless the file sets `http_addr`, and
 off loopback it refuses to start without a credential (`gateway_auth_token`, or under `compliance` a
 `[[gateway_named_tokens]]` or `[[gateway_scoped_tokens]]` table, or `[oidc]`) unless `gateway_allow_unauthenticated`
 (2.32.0). A first run, with a file — set `MYCELIUM_RELEASE_TAG` as in
@@ -24,11 +27,12 @@ off loopback it refuses to start without a credential (`gateway_auth_token`, or 
 
 ```sh
 docker run --rm -p 8080:8080/tcp -p 8080:8080/udp -p 8300:8300 \
+  -e GOSSIP_ADVERTISE_ADDRESS=10.0.0.5 \
   -v "$PWD/node.toml:/etc/mycelium/node.toml:ro" -v mycelium-data:/var/lib/mycelium \
   "ghcr.io/richardtathata/mycelium:${MYCELIUM_RELEASE_TAG#v}" -c /etc/mycelium/node.toml   # the image tag has no v
 ```
 
-where `node.toml` sets `bind_address = "0.0.0.0"`, `http_port = 8300`, `http_addr = "0.0.0.0"` and a token table.
+where `node.toml` sets `http_port = 8300`, `http_addr = "0.0.0.0"`, a token table and `[tls]`.
 Linux binaries need glibc 2.36+ and `libssl3`. From the first tag after security-operations SO3 each tarball, the
 sums and the image carry a verified build-provenance attestation; check it with `gh attestation verify`
 ([installation § The published node](../guide/installation.md#the-published-node); [what-is-proven](what-is-proven.md#binary-provenance)).
@@ -36,10 +40,12 @@ sums and the image carry a verified build-provenance attestation; check it with 
 ## The minimum
 
 ```rust
-let node = NodeId::new("0.0.0.0", 7946)?;
 let mut cfg = GossipConfig::default();
+cfg.bind_address = "10.0.0.5".into();                  // the address the others reach this node at
 cfg.bind_port = 7946;                                  // gossip (TCP)
-cfg.bootstrap_peers = vec![NodeId::new("seed.internal", 7946)?];
+cfg.bootstrap_peers = vec![NodeId::new("10.0.0.4", 7946)?];
+cfg.tls = Some(tls);                                   // its certificate: beyond one machine the node needs it
+let node = NodeId::new(&cfg.bind_address, cfg.bind_port)?;
 let agent = Arc::new(GossipAgent::new(node, cfg));
 agent.start().await?;
 ```
@@ -128,7 +134,7 @@ copy and adapt: Kubernetes manifests —
 [`deploy/kubernetes/`](../../deploy/kubernetes/) (`kubectl apply -k deploy/kubernetes`): a
 seed StatefulSet + headless Service, a scalable worker StatefulSet, and a mgmt dashboard,
 wired for the *topology* this section describes — **as an ephemeral demonstration**: no PVCs,
-no TLS, no gateway auth, a demo image (its README lists exactly what it leaves out) — and
+no TLS (waived by name in each manifest), no gateway auth, a demo image (its README lists exactly what it leaves out) — and
 Terraform for the cluster itself —
 [`deploy/terraform/`](../../deploy/terraform/) (EKS + ECR, or GKE + Artifact Registry), so
 the whole path is `terraform apply` → push image → `kubectl apply -k`. Deploy it (or your
@@ -389,6 +395,7 @@ degraded — each was running without the protection it was configured for, so c
 | 2.23.0 | a second agent owns the persistence directory; the startup snapshot that repairs a torn WAL fails | share a WAL, or append behind a torn frame |
 | 2.24.0 | the persistence directory cannot be created | run in memory and lose every write at restart |
 | 2.25.0 | `http_port` or `[gateway_tls]` is set in a build without `gateway` | run no gateway while advertising its port |
+| 3.0.0 | `bind_address` or a bootstrap peer is not a loopback address, there is no `[tls]` and `allow_plaintext_mesh` is unset; `/a2a` is served beyond loopback with no action evaluator; `<base_path>/<node>/` holds files and nothing of a node's; there is no `[persistence]` on a node that votes in the electorate `consensus_electorate` names, issues call mandates, decides grants or limits across the fleet | run a mesh of which anyone who reached the port was a member; run skills for anyone who reached the gateway; forget at a restart what it had promised |
 | 2.32.0 | the gateway binds a non-loopback `http_addr` (`0.0.0.0`, `::`, a LAN address) with no credential model and `gateway_allow_unauthenticated` unset | serve every gateway route to anyone who could reach the port |
 
 Each refusal names the setting; the Dev view is [error-handling.md](../guide/error-handling.md) §
