@@ -418,7 +418,9 @@ export function frameAt(model, t, { layout = 'landscape', scale = 1, motion = tr
   // Domains: a dashed region around a fleet or a trust domain.
   for (const d of model.header.domains || []) {
     const b = box(d.members, z.r + 26);
-    if (b) list.push({ type: 'domain', id: d.id, ...b, label: d.label || '', size: z.name });
+    if (!b) continue;
+    const head = Math.min(b.y - 2, z.name + 6); // room for the name above the numerals
+    list.push({ type: 'domain', id: d.id, ...b, y: b.y - head, h: b.h + head, label: d.label || '', size: z.name });
   }
 
   // Groups: a thin ring (a rounded box) around the visible members, with its floor decoration.
@@ -556,7 +558,8 @@ function obstacles(list) {
       out.push({ x: i.x - i.r, y: i.y - i.r, w: 2 * i.r, h: 2 * i.r });
       const w = bodyWidth(i.label, i.size);
       if (i.kind !== 'capability') out.push({ x: i.x - w / 2, y: i.y + i.r + 4, w, h: i.size + 2 });
-    } else if (i.type === 'deco') out.push({ x: i.x, y: i.y, w: i.w, h: i.h });
+    } else if (i.type === 'domain') out.push({ x: i.x + 6, y: i.y + 4, w: bodyWidth(i.label, i.size), h: i.size + 2 });
+    else if (i.type === 'deco') out.push({ x: i.x, y: i.y, w: i.w, h: i.h });
     else if (i.type === 'rule') out.push({ x: i.x, y: i.y, w: monoWidth(i.text, i.size), h: i.size });
     else if (i.type === 'floor') out.push({ x: i.x, y: i.y - i.size, w: monoWidth(`${i.name} floor 0/0 x`, i.size) + 20, h: 2 * i.size });
     else if (i.type === 'numeral') out.push({ x: i.x - i.r, y: i.y - i.r, w: 2 * i.r, h: 2 * i.r });
@@ -685,7 +688,8 @@ function decoSVG(d) {
     s = rect(d.x, d.y, d.w, d.h, { stroke: c, fill: d.awarded ? c : 'var(--bg)' }) + label(d.x + 6, d.label, d.awarded ? 'var(--bg)' : 'var(--ink)');
     if (d.awarded) s += path(`M${f(d.x + d.w - 13)},${f(cy - 3)} h9 l-4.5,6 Z`, { fill: 'var(--bg)' });
   }
-  return `<g class="flow-deco flow-deco--${d.deco}">${s}</g>`;
+  // The ground under it, so that a route behind it does not run through its text.
+  return `<g class="flow-deco flow-deco--${d.deco}">${d.deco === 'chip' ? '' : rect(d.x - 1, d.y, d.w + 2, d.h, { fill: 'var(--bg)' })}${s}</g>`;
 }
 
 function glyphSVG(g) {
