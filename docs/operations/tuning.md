@@ -669,7 +669,10 @@ copy. At twice `max_seen_entries`, and never below 4,194,304 (some 300 MB), no m
 there is room: the senders wait, and nothing is dropped here (`seen_set_waits` on `/stats`). At a sender its queue toward this node
 fills and drops what finds no room: a write comes again by anti-entropy, a signal does not. From half of that a
 member that brings more than 262,144 frames in a minute, over all its connections, waits first; under TLS a
-member is the node its certificate names, else the address it comes from. One that brings no more than 4,096 is always read.
+member is the node its certificate names, else the address it comes from. One that brings no more than 4,096 is always read. A
+connection's frames are charged at every 256th and when it ends, so connections open at the same time can together pass the
+mark by up to 255 frames each: some 261,000 at the default `max_connections`, and for a moment twice that. A connection that waits
+keeps its place among `max_connections`; `max_connections_per_source` bounds how many one address can hold.
 
 **What a flood does to a fleet.** One member alone can fill half the memory. Then every member that brings more than 262,144 frames a
 minute is read late, an honest one too. Several together, past 40,000 new frames a second, can fill it: then nodes read all but the
