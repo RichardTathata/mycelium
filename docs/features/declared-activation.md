@@ -26,6 +26,7 @@ reads, declares one for an Ollama model.
 - `[[activation]]` ([unit-file § activation](../reference/unit-file.md#activation)): `ns`, `name`, `command` (an argv, no
   shell unless you name one), `probe` (empty means *the placed file exists*; 30 s timeout), `timeout_secs` (default
   300) and `resolve_artifact_refs`.
+- The rendered copy has the placed file's mode, so it is never more open than that is.
 - Placeholders `{path}`, `{dir}`, `{artifact}`, `{ns}`, `{name}`, and `{rendered}` only with `resolve_artifact_refs`;
   any other is refused. They are expanded in one pass: text a placeholder inserts is never expanded again (R14-05,
   `a_placeholder_inside_an_expanded_value_stays_literal`). Uninstalling the blob removes its `{path}.rendered` copy

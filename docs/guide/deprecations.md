@@ -237,6 +237,7 @@ the notice.
 | 289 | Rust code that signs, checks or stores knowledge records, stream heads, cohort declarations or rights heads; **an application that publishes stream heads, at each rotation and start**; **an operator that signs cohort declarations, for each fleet**; **a program with a `DurableKnowledgeStore` that 2.x wrote**; a tool that signs or checks these outside Mycelium; a node that publishes a signed rights head without `[tls]` | 3.0.0 | sign with `SignedRecord::sign`, `sign_knowledge_head`, `SignedCohortDeclaration::sign`; pass `GossipAgent::fleet_id()` to each reader; move the old record journal away and have the records signed again; send `own_knowledge_heads()` again after each rotation and start; sign cohorts for the fleet's id (`mycelium tls show`) | **Yes** for Rust; **no** for the journal, which refuses to open and says why, nor for the rights head without `[tls]`, which goes out unsigned with a warning ([§289](#289-knowledge-records-cohort-declarations-and-rights-heads-are-signed-in-the-signing-envelope-300)) |
 | 295 | a gateway that issues grants without `[persistence]`; a client that reads the state of its grant (`barred` is new); whoever shows a holder who revoked a grant and why; a program that reads `grant/…/revoked` | 3.0.0 (#1167, #1219) | give it `[persistence]`; treat `barred` as `revoked`; read who and why with `audit:read` at the node that issued the grant |
 | 296 | Rust code that matches `ClientError` or builds `ClientError::Egress`, `ClientError::Transport` or `TlsRefusal::PinMismatch`; a caller of `POST /gateway/federation/call` that reads `delivery` or `error`; an alert on federated calls recorded `failed` | 3.0.0 | treat `outcome-unknown` as a call that may have run ([§296](#296-a-partners-answer-that-does-not-know-is-unknown-not-a-refusal-300)) | the three variants only |
+| 298 | **a backup job, a sidecar, a log shipper or a person that reads a node's files as another user**; a node that is not always run as the same user | 3.0.0 | run the reader as the node's user ([§298](#298-what-a-node-keeps-on-disk-is-its-own-users-alone-to-read-300)) | **No** — the reader is refused by the file system |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -13679,3 +13680,43 @@ tool's `-32603` for it carries `data.reason` `cancelled`.
 
 - ***Check:*** `cargo test --lib --features tls,a2a,compliance -- federation_call_tests federation::answer`.
 - **Code:** `src/federation/answer.rs`, `src/federation/client.rs` (`not_a_result`, `Slot`), `src/agent/federation_http.rs`.
+
+## 298. What a node keeps on disk is its own user's alone to read (3.0.0)
+
+Files that hold a node's state or its records are 0600, and the node's own directory `<base_path>/<node>/` and those in it are 0700, whatever
+the umask, where the platform has modes. A node used to leave both to the umask, so every user of the machine could read the whole KV, and
+could hold a lock file and keep the node from starting.
+
+| Closed to others | When |
+|---|---|
+| everything under `<base_path>/<node>/`: the KV's log and snapshot, the journals, the lock files | when it is made, and again at each start |
+| the evidence journal; the journals in `<base_path>/identity/`; the logs of a tuple space, a blackboard and an item ledger; a CA's issue list | when it is made, and when it is opened |
+| the reasoning blobs | when one is written, and when the store is opened |
+| the files of `mycelium-stem --trace-dir` and of a recorded run | when they are written |
+| the rendered copy of a placed file, as open as that file is and no more | when it is rendered |
+| the database of `SqliteDestination` | when it makes one |
+
+**Left as they are:**
+
+- a directory outside `<base_path>/<node>/`: one that is missing is made as the umask says, so certificates beside the node's stay readable;
+- what a link names, and a file with a second name (a backup made of hard links): the node logs how many, and the first. `<base_path>/<node>` itself
+  may be a link to a data volume, and what it names is closed.
+  A `wal.bin` with a second name, a backup made with `cp -l`, stays open to others as long as that name exists: remove it and start the node again, or
+  `chmod 600` the file, which closes both names. Such a link is no backup: both names are one file, which goes on changing;
+- an effects database that was there, since the application may share it. Close one that an earlier release made with `chmod 600 <file>`, and its
+  `-wal` and `-shm` beside it;
+- what others are meant to read: certificates, requests and revocations, artifacts and their catalogue, a placed artifact, a wiki's pages, and the
+  files `mycelium init` writes.
+
+**What you do.**
+
+- Run whatever reads these files, a backup or a log shipper, as the node's user or as root. A group or an access list on a file under `<base_path>/<node>/`
+  lasts only until the next start.
+- Run the node as the same user each time. **A container that gets another user id at each start and reaches its volume through a fixed group** cannot
+  read what it wrote before, and does not start: give it a fixed user id (`runAsUser`).
+- Run `mycelium doctor` as the node's user. As another it cannot see into `<base_path>/<node>/`.
+
+**Will the compiler tell me?** No.
+
+- ***Check:*** `find <base_path>/<node> -type f -perm +077` prints nothing after the first start, run as the node's user (GNU `find`: `-perm /077`).
+- **Code:** `mycelium-core/src/owner_only.rs`, the one place that does it.

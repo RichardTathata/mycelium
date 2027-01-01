@@ -42,8 +42,10 @@ impl SqliteDestination {
     ) -> rusqlite::Result<Self> {
         let path = path.as_ref().to_path_buf();
         if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
+            let _ = mycelium::owner_only::create_dir_all(parent);
         }
+        // Made here it is the node's user's alone, and so are the files SQLite puts beside it. One that is there is the application's.
+        let _ = mycelium::owner_only::open(std::fs::OpenOptions::new().write(true).create_new(true), &path);
         let conn = Connection::open(&path)?;
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS effects_dedup (
@@ -336,5 +338,19 @@ mod tests {
         let retry = d.apply(&effect("op-1", 2, b"credit 5")).unwrap();
         assert_eq!(retry.dedup, DedupOutcome::Replayed, "the retry resolves the unknown");
         assert_eq!(business_rows(&d), 1, "and the effect happened exactly once");
+    }
+
+    /// A database made here is the node's user's alone to read; one that was there is the application's, and keeps its mode. Seen failing first: 0644.
+    #[cfg(unix)]
+    #[test]
+    fn a_database_made_here_is_its_users_alone_and_the_applications_is_left() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let path = temp("modes");
+        let _ = SqliteDestination::open(&path, "ledger", ledger_handler()).unwrap();
+        let made = mode(&path);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let _ = SqliteDestination::open(&path, "ledger", ledger_handler()).unwrap();
+        assert_eq!((made, mode(&path)), (0o600, 0o640));
     }
 }

@@ -90,6 +90,7 @@
 //! nothing at a resource.
 
 use mycelium_core::local_wait::{LocalWait, WaitLog};
+use mycelium_core::owner_only;
 use mycelium_core::persistence::OwnershipLock;
 use mycelium_core::receipt::LocalDurability;
 use sha2::{Digest, Sha256};
@@ -436,8 +437,7 @@ impl Journal {
         }
         // Opened first, so that a new start that fails after its rename has left word which file that is. What the open file says
         // counts, as in `rewrite_file`: a file system may give a file another number with another name. The lock is held.
-        let file = for_its_owner(std::fs::OpenOptions::new().create(anew.is_none()).append(true)).open(&path)?;
-        close_to_others(&file, &path);
+        let file = owner_only::open(std::fs::OpenOptions::new().create(anew.is_none()).append(true), &path)?;
         which.set(id_of(&file.metadata()?));
         let recovered = recover(&path)?;
         let torn = recovered.valid_end < recovered.file_len;
@@ -882,8 +882,7 @@ fn write_beside(path: &Path, records: &[Vec<u8>], trace: Option<&Trace>) -> std:
     use std::io::Write as _;
     let tmp = compact_path(path);
     let written = (|| -> std::io::Result<FileId> {
-        let mut out = for_its_owner(std::fs::OpenOptions::new().create(true).write(true).truncate(true)).open(&tmp)?;
-        close_to_others(&out, &tmp);
+        let mut out = owner_only::create(&tmp)?;
         for r in records {
             out.write_all(&frame(r)?)?;
         }
@@ -1212,41 +1211,16 @@ fn fsync_parent(path: &Path, trace: Option<&Trace>) -> std::io::Result<()> {
     mycelium_core::persistence::sync_parent_dir_observed(path, &mut |d| note(trace, "parent.sync", d))
 }
 
-/// A file these `options` make is its owner's alone to read and write, where the platform has modes: a journal names who did what, and in
-/// some of them stands what a caller sent.
-fn for_its_owner(options: &mut std::fs::OpenOptions) -> &mut std::fs::OpenOptions {
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(options, 0o600);
-    options
-}
-
-/// The same for a file that was there already, which an earlier release left readable by every user of the machine. One whose mode cannot be changed is
-/// logged and used: refusing it would keep the node from starting over a file system without modes.
-fn close_to_others(file: &std::fs::File, path: &Path) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        let Ok(mode) = file.metadata().map(|m| m.permissions().mode()) else { return };
-        if mode & 0o077 != 0
-            && let Err(e) = file.set_permissions(std::fs::Permissions::from_mode(0o600))
-        {
-            tracing::warn!(journal = %path.display(), mode = format!("{:o}", mode & 0o777), error = %e, "journal: other users of this machine may read this file, and its mode could not be changed");
-        }
-    }
-    #[cfg(not(unix))]
-    let _ = (file, path);
-}
-
 /// Put `contents` in the place of the file at `path`, whole or not at all: written beside it, synced, renamed over it, and the
 /// directory synced. `0600`, as the journals beside it are.
 #[cfg(feature = "tls")]
 pub(super) fn replace_file(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     use std::io::Write as _;
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
+        owner_only::create_dir_all(dir)?;
     }
     let tmp = path.with_extension("tmp");
-    let mut file = for_its_owner(std::fs::OpenOptions::new().write(true).create(true).truncate(true)).open(&tmp)?;
+    let mut file = owner_only::create(&tmp)?;
     file.write_all(contents)?;
     file.sync_all()?;
     std::fs::rename(&tmp, path)?;

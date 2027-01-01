@@ -152,6 +152,11 @@ impl Bundle {
     /// A trace whose fields the format cannot carry is refused before anything is touched
     /// ([`Trace::try_to_text`]).
     pub fn write(&self, dir: &Path) -> Result<(), BundleError> {
+        self.write_with(dir, &|path, bytes| std::fs::write(path, bytes))
+    }
+
+    /// [`write`](Self::write), each file made by `put`: a recording holds what the node held, and who may read it is the caller's to say.
+    pub fn write_with(&self, dir: &Path, put: &dyn Fn(&Path, &[u8]) -> std::io::Result<()>) -> Result<(), BundleError> {
         let trace_text = self.trace.try_to_text()?;
         for name in self.attachments.keys() {
             if name.contains('/') || name.contains("..") {
@@ -176,25 +181,25 @@ impl Bundle {
         std::fs::create_dir_all(dir.join("initial"))?;
         std::fs::create_dir_all(dir.join("inputs"))?;
 
-        std::fs::write(dir.join("build.json"), json_object(&build_fields(&self.build)))?;
-        std::fs::write(dir.join("config.json"), json_object(&self.config))?;
-        std::fs::write(dir.join("choices.trace"), trace_text)?;
+        put(&dir.join("build.json"), json_object(&build_fields(&self.build)).as_bytes())?;
+        put(&dir.join("config.json"), json_object(&self.config).as_bytes())?;
+        put(&dir.join("choices.trace"), trace_text.as_bytes())?;
 
         for (node, image) in &self.initial {
-            std::fs::write(dir.join("initial").join(node), image)?;
+            put(&dir.join("initial").join(node), image)?;
         }
         for (i, (name, bytes)) in self.inputs.iter().enumerate() {
             // Numbered, because arrival order is part of the reproduction.
-            std::fs::write(dir.join("inputs").join(format!("{i:04}-{name}")), bytes)?;
+            put(&dir.join("inputs").join(format!("{i:04}-{name}")), bytes)?;
         }
         for (name, bytes) in &self.attachments {
-            std::fs::write(dir.join(name), bytes)?;
+            put(&dir.join(name), bytes)?;
         }
         if let Some(w) = &self.witness {
             let mut fields = BTreeMap::new();
             fields.insert("assertion".to_string(), w.assertion.clone());
             fields.insert("toggle".to_string(), w.toggle.clone().unwrap_or_default());
-            std::fs::write(dir.join("witness.json"), json_object(&fields))?;
+            put(&dir.join("witness.json"), json_object(&fields).as_bytes())?;
         }
         Ok(())
     }

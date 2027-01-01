@@ -619,6 +619,8 @@ pub use persistence::OwnershipLock;
 /// steps a companion's log takes on open so its first acknowledged record has a durable name
 /// (external review 2026-10-31 R6).
 pub use persistence::{create_dir_all_synced, create_dir_all_synced_observed, dir_syncs_passed_over, sync_parent_dir, sync_parent_dir_observed};
+/// How a node writes what is its own user's alone to read, for a companion's files and the binaries'.
+pub use mycelium_core::owner_only;
 pub use locality::LocalityPreference;
 #[cfg(feature = "consensus")]
 pub use consensus::{ConsensusConfig, ConsensusListenerHandle, ConsensusResult, GroupQuorum, consensus_kind, consensus_ns, electorate_roster_mismatches, electorate_waiting_refusals};
