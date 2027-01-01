@@ -177,7 +177,7 @@ reads an **appointment stream** in the knowledge layer — one `(issuer, stream)
 a source of your own.
 
 **A stream that began again vouches for nothing at first.** An authority can call its own key stolen and offer a new first head, and a reader has to take
-it, since after a real theft that is how a stream goes on ([guide 23](23-knowledge.md#after-a-key-is-stolen)). The reader keeps the
+it, since after a real theft that is how a stream goes on ([guide 23](../features/knowledge-layer.md#after-a-key-is-stolen)). The reader keeps the
 checkpoint it held before, over restarts. Until the walk back passes that one, or reaches your `StreamOrigin::Baseline`, every rule reads `Unknown`, so terms
 served before do not drop out of one. After a real theft, give the readers a baseline.
 
@@ -208,18 +208,9 @@ never makes anyone ready.
 
 ## Run the demonstration
 
-```bash
-cargo run -p mycelium-wiki --example curator_handover --features git-store
-```
-
-A curator is replaced mid-edit. Watch the fence refuse the old holder's write **by name** rather than
-as a retryable conflict, and watch the successor inherit observations directly and conclusions with
-their author attached.
-
-Two things the demonstration taught that the tests had not. The store is manifest-last, so a section
-with no manifest entry is invisible to a read — bootstrapping needs a page write. And section writes
-are compare-and-swap, so the current version must be read first, or a compare-and-swap conflict
-masquerades as the fence refusal you were trying to observe.
+[Hand over a job, and refuse the one who had it](../examples/curator-handover.md) shows the fence refuse the old curator as a moving
+diagram, with the command that runs it and its code. [Work out who may coordinate next, and say so when you cannot](../examples/strict-eligibility.md) does the
+same for eligibility.
 
 ---
 

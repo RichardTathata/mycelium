@@ -347,12 +347,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert!(settled, "exactly one live optimizer before wave 3: {:?}", live_optimizers());
     println!("[phase 4] incumbent optimizer: {}; provider-c comes online; an agent publishes a PROPOSED v2 under its own key …", name_of(&incumbent));
     provs[2] = Some(spawn_provisioner(Arc::clone(&provider_c.agent)));
+    // ANCHOR: shadow
     let proposed = v2_proposed();
     assert!(publish_installable(&buffer.agent.kv(), &proposed));
     let shadow = CapFilter::new("route", shadow_name("optimize"));
     let shadowed = wait_until(40, || !worker.agent.capabilities().resolve(&shadow).is_empty()).await;
     assert!(shadowed, "the proposal must load into the shadow lane (route/optimize.shadow)");
     assert_eq!(live_optimizers(), vec![incumbent.clone()], "the worker's filter resolves the incumbent only — a shadow is never a provider");
+    // ANCHOR_END: shadow
     println!("[phase 4] v2 is live in the shadow lane on {}; route/optimize still resolves only {}",
         worker.agent.capabilities().resolve(&shadow).into_iter().map(|(id, _)| name_of(&id)).collect::<Vec<_>>().join("+"),
         name_of(&incumbent));
@@ -389,11 +391,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert!(!worker.agent.capabilities().resolve(&shadow).is_empty(), "still a shadow under a forged acceptance");
     println!("[phase 4] a stranger's acceptance was published: the provisioners were not fooled — still a shadow, incumbent unchanged");
 
+    // ANCHOR: accept
     // The reviewer accepts (the same catalogue line, co-signed); the operator retires v1.
     assert!(publish_installable(&buffer.agent.kv(), &proposed.clone().accepted_by(&reviewer, this_fleet()).expect("a signed proposal")));
     assert!(buffer.agent.kv().delete(v1_entry().kv_key()));
     let withdrawn = wait_until(20, || worker.agent.capabilities().resolve(&shadow).is_empty()).await;
     assert!(withdrawn, "accepted: the shadow is withdrawn");
+    // ANCHOR_END: accept
     println!("[phase 4] the reviewer accepted v2 and the operator retired v1: shadow withdrawn; killing the incumbent …");
     let i = slot(&incumbent);
     if let Some(h) = provs[i].take() { h.abort(); }

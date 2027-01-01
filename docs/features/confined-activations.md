@@ -34,8 +34,10 @@ Add the table to each `[[activation]]` in the unit file; the stem attaches, befo
 
 ## See it work
 
-No runnable example exists: the [example index](../../examples/README.md#the-capability-matrix) has no row for confined
-activations. The run inside a stem is `a_confined_activation_runs_in_a_stem_and_the_stem_says_which_applies`, in
+[Install a file, and keep its set-up on a short lead](../examples/repair-manuals.md) shows it as a moving diagram and
+walks through the code of [`repair_manuals`](../../examples/README.md#the-capability-matrix), which CI runs on Linux on every change.
+
+The run inside a stem is `a_confined_activation_runs_in_a_stem_and_the_stem_says_which_applies`, in
 [`mycelium-wasm-host/src/stem.rs`](../../mycelium-wasm-host/src/stem.rs); the backends themselves are hook-level tests in
 [`mycelium-wasm-host/src/activation.rs`](../../mycelium-wasm-host/src/activation.rs), such as
 `a_confined_activation_reaches_only_its_declared_tcp_ports`, run by CI on Linux (Landlock and seccomp) and on macOS

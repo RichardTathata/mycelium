@@ -1,17 +1,15 @@
-# Templates — what `mycelium init` writes
+# Templates: what `mycelium init` writes
 
-Each directory here is a project of its own: `mycelium init <dir> --template <name>` writes a copy of it, with
-`{{MYCELIUM_TAG}}` replaced by the tag of the release the binary came from. The directory is the source of truth
-and CI builds and runs it as a project; the binary embeds it at compile time (`src/init.rs`), so the two cannot
-differ — a template that drifts from the API fails CI before it fails a user (`docs/plans/adopter-surface.md`, X2).
+`mycelium init <dir> --template <name>` gives you a project that runs. Change it from there.
 
-| Template | Language | What it shows |
+| Template | You need | What it shows |
 |---|---|---|
-| `governed-call` | Rust | two in-process nodes; a member's direct call to a provider's tool, permitted and refused by a policy enforced at the provider and recorded in an evidence journal; a prompt skill whose text is a file |
-| `governed-call-py` | Python | the published `mycelium` node under a named-token table; an SDK agent declares a unit, writes a key, and a second agent is refused by the gateway's own scope rule |
-| `two-domains` | Rust | two fleets of two nodes, each its own domain under `secure-multi-domain` — CAs and certificates made off-node, named tokens, egress lists naming the partner, a pinned key each way — calling each other across one edge by named local callers, refused under a wrong pin, a rewritten body and a full slot count |
+| [`seed-library`](seed-library/README.md) | the published programs | somebody asks for something that nobody offers, and a spare machine installs it ([the first example](../docs/examples/first-fleet.md)) |
+| [`governed-call`](governed-call/README.md) | Rust | a rule at the node that does the work allows one call, refuses another, and keeps a record of both |
+| [`governed-call-py`](governed-call-py/README.md) | the published programs, Python | an agent in Python offers something and writes a value, and another one without the right to write is refused |
+| [`two-domains`](two-domains/README.md) | Rust | two organisations, each with a fleet of its own, call each other across a border |
 
-The layout every template follows — `two-domains` keeps one configuration per node under `nodes/` and its federation in
-`federation.toml` — is `node.toml` (the node's configuration, which `mycelium doctor` reads),
-`units/*.toml` (unit files `wire-check` reads and the node declares), `skills/<ns>/<name>.md` (prompt-skill text, one
-file per skill, where a template has one — the layout `mycelium declare` reads too), and the program (`src/main.rs` or `main.py`).
+Most have the same parts: `node.toml` is the configuration of the node, which `mycelium doctor` reads. In `units/` stands what each program offers and needs, in `skills/` the text of prompts. The program itself is
+`src/main.rs`, `main.py` or `ask.sh`.
+
+These directories are the source. CI builds and runs each as a project, and the program `mycelium` carries a copy of them in itself. `{{MYCELIUM_TAG}}` in a file is replaced by the release of the program that writes it.

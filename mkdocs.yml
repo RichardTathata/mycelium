@@ -29,16 +29,49 @@ nav:
       - All documentation by area: docs/README.md
   - Start here:
       - Start here: docs/start-here.md
-      - The first hour: docs/guide/tutorials/07-the-first-hour.md
+      - The first hour: docs/develop/first-hour.md
       - Installation: docs/guide/installation.md
   - The journey:
       - Ten chapters: docs/journey/README.md
+      - Share · Three fridges, one list: docs/examples/fridge-board.md
+      - Share · One log that everybody writes into: docs/examples/harvest-log.md
+      - Signal · Tell everybody, some, or one: docs/examples/ride-share-signals.md
+      - Signal · Pass over a depot that is full: docs/examples/stigmergy.md
+      - Signal · Hand a question to one node: docs/examples/mailbox-llm.md
+      - Signal · A pool keeps its size: docs/examples/elastic-intent.md
+      - Signal · Ask one library or all of them: docs/examples/seed-exchange-calls.md
+      - Agree · Who steers the battery: docs/examples/battery-dispatch.md
       - Agree · Six pickups, one driver each: docs/examples/redistribution-cn.md
+      - Agree · One node with every job: docs/examples/coordinator-by-accretion.md
+      - Start · A fleet that grows, in fifteen minutes: docs/examples/first-fleet.md
       - Grow · A fleet that grows what it lacks: docs/examples/first-stem-fleet.md
+      - Grow · Install after the library is gone: docs/examples/catalog.md
+      - Grow · An agent asks two others for help: docs/examples/community.md
+      - Grow · A file and its set-up command: docs/examples/repair-manuals.md
+      - Grow · Compare the fleet with its files: docs/examples/bike-depots.md
+      - Govern · An agent buys, up to a limit: docs/examples/procurement-authority.md
+      - Govern · One kitchen, two doors: docs/examples/two-doors.md
+      - Govern · A right ends while work runs: docs/examples/authority-drain.md
+      - Govern · Who may coordinate next: docs/examples/strict-eligibility.md
+      - Govern · Hand over a job: docs/examples/curator-handover.md
+      - Govern · Which limits hold: docs/examples/guardrail-fleet.md
+      - Secure · A food bank and a kitchen: docs/examples/foodbank-federation.md
+      - Operate · An operator's morning: docs/examples/operators-morning.md
+      - Operate · Ask any node what is wrong: docs/examples/diagnostics.md
+      - Operate · Which card an agent runs under: docs/examples/card-feed.md
+      - Audit · Ask why nothing was installed: docs/examples/why-not-installed.md
+      - Audit · Play an evening again: docs/examples/replay-a-bundle.md
       - Extend · A microgrid with no dispatcher: docs/examples/microgrid.md
+      - Extend · Ask for a model by name: docs/examples/fleet-reasoning.md
+      - Extend · Answers from a wiki: docs/examples/wiki-chat.md
+      - Extend · A conversation moves: docs/examples/langgraph.md
+      - Extend · Several agents, one plan: docs/examples/strands-fleet.md
+      - Extend · A tool from elsewhere: docs/examples/eve-weather.md
+      - Extend · Python and TypeScript: docs/examples/sdk-quickstart.md
   - Examples:
       - Every example: examples/README.md
       - How to read the diagrams: docs/examples/reading-the-diagrams.md
+      - Twenty-three things a fleet does: docs/examples/patterns.md
       - Food-Rescue Co-op: examples/coop/README.md
       - Interactive chat: examples/chat/README.md
       - Community skills: examples/community/README.md
@@ -60,35 +93,30 @@ nav:
       - The trace format: docs/examples/traces/FORMAT.md
   - Developer:
       - Build on the library: docs/develop/README.md
-      - The developer guide: docs/guide/README.md
       - Share state:
-          - Gossip KV: docs/guide/01-gossip-kv.md
+          - Share state: docs/develop/sharing-state.md
+          - What an answer means: docs/develop/what-an-answer-means.md
           - Contracts and receipts: docs/guide/18-contracts-and-receipts.md
-          - Schema lifecycle: docs/guide/12-schema-lifecycle.md
-          - Errors: docs/guide/error-handling.md
+          - Logs and schemas: docs/develop/logs-and-schemas.md
+          - Errors, tests and habits: docs/develop/building-on-it.md
       - Signal and call:
-          - Signals: docs/guide/03-signals.md
-          - Coordinate by meaning: docs/guide/11-semantic-coordination.md
+          - Events and scopes: docs/develop/events-and-scopes.md
+          - Service calls: docs/develop/service-calls.md
+          - Meaning and knowledge: docs/develop/meaning-and-knowledge.md
       - Agree and share work:
-          - Consensus: docs/guide/04-consensus.md
-          - Pipelines: docs/guide/07-pipelines.md
+          - Agreement: docs/develop/agreeing.md
+          - Share out work: docs/develop/coordinating-work.md
           - Commitments: docs/guide/24-commitments.md
-          - Patterns and pitfalls: docs/guide/14-patterns-and-pitfalls.md
       - Grow capabilities:
-          - Capabilities: docs/guide/02-capabilities.md
-          - Tutorials: docs/guide/tutorials/README.md
+          - A fleet that grows: docs/develop/a-fleet-that-grows.md
           - Your first stem fleet: docs/guide/tutorials/01-first-stem-fleet.md
-          - Code to declarations: docs/guide/tutorials/02-code-to-declarations.md
+          - Declaring a fleet: docs/operate/declaring-a-fleet.md
           - The stem host: mycelium-wasm-host/README.md
       - Agents and tools:
-          - Skills: docs/guide/05-skills.md
-          - MCP tools: docs/guide/06-tool-discovery.md
-          - A2A: docs/guide/08-a2a-interop.md
-          - Reasoning and LangGraph: docs/guide/15-reasoning-and-langgraph.md
-          - Knowledge: docs/guide/23-knowledge.md
-          - The agentic control plane: docs/guide/agentic-control-plane.md
+          - Tools and agents: docs/develop/tools-and-agents.md
+          - SDKs and frameworks: docs/develop/sdks-and-frameworks.md
+          - The library in one picture: docs/develop/one-picture.md
       - SDKs and adapters:
-          - Other languages: docs/guide/10-language-bridges.md
           - Python: mycelium-py/README.md
           - TypeScript: mycelium-ts/README.md
           - LangGraph checkpoints: langgraph-checkpoint-mycelium/README.md
@@ -97,36 +125,33 @@ nav:
           - Commitments crate: mycelium-commitment/README.md
       - Build on it:
           - Integrator contract: docs/guide/building-on-mycelium.md
-          - Cookbook: docs/guide/cookbook.md
           - Scaffolds: templates/README.md
           - Governed call, Rust: templates/governed-call/README.md
+          - Seed library, no compiler: templates/seed-library/README.md
           - Governed call, Python: templates/governed-call-py/README.md
           - Two domains: templates/two-domains/README.md
           - Contributing: CONTRIBUTING.md
   - Operations:
       - Run a fleet: docs/operate/README.md
-      - The operations runbooks: docs/operations/README.md
       - Bring it up:
+          - How a fleet runs: docs/operate/how-a-fleet-runs.md
+          - Get a node and start it: docs/operate/get-and-start-a-node.md
+          - Membership and topology: docs/operate/membership-and-topology.md
           - Deployment: docs/operations/deployment.md
-          - Before go-live: docs/operations/production-readiness.md
+          - Persistence and recovery: docs/operate/persistence-and-recovery.md
+          - Before go-live: docs/operate/before-go-live.md
           - Kubernetes: deploy/kubernetes/README.md
           - Terraform: deploy/terraform/README.md
-          - Topology: docs/guide/13-cluster-topology.md
           - Artifacts: docs/operations/artifacts.md
           - Companions: docs/operations/companions.md
       - Watch and repair:
-          - Observability: docs/operations/observability.md
+          - Watching the fleet: docs/operate/watching-the-fleet.md
           - Metrics: docs/operations/metrics.md
-          - Diagnostics: docs/operations/diagnostics.md
-          - Declared versus observed: docs/guide/tutorials/06-declared-versus-observed.md
+          - Diagnosing: docs/operate/diagnosing.md
       - Keep it steady:
-          - Tuning: docs/operations/tuning.md
-          - Scaling: docs/operations/dynamic-scaling.md
-          - Admission control: docs/operations/admission-control.md
-          - Stability and budgets: docs/guide/22-stability-and-control.md
-          - Control profiles: docs/operations/control-profiles.md
-          - Capability lifecycle: docs/operations/capability-lifecycle.md
-          - Shadow and acceptance: docs/guide/tutorials/03-shadow-and-acceptance.md
+          - Tuning and scaling: docs/operate/tuning-and-scaling.md
+          - Stability and control: docs/operate/stability-and-control.md
+          - Capability lifecycle: docs/operate/capability-lifecycle.md
       - Run a pilot:
           - Scope a pilot: docs/operations/customer-pilot.md
           - Engagement kit: docs/operations/engagement-kit.md
@@ -138,35 +163,49 @@ nav:
       - Who is in:
           - Security in the library: docs/guide/09-security.md
           - Certificates: docs/operations/cert-rotation.md
+          - Secure the gateway: docs/secure/securing-the-gateway.md
+          - Records you can trust: docs/secure/records-you-can-trust.md
           - Gateway TLS: docs/operations/gateway-tls.md
           - Single sign-on: docs/operations/sso.md
           - Roles: docs/operations/rbac.md
       - Who may act:
           - Authorising actions: docs/guide/20-authorising-actions.md
           - Mandates: docs/guide/21-mandates.md
-          - Guardrails: docs/guide/16-guardrails.md
+          - Limits for an agent: docs/secure/guardrails.md
+          - Guardrails, the guide: docs/guide/16-guardrails.md
           - Authority boundaries: docs/guide/tutorials/04-authority-boundaries.md
       - What is confined:
+          - What work can reach: docs/secure/confinement-and-egress.md
+          - Installing code safely: docs/secure/installing-code-safely.md
           - Confined fleet: docs/operations/confined-fleet.md
           - Confined fleet on Kubernetes: deploy/confined-fleet/README.md
           - Crown jewels: docs/operations/crown-jewel.md
           - Who is responsible for what: docs/operations/shared-responsibility-matrix.md
       - Other domains:
           - Federation: docs/guide/17-federation.md
-          - Federation runbook: docs/operations/federation.md
+          - Federation runbook: docs/operate/federation-in-operation.md
       - Report a weakness: SECURITY.md
   - Audit:
       - Show, prove, replay: docs/audit/README.md
-      - The audit trail: docs/operations/audit.md
+      - The audit trail: docs/audit/the-audit-trail.md
+      - When the log warns: docs/audit/when-the-log-warns.md
+      - Decisions and evidence: docs/audit/decisions-and-evidence.md
+      - One run across nodes: docs/audit/one-run-across-nodes.md
+      - What an ok proves: docs/audit/what-an-ack-proves.md
+      - Endings on the record: docs/audit/endings-on-the-record.md
+      - Play a run again: docs/audit/replaying-a-decision.md
+      - Declared versus observed: docs/audit/declared-versus-observed.md
+      - What a node enforces: docs/audit/what-a-node-enforces.md
+      - Export, retention, erasure: docs/audit/export-retention-erasure.md
+      - Audit runbook: docs/operations/audit.md
       - Replay and simulation: docs/guide/19-replay-and-simulation.md
-      - Replay a decision: docs/guide/tutorials/05-replay-a-decision.md
-      - Erasure: docs/operations/data-erasure.md
   - What is proven:
       - What is proven: docs/operations/what-is-proven.md
   - Research:
       - Research guide: docs/publications/research-guide.md
       - Papers and decks: docs/publications/README.md
   - Reference:
+      - Every capability: docs/reference/capabilities.md
       - Glossary: docs/guide/00-concepts.md
       - Configuration: docs/reference/configuration.md
       - Unit files: docs/reference/unit-file.md

@@ -1,0 +1,7 @@
+# battery: stores what the roofs make at noon.
+principal = "battery"
+
+[[capability]]
+ns       = "grid"
+name     = "store"
+ttl_secs = 5

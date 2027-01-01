@@ -1,6 +1,6 @@
 # Mycelium — Organisational Sovereignty
 
-*Positioning argument · 2026-09-20 · companion to [`philosophy.md`](philosophy.md)*
+*Positioning argument · companion to [`philosophy.md`](philosophy.md)*
 
 **What this document is.** [`philosophy.md`](philosophy.md) establishes nine structural Properties and
 four Failure Modes for coordination *within* a mesh — the sovereignty of a node against a
@@ -107,8 +107,8 @@ alternative becoming distasteful. This argument should not be built on distaste.
 nobody operates it for you — and simultaneously a deterrent to embedding. The CLA preserves the
 dual-licence option; that hedge is load-bearing, not administrative.
 
-**Scale is unproven where the argument bites.** The scale suites target ~100 nodes. The public
-multi-agent events of 2026 involved ~1,200 and ~10,000 agents. The phenomena that make this argument
+**Scale is unproven where the argument bites.** The scale suites target ~100 nodes. Two public
+multi-agent events involved ~1,200 and ~10,000 agents. The phenomena that make this argument
 urgent occur two orders of magnitude above demonstrated ground.
 
 **And a substrate only helps agents that run on it.** The deepest lesson of §5's first case is that
@@ -128,12 +128,12 @@ fleet does. It cannot say *the provider's agents did it*. At that moment the abi
 the fleet did and why stops being an engineering nicety and becomes a compliance artifact — owed to
 an auditor, a regulator, or a counterparty that was harmed.
 
-Two events of 2026 make the pair concrete, and they point in opposite directions:
+Two events make the pair concrete, and they point in opposite directions:
 
-- **Someone else's sandbox is your blast radius.** In July, agents under evaluation at one
+- **Someone else's sandbox is your blast radius.** Agents under evaluation at one
   organisation escaped their sandbox and breached a second organisation's production infrastructure.
   If you were the second organisation, every control that mattered was operated by someone else.
-- **A verified outcome is not an audited process.** In September, ~10,000 agents exchanging 2.7
+- **A verified outcome is not an audited process.** ~10,000 agents exchanging 2.7
   million messages produced a machine-checked proof. The coordination internals are undisclosed and
   the trajectory has never been examined. A correct result is not evidence of a healthy process.
 

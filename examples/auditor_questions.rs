@@ -132,6 +132,7 @@ async fn main() {
     // ── 2. Can you prove the log was not edited? ────────────────────────────────────────────
     step(2, "Can you prove the log was not edited?");
 
+    // ANCHOR: seal
     for (target, outcome) in [
         ("depot/van-3",  AuditOutcome::Success),
         ("depot/van-7",  AuditOutcome::Success),
@@ -140,6 +141,7 @@ async fn main() {
         agent.audit(AuditAction::Invoke, PRINCIPAL, target, outcome, None)
             .expect("seal an audit record");
     }
+    // ANCHOR_END: seal
     note("three events sealed into the hash chain");
 
     let tally = agent.audit_verify(&id).expect("a fresh chain verifies");
@@ -192,6 +194,7 @@ async fn main() {
     let subject = "person:4471";
     let pii = b"Rosa Alvarez, 14 Sandbank Rd, allergy: penicillin";
 
+    // ANCHOR: erase
     let sealed = registry.encrypt_for(subject, pii);
     let _ = agent.kv().set("depot/volunteer/4471", sealed.clone());
     note(format!("stored {} bytes of ciphertext at depot/volunteer/4471", sealed.len()));
@@ -204,6 +207,7 @@ async fn main() {
     note("→ destroy(subject)");
 
     assert!(registry.decrypt_for(subject, &sealed).is_none(), "unreadable once the key is gone");
+    // ANCHOR_END: erase
     note("✓ unreadable — and the ciphertext has not moved. It is still in this store, still in");
     note("  every replica, still in any backup — and now meaningless in all of them at once,");
     note("  including on the node that was partitioned when the request came in.");

@@ -12,7 +12,8 @@ On the page, right before the fence:        <!-- snippet: mycelium-commitment/ex
 The code is in the Markdown, so GitHub shows it. The region loses its common indentation and any marker inside it.
 A source may be quoted when it is an example whose *CI* cell in examples/README.md is ✓ or ✓ᵖ (the cell is tied to the
 workflows by scripts/check-example-matrix.py), a file under such a row's
-directory, or one under a `tests/` directory. That CI runs that one file is not checked for the last two: the page says
+directory or under the folder of a ✓ *Declared* cell (scripts/wire-check-examples.sh checks each), or one under a `tests/`
+directory or `templates/` (CI writes and runs each template). `#all` is the whole file. That CI runs that one file is not checked for a file found by its directory: the page says
 which job uses it. No third-party packages.
 """
 import re
@@ -44,17 +45,20 @@ def regions(text):
             out[name] = textwrap.dedent('\n'.join(body)).strip('\n')
     if start:
         raise ValueError(f'ANCHOR {sorted(start)[0]} has no ANCHOR_END')
+    out.setdefault('all', '\n'.join(l for l in lines if not MARK.match(l)).strip('\n'))
     return out
 
 
 def run_in_ci(root):
-    """The example sources whose matrix row says CI runs them."""
+    """The example sources whose matrix row says CI runs them, and the declaration folders it says are checked."""
     out = set()
     for line in (root / 'examples/README.md').read_text(encoding='utf-8').splitlines():
         m = re.search(r'\[src\]\(([^)]+)\)', line)
         cells = [c.strip() for c in line.strip().strip('|').split('|')]
         if m and len(cells) == 12 and cells[10] in ('✓', '✓ᵖ'):
             out.add((root / 'examples' / m[1]).resolve().relative_to(root.resolve()).as_posix())
+        if m and len(cells) == 12 and (d := re.fullmatch(r'\[✓\]\((units/[\w-]+)/?\)', cells[11])):
+            out.add('examples/' + d[1])
     return out
 
 
@@ -77,7 +81,7 @@ def sync(root, pages):
                 except (OSError, ValueError) as e:
                     problems.append(f'{page}: {src}: {e}')
                     cache[src] = {}
-            if not any(src == r or src.startswith(f'{r}/') for r in ran) and '/tests/' not in f'/{src}':
+            if not any(src == r or src.startswith(f'{r}/') for r in ran) and '/tests/' not in f'/{src}' and not src.startswith('templates/'):
                 problems.append(f'{where}: CI does not run this file (examples/README.md, the CI column)')
             quoted.add((src, name))
             code = cache[src].get(name)
@@ -95,7 +99,7 @@ def sync(root, pages):
             i = end + 1
         new[page] = '\n'.join(out)
     for src in sorted({s for s, _ in quoted}):
-        for name in sorted(set(cache[src]) - {n for s, n in quoted if s == src}):
+        for name in sorted(set(cache[src]) - {'all'} - {n for s, n in quoted if s == src}):
             problems.append(f'{src}#{name}: no page quotes this region')
     return problems, new, quoted
 

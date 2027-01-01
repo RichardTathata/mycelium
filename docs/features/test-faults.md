@@ -135,7 +135,7 @@ tests are in [`src/faults.rs`](../../src/faults.rs): `a_declaration_wire_check_r
 
 ## Go deeper
 
-- Runbook: [diagnostics § Before the fleet carries anything](../operations/diagnostics.md#before-the-fleet-carries-anything-mycelium-test---faults).
+- Runbook: [diagnosing](../operate/diagnosing.md).
 - Reference: [the unit file](../reference/unit-file.md), [the configuration reference](../reference/configuration.md),
   the [guarantee catalogue](../reference/guarantee-catalogue.md) and the [rule catalogue](../reference/rule-catalogue.md).
 - Guide: [replay and simulation](../guide/19-replay-and-simulation.md) for what `replay` records and what a divergence

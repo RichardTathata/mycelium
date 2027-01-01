@@ -3,15 +3,15 @@
 #
 # What you will see:
 #   1. Four skills start and gossip converges in ~3s — no coordinator
-#   2. First invocation produces a verified article: researcher → writer → verifier
+#   2. First invocation produces an article: researcher → writer
 #   3. A second researcher joins the mesh live — zero restarts, zero config changes
-#   4. Second invocation routes to either researcher automatically (load-balanced)
+#   4. Second invocation: the orchestrator uses one of the two researchers
 #   5. Management dashboard at http://localhost:9050/mgmt shows the live mesh state
 #
 # Prerequisites:
 #   cargo build --bin skillrunner
 #   ollama pull llama3.2
-#   ollama pull llama3.1:8b   # verifier model
+#   ollama pull llama3.1:8b   # the verifier's model; no demo step calls the verifier
 
 set -euo pipefail
 
@@ -119,7 +119,7 @@ echo "[2/5] Waiting for gossip convergence..."
 echo "      (each skill's capability gossips to every peer within ~3s)"
 wait_for_keys "cap/" 4 "skills visible on mesh"
 echo "      Management view: http://localhost:9050/mgmt"
-echo "      Pipeline: researcher → writer → verifier (claims check)"
+echo "      Pipeline: researcher → writer (the verifier is on the mesh; nothing calls it here)"
 
 # ── 3: first invocation ───────────────────────────────────────────────────────
 echo ""
@@ -137,11 +137,11 @@ sed "s/bind_port *= *7952/bind_port = 7954/" \
 "$BIN" --skill "$LOG_DIR/researcher2.skill.toml" > "$LOG_DIR/researcher2.log" 2>&1 &
 echo $! > "$LOG_DIR/researcher2.pid"
 wait_for_cap "llm/researcher" 2 "second researcher on mesh"
-echo "      Orchestrator will now distribute research calls across both nodes."
+echo "      The orchestrator now finds two researchers and calls one of them."
 
 # ── 5: second invocation ──────────────────────────────────────────────────────
 echo ""
-echo "[5/5] Second invocation — \"the Rust ownership model\" (load-balanced)"
+echo "[5/5] Second invocation — \"the Rust ownership model\" (two researchers on the mesh)"
 echo "──────────────────────────────────────────────────────────────────────────"
 "$SCRIPT_DIR/invoke.sh" "the Rust ownership model" technical 4
 

@@ -68,11 +68,17 @@ The [example index](../../examples/README.md#the-capability-matrix) lists
   SDKs) — today it is the error above, its text not carried.
 - **Evidence:** the [what-is-proven](../operations/what-is-proven.md) ledger has no row for prompt skills on their own.
 
+### Variables in a template
+
+In `user_template`, `{{input}}` is always replaced with the caller's input string.
+`{{node_id}}` and `{{skill_name}}` are injected automatically. Additional key-value
+pairs can be passed in the `context` map and referenced as `{{key}}`.
+
 ## Go deeper
 
-- **Guide:** [05 § Reference — prompt skills](../guide/05-skills.md#reference--prompt-skills-llm-backed-capabilities-via-the-kv-substrate)
-  and [§ Live prompt-template updates](../guide/05-skills.md#live-prompt-template-updates-no-restart).
-- **Runbook:** [observability](../operations/observability.md); [rbac](../operations/rbac.md) for `llm:invoke`.
+- **Guide:** [tools and agents](../develop/tools-and-agents.md#offer-a-model)
+  and [§ Live prompt-template updates](../develop/tools-and-agents.md#offer-a-model).
+- **Runbook:** [watching the fleet](../operate/watching-the-fleet.md); [rbac](../operations/rbac.md) for `llm:invoke`.
 - **Design:** no design record; the guide is the record.
 - **Code:** [`src/agent/llm_handle.rs`](../../src/agent/llm_handle.rs) and [`src/agent/llm.rs`](../../src/agent/llm.rs);
   the gateway's door in [`src/agent/http/llm_bridge.rs`](../../src/agent/http/llm_bridge.rs).

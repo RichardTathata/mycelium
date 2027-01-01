@@ -138,7 +138,7 @@ pub trait WikiStore: Send + Sync {
     }
 
     /// **Remove a page from the store** — the right-to-erasure verb (GDPR Art. 17 / the
-    /// `docs/operations/data-erasure.md` procedure). Removes the page's manifest and every section
+    /// `docs/audit/export-retention-erasure.md` procedure). Removes the page's manifest and every section
     /// object so no read or query path can serve it; sub-pages nested under the path are **not**
     /// touched. Returns `Ok(true)` if the page existed, `Ok(false)` if there was nothing to remove
     /// (idempotent — a retry after a partial failure completes the erasure). `label` is provenance

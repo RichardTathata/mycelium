@@ -285,7 +285,7 @@ fn an_exposure_rule_parses_is_no_allowance_and_is_refused_by_name_when_malformed
 #[test]
 fn the_unit_file_references_exposure_snippet_loads_as_written() {
     let page = include_str!("../../docs/reference/unit-file.md");
-    let start = page.find("# an exposure rule (adopter-surface Y5)").expect("the snippet is on the page");
+    let start = page.find("# an exposure rule: ").expect("the snippet is on the page");
     let body = &page[start..];
     let end = body.find("```").expect("the snippet's block ends");
     let cfg = crate::capability_config::NodeCapabilityConfig::from_toml_str(&body[..end]).expect("the snippet loads");

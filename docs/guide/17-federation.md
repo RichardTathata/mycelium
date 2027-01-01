@@ -19,7 +19,7 @@ So federation adds **no second well-known document**, no registry and no trust-r
 `DomainDescriptor`'s public subset is serialised as an AgentFacts profile through the existing
 serialiser — they are one model, not two.
 
-Operators run part 2 from [operations/federation.md](../operations/federation.md).
+Operators run part 2 from [operations/federation.md](../operate/federation-in-operation.md).
 
 ---
 
@@ -39,7 +39,7 @@ JSON-LD document — and **verifies the signature itself**.
 There is **no shared trust authority**. The facts are self-certified by your node's Ed25519
 identity, and trust is the *fetcher's* decision. That is exactly what lets two domains with
 different CAs federate discovery without federating their trust roots — see
-[00 · Concepts → Why A2A / MCP / AgentFacts are *not* the same](00-concepts.md#why-a2a--mcp--agentfacts-are-not-the-same-thing).
+[Concepts: capability, skill, tool, agent card](00-concepts.md#capability-skill-tool-agent-card).
 This is the `mycelium-agentfacts` crate.
 
 ```mermaid
@@ -121,7 +121,7 @@ assert!(forged.verified_as_stated().is_err());   // the signature no longer cove
 - **The signature is the node's identity.** The served body carries the node's Ed25519 key, `public_key_b64`, and
   its fleet's id, `fleet`, and a fetcher verifies with *those*; a document naming another key in its `certification.publicKey` is refused. There is no CA, no registry, no issuer to trust — trust is the
   fetcher's decision. Two domains with separate auto-CAs discover each other without sharing a root.
-- **`cluster` field** — carries the node's `cluster_name` ([chapter 13](13-cluster-topology.md)) so
+- **`cluster` field** — carries the node's `cluster_name` ([who is in the fleet, and who talks to whom](../operate/membership-and-topology.md)) so
   a fetcher can tell *which environment* a node belongs to. Omitted when unset.
 - **Optional revocation head (WS-D / D3).** Surface `agent.revocation_head()` (the `compliance`
   feature) in `FactsOptions::revocation` so a fetcher can check "is this domain's key set current?"
@@ -215,7 +215,7 @@ let reply = client.call("invoice.submit", text, Repeatability::AtMostOnce).await
 
 To have `start()` refuse a node whose side of the edge is not set this way — no pins, no slot cap, an open gateway, a partner host off the egress list, or an open domain
 profile — start it under `profile = "secure-multi-domain"`
-([feature page](../features/multi-domain-profile.md), [runbook](../operations/federation.md#starting-under-secure-multi-domain)).
+([feature page](../features/multi-domain-profile.md), [runbook](../features/multi-domain-profile.md#what-each-guarantee-asks-for)).
 
 ### Bounding what a partner sends you
 
@@ -344,10 +344,10 @@ domain, or one minted for another export, is refused *at the partner's gateway* 
 Run it:
 
 ```bash
-cargo run --example federated_domains --features tls
+cargo run --example foodbank_federation --features tls,a2a
 ```
 
-The example walks the whole lifecycle and prints what each step decided *and why*.
+[A food bank and a kitchen](../examples/foodbank-federation.md) goes through it step by step.
 
 ### Three domains — the question two cannot ask
 
@@ -401,8 +401,7 @@ compose** (gamma is refused at alpha's auth layer before any catalogue is comput
 hold is **not re-exported** by holding it, a catalogue is filtered *per asker* with three askers to
 tell apart, non-merger holds **pairwise** over all three meshes, and a hub's slots are per partner
 so a busy neighbour is not a denial of service on everyone else. Streaming under a
-credential is refused (federated calls are unary); `examples/federated_domains.rs` still runs the
-lifecycle in one process and says so. The invocation edge **is A2A** (D5) with domain-bound origin
+credential is refused (federated calls are unary). The invocation edge **is A2A** (D5) with domain-bound origin
 credentials — not a second call protocol, because two invocation edges with different auth models is
 the drift v2.4.1 and v2.4.2 were spent removing.
 
@@ -412,15 +411,15 @@ the drift v2.4.1 and v2.4.2 were spent removing.
 
 **Part 1 — public discovery**
 
-- [00 · Concepts](00-concepts.md#why-a2a--mcp--agentfacts-are-not-the-same-thing) — the A2A vs MCP
+- [Concepts](00-concepts.md#capability-skill-tool-agent-card) — the A2A vs MCP
   vs AgentFacts distinction (native mesh call vs external tool call vs cross-domain discovery).
-- [08 · A2A interop](08-a2a-interop.md) — the *call-me* side (LangChain / AutoGen on the mesh).
+- [give agents tools, and let agents call each other](../develop/tools-and-agents.md) — the *call-me* side (LangChain / AutoGen on the mesh).
 - [09 · Security](09-security.md) — the Ed25519 node identity that does the self-certifying.
-- Operators: [observability → Viewing AgentFacts](../operations/observability.md#viewing-agentfacts).
+- Operators: [watching the fleet](../operate/watching-the-fleet.md#show-the-outside-what-a-node-is).
 
 **Part 2 — federated domains**
 
-- [operations/federation.md](../operations/federation.md) — the runbook: standing a partner up,
+- [operations/federation.md](../operate/federation-in-operation.md) — the runbook: standing a partner up,
   overlapping key rotation, revoking **both** halves, and reading a refusal.
 - [`design/federated-domains.md`](../design/federated-domains.md) — what a domain is, the three
   trust relationships kept apart, and the four things federation refuses to become.

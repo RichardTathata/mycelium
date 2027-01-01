@@ -1,0 +1,25 @@
+{"format":"mycelium-flow-trace","version":2,"source":"authored","title":"Everybody writes into one log, and everybody reads the same one","descr":"Two plots write down what they pick. Every node reads the entries in the same order. One reader follows the log, and a group of readers passes its place on. Later the form of an entry changes, a missing plot is noticed, and old entries are dropped.","patterns":["P1"],"anchors":["mycelium-core/src/kv_handle.rs","mycelium-core/src/log_cursor.rs","src/schema_evolution.rs","src/mesh_manifest.rs","src/lib.rs","examples/harvest_log.rs"],"example":"harvest_log","crate":"mycelium","concepts":[{"tag":"I","name":"log","gloss":"entries that are only added, each a key of its own"},{"tag":"I","name":"schema registry","gloss":"forms, and the rules from one to the next"}],"run":"cargo run --example harvest_log","duration_ms":17800,"components":[{"id":"n","kind":"node","label":"north","layer":"I","x":0.16,"y":0.22,"x2":0.2,"y2":0.16},{"id":"s","kind":"node","label":"south","layer":"I","x":0.16,"y":0.78,"x2":0.8,"y2":0.16},{"id":"l","kind":"store","label":"harvest log","layer":"I","x":0.5,"y":0.5,"x2":0.5,"y2":0.44,"decorations":[{"deco":"trace","length":0}]},{"id":"p","kind":"node","label":"pantry","layer":"I","x":0.84,"y":0.5,"x2":0.5,"y2":0.8}],"edges":[{"id":"n-l","from":"n","to":"l"},{"id":"s-l","from":"s","to":"l"},{"id":"l-p","from":"l","to":"p"},{"id":"n-p","from":"n","to":"p"}],"steps":[{"n":1,"label":"write it down","t":0,"at":"l","alt":"Each plot adds what it has picked to the end of the log. Each entry is a key of its own under log/{stream}, so two plots that write at the same moment do not write over each other. Every node holds all entries and sorts them in the same way."},{"n":2,"label":"follow it","t":2650,"at":"p","alt":"The pantry follows the log. When the plot in the south adds its plums, the pantry gets the entry without asking."},{"n":3,"label":"take turns","t":5750,"at":"n","alt":"Several nodes can read as one group. The pantry reads four entries and stops. The group has noted its place, and the next reader, in the north, goes on with the fifth."},{"n":4,"label":"a new form","t":9650,"at":"p","alt":"From now on an entry should look different. Somebody publishes three rules that turn the old form into the new one. The pantry reads the old entries through these rules. Nothing in the log is changed."},{"n":5,"label":"who is missing","t":12750,"at":"n","alt":"A plan says that there should be two plots. It is an entry too, manifest/current. When the plot in the south stops, the north compares the plan with what it sees, and one plot is missing."},{"n":6,"label":"clear out","t":15500,"at":"l","alt":"The pantry drops the three oldest entries. They disappear from every node."}]}
+{"t":0,"seq":1,"ev":"step","n":1}
+{"t":150,"seq":2,"ev":"msg","kind":"deposit","from":"n","to":"l","label":"log/{stream}","layer":"I"}
+{"t":300,"seq":3,"ev":"msg","kind":"deposit","from":"s","to":"l","label":"log/{stream}","layer":"I"}
+{"t":450,"seq":4,"ev":"msg","kind":"deposit","from":"n","to":"l","label":"log/{stream}","layer":"I"}
+{"t":1250,"seq":5,"ev":"state","on":"l","deco":"trace","set":{"length":3}}
+{"t":2650,"seq":6,"ev":"step","n":2}
+{"t":2800,"seq":7,"ev":"msg","kind":"deposit","from":"s","to":"l","layer":"I"}
+{"t":3600,"seq":8,"ev":"state","on":"l","deco":"trace","set":{"length":4}}
+{"t":3600,"seq":9,"ev":"msg","kind":"withdraw","from":"l","to":"p","layer":"I","copy":true}
+{"t":5750,"seq":10,"ev":"step","n":3}
+{"t":5900,"seq":11,"ev":"msg","kind":"withdraw","from":"l","to":"p","layer":"I","copy":true}
+{"t":6700,"seq":12,"ev":"msg","kind":"deposit","from":"s","to":"l","layer":"I"}
+{"t":7500,"seq":13,"ev":"state","on":"l","deco":"trace","set":{"length":5}}
+{"t":7500,"seq":14,"ev":"msg","kind":"withdraw","from":"l","to":"n","layer":"I","copy":true}
+{"t":9650,"seq":15,"ev":"step","n":4}
+{"t":9800,"seq":16,"ev":"msg","kind":"gossip","from":"n","to":"p","label":"schemas/migrations/{id}"}
+{"t":10600,"seq":17,"ev":"msg","kind":"withdraw","from":"l","to":"p","layer":"I","copy":true}
+{"t":12750,"seq":18,"ev":"step","n":5}
+{"t":12900,"seq":19,"ev":"msg","kind":"gossip","from":"p","to":"n","label":"manifest/current"}
+{"t":13700,"seq":20,"ev":"state","on":"s","set":{"dead":true}}
+{"t":14100,"seq":21,"ev":"state","on":"n","set":{"value":"-1"}}
+{"t":15500,"seq":22,"ev":"step","n":6}
+{"t":15650,"seq":23,"ev":"msg","kind":"kv_write","from":"p","to":"l"}
+{"t":15950,"seq":24,"ev":"state","on":"l","deco":"trace","set":{"length":2}}

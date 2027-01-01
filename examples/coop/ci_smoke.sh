@@ -37,6 +37,10 @@ run_demo() {
       echo "$out" | grep -q -- "$m" || { ok=0; break; }
     done
     if [ "$ok" = 1 ]; then
+      # The whole output, folded in the CI log: the example's page shows it.
+      echo "::group::${bin}: the whole output"
+      printf '%s\n' "$out"
+      echo "::endgroup::"
       echo "$out" | grep -E "All assertions passed|^\[" | tail -3
       echo "  ✓ ${label} (attempt ${attempt}/${ATTEMPTS})"
       echo

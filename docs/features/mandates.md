@@ -52,12 +52,12 @@ This feature is turned on in code, in a build with `gateway` and `tls`.
 
 ## See it work
 
-The [example index](../../examples/README.md#the-capability-matrix) lists
-[`curator_handover`](../../examples/README.md#the-capability-matrix): a wiki curator's appointment changes while a
-write is in flight, and the single transaction that checks the appointment and moves the content has one outcome.
-CI runs it. [`strict_eligibility`](../../examples/README.md#the-capability-matrix) shows a successor refused on
-unknown history; [`authority_drain`](../../examples/README.md#the-capability-matrix) measures the stop of running
-work.
+[Hand over a job, and refuse the one who had it](../examples/curator-handover.md) shows it as a moving diagram and walks
+through the code of [`curator_handover`](../../examples/README.md#the-capability-matrix): git checks the appointment
+and stores the text in one transaction, or does neither. [Work out who may coordinate next, and say so when you cannot](../examples/strict-eligibility.md)
+does the same for [`strict_eligibility`](../../examples/README.md#the-capability-matrix), where a history with a hole
+never gives a yes. CI runs both on every change.
+[`authority_drain`](../../examples/README.md#the-capability-matrix) measures the stop of running work.
 
 ## What it guarantees, and what it does not
 
@@ -162,7 +162,7 @@ work.
   `answered_on_retry`, `answered_after_receipt`, `unanswered`, `superseded`, `joined`, `provider_joined`, `resigned`,
   `provider_exact_repeats`, `provider_exact_repeats_unanswered`, `provider_exact_repeats_not_held`,
   `provider_exact_repeats_promoted`) and three
-  counters ([metrics](../operations/metrics.md#contracts-axis--receipts-control-envelope-authorisation)) are the
+  counters ([metrics](../operations/metrics.md#who-may-do-what)) are the
   evidence on which a lane of its own for control signals is to be decided
   ([ledger](../operations/what-is-proven.md#call-cancel-forward-resent)).
 - **The cancel-forward rides the [control lane](../guide/00-concepts.md#control-lane)** (B1, `docs/design/control-lane.md`,
@@ -206,7 +206,7 @@ work.
   (`a_gateway_crash_between_the_forward_and_the_sync_leaves_no_record_and_a_restarted_provider_admits_the_call_again`)
   ([ledger](../operations/what-is-proven.md#call-cancel-behind-collector)).
 - **Closed for the `call:` mandate by §9 O11** (identity-and-lifecycle): the revocation no longer waits a sync per
-  synced append ahead of it at the gateway's WAL (PR 1, group commit), and under `sync_mode = "flush"` the gateway's
+  synced append ahead of it at the gateway's WAL (PR 1, group commit), and under `sync_mode = "Flush"` the gateway's
   connection reader no longer waits on the WAL for each inbound record, so the provider's answer to the forward does
   not queue behind a burst's syncs (PR 2, `deprecations.md` §207). Still open (§9 O13): behind the gateway's own gossip
   flood, best-effort signals other than the cancel-forward and its reply (which ride the control lane) can be delayed

@@ -1,13 +1,12 @@
 # Mycelium: the fleet guide for a coding agent
 
-Printed by `mycelium skills get fleet`, from the text the binary embeds, so it describes the binary you ran. A
-binary built from a branch may list a subcommand the latest release lacks.
+Printed by `mycelium skills get fleet`. The text is part of the binary, so it describes the one you ran.
 Mycelium is an embedded library for agent fleets with no coordinator. `mycelium` is its node and its tools. A
 "skill" here is a guide for a coding agent, not a prompt skill a node serves.
 
 ## The walk: from the binary to a governed fleet
 
-Six steps, run in order. They are the steps the `one-hour` job runs and times against each published release.
+Six steps, run in order. CI runs the same steps on each published release.
 Run steps 3 to 6 inside the scaffold's directory.
 
 The walk needs the published binary, or a build with the release's features (`cli,tls,compliance,a2a,llm,metrics`).
@@ -20,8 +19,8 @@ feature, and step 4 answers `not_in_build — compliance`.
 mycelium --version
 ```
 
-2. A scaffold, and the Python SDK from the same release. The first line below is the one command the job does
-not run: it is for a Python your OS manages, which refuses a bare install. Keep the environment active to step 6.
+2. A scaffold, and the Python SDK from the same release. CI does not run the first line below. It is for a Python
+that your OS manages, which refuses a bare install. Keep the environment active to step 6.
 
 ```sh
 python3 -m venv .venv && . .venv/bin/activate
@@ -92,7 +91,7 @@ Every subcommand of this binary. One not listed here is not in it. Each prints i
 | `identity` | lists the node keys that have ended, and calls one stolen, at a gateway (`revocations`, `revoke`) | `mycelium.identity/1` |
 | `authority` | makes the key of an authority over a fleet, signs a member's removal or a policy over a capability into a file, offline, and hands such a file to a gateway (`carry`). A removal cannot be undone | `mycelium.authority/1` |
 | `skills` | prints an agent guide (`get fleet`, this one) or the list (`list`) | `mycelium.skills/1` |
-| `dev` | `dev consent key\|enrol\|approve\|revoke`: a developer's consent key, and a grant decision or a revocation signed from an answer typed at the terminal. Every build since the registered IANA PEN 67762 runs them | `mycelium.dev.consent/1`, one line per request |
+| `dev` | `dev consent key\|enrol\|approve\|revoke`: a developer's consent key, and a grant decision or a revocation signed from an answer typed at the terminal | `mycelium.dev.consent/1`, one line per request |
 
 ## Reading the output
 

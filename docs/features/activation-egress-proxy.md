@@ -37,8 +37,10 @@ the command.
 
 ## See it work
 
-No runnable example exists: the [example index's capability matrix](../../examples/README.md#the-capability-matrix)
-has no row for this feature. Two tests run it end to end.
+[Install a file, and keep its set-up on a short lead](../examples/repair-manuals.md) shows it as a moving diagram and
+walks through the code of [`repair_manuals`](../../examples/README.md#the-capability-matrix), which CI runs on Linux on every change.
+
+Two tests run it end to end.
 [`mycelium-wasm-host/tests/stem_sighup.rs`](../../mycelium-wasm-host/tests/stem_sighup.rs) starts the real
 `mycelium-stem` binary, has a confined activation report its proxy, sends requests through it, and rewrites the
 unit file under `SIGHUP`; it sends no credential. The credential path is
@@ -74,7 +76,7 @@ the tests and where they run.
 - **Guide:** [09 § Credentials attached at egress](../guide/09-security.md#credentials-attached-at-egress).
 - **Runbook:** none for the proxy itself.
   [Crown-jewel § Credentials attached at egress](../operations/crown-jewel.md#credentials-attached-at-egress-post-360-plan-row-l-2350)
-  covers the bindings, and [capability lifecycle § Running a stem](../operations/capability-lifecycle.md#running-a-stem)
+  covers the bindings, and [capability lifecycle § Running a stem](stem.md#building-and-starting-a-stem)
   covers building and starting the stem.
 - **Design:** no design record; the plan's rows L and M (above) are the record. Upgrade notes:
   [deprecations §51](../guide/deprecations.md#51-an-activation-egress-proxy-confinedecl-gained-two-fields-and-profile-one-refusal-a-variant-2360-post-360-plan-rows-l-and-m).

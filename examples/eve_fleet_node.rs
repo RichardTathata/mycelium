@@ -127,16 +127,21 @@ async fn node() {
     // The tool is served from the node `PROVIDER` names; its resource at every door is `tool:{name}@{provider}`.
     let provider = env("PROVIDER");
     let resource = format!("tool:{TOOL}@{provider}");
+    // ANCHOR: policy
     let policy = ReferenceEvaluator::new("rev-eve-weather")
         .with_catalogue("cat-eve-weather", "1")
         .map_action("tools/call", resource.clone())
         .allow(Rule::new(format!("token:{ISSUER}/{ALLOWED}"), "tools/call", resource));
+    // ANCHOR_END: policy
+    // ANCHOR: journal
     agent.with_action_evaluator(Arc::new(policy));
     agent.with_evidence_journal(EvidenceJournal::open(data.join("evidence.log"), EvidenceProfile::Strict).expect("the evidence journal"));
+    // ANCHOR_END: journal
 
     agent.start().await.expect("start");
 
     // The provider bridges the loader's MCP server; it may start after the node, so the bridge is retried.
+    // ANCHOR: bridge
     let _bridge = match std::env::var("EVE_MCP_URL") {
         Ok(url) => {
             let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
@@ -152,6 +157,7 @@ async fn node() {
         }
         Err(_) => None,
     };
+    // ANCHOR_END: bridge
 
     // Ready when a call can dispatch from here: the tool advertised and the provider's caller-context marker seen
     // (the gateway refuses to route to a node whose marker it cannot see).

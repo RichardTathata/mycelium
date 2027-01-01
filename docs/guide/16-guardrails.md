@@ -105,19 +105,8 @@ chokepoint, and the proof survives compromising any single node.
 
 ## The wedge, runnable
 
-```sh
-cargo run -p mycelium-guardrails --features compliance --example guardrail_wedge
-```
-
-A provider prints its tier-labelled strength report, an unauthorized agent is **structurally stopped**
-at the gate, an authorized one is **admitted**, and a **neutral observer** node reconstructs the
-cryptographic proof — with a negative control (the authorized caller has zero sealed denials). It is
-the whole story in one deterministic run.
-
-The broader [`guardrail_fleet`](../../mycelium-guardrails/examples/guardrail_fleet.rs) example composes
-all three tiers in one constructive-domain fleet and shows each one *actually firing*: a region-scoped
-agent that never acts on another region's signal (Tier A), an agent blocked from a denied tool at its
-transition (Tier B), and an unauthorized caller rejected and sealed at a provider (Tier C).
+[Keep agents within their limits, and know which limits hold](../examples/guardrail-fleet.md) shows all three tiers as a moving
+diagram, with the command that runs it and its code. `guardrail_wedge` is the third tier on its own.
 
 ---
 
@@ -212,6 +201,6 @@ real acceptance) and the operator's side is `operations/artifacts.md` § Trust &
 
 ---
 
-**Next:** back to the [guide index](README.md), or [09 · Security](09-security.md) for the mTLS /
+**Next:** back to the [Developer pages](../develop/README.md), or [09 · Security](09-security.md) for the mTLS /
 Ed25519 / RBAC / audit primitives this composes. The full strategy and the code-verified strength-tier
 bindings are in [`docs/plans/mycelium-guardrails.md`](../plans/mycelium-guardrails.md).

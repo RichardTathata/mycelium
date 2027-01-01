@@ -1,0 +1,12 @@
+# The component, described for the catalogue: what it provides once installed, and what a machine must have room for.
+kind             = "wasm-component"
+bytes            = "seeds-lookup.wasm"
+est_install_secs = 1
+
+[provides]
+ns   = "tool"           # a capability in `tool` is an MCP tool: any MCP client can list it and call it
+name = "seeds-lookup"
+
+[requires]
+disk_bytes = 0
+mem_bytes  = 67108864

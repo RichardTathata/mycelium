@@ -375,6 +375,6 @@ a run across journals renders the closure it recovered.
 |---|---|
 | the design rationale and the regression floor that pins today's behaviour | [`docs/design/contracts-receipts.md`](../design/contracts-receipts.md) |
 | the vocabulary in code, with every variant's doc comment | [`mycelium-core/src/receipt.rs`](../../mycelium-core/src/receipt.rs) |
-| what the error types mean across the whole library | [error-handling.md](error-handling.md) |
+| what the error types mean across the whole library | [errors, tests and habits](../develop/building-on-it.md) |
 | who the caller is, as distinct from which operation this is | [09-security.md](09-security.md) |
 | replaying a recorded run to see the same receipts again | [19 · Replay & simulation](19-replay-and-simulation.md) |

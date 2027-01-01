@@ -1790,8 +1790,8 @@ itself.
 
 Operator sizing guidance for `max_peers` / `max_forwarding_peers` / `epidemic_extra_peers`
 at ≤20 / 20–100 / 100–1 000 / >1 000 nodes now lives in
-[`docs/operations/tuning.md`](docs/operations/tuning.md) (§Scaling guidelines), with the go-live
-pre-flight in [`docs/operations/production-readiness.md`](docs/operations/production-readiness.md).
+[tuning and scaling](docs/operate/tuning-and-scaling.md) (§Scaling guidelines), with the go-live
+pre-flight in [before go-live](docs/operate/before-go-live.md).
 
 ### 2. KV persistence — Complete (2026-05-23)
 

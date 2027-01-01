@@ -11,7 +11,7 @@ Choose and pin your node and SDK together using [installation and integration mo
 ## Installation
 
 No toolchain is needed for the node: it is a [published release](../docs/guide/installation.md#the-published-node).
-The scaffolds `mycelium init` writes are Rust and Python today ([the first hour](../docs/guide/tutorials/07-the-first-hour.md)
+The scaffolds `mycelium init` writes are Rust and Python today ([the first hour](../docs/develop/first-hour.md)
 walks the Python one); a TypeScript agent starts from the Python scaffold's `node.toml` and this SDK:
 
 ```sh
@@ -185,7 +185,7 @@ console.log(unit.principal, unit.declared, unit.notEnforced);
 await unit.drop();  // retracts the whole unit
 ```
 
-See [guide 10 — Declaring a unit file](../docs/guide/10-language-bridges.md#declaring-a-unit-file-from-python-or-typescript).
+See [guide 10 — Declaring a unit file](../docs/features/declare.md#declaring-a-unit-file-from-python-or-typescript).
 
 ---
 

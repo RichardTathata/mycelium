@@ -1,0 +1,6 @@
+# dana: orders meals, at either door.
+principal = "dana"
+
+[[requirement]]
+ns   = "kitchen"
+name = "order"

@@ -91,7 +91,7 @@ The combined candidate is one thing, or it is not a candidate:
   **licensing route**: the public substrate is AGPL with a commercial embedding route; the private
   companion's licence grants no third-party use on its own. The engagement carries the actual
   evaluation or commercial licence and support scope, not the repository notices.
-- **Secure configuration templates** — the [production-readiness](production-readiness.md) sweep
+- **Secure configuration templates** — the [checklist before go-live](../operate/before-go-live.md)
   turned into a `GOSSIP_*` file per profile: TLS on, gateway auth on, the A2A route behind an
   evaluator or an ingress, `require_identity_proofs` decided, the consensus profile if consensus
   is used. **A profile that fails startup when a required piece is missing** is the ask; until it
@@ -110,7 +110,7 @@ that cannot be run is recorded as *not run*, never as passed.
 | 1 | Normal work through the boundary | permitted; decision record names what it checked | [procurement_authority act 1](../../examples/coop/README.md) |
 | 2 | Denied work | refused at the gateway; **no** business effect; evidence says who attested | act 2 |
 | 3 | Missing authority | *authority not established* — not a denial, not drift | act 3 |
-| 4 | Malformed request | `-32700` on `/a2a`; a 4xx on the gateway; nothing dispatched | [production-readiness](production-readiness.md) |
+| 4 | Malformed request | `-32700` on `/a2a`; a 4xx on the gateway; nothing dispatched | [before go-live](../operate/before-go-live.md) |
 | 5 | Node loss | capabilities re-advertise, work re-routes; `/ready` on survivors | [provisioning](../../examples/coop/README.md), [diagnostics](../../examples/coop/README.md) |
 | 6 | Partition | both sides keep serving what they can; consensus (if used) refuses rather than double-commits under the supported profile | [threat-model §7](../threat-model.md) |
 | 7 | Revocation | a revoked mandate is refused at every door; running work stops within its bound | [`authority_drain`](../design/authority-at-execution.md), the C7 matrix |
@@ -124,7 +124,7 @@ During rows 5–11, **interrupt the exporter and restart components**: the scrip
 ## 6 · Operations and handover
 
 What the customer operator receives, each with the page that backs it: dashboards and alerts
-([observability.md](observability.md), [metrics.md](metrics.md), [diagnostics.md](diagnostics.md));
+([watching the fleet](../operate/watching-the-fleet.md), [metrics.md](metrics.md), [diagnosing](../operate/diagnosing.md));
 backups ([deployment.md](deployment.md)); key rotation ([cert-rotation.md](cert-rotation.md));
 retention of the evidence journal and any outbox, with the disk envelope stated; upgrade and
 rollback ([deployment.md § Upgrades](deployment.md)); the **known limitations** in the customer's

@@ -1,108 +1,64 @@
-# Contributing to Mycelium
+# Contributing
 
-## Contributor License Agreement — required before any PR is merged
+Thank you for helping. Small is good: a change that mends one thing is easy to read. For a new feature, or a change of how things are built, please open an issue first, so that we can talk before you write much.
 
-Mycelium is dual-licensed: AGPL-3.0 for open-source use, and a commercial license for
-proprietary use. To keep dual licensing viable, the project needs to own the copyright to
-all contributions.
+## First: the agreement
 
-**Before your first pull request is merged, you must sign the CLA.**
+**Before we merge your first pull request, you sign the [contributor agreement](CLA.md).** A bot asks you when you open it.
 
-The CLA is an inbound = outbound agreement: you grant the project a perpetual,
-irrevocable, royalty-free licence to use, reproduce, modify, sublicense, and distribute
-your contribution under any licence (including commercial licences). You retain your own
-copyright. See [`CLA.md`](CLA.md) for the full text.
+Mycelium has two licences: AGPL-3.0 for open source, and a commercial one. To offer both, the project needs the right to license your work under both. You keep your copyright. You give the project a permanent, free licence to use, change and
+pass on your contribution, under any licence.
 
-A CLA bot will prompt you automatically when you open a PR. PRs from contributors who
-have not signed will not be merged.
+## What we like to get
 
-## What to contribute
+- a mend for a bug, with a way to see the bug;
+- a clearer page, or a mistake in one;
+- an example of something that Mycelium can do;
+- a test for something that has none;
+- something made faster, with the measurement.
 
-**Welcome:**
-- Bug fixes with a clear reproduction case
-- Performance improvements with benchmarks
-- Documentation fixes and clarifications
-- New examples that demonstrate existing features
-- Test coverage improvements
+[The roadmap](ROADMAP.md) shows what we work on. If you would like to do one of these things, ask first, so that it is not done twice.
 
-**Out of scope (already planned):**
-The following items are tracked in the active plan files and will be implemented by the
-core team — please do not open PRs for these without coordinating first:
+A weakness in security does not belong in an issue: see [the security policy](SECURITY.md).
 
-- Signal reorder buffer (`plan_signal_reorder_buffer.md`)
-- Watcher scalability C2 residual (`plan_watcher_scalability_c2.md`)
-- `--features compliance` (compliance and audit features)
+## How it goes
 
-See [`ROADMAP.md`](ROADMAP.md) for the full feature history and what is deferred.
+1. Fork the repository, and make a branch from `main`.
+2. Make your change, with a test. For a bug, write the test first and see it fail.
+3. Run `make check`.
+4. Write what changed, and why, in `CHANGELOG.md` under `[Unreleased]`.
+5. Open the pull request. Its template asks for what the reviewer needs.
 
-## How to contribute
+## Build and test
 
-1. Fork the repository and create a branch from `main`
-2. Make your changes; see the code style section below
-3. Run the full test matrix (see below)
-4. Open a pull request — the CLA bot will prompt you if this is your first contribution
-5. Update `CHANGELOG.md` under `[Unreleased]` with what changed and why
-
-Keep PRs focused. A PR that fixes one bug is easier to review than one that fixes three.
-For new features or architectural changes, open an issue first so the design can be
-discussed before you write a large amount of code.
-
-## Building
+`rust-toolchain.toml` picks the right Rust for you. `make check` also needs Python 3.11 or newer.
 
 ```sh
-# Core library (no optional features)
-cargo build --lib
+cargo build --lib                          # the library
+cargo build --bin mycelium                 # the node
 
-# Full feature set — what CI runs
-cargo build --lib --features tls,metrics,a2a,llm
-
-# Gateway-free embedded build — must always compile cleanly
-cargo build --lib --no-default-features
-
-# CLI binary
-cargo build --bin mycelium
+make check                                 # before each push: clippy in all forms CI uses, and the checks of the repository
+make check-full                            # the same, and all tests
+make test                                  # four nodes in containers. Needs Docker
 ```
 
-The toolchain is pinned in `rust-toolchain.toml` (1.97.0, in lockstep with CI; the crate's `rust-version` floor is
-1.89). No nightly features are used outside the fuzz job.
-
-## Testing
-
-Run the gate before pushing. Do not trust a remembered test count — run the suite and read its total.
+For `make check-full` the Python tests want this first, in a virtual environment:
 
 ```sh
-# The pre-push gate: clippy across the feature matrix CI enforces (incl. --no-default-features, which
-# catches feature-gated dead code), the examples build, and the repository's checks — sim seams, test
-# inventory, examples matrix, KV namespaces, the wiki mutation fence, positioning, materials. No wasmtime
-make check
-
-# The same plus the test suites and the WASM host's clippy
-make check-full
-
-# Integration scenarios on a 4-node Docker cluster (requires Docker)
-make test
+pip install -e './mycelium-py[typed]' -e langgraph-checkpoint-mycelium pytest pytest-asyncio langgraph httpx-sse
 ```
 
-The Makefile's `check` and `check-full` targets are the canonical command lists; read them rather than a
-copy. **Prerequisites beyond the Rust toolchain:** `make check` needs **Python ≥ 3.11** (the test-inventory
-check imports `tomllib`; PyYAML is fetched into `target/check-venv` if missing). `make check-full` also runs the
-Python suites, so first, in a virtualenv:
-`pip install -e './mycelium-py[typed]' -e langgraph-checkpoint-mycelium pytest pytest-asyncio langgraph httpx-sse`
-(CI's own line).
+If you changed how nodes connect, write or store, also run `make test-scale`, with 100 nodes, and `make test-scale-resilience`. They need much memory and about ten minutes.
 
-The integration suite requires Docker. The first run builds images from scratch;
-subsequent runs reuse the layer cache and are fast.
+### How we check a change
 
-### Verification policy
+We check a change against all that it touches, and not against its description. [The five rules](docs/wiki/dev/testing/verification-policy.md), in short:
 
-A change is verified against the surface it touches, not its own description — five rules, with the
-evidence that produced them, in [`docs/wiki/dev/testing/verification-policy.md`](docs/wiki/dev/testing/verification-policy.md):
-enumerate every entry point to an invariant before fixing it; close a plan row only on quoted evidence;
-CI discovers tests rather than listing them; an independent adversarial review before merge; a feature's
-page under [`docs/features/`](docs/features/README.md) and its registry entry change with the feature (unless the
-PR says why the page stays true; the gate refuses an entry with no page, and sees only its seven id
-sources, so a configuration field, route or SDK verb is the reviewer's to check). The PR
-template asks for each.
+- **List every place** that reads or writes the same thing before you mend one of them, and test each.
+- **Show the proof.** Something counts as done when a test or the code is quoted beside it.
+- **CI finds the tests by itself.** Nobody keeps a list of them.
+- **Somebody else tries to break it** before it is merged.
+- **The page changes with the feature.** Each feature has a page under [`docs/features/`](docs/features/README.md) and an entry in its `registry.toml`. If your change leaves the page true, say why.
 
 ### Adding a test or an example so CI runs it
 
@@ -124,38 +80,19 @@ for tests, `check-example-matrix.py` for examples.
   (`cluster-suites.yml`, path-filtered) or · (not run).
 - **A deliberate exclusion** goes in `scripts/test-coverage-exceptions.txt`, with its reason.
 
-### Test conventions
+### How to write a test
 
-**Structural polling, not fixed sleeps.** Use `for _ in 0..40 { if condition { break; } sleep(50ms) }` rather than `sleep(500ms)`. A structural assertion fails deterministically and points to the root cause.
+- **Wait for the thing, and not for a time.** Look again and again until it is there: `for _ in 0..40 { if condition { break; } sleep(50ms) }`. A fixed `sleep(500ms)` fails on a slow machine, and tells nobody why.
+- **For a vote, every node needs a listener.** Without one, a node does not answer, and the vote runs out of time. [The pattern to copy](docs/wiki/dev/testing/testing.md#multi-node-consensus-tests-need-listeners-everywhere).
+- **A unit test opens no real connections.** If it does, it belongs in `tests/`.
 
-**Multi-node consensus tests need listeners on every node.** `cluster_propose` computes
-`quorum = ⌊(peers+1)/2⌋ + 1`. If peer nodes have no `ConsensusListener`, ballots time
-out. The required pattern (a listener on every node, a structural peer-ready poll) is in
-[the testing page](docs/wiki/dev/testing/testing.md#multi-node-consensus-tests-need-listeners-everywhere).
+## How we write code
 
-**Unit tests run in-process.** No Docker, no network. A unit test that spawns real TCP
-connections is an integration test and belongs in `tests/`.
-
-## Code style
-
-**No comments that explain what code does** — well-named identifiers already do that.
-Write a comment only when the *why* is non-obvious: a hidden constraint, a subtle
-invariant, or a workaround for a specific bug. No multi-line comment blocks, no
-`// ---` separators, no TODO comments in submitted code (open an issue instead).
-
-**No `unwrap()` in production code.** Use `.expect("infallible: <reason>")` where the
-invariant is genuinely infallible, or return an error with `?`. The reason string must
-explain *why* the branch cannot be reached.
-
-**No unsafe code.** The crate has `#![deny(unsafe_code)]`.
-
-**Error types.** Use the domain-specific error type for each handle (`ConsistencyError`,
-`RpcError`, etc.). Do not wrap everything in `GossipError`. Use structured variants
-rather than `GossipError::Network(format!("..."))` for typed conditions — callers need
-to match on kind without parsing strings.
-
-**Atomics.** Follow the [memory-ordering policy](docs/wiki/dev/concurrency/lock-free-and-atomics.md#memory-ordering-policy-for-atomics).
-Do not use `SeqCst` unless you can justify it with a concrete data race.
+- **A comment says why**, where that is not plain to see: a hidden limit, a trap, a way around a bug. What the code does, its names should say. No TODO: open an issue.
+- **No `unwrap()` outside tests.** Return an error with `?`. If it can truly never fail, write `.expect("infallible: <reason>")`, with the reason.
+- **No `unsafe`.** The crate forbids it.
+- **Use the error type of the part you work in**, such as `ConsistencyError` or `RpcError`, with a variant of its own for each case. A caller must not have to read a text to know what happened.
+- **Atomics:** follow [the rules for memory ordering](docs/wiki/dev/concurrency/lock-free-and-atomics.md#memory-ordering-policy-for-atomics). `SeqCst` needs a named data race as its reason.
 
 ## Layer rules
 
@@ -169,8 +106,7 @@ KV store — the namespace table in `src/lib.rs` is canon; this table summarises
 | III — Consensus | `consensus/` | Builds on both layers |
 | Capability | `cap/`, `gcap/`, `sys/load/` | Reads and writes its own prefix only |
 
-A change that writes a `cap/` key from Layer I code is a layer violation and will not
-be merged.
+We do not merge a change that writes a `cap/` key from the code of Layer I.
 
 ## Wire protocol
 
@@ -183,30 +119,10 @@ written at `WIRE_VERSION` in `mycelium-core/src/framing.rs`: read it first.
    self-describing: a field's order and type are the format.
 2. Change the code until the tests that read `tests/fixtures/wire/13.txt` pass:
    `cargo test -p mycelium-core --lib -- pinned_bytes` and `cargo test --lib -- pinned_bytes`.
-3. For a released version, add a refusal test for the one before, as `src/wire_refusal_tests.rs` is for 2.46.0.
+3. If the version before was released, add a test that it is refused, as in `src/wire_refusal_tests.rs`.
 
-## Scale tests (optional)
+## Licence
 
-```sh
-make test-scale               # 100-node cluster
-make test-scale-resilience    # 20-node resilience + late-joiner
-```
+What you contribute is under AGPL-3.0 and under the commercial licence, as [the agreement](CLA.md) says. If you have a question about that, write to the maintainers.
 
-These are slow (~10 min cold) and RAM-intensive. Run them for changes that touch
-`mycelium-core/src/connection.rs`, `mycelium-core/src/writer.rs`, `mycelium-core/src/store.rs`, or
-`src/agent/tasks.rs`.
-
-## Licensing
-
-By contributing you agree that your contribution is licensed under AGPL-3.0 (for
-open-source use) and under the commercial license (for proprietary use), as described in
-the CLA. The project's `LICENSE` file contains the full AGPL-3.0 text.
-
-If you have questions about the licensing model, contact the maintainers directly —
-the detailed commercial / go-to-market strategy is kept in a private internal
-document, not in the public repository.
-
-## Code of Conduct
-
-This project follows the [Contributor Covenant v2.1](CODE_OF_CONDUCT.md). Please read it
-before participating.
+Everybody here keeps to the [code of conduct](CODE_OF_CONDUCT.md).

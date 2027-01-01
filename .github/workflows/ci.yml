@@ -61,6 +61,11 @@ jobs:
       - run: python3 scripts/build-docs-site.py --stage-only --base HEAD^1
       - run: python3 scripts/sync-snippets.py --check
       - run: python3 scripts/check-example-pages.py --base HEAD^1
+      - run: python3 scripts/check-capabilities.py
+      - run: python3 scripts/check-metrics.py
+      - run: python3 scripts/test-check-metrics.py
+      - run: python3 scripts/check-configuration.py
+      - run: python3 scripts/test-check-configuration.py
       - run: python3 scripts/check-coverage-map.py --base HEAD^1 --summary
       - run: python3 scripts/check-scene-names.py
       - run: python3 scripts/test-check-scene-names.py
@@ -274,7 +279,7 @@ jobs:
       # feature this line lacks (`decision_trace_replay`, `sim`) compiles empty here and runs below.
       - run: cargo test --features tls,a2a,provisional-consent-grade --test '*'
       # `mycelium identity revoke` against a node: its route is there under `compliance`, which the line above lacks.
-      - run: cargo test --features compliance --test cli_json --test dev_consent_cli
+      - run: cargo test --features compliance --test cli_json --test dev_consent_cli --test secure_pages
       # The skillrunner binary's unit tests and the crate's doctests ran in no step until 2026-10-06 — one
       # doctest (`lock_service`'s `with_lock`) had stopped compiling. `check-test-inventory.py` found both.
       - run: cargo test --features tls,a2a,provisional-consent-grade --bins
@@ -290,10 +295,24 @@ jobs:
       # demonstrates — which is the thing the gallery is a gate on. They are self-contained, take
       # seconds, and exit non-zero if a step panics.
       - run: scripts/example-case.sh cargo run --example receipt_ladder
+      # Signals at each scope, a confirmation that does not come, one order with one driver: each asserted.
+      - run: scripts/example-case.sh cargo run --example ride_share_signals
+      # A fixed list of voters, a leader, a lock and the fence at the resource, over three nodes.
+      - run: scripts/example-case.sh cargo run --example battery_dispatch
+      # The doctor, the nodes' own answers, the decision trace and two fault classes, read from a program.
+      - run: scripts/example-case.sh cargo run --example operators_morning --features tls,metrics
       # Coordination integrity (2026-09-24): the electorate rule, the leadership rung and the
       # fence, as one narrative. Each act asserts, so a regression fails the job rather than
       # printing a nice story about a substrate that no longer behaves that way.
       - run: scripts/example-case.sh cargo run --example coordination_integrity
+      # One log that several nodes write: one order, a group's place, a changed form, a missing plot.
+      - run: scripts/example-case.sh cargo run --example harvest_log
+      # Three depots from their unit files: the check, the round that moves on, declared against seen, a changed file.
+      - run: scripts/example-case.sh cargo run --example bike_depots
+      # The nearest library, all of them, a catalogue over HTTP, and a callee that stops before it has answered.
+      - run: scripts/example-case.sh cargo run --example seed_exchange_calls
+      # The nearest library, all of them, a catalogue over HTTP, and a callee that stops before it has answered.
+      - run: scripts/example-case.sh cargo run --example seed_exchange_calls
       - run: scripts/example-case.sh cargo run --example coordinator_by_accretion
       # Identity travels as one record; two proof-requiring nodes still authenticate. The race it
       # prevents needs two processes, so that half stays in the Docker suites — the example says so
@@ -305,22 +324,19 @@ jobs:
       # Closure plan C12: the stop, measured. Admit calls under a mandate, revoke it, and check T_admit
       # and T_drain on a live node against the bound the class declares.
       - run: scripts/example-case.sh cargo run --example authority_drain --features compliance
-      # Policy at the gateway, per MCP tool call. Five acts: permitted-and-executed, denied on an
-      # argument value, denied by remit, and twice INDETERMINATE — which refuses. The fourth act
-      # is the gate: an unmapped tool must never fall through to permit.
-      - run: scripts/example-case.sh cargo run --example mcp_tool_authority --features tls,compliance
+      # One rule at both doors, MCP and A2A, where the second asks for no token: permitted, denied on a value, refused for
+      # a missing value, refused for who asks; and only what was permitted reaches the tool.
+      - run: scripts/example-case.sh cargo run --example two_doors --features tls,a2a,compliance
+      # Shared state among three nodes: spread, later write wins, a refused oversized write, a restart from disk, a lost node.
+      - run: scripts/example-case.sh cargo run --example fridge_board
       # composed-effect.md §9's demonstration: permitted at the gateway, refused at the resource.
       - run: scripts/example-case.sh cargo run --example composed_commit --features tls,compliance
-      # The OTHER door, and the unguarded one: `/a2a` requires no bearer, so the evaluator is the
-      # whole gate there. Seven acts, including the streaming path — a refusal must arrive as a
-      # `failed` task event and CLOSE the stream, not leave a subscriber waiting on silence.
-      - run: scripts/example-case.sh cargo run --example a2a_skill_authority --features tls,a2a
       - run: scripts/example-case.sh cargo run --example knowledge_layer --features tls
       # Strict eligibility from the shipped history source: an appointing authority's signed heads, a
       # reader's checkpoint, and each verdict asserted — including `Unknown` for a missing record and for
       # a reader with no checkpoint, the cases where "unknown is never eligible" is the whole point.
       - run: scripts/example-case.sh cargo run --example strict_eligibility --features tls
-      - run: scripts/example-case.sh cargo run --example federated_domains --features tls
+      - run: scripts/example-case.sh cargo run --example foodbank_federation --features tls,a2a
       # The third domain: the question two domains cannot ask. Each act asserts, so "trust does
       # not compose" stays a property rather than a paragraph.
       - run: scripts/example-case.sh cargo run --example federation_trust_is_not_transitive --features tls
@@ -725,6 +741,21 @@ jobs:
           # --record: the docs page's flow trace, and the recorder's outcome checks (docs-examples prototype B).
           scripts/example-case.sh cargo run -p mycelium-wasm-host --example first_stem_fleet -- --record "$RUNNER_TEMP/first-stem-fleet.flow.jsonl" "$export_dir"
           python3 scripts/check-stem-observations.py "$export_dir"
+      # A signed file installed, a publisher kept to its names, and a set-up command confined (Landlock on this runner).
+      - run: scripts/example-case.sh cargo run -p mycelium-wasm-host --example repair_manuals
+      # Two hosts that do not install, each reason read from its decision trace; then one unit file mended.
+      - run: scripts/example-case.sh cargo run -p mycelium-wasm-host --example why_not_installed
+      # The first example, as its page says it: every command of docs/examples/first-fleet.md but the download, with the
+      # programs of this checkout. first-fleet.yml runs the page whole against a published release.
+      - name: The first example's page, command by command
+        run: |
+          set -euo pipefail
+          cargo build -p mycelium-wasm-host --bins --features stem,gateway,llm,object_store,compliance
+          cargo build --bin mycelium --features cli,tls,compliance,llm
+          examples/first_fleet/ci_smoke.sh target/debug
+      # The sample component the Release publishes (docs/examples/first-fleet.md) is the one its source builds: a reader
+      # reads that source and the dependencies in its lock file, and signs these bytes.
+      - run: bash mycelium-wasm-host/tests/fixtures/seeds-lookup-component/build.sh --check
       # S1's resident-memory gate owns the process (it measures RSS), so it runs alone.
       - run: cargo test -p mycelium-wasm-host --lib a_large_blob_stages_to_disk_within_a_memory_bound -- --ignored
       # The stem node binary (design-time-tooling.md §13): opt-in feature, so check it explicitly.
@@ -830,6 +861,8 @@ jobs:
       # The docs page's recording (plan D20): the recorder's outcome checks, fed runs that go wrong, then a real
       # run with --record, which exits non-zero, leaving no trace, unless the run shows what the page says.
       - run: cargo test -p mycelium-blackboard --examples
+      # Twelve donations through two stages, two workers at each, and every one of them delivered once.
+      - run: scripts/example-case.sh cargo run -p mycelium-tuple-space --example redistribution
       - run: scripts/example-case.sh cargo run -p mycelium-blackboard --example microgrid_viz -- --record "$RUNNER_TEMP/microgrid.jsonl" --ticks 120
 
   effects:
@@ -1848,6 +1881,8 @@ jobs:
           python3 scripts/test-check-front-doors.py --list
           python3 scripts/test-check-feature-pages.py --list
           python3 scripts/test-check-no-history.py --list
+          python3 scripts/test-check-metrics.py --list
+          python3 scripts/test-check-configuration.py --list
           python3 scripts/test-docs-site-gates.py --list
           python3 scripts/test-check-lock-order.py --list
           python3 scripts/test-check-identifiers.py --list
@@ -1858,6 +1893,7 @@ jobs:
           bash scripts/example-case.sh --list
           bash scripts/ops-console-render.sh --list
           ./scripts/with-pyyaml.sh scripts/test-check-example-matrix.py --list
+          bash examples/first_fleet/ci_smoke.sh --list
           bash mycelium-blackboard/ci_smoke.sh --list
           bash mycelium-wiki/ci_smoke.sh --list
           bash mycelium-reason/ci_smoke.sh --list
@@ -1866,6 +1902,7 @@ jobs:
           bash examples/fluid_pipeline/ci_smoke.sh --list
           bash examples/coop/ci_smoke.sh --list
           for f in examples/langgraph/[0-9][0-9]_*.py; do echo "@@case-list@@ examples/langgraph::$(basename "$f" .py)"; done
+          for l in python typescript; do echo "@@case-list@@ examples/sdk_quickstart::$l"; done
           echo "@@test-universe@@ end"
 
   a2a-sdk:
@@ -1986,6 +2023,20 @@ jobs:
           node-version: 24
       - run: npm ci --prefix examples/eve_weather
       - run: npm ci --prefix mycelium-ts && npm run build --prefix mycelium-ts
+      # One small program in each SDK, each against two nodes of its own. It is here because this job has the node with
+      # `compliance`, the built TypeScript SDK and a Node.js that runs TypeScript as it is; tsc checks its types.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install ./mycelium-py
+      - run: |
+          echo "@@case@@ examples/sdk_quickstart::python"
+          examples/sdk_quickstart/with_two_nodes.sh python3 examples/sdk_quickstart/quickstart.py
+      - run: |
+          mycelium-ts/node_modules/.bin/tsc --noEmit --strict --module nodenext --moduleResolution nodenext --target es2022 \
+            --types node --typeRoots mycelium-ts/node_modules/@types examples/sdk_quickstart/quickstart.mts
+          echo "@@case@@ examples/sdk_quickstart::typescript"
+          examples/sdk_quickstart/with_two_nodes.sh node examples/sdk_quickstart/quickstart.mts
       # The fleet CA, made by the node binary itself before the driver starts the fleet from it.
       - run: ./target/debug/examples/eve_fleet_node ca-init "$RUNNER_TEMP/eve-ca"
       # RUST_LOG: warnings, and the mesh's "No writer for …; frame dropped" (debug in the agent's tasks), in each node's

@@ -1,0 +1,19 @@
+# ANCHOR: gateway
+http_port = 8300
+http_addr = "0.0.0.0"                    # others can reach it, so it needs HTTPS and tokens
+
+[tls]
+auto_cert_dir = "tls"                    # the node's own certificate, which the next line uses too
+
+[gateway_tls]                            # HTTPS
+
+[[gateway_named_tokens]]
+name   = "orders"
+token  = "a-long-random-text"            # or the variable GOSSIP_GATEWAY_NAMED_TOKENS
+scopes = ["mcp:invoke"]
+
+[[gateway_named_tokens]]
+name   = "dashboard"
+token  = "another-long-random-text"
+scopes = ["fleet:read"]
+# ANCHOR_END: gateway

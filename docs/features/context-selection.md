@@ -83,6 +83,6 @@ has no row for this feature. The tests, in [`src/knowledge/selection.rs`](../../
 
 ## Go deeper
 
-- [Guide 23, knowledge](../guide/23-knowledge.md) and the [knowledge-layer design record](../design/knowledge-layer.md).
+- [work with what others say](../develop/meaning-and-knowledge.md) and the [knowledge-layer design record](../design/knowledge-layer.md).
 - No design record of its own; decision D14 and [plan row Y1](../plans/adopter-surface.md#y1--a-provenance-aware-context-selector-d14) are the record.
 - Code: [`src/knowledge/selection.rs`](../../src/knowledge/selection.rs).

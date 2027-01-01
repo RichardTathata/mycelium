@@ -42,7 +42,7 @@
       "may_inhibit": [],
       "depends_on": [],
       "symbol": "http::a2a_optional_auth",
-      "docs": "docs/operations/production-readiness.md",
+      "docs": "docs/operate/before-go-live.md",
       "tests": [
         "a2a_is_anonymous_dispatch_whatever_bearer_is_configured"
       ],
@@ -258,7 +258,7 @@
         "kv.propagation"
       ],
       "symbol": "capability::CapFilter::matches",
-      "docs": "docs/guide/02-capabilities.md",
+      "docs": "docs/develop/service-calls.md",
       "tests": [
         "filter_matches_capability",
         "constraint_matches_eq_ne",
@@ -488,7 +488,7 @@
       "may_inhibit": [],
       "depends_on": [],
       "symbol": "capability::CapEntry::is_fresh / ReqEntry::is_fresh / store::sweep_stale_tombstones",
-      "docs": "docs/guide/02-capabilities.md",
+      "docs": "docs/develop/service-calls.md",
       "tests": [
         "cap_entry_freshness",
         "future_stamped_entry_is_quarantined_not_fresh",
@@ -561,7 +561,7 @@
       "may_inhibit": [],
       "depends_on": [],
       "symbol": "store::apply_and_notify / connection::handle_connection",
-      "docs": "docs/guide/01-gossip-kv.md",
+      "docs": "docs/develop/sharing-state.md",
       "tests": [
         "test_two_node_propagation",
         "lww_equal_timestamp_concurrent_data_converges",
@@ -635,7 +635,7 @@
         "kv.propagation"
       ],
       "symbol": "agent::membership_governor",
-      "docs": "docs/guide/22-stability-and-control.md",
+      "docs": "docs/operate/stability-and-control.md",
       "tests": [
         "a_membership_decision_classifies_by_cost_not_by_verb",
         "a_stale_membership_intent_stops_declaring_a_floor",
@@ -850,7 +850,7 @@
         "prov.probe"
       ],
       "symbol": "provisioner::Provisioner::start_install_as",
-      "docs": "docs/guide/02-capabilities.md",
+      "docs": "docs/develop/a-fleet-that-grows.md",
       "tests": [
         "the_stem_fleet_fills_a_presence_floor_and_reheals"
       ],
@@ -946,7 +946,7 @@
         "prov.rights_admission"
       ],
       "symbol": "provisioner::Provisioner::provision_round",
-      "docs": "docs/operations/capability-lifecycle.md",
+      "docs": "docs/operate/capability-lifecycle.md",
       "tests": [
         "a_hosting_stem_re_serves_its_verified_cache_to_a_late_joiner",
         "a_proposed_entry_loads_only_into_the_shadow_lane_until_a_listed_reviewer_accepts_it",
@@ -1032,7 +1032,7 @@
         "prov.provenance"
       ],
       "symbol": "provisioner::Provisioner::eligible",
-      "docs": "docs/operations/capability-lifecycle.md",
+      "docs": "docs/operate/capability-lifecycle.md",
       "tests": [
         "the_stem_fleet_fills_a_presence_floor_and_reheals",
         "an_entry_providing_a_model_metadata_ad_is_never_installed",
@@ -1096,7 +1096,7 @@
         "prov.probe"
       ],
       "symbol": "provisioner::Provisioner::provision_round",
-      "docs": "docs/operations/capability-lifecycle.md",
+      "docs": "docs/operate/capability-lifecycle.md",
       "tests": [
         "a_declared_activation_runs_after_placement_and_its_probe_gates_the_capability",
         "the_stem_fleet_fills_a_presence_floor_and_reheals"
@@ -1178,7 +1178,7 @@
         "prov.rights_admission"
       ],
       "symbol": "provisioner::Provisioner::start_install_as",
-      "docs": "docs/operations/capability-lifecycle.md",
+      "docs": "docs/operate/capability-lifecycle.md",
       "tests": [
         "the_stem_fleet_fills_a_presence_floor_and_reheals",
         "an_installed_tool_component_is_bridged_as_an_mcp_tool",
@@ -1603,7 +1603,7 @@
       ],
       "depends_on": [],
       "symbol": "provisioner::Provisioner::admit_install",
-      "docs": "docs/guide/22-stability-and-control.md",
+      "docs": "docs/operate/stability-and-control.md",
       "tests": [
         "an_install_is_refused_and_recorded_when_the_node_holds_no_rights"
       ],
@@ -1650,7 +1650,7 @@
       ],
       "depends_on": [],
       "symbol": "provisioner::Provisioner::self_elects",
-      "docs": "docs/operations/capability-lifecycle.md",
+      "docs": "docs/operate/capability-lifecycle.md",
       "tests": [
         "the_stem_fleet_fills_a_presence_floor_and_reheals"
       ],
@@ -1771,7 +1771,7 @@
       "may_inhibit": [],
       "depends_on": [],
       "symbol": "provisioner::Provisioner::withdraw",
-      "docs": "docs/operations/capability-lifecycle.md",
+      "docs": "docs/operate/capability-lifecycle.md",
       "tests": [
         "a_declared_activation_runs_after_placement_and_its_probe_gates_the_capability"
       ],
@@ -2084,7 +2084,7 @@
         "signal.forwarding"
       ],
       "symbol": "ops::deliver_locally",
-      "docs": "docs/guide/03-signals.md",
+      "docs": "docs/develop/events-and-scopes.md",
       "tests": [
         "individual_scope_bypasses_opacity",
         "boundary_transition_signals_are_never_locally_shed",
@@ -2187,7 +2187,7 @@
         "signal.admission"
       ],
       "symbol": "signal::SignalHandlers::deliver / SuppressionTable::is_suppressed_at",
-      "docs": "docs/guide/03-signals.md",
+      "docs": "docs/develop/events-and-scopes.md",
       "tests": [
         "test_suppress_blocks_delivery",
         "test_suppress_allows_after_expiry",

@@ -1,38 +1,13 @@
-# Conway on GPU — 256 gossip agents + a Metal/wgpu compute shader
+# The Game of Life on 256 nodes
 
-## Objective
-
-The [chapter 01](../../docs/guide/01-gossip-kv.md) convergence visual at scale: **256 agents**,
-each owning one cell of Conway's Life, share state purely by gossip KV while a wgpu compute
-shader renders the board. Demonstrates that Layer I convergence behaves identically whether 2
-agents share one value ([`hello_mesh`](../hello_mesh.rs)) or 256 agents share a live grid — and
-that a render loop can treat the gossiped KV as its single source of truth.
-
-## How to run
-
-Toolchain only (no LLM, no Docker — [shared setup](../README.md#shared-setup)):
+256 nodes in one program each own one cell of the board. They know each other's cells only from the [shared state](../../docs/develop/sharing-state.md). A graphics program
+draws the board from the same shared state, and talks to no node.
 
 ```bash
 cargo run --release -p conway-gpu
 ```
 
-A window opens with the board; the terminal logs generation/convergence stats. (CI builds this
-crate on every PR — the "Conway GPU demo (compile)" job — but the window itself is manual.)
+A window opens with the board, and the terminal prints how fast the nodes agree. Tried on macOS. On other systems it uses Vulkan or DirectX, which nobody has tried here. CI builds it and does not run it. For the
+same in the terminal, with 16 by 16 cells: `cargo run --release --example conway`.
 
-## What it demonstrates
-
-- **KV as the only coordination medium**: no agent talks to the renderer; the shader samples
-  the same gossiped keys the agents write (`examples/conway-gpu/src/main.rs`).
-- **Convergence under churn at 256 nodes in-process** — the same LWW+HLC mechanics as
-  [guide ch. 01](../../docs/guide/01-gossip-kv.md), at a scale where drift would be visible
-  as flicker.
-
-## Dev notes
-
-- Metal on macOS; other platforms via wgpu's Vulkan/DX12 backends (untested here).
-- The CPU sibling ([`conway.rs`](../conway.rs), 16×16, terminal-rendered) is the 30-second
-  version — start there if you just want the concept.
-- **One audit warning is accepted for this example only:** RUSTSEC-2024-0436 (`paste`, unmaintained), reached only
-  through `metal`, wgpu's Metal backend. CI's `audit` job carries `--ignore RUSTSEC-2024-0436` on this lockfile's line
-  and accepts nothing on the others. To reproduce: `cargo audit --deny warnings --ignore RUSTSEC-2024-0436 -f
-  examples/conway-gpu/Cargo.lock` from the repository root.
+One of its libraries, `paste`, is no longer looked after by its author (RUSTSEC-2024-0436). It comes in through the graphics library on macOS, and only this example uses it.

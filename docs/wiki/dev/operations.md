@@ -1,6 +1,6 @@
 # dev/operations — the diagnostic surface
 
-↑ [dev/](dev.md) · operator runbooks: `docs/operations/` (deployment, observability, tuning, dynamic-scaling…). Before a go-live, the [`production-readiness.md`](../../operations/production-readiness.md) pre-flight ties the topic runbooks into one sweep; for a first customer engagement, [`customer-pilot.md`](../../operations/customer-pilot.md) scopes it as external validation.
+↑ [dev/](dev.md) · operator runbooks: `docs/operations/` (deployment, observability, tuning, dynamic-scaling…). Before a go-live, the [before go-live](../../operate/before-go-live.md) pre-flight ties the topic runbooks into one sweep; for a first customer engagement, [`customer-pilot.md`](../../operations/customer-pilot.md) scopes it as external validation.
 
 ## Node-level HTTP endpoints (`gateway` feature)
 
@@ -46,7 +46,7 @@ the *diagnosis* agrees across nodes, while each keeps its own `view_confidence`)
 
 All three are also programmatic (**diagnostics as data**): `agent.fleet_snapshot()` /
 `fleet_diagnosis()`. Operator runbook (one entry per pathology + Prometheus alert recipes):
-[operations/diagnostics.md](../../operations/diagnostics.md).
+[diagnosing](../../operate/diagnosing.md).
 
 Governance surface: `POST /gateway/govern/{timing,tuning,membership,profile,topology-override,group}` (and `DELETE …/group`) +
 `GET /gateway/govern` (deny-by-default scopes, `govern:read`/`govern:write`; each write is sealed into the audit

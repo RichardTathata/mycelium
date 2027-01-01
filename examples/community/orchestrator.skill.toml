@@ -46,7 +46,9 @@ To answer the user's request:
 
 Always call both tools. Never write the article yourself.
 """
+# ANCHOR: tools
 tools = ["llm/researcher", "llm/writer"]
+# ANCHOR_END: tools
 
 [skill.llm]
 endpoint    = "http://localhost:11434/v1"

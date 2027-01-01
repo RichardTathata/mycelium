@@ -1,0 +1,14 @@
+# ANCHOR: list
+[egress]
+allow_hosts = ["api.weather.example", ".riverside.example"]   # one host, and one name with all that end in it
+# ANCHOR_END: list
+
+# ANCHOR: credential
+[[egress_credentials]]
+name        = "weather"
+host        = "api.weather.example"      # exactly this one
+path_prefix = "/v1"
+form        = "header"                   # or "bearer"
+header      = "x-api-key"
+value_file  = "/run/secrets/weather"     # read once, when the node starts
+# ANCHOR_END: credential

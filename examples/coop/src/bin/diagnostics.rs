@@ -73,12 +73,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // ── induce the mismatch on depot-a: cap the pool, but ACTIVE depots serve it ─
     println!("\n[coordinator @ {}] intent: keep '{GROUP}' in [{CAP_MIN}, {CAP_MAX}] for the hand-off",
         a.name);
+    // ANCHOR: wish
     assert!(a.agent.publish_membership_intent(MembershipIntent::new(GROUP, CAP_MIN, Some(CAP_MAX))),
         "intent published");
+    // ANCHOR_END: wish
+    // ANCHOR: members
     for i in 0..ACTIVE {
         assert!(a.agent.kv().set(format!("grp/{GROUP}/127.0.0.1:{}", 15_700 + i), "1"),
             "depot registered in the pool");
     }
+    // ANCHOR_END: members
     println!("[reality] {ACTIVE} depots are actually serving '{GROUP}' — over the cap of {CAP_MAX}");
 
     // ── depot-b diagnoses it from its OWN flooded KV — no collector, no control plane ──
@@ -87,13 +91,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // conflict — so we wait until depot-b observes all ACTIVE members, i.e. the intended over-cap
     // state, before reading the diagnosis.
     println!("\n[on-call @ {}] asking depot-b to diagnose the fleet (its local view only) …", b.name);
+    // ANCHOR: arrived
     let named = wait_until(25, || {
         b.agent.fleet_snapshot().governed_groups.iter()
             .any(|g| g.group == GROUP && g.observed == ACTIVE && g.conflict)
     })
     .await;
+    // ANCHOR_END: arrived
 
+    // ANCHOR: diagnose
+    // ANCHOR: ask
     let diagnosis = b.agent.fleet_diagnosis();
+    // ANCHOR_END: ask
     println!("\n┌─ fleet diagnosis (observer: {}) ─────────────────────────", diagnosis.observer);
     println!("│ {}", diagnosis.summary);
     for f in &diagnosis.findings {
@@ -102,16 +111,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(caveat) = &diagnosis.caveat {
         println!("│ {caveat}");
     }
+    // ANCHOR_END: diagnose
     println!("└──────────────────────────────────────────────────────────");
 
     // ── assertions: the diagnosis names the cause, actionably, from a node that never saw it seeded ─
     assert!(named, "depot-b must diagnose the '{GROUP}' conflict from its own gossiped KV");
+    // ANCHOR: named
     let f = diagnosis.findings.iter()
         .find(|f| f.pathology.starts_with("governed_group") && f.cause.contains(GROUP))
         .expect("the governed-group conflict is named");
     assert!(f.cause.contains("Action:"), "the diagnosis is actionable: {}", f.cause);
     assert!(f.cause.contains(&format!("[{CAP_MIN}, {CAP_MAX}]")) && f.cause.contains(&ACTIVE.to_string()),
         "names the band and the observed count: {}", f.cause);
+    // ANCHOR_END: named
 
     println!("\nAll assertions passed — depot-b diagnosed the governed-group conflict on '{GROUP}' \
         from its own local view, with no collector and no control plane.");

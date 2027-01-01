@@ -16,13 +16,17 @@ flowchart TB
 
 | You want to | Read | See it |
 |---|---|---|
-| Keep a trail that shows when it was changed | [The audit trail](../operations/audit.md) | |
-| Know who decided, and by which rule | [The decision trace](../features/rule-catalogue-and-decision-trace.md), [all rules](../reference/rule-catalogue.md) | [A stem fleet](../examples/first-stem-fleet.md#step-2) |
+| Keep a log that shows when it was changed | [The audit trail](the-audit-trail.md) | |
+| Know what to do when it shows something | [When the log warns](when-the-log-warns.md) | |
+| Know who decided, by which rule, and why | [Decisions and evidence](decisions-and-evidence.md), [all rules](../reference/rule-catalogue.md) | [Why a depot did not install something](../examples/why-not-installed.md) |
+| Follow one piece of work through several nodes | [One run across nodes](one-run-across-nodes.md) | |
 | Know who promised, who did it and who signed off | [Commitments](../guide/24-commitments.md) | [Six food pickups](../examples/redistribution-cn.md#step-6) |
-| Know what "done" means | [Contracts and receipts](../guide/18-contracts-and-receipts.md) | [Six food pickups](../examples/redistribution-cn.md#step-4) |
-| Replay a run | [Replay and simulation](../guide/19-replay-and-simulation.md) | [Replay a decision](../guide/tutorials/05-replay-a-decision.md) |
-| Compare what was declared with what was seen | [Declared versus observed](../guide/tutorials/06-declared-versus-observed.md) | |
-| Erase a person's data | [Erasure](../operations/data-erasure.md) | |
+| Know what an "ok" proves | [What an "ok" proves](what-an-ack-proves.md) | [Six food pickups](../examples/redistribution-cn.md#step-4) |
+| Know how a right ended, and when the work stopped | [Endings on the record](endings-on-the-record.md) | [A right ends while work runs](../examples/authority-drain.md) |
+| See the same decision again | [Play a run again](replaying-a-decision.md) | [An evening, played again](../examples/replay-a-bundle.md) |
+| Compare what was declared with what is there | [Declared versus observed](declared-versus-observed.md) | |
+| Say which protections are on, node by node | [What a node enforces](what-a-node-enforces.md) | |
+| Send records outside, shorten the log, delete a person's data | [Keep, give away, delete](export-retention-erasure.md) | |
 
 [What is proven](../operations/what-is-proven.md) says for each claim of this library what has been shown, where, and
 what has not.

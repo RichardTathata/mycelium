@@ -2020,7 +2020,7 @@ pub struct GossipConfig {
     /// **Cross-origin reads from a browser, opt-in** (adopter-surface Y3, D28). The exact origins
     /// (`scheme://host[:port]`, `http` or `https`, no path) a browser page may read this gateway's
     /// **read-only routes** from — the list is `CORS_READ_PATHS` in the gateway (`src/agent/http/cors.rs`)
-    /// and `docs/operations/observability.md` § The Ops Console, `GET`/`HEAD` only, never a write, a
+    /// and `docs/operate/watching-the-fleet.md` § The Ops Console, `GET`/`HEAD` only, never a write, a
     /// stream or a call. Empty (the default) means no `Access-Control-Allow-Origin` is ever answered, so a page
     /// on another origin cannot read the gateway's answers. A listed origin is answered with itself
     /// (never `*`), `Vary: Origin`, and a preflight that admits `Authorization`, so the bearer still
@@ -2223,7 +2223,7 @@ pub struct GossipConfig {
     /// The confidence bound every governor applies before it counts its view as *certain enough*
     /// (item 4's control contract, `ConfidenceBound`): the stalest heard peer may be at most this
     /// old. Default **30 000 ms** — strict on purpose; an operator loosens it *on evidence*
-    /// (`docs/operations/control-profiles.md` step 2). Env `GOSSIP_CONTROL_MAX_STALENESS_MS`.
+    /// (`docs/operate/stability-and-control.md`, *Go up one step at a time*). Env `GOSSIP_CONTROL_MAX_STALENESS_MS`.
     /// Until 2026-09-26 every governor hardcoded the default, so the runbook's "loosen the bound"
     /// had nothing to turn (doc-coverage run 17).
     #[serde(default = "default_control_max_staleness_ms")]
@@ -2803,7 +2803,7 @@ impl GossipConfig {
     /// non-zero value always wins). Fan-out (`gossip_fanout`/`max_active_connections`) is
     /// already auto by default — it is resolved live by [`resolved_fanout`].
     ///
-    /// See [`derive_unset`](Self::derive_unset), `docs/operations/tuning.md` §Auto-derivation,
+    /// See [`derive_unset`](Self::derive_unset), `docs/operate/tuning-and-scaling.md`,
     /// and `docs/plans/v2-wsc-metabolism.md`.
     pub fn auto() -> Self {
         Self {
@@ -2827,7 +2827,7 @@ impl GossipConfig {
     /// resolved live per known-peer count by [`resolved_fanout`] (the single k-resolution
     /// point), which already treats `gossip_fanout = 0` as auto.
     ///
-    /// Formulas (see `docs/operations/tuning.md` §Auto-derivation):
+    /// Formulas (see `docs/operate/tuning-and-scaling.md`):
     /// - `default_ttl            = max(5, ⌈log₂(N+1)⌉)`  — covers the gossip diameter (invariant 4)
     /// - `writer_channel_depth   = max(1024, N×4)`       — per-peer burst fan-in floor (invariant 5)
     /// - `max_seen_entries       = max(100_000, N×1000)` — dedup horizon scales with origin count
@@ -2869,7 +2869,7 @@ impl GossipConfig {
     }
 
     /// Logs a `warn!` for each soft tuning invariant the **resolved** config violates
-    /// (`docs/operations/tuning.md` §Hard invariants). Detection, not prevention: the
+    /// (`docs/operate/tuning-and-scaling.md` § *Keep these rules*). Detection, not prevention: the
     /// values are honoured (an operator may know better), exactly like the consensus /
     /// `sys/` tripwires. `validate()` still hard-rejects the structurally-invalid cases
     /// (zero fields, out-of-range bounds); this covers the cross-field relationships

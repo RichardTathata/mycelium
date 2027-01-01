@@ -1,0 +1,11 @@
+{"format":"mycelium-flow-trace","version":2,"source":"authored","title":"A signal for a group, and only its members act","descr":"A signal for one group goes to the members that the sender knows, and to a few other nodes that help to spread it. Only members act on it.","patterns":["P4"],"anchors":["src/rules.rs"],"example":"pattern","duration_ms":7040,"components":[{"id":"e","kind":"node","label":"hub","layer":"II","x":0.12,"y":0.5,"x2":0.5,"y2":0.1},{"id":"n1","kind":"node","label":"depot 1","layer":"II","x":0.4,"y":0.2,"x2":0.2,"y2":0.36},{"id":"n2","kind":"node","label":"depot 2","layer":"II","x":0.4,"y":0.8,"x2":0.72,"y2":0.36},{"id":"d1","kind":"node","label":"driver 1","layer":"II","x":0.72,"y":0.3,"x2":0.28,"y2":0.68},{"id":"d2","kind":"node","label":"driver 2","layer":"II","x":0.72,"y":0.7,"x2":0.68,"y2":0.68}],"groups":[{"id":"g","label":"group: drivers","layer":"II","members":["d1","d2"]}],"edges":[{"id":"e-n1","from":"e","to":"n1"},{"id":"e-n2","from":"e","to":"n2"},{"id":"n1-d1","from":"n1","to":"d1"},{"id":"n2-d2","from":"n2","to":"d2"}],"steps":[{"n":1,"label":"send","t":0,"at":"e","alt":"The hub sends a signal to the group \"drivers\". It goes to the members that the hub knows, and to a few other nodes."},{"n":2,"label":"pass it on","t":2220,"at":"n1","alt":"A node that is not in the group passes it on (signal.forwarding: forwarded). The hollow tick says: passed on, and not acted on (signal.admission: scope_not_admitted)."},{"n":3,"label":"act","t":4440,"at":"d1","alt":"Each member decides for itself that the signal is for it, and acts (signal.admission: admitted)."}]}
+{"t":0,"seq":1,"ev":"step","n":1}
+{"t":150,"seq":2,"ev":"msg","kind":"signal","from":"e","to":"n1","scope":"Group:drivers","relay":true}
+{"t":270,"seq":3,"ev":"msg","kind":"signal","from":"e","to":"n2","scope":"Group:drivers","relay":true}
+{"t":2220,"seq":4,"ev":"step","n":2}
+{"t":2370,"seq":5,"ev":"msg","kind":"signal","from":"n1","to":"d1","scope":"Group:drivers"}
+{"t":2490,"seq":6,"ev":"msg","kind":"signal","from":"n2","to":"d2","scope":"Group:drivers"}
+{"t":4440,"seq":7,"ev":"step","n":3}
+{"t":4790,"seq":8,"ev":"state","on":"d1","set":{"held":true}}
+{"t":4940,"seq":9,"ev":"state","on":"d2","set":{"held":true}}
+{"t":5090,"seq":10,"ev":"msg","kind":"signal","from":"d1","to":"n1","scope":"Cluster","relay":true}

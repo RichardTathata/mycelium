@@ -2,15 +2,17 @@
 """An example page and a theme page have their template's shape (docs/templates/), and say true things about the run.
 
 An example page is every docs/examples/*.md but the ones in NOT_EXAMPLES. It fails when:
-  * the front matter lacks a key, or names a source, scene, theme, feature page or pattern that does not exist, or a
+  * the front matter lacks a key, or names a source, scene, theme or pattern that does not exist, a
+    capability that docs/examples/capabilities.toml does not have or does not give to this page's programs, or a
     `ci` cell other than the one of its source's row in examples/README.md;
   * a section of the template is missing, extra or out of order;
   * between "In brief" and "Run it" there is no player that names the page's scene, followed by a Mermaid figure with
     accTitle and accDescr;
   * "What this run shows" lacks one of its four paragraphs, or a limitation has no link (or says "none beyond");
   * the walkthrough has no heading, in order, for a step of the scene, or no link that shows it;
-  * a printed block (a `text` fence) has no mark before it that names the CI case which prints it, or a rust, python,
-    typescript or javascript fence has no snippet line (scripts/sync-snippets.py);
+  * a fenced block is none of these: a Mermaid figure; quoted code, with its snippet line before it
+    (scripts/sync-snippets.py); commands, in a `bash` fence whose every line begins with a command (`COMMANDS`); or
+    printed output, with a mark before it that names the CI case which prints it. A `<pre>` is refused;
   * "Run it" has no "You should see", "Where this matters" does not link each theme's hub, or two pages carry one source.
 A theme page is every .md but README.md in docs/develop, operate, secure and audit. It fails when a section is missing
 or out of order, a limitation has no link, it links no example (its page, or examples/README.md while it has none), or an
@@ -30,20 +32,26 @@ import json
 import re
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 BASELINE = 'scripts/example-pages-baseline.txt'
 NOT_EXAMPLES = {'docs/examples/reading-the-diagrams.md': 'how to read the diagrams',
+                'docs/examples/patterns.md': 'the patterns, with no program around them',
                 'docs/examples/README.md': 'an index'}
 THEMES = ('develop', 'operate', 'secure', 'audit')
 EXAMPLE_SECTIONS = ['In brief', 'Run it', 'What this run shows, and what it does not', 'Walkthrough',
                     'What to try next', 'Where this matters', 'Tested by']
 THEME_SECTIONS = ['What it is', 'Why it matters', 'When to use it, and when not', 'How', 'Limitations',
                   'Examples that show this', 'Reference']
-REQUIRED = ['source', 'chapter', 'themes', 'features', 'patterns', 'ci']
+REQUIRED = ['source', 'chapter', 'themes', 'capabilities', 'patterns', 'ci']
 OPTIONAL = ['scene', 'members', 'spine', 'recorded_from']
 NUMERALS = '①②③④⑤⑥⑦⑧⑨'
 CODE = {'rust', 'rs', 'python', 'py', 'typescript', 'ts', 'javascript', 'js'}
+SNIPPET = re.compile(r'<!-- snippet: \S+#[\w-]+ -->')
+# What a line of a command block may begin with, beside `./…` and `NAME=…`. A new command is added here.
+COMMANDS = set('cargo cat cd chmod cp curl docker export git grep kill make mkdir mycelium mycelium-artifact mycelium-stem node npm '
+               'npx pip python python3 rustup sed sh sha256sum shasum sleep tar'.split())
 OUTPUT = re.compile(r'<!-- output: (?:not compared: (?P<why>\S.{9,})|(?P<case>\S+::\S+)) -->')
 
 
@@ -106,9 +114,20 @@ def fences(text):
     return out
 
 
+def not_commands(lines):
+    """The first line of a command block that is no command, or None. A line that ends in `\\` goes on in the next."""
+    goes_on = False
+    for line in lines:
+        words = line.split()
+        if words and not goes_on and not (words[0] in COMMANDS or re.match(r'\./\w|[A-Z_]+=', words[0])):
+            return line.strip()
+        goes_on = line.endswith('\\')
+    return None
+
+
 def printed(text):
     """[(case, why it is not compared, lines)] of a page's printed blocks that carry a mark."""
-    return [(m['case'], m['why'], body) for before, lang, body in fences(text) if lang == 'text' and (m := OUTPUT.fullmatch(before))]
+    return [(m['case'], m['why'], body) for before, lang, body in fences(text) if (m := OUTPUT.fullmatch(before))]
 
 
 def shows(block, log):
@@ -150,8 +169,8 @@ def case_logs(directory):
             if m := re.match(r'@@case@@ (\S+)', line):
                 now = []
                 out.setdefault(m[1], []).append(now)
-            elif line.startswith('##[group]'):
-                now = None  # the next step
+            elif line.startswith('##[group]Run '):
+                now = None  # the next step; a script's own group is part of what its case prints
             elif now is not None:
                 now.append(line)
     return out
@@ -174,7 +193,7 @@ def check_executed(root, directory):
     return problems, compared, left
 
 
-def check_example(root, page, text, cells):
+def check_example(root, page, text, cells, capabilities):
     problems = []
     fail = problems.append
     fm = front_matter(text)
@@ -194,12 +213,18 @@ def check_example(root, page, text, cells):
     for theme in fm.get('themes', []):
         if theme not in THEMES:
             fail(f'theme {theme} is not one of {", ".join(THEMES)}')
-    for feature in fm.get('features', []):
-        if not (root / f'docs/features/{feature}.md').is_file():
-            fail(f'feature {feature} has no page in docs/features/')
+    programs = {Path(p).stem for p in [fm.get('source', ''), *fm.get('members', [])]}
+    for c in fm.get('capabilities', []):
+        if c not in capabilities:
+            fail(f'capability {c} is not in docs/examples/capabilities.toml')
+        elif not programs & set(capabilities[c].get('examples', [])):
+            fail(f'docs/examples/capabilities.toml does not give {c} to {", ".join(sorted(programs))}')
+    for c, row in capabilities.items():
+        if programs & set(row.get('examples', [])) and c not in fm.get('capabilities', []):
+            fail(f'docs/examples/capabilities.toml gives it {c}; the front matter does not name it')
     for p in fm.get('patterns', []):
-        if not re.fullmatch(r'P([1-9]|1\d|2[0-3])', p):
-            fail(f'pattern {p} is not P1 to P23')
+        if not re.fullmatch(r'P[1-9]\d?', p) or not list((root / 'docs/examples/scenes').glob(f'p{int(p[1:]):02d}-*.scene.jsonl')):
+            fail(f'pattern {p} has no scene, docs/examples/scenes/p<nn>-*.scene.jsonl')
     secs = sections(text)
     names = [h for h, _ in secs]
     if names != EXAMPLE_SECTIONS:
@@ -207,10 +232,17 @@ def check_example(root, page, text, cells):
         fail(f'the sections are not the template\'s: {"missing " + ", ".join(missing) if missing else "order or extra: " + ", ".join(names)}')
     body = dict(secs)
     for before, lang, lines in fences(text):
-        if lang in CODE and not re.fullmatch(r'<!-- snippet: \S+#[\w-]+ -->', before):
-            fail(f'a {lang} block has no snippet line before it: {(lines or [""])[0].strip()[:60]}')
-        if lang == 'text' and not OUTPUT.fullmatch(before):
-            fail(f'a printed block has no output mark before it: {(lines or [""])[0].strip()[:60]}')
+        first = (lines or [''])[0].strip()[:60]
+        if lang == 'mermaid' or SNIPPET.fullmatch(before) or OUTPUT.fullmatch(before) and lang not in CODE:
+            continue
+        if lang in CODE:
+            fail(f'a {lang} block has no snippet line before it: {first}')
+        elif lang != 'bash':
+            fail(f'a {lang or "plain"} block has neither an output mark nor a snippet line before it: {first}')
+        elif (line := not_commands(lines)) is not None:
+            fail(f'a line of a bash block begins with no command this gate knows (COMMANDS): {line[:60]}')
+    if re.search(r'<pre\b', text):
+        fail('a <pre> block: use a fence, which this gate reads')
 
     steps = []
     mount = re.search(r'<div class="flow-player"[^>]*?data-flow-scene="([^"]+)"', body.get('In brief', ''), re.S)
@@ -270,11 +302,12 @@ def check_theme(page, text, examples):
 
 def check(root):
     found, examples, carried, cells = [], {}, {}, ci_cells(root)
+    capabilities = tomllib.loads((root / 'docs/examples/capabilities.toml').read_text(encoding='utf-8'))['capability']
     for p in sorted((root / 'docs/examples').glob('*.md')):
         page = p.relative_to(root).as_posix()
         if page in NOT_EXAMPLES:
             continue
-        problems, fm = check_example(root, page, p.read_text(encoding='utf-8'), cells)
+        problems, fm = check_example(root, page, p.read_text(encoding='utf-8'), cells, capabilities)
         examples[page] = fm
         for src in [fm.get('source', ''), *fm.get('members', [])]:
             if src in carried:

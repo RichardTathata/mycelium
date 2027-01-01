@@ -16,7 +16,7 @@ enforced: gw.not_open, gw.exposed_closed, gw.extra_routes_auth, gw.token_tables,
   enforced → matrix: Audit trail (CC7): audit.chain
   enforced → matrix: Egress control (Confidentiality & Availability): egress.allow_list
   enforced → matrix: Availability (Confidentiality & Availability): persist.configured, persist.sync_mode, persist.unreadable_refused
-  enforced → matrix: no row — an exclusive outcome decided once is processing integrity, a category this matrix does not cover; guide 04 is its record: cons.safety_profile
+  enforced → matrix: no row — an exclusive outcome decided once is processing integrity, a category this matrix does not cover; the page on agreement is its record: cons.safety_profile
   enforced → matrix: Cross-domain access (federated domains) (CC6): fed.domain_enforced, fed.pinned, fed.body_bound, fed.partner_slots, fed.caller_named, fed.catalogue_signed, fed.partner_egress
   gw.oidc: not_configured — [oidc] → docs/operations/sso.md → matrix: Operator authentication (SSO) (CC6)
   id.revocation_authority: not_configured — the node's certificate is judged once its identity loads (start()) → docs/design/revocation-authority.md → matrix: Key management — compromise (CC6)
@@ -32,9 +32,9 @@ enforced: gw.not_open, gw.exposed_closed, gw.extra_routes_auth, gw.token_tables,
   stem.activation_egress: not_applicable — no stem activation policy attached: this node runs no `[[activation]]` (an embedded node, the `mycelium` binary) → docs/reference/unit-file.md → matrix: Stem activation commands (`[[activation]]`) (CC8)
   net.confinement: not_verifiable_here — the reference deployment's test (scripts/test-confined-fleet.sh) or the network's own telemetry — a node cannot observe its own network policy → docs/design/confined-fleet.md → matrix: Egress control (Confidentiality & Availability)
   clock.sync: not_verifiable_here — the deployment's time-sync monitoring; a node cannot verify its own clock against real time (closure plan C11) → docs/threat-model.md → matrix: Metrics / observability (CC7)
-  fed.partner_posture: not_verifiable_here — the partner's guarantee report; nothing this node checks makes the partner honest → docs/operations/federation.md → matrix: Cross-domain access (federated domains) (CC6)
+  fed.partner_posture: not_verifiable_here — the partner's guarantee report; nothing this node checks makes the partner honest → docs/operate/federation-in-operation.md → matrix: Cross-domain access (federated domains) (CC6)
   fed.non_merger: not_verifiable_here — a fact about both domains — the two-mesh suite (`make test-federation`) shows it for its topology; a node sees only its own admissions → docs/design/federated-domains.md → matrix: Cross-domain access (federated domains) (CC6)
-  fed.clock_agreement: not_verifiable_here — both domains' time-sync monitoring; a credential's window is wall-clock across the edge (`federation::edge` module doc) → docs/operations/federation.md → matrix: Cross-domain access (federated domains) (CC6)
+  fed.clock_agreement: not_verifiable_here — both domains' time-sync monitoring; a credential's window is wall-clock across the edge (`federation::edge` module doc) → docs/operate/federation-in-operation.md → matrix: Cross-domain access (federated domains) (CC6)
 confinement: unmet: audit_sink
 persistence: data/foodbank-gw/kv — exists
 effective configuration (90 fields):

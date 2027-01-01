@@ -20,10 +20,11 @@ flowchart TB
 |---|---|---|
 | Know what an attacker could do | [Threat model](../threat-model.md) | |
 | Decide which nodes are in | [Security in the library](../guide/09-security.md), [certificates](../operations/cert-rotation.md) | |
-| Protect the gateway | [Gateway TLS](../operations/gateway-tls.md), [single sign-on](../operations/sso.md), [roles](../operations/rbac.md) | |
-| Decide what an agent may do | [Authorising actions](../guide/20-authorising-actions.md), [mandates](../guide/21-mandates.md), [guardrails](../guide/16-guardrails.md) | [Food-Rescue Co-op, `procurement_authority`](../../examples/coop/README.md) |
-| Install only code you trust | [The signed catalogue](../features/signed-catalogue.md) | [A stem fleet](../examples/first-stem-fleet.md#step-3) |
-| Limit what work can reach | [Confined fleet](../operations/confined-fleet.md), [egress allow-list](../features/egress-allow-list.md) | |
+| Protect the gateway | [Secure the gateway](securing-the-gateway.md) | [Two doors](../examples/two-doors.md) |
+| Know which shared records count | [Records you can trust](records-you-can-trust.md) | [A curator hands over](../examples/curator-handover.md) |
+| Decide what an agent may do | [Authorising actions](../guide/20-authorising-actions.md), [mandates](../guide/21-mandates.md), [limits for an agent](guardrails.md) | [Food-Rescue Co-op, `procurement_authority`](../../examples/coop/README.md) |
+| Install only code you trust | [Installing code safely](installing-code-safely.md) | [A stem fleet](../examples/first-stem-fleet.md#step-3) |
+| Limit what work can reach | [What work can reach](confinement-and-egress.md) | [Who repairs what](../examples/repair-manuals.md) |
 | Work with another organisation | [Federation](../guide/17-federation.md) | [Two domains](../../templates/two-domains/README.md) |
 
 ## Which profile

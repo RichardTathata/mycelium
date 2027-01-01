@@ -12,11 +12,11 @@ enforced: mesh.tls, mesh.signed_writes, id.proofs_required, id.ca_key_off_node, 
   enforced → matrix: Scoped authority over a resource (mandates) (CC6): authz.durable_epochs
   enforced → matrix: Egress control (Confidentiality & Availability): egress.allow_list
   enforced → matrix: Availability (Confidentiality & Availability): persist.configured, persist.sync_mode, persist.unreadable_refused
-  enforced → matrix: no row — an exclusive outcome decided once is processing integrity, a category this matrix does not cover; guide 04 is its record: cons.safety_profile
+  enforced → matrix: no row — an exclusive outcome decided once is processing integrity, a category this matrix does not cover; the page on agreement is its record: cons.safety_profile
   enforced → matrix: Cross-domain access (federated domains) (CC6): fed.domain_enforced
 federation: this node faces no federation partner — no edge and no client attached, so the profile's side-specific `fed.*` guarantees do not apply and it is checked as a member on `fed.domain_enforced`; an edge or clients attached after start() are ignored under this profile
   gw.not_open: not_applicable — no `http_port`: this node runs no gateway → docs/operations/rbac.md → matrix: Gateway access control (CC6)
-  gw.exposed_closed: not_applicable — no `http_port`: this node runs no gateway → docs/operations/production-readiness.md → matrix: Gateway access control (CC6)
+  gw.exposed_closed: not_applicable — no `http_port`: this node runs no gateway → docs/operate/before-go-live.md → matrix: Gateway access control (CC6)
   gw.extra_routes_auth: not_applicable — no `http_port`: this node runs no gateway → docs/operations/rbac.md → matrix: Gateway access control (CC6)
   gw.token_tables: not_applicable — no `http_port`: this node runs no gateway → docs/operations/rbac.md → matrix: Gateway access control (CC6)
   gw.oidc: not_applicable — no `http_port`: this node runs no gateway → docs/operations/sso.md → matrix: Operator authentication (SSO) (CC6)
@@ -25,18 +25,18 @@ federation: this node faces no federation partner — no edge and no client atta
   id.revocation_authority: not_configured — the node's certificate is judged once its identity loads (start()) → docs/design/revocation-authority.md → matrix: Key management — compromise (CC6)
   ae.authorised_at_seam: not_applicable — no `http_port`: this node runs no gateway → docs/guide/20-authorising-actions.md → matrix: Capability authorization (CC6)
   ae.recorded_before_dispatch: not_applicable — no `http_port`: this node runs no gateway → docs/guide/20-authorising-actions.md → matrix: Capability authorization (CC6) · Audit trail (CC7)
-  a2a.admission: not_applicable — `/a2a` is not mounted (`with_a2a` not called) → docs/operations/production-readiness.md → matrix: Gateway access control (CC6)
+  a2a.admission: not_applicable — `/a2a` is not mounted (`with_a2a` not called) → docs/operate/before-go-live.md → matrix: Gateway access control (CC6)
   authz.execution_authority: not_applicable — no `http_port`: this node runs no gateway → docs/guide/21-mandates.md → matrix: Scoped authority over a resource (mandates) (CC6)
   audit.chain: not_applicable — no `http_port`: this node runs no gateway → docs/operations/audit.md → matrix: Audit trail (CC7)
   audit.sink: not_applicable — no `http_port`: this node runs no gateway → docs/operations/audit.md → matrix: Audit export (CC7)
   egress.credentials: not_configured — egress_credentials (no binding configured) → docs/operations/crown-jewel.md → matrix: Egress control (Confidentiality & Availability)
   at_rest.cipher: not_configured — with_data_at_rest_cipher (plaintext WAL and snapshot) → docs/operations/crown-jewel.md → matrix: Encryption at rest (CC6)
-  fed.pinned: not_applicable — no federation client attached: this node calls no partner → docs/operations/federation.md → matrix: Cross-domain access (federated domains) (CC6)
-  fed.body_bound: not_applicable — no federation edge attached: this node serves no partner → docs/operations/federation.md → matrix: Cross-domain access (federated domains) (CC6)
-  fed.partner_slots: not_applicable — no federation edge attached: this node serves no partner → docs/operations/federation.md → matrix: Cross-domain access (federated domains) (CC6)
-  fed.caller_named: not_applicable — no federation client attached: this node calls no partner → docs/operations/federation.md → matrix: Cross-domain access (federated domains) (CC6)
-  fed.catalogue_signed: not_applicable — no federation edge or client attached: this node faces no partner → docs/operations/federation.md → matrix: Cross-domain access (federated domains) (CC6)
-  fed.partner_egress: not_applicable — no federation client attached: this node calls no partner → docs/operations/federation.md → matrix: Cross-domain access (federated domains) (CC6)
+  fed.pinned: not_applicable — no federation client attached: this node calls no partner → docs/operate/federation-in-operation.md → matrix: Cross-domain access (federated domains) (CC6)
+  fed.body_bound: not_applicable — no federation edge attached: this node serves no partner → docs/operate/federation-in-operation.md → matrix: Cross-domain access (federated domains) (CC6)
+  fed.partner_slots: not_applicable — no federation edge attached: this node serves no partner → docs/operate/federation-in-operation.md → matrix: Cross-domain access (federated domains) (CC6)
+  fed.caller_named: not_applicable — no federation client attached: this node calls no partner → docs/operate/federation-in-operation.md → matrix: Cross-domain access (federated domains) (CC6)
+  fed.catalogue_signed: not_applicable — no federation edge or client attached: this node faces no partner → docs/operate/federation-in-operation.md → matrix: Cross-domain access (federated domains) (CC6)
+  fed.partner_egress: not_applicable — no federation client attached: this node calls no partner → docs/operate/federation-in-operation.md → matrix: Cross-domain access (federated domains) (CC6)
   trace.spans_not_evidence: not_in_build — otel → docs/features/span-export.md → matrix: Metrics / observability (CC7)
   host.component_bounded: not_applicable — no capability host attached: this node runs no component and installs nothing (an embedded node, the `mycelium` binary, a stem with no `[hosts]`) → docs/features/hosted-components.md → matrix: Hosted component confinement (CC6)
   host.component_no_ambient: not_applicable — no capability host attached: this node runs no component and installs nothing (an embedded node, the `mycelium` binary, a stem with no `[hosts]`) → docs/features/hosted-components.md → matrix: Hosted component confinement (CC6)
@@ -46,9 +46,9 @@ federation: this node faces no federation partner — no edge and no client atta
   stem.activation_egress: not_applicable — no stem activation policy attached: this node runs no `[[activation]]` (an embedded node, the `mycelium` binary) → docs/reference/unit-file.md → matrix: Stem activation commands (`[[activation]]`) (CC8)
   net.confinement: not_verifiable_here — the reference deployment's test (scripts/test-confined-fleet.sh) or the network's own telemetry — a node cannot observe its own network policy → docs/design/confined-fleet.md → matrix: Egress control (Confidentiality & Availability)
   clock.sync: not_verifiable_here — the deployment's time-sync monitoring; a node cannot verify its own clock against real time (closure plan C11) → docs/threat-model.md → matrix: Metrics / observability (CC7)
-  fed.partner_posture: not_applicable — no federation edge or client attached: this node faces no partner → docs/operations/federation.md → matrix: Cross-domain access (federated domains) (CC6)
+  fed.partner_posture: not_applicable — no federation edge or client attached: this node faces no partner → docs/operate/federation-in-operation.md → matrix: Cross-domain access (federated domains) (CC6)
   fed.non_merger: not_applicable — no federation edge or client attached: this node faces no partner → docs/design/federated-domains.md → matrix: Cross-domain access (federated domains) (CC6)
-  fed.clock_agreement: not_applicable — no federation edge or client attached: this node faces no partner → docs/operations/federation.md → matrix: Cross-domain access (federated domains) (CC6)
+  fed.clock_agreement: not_applicable — no federation edge or client attached: this node faces no partner → docs/operate/federation-in-operation.md → matrix: Cross-domain access (federated domains) (CC6)
 confinement: unmet: audit_sink
 persistence: data/foodbank-1/kv — exists
 effective configuration (84 fields):

@@ -1,104 +1,84 @@
-# Installation and integration modes
+# Install it
 
-Choose how your application joins the mesh before selecting an example. These are deployment
-choices over the same substrate, not different architecture layers.
+You can use Mycelium in four ways. All four give nodes that work together in one fleet.
 
-| Mode | What you deploy | First working path | Operations |
-|---|---|---|---|
-| Rust embed | Your application containing `GossipAgent` | [Integrator contract](building-on-mycelium.md), then `cargo run --example hello_mesh` from a source checkout | [Deployment](../operations/deployment.md) |
-| Python or TypeScript | Your application plus a Rust node exposing the HTTP gateway | [Language bridges](10-language-bridges.md), [Python SDK](../../mycelium-py/README.md), [TypeScript SDK](../../mycelium-ts/README.md) | [Gateway TLS](../operations/gateway-tls.md) (the SDKs reach it with `scheme="https"` / `{ scheme: "https" }` — [bridges § TLS](10-language-bridges.md#reaching-a-gateway-over-tls)), [readiness](../operations/production-readiness.md) |
-| Published binary or image | The released `mycelium` node (and `mycelium-stem`), downloaded or pulled — no Rust toolchain | [The download block below](#the-published-node), then an SDK README | [Deployment](../operations/deployment.md#get-the-node) |
-| Generic stem host | `mycelium-stem`, unit declarations and configured artifact/runtime dependencies | [Wasm host](../../mycelium-wasm-host/README.md), [co-op examples](../../examples/coop/README.md) | [Capability lifecycle](../operations/capability-lifecycle.md) |
-
-## Pin the source
-
-**Toolchain:** Rust **1.89** or newer for `mycelium` and `mycelium-core` (`rust-version` in `Cargo.toml`);
-**1.97** for `mycelium-wasm-host` (what wasmtime 51 declares). The repository pins its own toolchain in `rust-toolchain.toml`.
-
-The supported Rust dependency path is a git tag; do not substitute a similarly named registry
-package. The copyable dependencies and feature choices live in the [integrator contract](building-on-mycelium.md#1-the-dependency).
-For a reproducible example checkout:
-
-```sh
-# Set this to the tag selected from building-on-mycelium.md §1:
-MYCELIUM_RELEASE_TAG="v2.46.0"   # a release anchor: moved by the release script with building-on-mycelium.md §1
-git clone --branch "$MYCELIUM_RELEASE_TAG" https://github.com/RichardTathata/mycelium.git
-cd mycelium
-cargo run --example hello_mesh
-```
-
-The tag you choose is a known baseline, not a claim that it is the latest release; the integrator contract carries the current one and is updated at each release. Record the actual commit
-(`git rev-parse HEAD`), toolchain, features and configuration with your results. SDK source installs
-are documented in their READMEs; use them from the same selected checkout and verify the target
-node's endpoint support. Companion releases have independent version lines; review their dependency
-pins rather than assuming every tag is interchangeable.
+| You | Take | Begin here |
+|---|---|---|
+| write in Rust | the library, in your own program | [building on Mycelium](building-on-mycelium.md) |
+| write in Python or TypeScript | a node next to your program, and the client for your language | [the first hour](../develop/first-hour.md), then [Python, TypeScript and frameworks](../develop/sdks-and-frameworks.md) |
+| want to run nodes, and write nothing | [the published node](#the-published-node) | [get a node and start it](../operate/get-and-start-a-node.md) |
+| want machines that install what is needed | `mycelium-stem`, in the same archive | [a fleet that grows, in fifteen minutes](../examples/first-fleet.md) |
 
 ## The published node
 
-Every `v*` tag publishes the node ([feature page](../features/published-node.md)): three binaries per platform
-(`mycelium`, `mycelium-stem`, `mycelium-artifact`) for Linux x86_64, Linux aarch64 and macOS aarch64, with a
-`SHA256SUMS`, and a multi-arch image. The Linux binaries are built on Debian bookworm and need glibc 2.36 or newer
-and `libssl3`; the macOS binary is arm64. From the first tag after security-operations SO3, every tarball, the sums
-and the image also carry a GitHub artifact attestation (SLSA v1 provenance, Sigstore) that the release workflow
-verified before attaching it; check it with `gh attestation verify` (below). Earlier tags carry sums only.
+Each release has an archive for Linux on x86_64, Linux on aarch64, and macOS on Apple silicon. In it are `mycelium`, the node and its tools, `mycelium-stem`, and `mycelium-artifact`, which signs and publishes components. You need no compiler.
+Beside the archives is `seeds-lookup.wasm`, a small component to try installing with. Nobody has signed it: you do.
+On Linux it needs glibc 2.36 or newer, as in Debian 12, and `libssl3`.
 
 ```sh
-# MYCELIUM_RELEASE_TAG as set in § Pin the source (one assignment per page, so the release step moves one line);
-# the first tag with artefacts is the first one cut after X0 merged.
+MYCELIUM_RELEASE_TAG="v2.46.0"   # a release anchor: moved by the release script with building-on-mycelium.md §1
 arch="linux-x86_64"               # or linux-aarch64, macos-aarch64
 base="https://github.com/RichardTathata/mycelium/releases/download/$MYCELIUM_RELEASE_TAG"
 curl -fsSLO "$base/mycelium-${MYCELIUM_RELEASE_TAG#v}-$arch.tar.gz" && curl -fsSLO "$base/SHA256SUMS"
-sha256sum --ignore-missing -c SHA256SUMS && tar -xzf "mycelium-${MYCELIUM_RELEASE_TAG#v}-$arch.tar.gz"
+grep " mycelium-${MYCELIUM_RELEASE_TAG#v}-$arch.tar.gz$" SHA256SUMS | sha256sum -c - && tar -xzf "mycelium-${MYCELIUM_RELEASE_TAG#v}-$arch.tar.gz"
 "./mycelium-${MYCELIUM_RELEASE_TAG#v}-$arch/mycelium" --version
-# Provenance (a tag cut after SO3): which workflow, commit and tag built the file. gh must be logged in to any account.
-gh attestation verify "mycelium-${MYCELIUM_RELEASE_TAG#v}-$arch.tar.gz" --repo RichardTathata/mycelium --deny-self-hosted-runners \
-  --cert-identity "https://github.com/RichardTathata/mycelium/.github/workflows/release.yml@refs/tags/$MYCELIUM_RELEASE_TAG"   # exact: this workflow file, this tag
 ```
 
+On a Mac without `sha256sum`, write `shasum -a 256 -c -`.
+
+The checksum shows that the download is complete. To see that our release workflow built the file from this tag, ask for its proof of origin. That needs [`gh`](https://cli.github.com), logged in to any account:
+
 ```sh
-docker run --rm "ghcr.io/richardtathata/mycelium:${MYCELIUM_RELEASE_TAG#v}" --version   # the image tag has no v
+gh attestation verify "mycelium-${MYCELIUM_RELEASE_TAG#v}-$arch.tar.gz" --repo RichardTathata/mycelium --deny-self-hosted-runners \
+  --cert-identity "https://github.com/RichardTathata/mycelium/.github/workflows/release.yml@refs/tags/$MYCELIUM_RELEASE_TAG"
+```
+
+[How to check without a network, or with `cosign`](../../RELEASING.md#8-publish-the-github-release).
+
+### As a container
+
+```sh
+docker run --rm "ghcr.io/richardtathata/mycelium:${MYCELIUM_RELEASE_TAG#v}" --version   # here the tag has no v
 gh attestation verify "oci://ghcr.io/richardtathata/mycelium:${MYCELIUM_RELEASE_TAG#v}" --repo RichardTathata/mycelium --deny-self-hosted-runners \
   --cert-identity "https://github.com/RichardTathata/mycelium/.github/workflows/release.yml@refs/tags/$MYCELIUM_RELEASE_TAG"
 ```
 
-Without `gh`, the Release's `*.sigstore.json` bundles verify with `cosign verify-blob-attestation`, and offline with
-`gh attestation verify --bundle … --custom-trusted-root …` ([`RELEASING.md` § 8](../../RELEASING.md#8-publish-the-github-release)).
+In the container, the node listens for other nodes on every address. For clients it listens only where the file says so ([the command with ports and a file](../operations/deployment.md#get-the-node)).
 
-Inside a container the node binds every address for gossip (the image sets `GOSSIP_BIND_ADDRESS=0.0.0.0`); to reach
-the gateway, the configuration file sets `http_addr` and a credential — the run command with ports and a mounted
-file is in [deployment § Get the node](../operations/deployment.md#get-the-node).
+### What is in it
 
-A first fleet in one command: `mycelium init <dir>` writes the `governed-call` template (Rust; two nodes, one call
-permitted and one refused by a policy enforced at the provider, with the evidence printed), and
-`mycelium init <dir> --template governed-call-py` the Python one against the published node, and
-`mycelium init <dir> --template two-domains` two fleets, each its own domain under `secure-multi-domain`, calling
-each other across one edge — each a project of its own, pinned to this binary's release, with a README that says
-what it shows and what it does not
-([feature page](../features/init.md)).
+| Program | Built with |
+|---|---|
+| `mycelium` | `cli`, `tls`, `compliance`, `a2a`, `llm`, `metrics` |
+| `mycelium-stem` | `stem`, `gateway`, `llm`, `object_store`, `compliance`, and with that `tls` |
 
-Before starting a node from a configuration, `mycelium doctor node.toml` says whether `start()` would refuse and why,
-and prints the effective configuration with each field's source
-([diagnostics § Before you start](../operations/diagnostics.md#before-you-start-mycelium-doctor)).
+If a file asks for something that a program was not built with, the program does not start, and says what is missing. So a stem refuses `gateway_a2a`. For other parts, build from the source.
 
-The published node is built with `cli,tls,compliance,a2a,llm,metrics`, so a configuration that names `[tls]`, a token
-table, `[oidc]`, `[gateway_tls]` or `[authority]` starts (a build without the feature refuses it by name, v2.18.1). It
-serves A2A only when the configuration sets `gateway_a2a = true`, and a stock `a2a-sdk` client, which names no skill,
-reaches the one `gateway_a2a_default_skill` names ([A2A](../features/a2a.md)). The stem is built with
-`stem,gateway,llm,object_store,compliance`, so it takes the same credential and authority tables, and — `compliance`
-bringing `tls` — `[tls]` and `[gateway_tls]`, so it can join an mTLS fleet; it has no `a2a`, so it refuses
-`gateway_a2a` and `gateway_a2a_default_skill`.
-Building from source stays the path for any other feature set.
+### Then
 
-## What to configure explicitly
+```sh
+mycelium init my-fleet --template governed-call-py   # a small fleet, used from Python
+cd my-fleet && mycelium doctor node.toml             # would this file start, and what does it protect?
+```
 
-An embedded node still needs network reachability, bootstrap discovery and a lifecycle owner.
-A gateway introduces a process and an HTTP trust boundary; configure authentication and TLS before
-exposing it, and point SDK clients at it with their bearer and `scheme="https"` (`mycelium-py` ≥ 0.2.9,
-`mycelium-ts` ≥ 0.2.3, `langgraph-checkpoint-mycelium` ≥ 0.3.2 — earlier versions speak `http://` only). Default features do not enable `compliance`; authority and evidence require their
-features, evaluator and configuration. A stem can place, activate and serve declared artifacts;
-its activation command runs with the host's privileges. Offline unit checks do not turn declarations
-into a sandbox or automatically install runtime mandate enforcement.
+[`init`](../features/init.md) has templates in Rust and Python, and one with two fleets. [`doctor`](../features/doctor.md) starts nothing.
 
-Continue to the [capability map](../capabilities.md), [developer guide](README.md), and
-[readiness checklist](../operations/production-readiness.md). For measured coverage and remaining
-limits use [what is proven](../operations/what-is-proven.md).
+## Pin the source
+
+You need Rust **1.89** or newer for `mycelium` and `mycelium-core`, and **1.97** for `mycelium-wasm-host`. In a checkout, `rust-toolchain.toml` takes care of that.
+
+Mycelium comes from a git tag, and not from crates.io. Do not use a package there that has a similar name. [The lines for your `Cargo.toml`](building-on-mycelium.md#1-the-dependency) are on the page for integrators. To run the examples:
+
+```sh
+# MYCELIUM_RELEASE_TAG as set under "The published node"
+git clone --branch "$MYCELIUM_RELEASE_TAG" https://github.com/RichardTathata/mycelium.git
+cd mycelium
+cargo run --example fridge_board
+```
+
+The crates around it, and the clients for Python and TypeScript, have version numbers of their own. Take them from the same tag.
+
+## Before others can reach it
+
+A node without a configuration is open to everybody who reaches it. Give it certificates, tokens and HTTPS first: [secure the gateway](../secure/securing-the-gateway.md), then [the list before you go live](../operate/before-go-live.md).
+In Rust, the parts for that are behind the features `tls` and `compliance`, which are not on by default.

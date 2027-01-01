@@ -1029,6 +1029,8 @@ mod marker_race_tests;
 /// dispatch and a permit does not.
 #[cfg(all(test, feature = "tls", feature = "compliance"))]
 mod ae_seam_tests;
+#[cfg(all(test, feature = "tls", feature = "a2a"))]
+mod a2a_rule_tests;
 /// #974: an SDK application provides an MCP tool through its stream — listed, called, withdrawn, guarded.
 #[cfg(test)]
 mod mcp_provide_tests;

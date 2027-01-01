@@ -1,0 +1,13 @@
+# ANCHOR: node
+bind_address    = "10.0.0.12"          # where this node listens for other nodes
+bind_port       = 7946
+bootstrap_peers = ["10.0.0.10:7946", "10.0.0.11:7946"]   # two nodes that are usually up
+cluster_name    = "riverside"          # a label for your dashboards, nothing more
+
+http_port          = 8300              # the gateway: health, numbers, the SDKs
+http_addr          = "127.0.0.1"
+gateway_auth_token = "change-me"       # or GOSSIP_GATEWAY_AUTH_TOKEN, which keeps it out of the file
+
+[persistence]
+base_path = "/var/lib/mycelium"
+# ANCHOR_END: node

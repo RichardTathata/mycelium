@@ -256,7 +256,7 @@ machinery:
 What Mycelium deliberately does *not* provide is a cross-cluster catalogue **sync
 daemon** — that would re-introduce a coordinator. Cross-*domain* capability
 *discovery* (which domain offers what) is the federation story instead — see the
-[AgentFacts](observability.md#viewing-agentfacts) edge and the `federation_facts`
+[AgentFacts](../operate/watching-the-fleet.md#show-the-outside-what-a-node-is) edge and the `federation_facts`
 demo; artifact-byte distribution stays the publish-per-cluster + shared-store
 pattern above.
 
@@ -477,7 +477,7 @@ default does.
 > deployment — an image with the mesh binary, the wasm host, a provisioner, the runtimes for the
 > kinds its `[hosts]` table names, the publisher keys it trusts and its egress policy. The whole
 > workflow, from the unit files through the offline check to what the fleet reports back, is
-> [capability-lifecycle.md](capability-lifecycle.md); this section is its step 4 and step 5.
+> [capability lifecycle](../operate/capability-lifecycle.md); this section is its step 4 and step 5.
 
 The installing node needs no configuration beyond being in the cluster and its operator's binding of the
 publisher's key (`bindings` below, what a stem reads from `[hosts].publisher_namespaces`):
@@ -535,5 +535,4 @@ this loop *on demand*: a `Provisioner` watches for unmet demand and installs the
 matching artifact automatically. That demo uses a node-local `InMemorySource`
 shortcut (single process); point its `catalog` at `InstallableCatalog::from_kv`
 and its `source` at a (prefetched) `MeshArtifactSource` for the cluster-wide
-version shown here — see the [patterns chapter](../guide/14-patterns-and-pitfalls.md)
-§10.
+version shown here.

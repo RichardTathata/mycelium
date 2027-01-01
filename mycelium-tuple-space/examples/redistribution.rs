@@ -51,9 +51,11 @@ async fn main() {
     .unwrap();
 
     // ── The loading dock posts finite donations onto the first stage. ──
+    // ANCHOR: put
     for i in 0..DONATIONS {
         ts.put("intake", Bytes::from(format!("donation-{i}"))).await.unwrap();
     }
+    // ANCHOR_END: put
     println!("dock: posted {DONATIONS} donations on `intake`");
 
     // Each worker drains its stage until it sees `EMPTIES` consecutive timeouts
@@ -75,6 +77,7 @@ async fn main() {
             let mut mine = 0u64;
             let mut empties = 0;
             while empties < EMPTIES {
+                // ANCHOR: take
                 match ts2.take(from, poll).await {
                     Ok((id, payload)) => {
                         // ... inspect / weigh / label the produce ...
@@ -85,6 +88,7 @@ async fn main() {
                     }
                     Err(_) => empties += 1, // Timeout: nothing queued right now
                 }
+                // ANCHOR_END: take
             }
             println!("{worker}: advanced {mine} items {from} → {}", to.unwrap());
             mine

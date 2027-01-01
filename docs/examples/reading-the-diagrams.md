@@ -18,7 +18,8 @@ picture.
 | Pink | Evidence: audit, decisions, replay |
 | Red | A refusal or a failure, and nothing else |
 
-No meaning is carried by colour alone: the shape says it too.
+No meaning is carried by colour alone: the shape says it too. [Twenty-three things a fleet does](patterns.md) puts the
+signs to use.
 
 ## The parts
 
@@ -91,7 +92,7 @@ flowchart LR
 
 ## Sending signals
 
-A signal to a scope reaches every node and only the nodes in scope act on it; a busy node sheds it; a signal to one node floods when there is no direct route.
+A signal to a scope may pass through other nodes, and only the nodes in scope act on it; a busy node sheds it; a signal to one node floods when there is no direct route.
 
 <div class="flow-player" id="signals-flow"
      data-flow-renderer="generic"
@@ -103,7 +104,7 @@ A signal to a scope reaches every node and only the nodes in scope act on it; a 
 ```mermaid
 flowchart LR
   accTitle: Sending signals: the signal mesh
-  accDescr: A signal to a scope reaches every node and only the nodes in scope act on it; a busy node sheds it; a signal to one node floods when there is no direct route.
+  accDescr: A signal to a scope may pass through other nodes, and only the nodes in scope act on it; a busy node sheds it; a signal to one node floods when there is no direct route.
   subgraph c_crew["group: drivers"]
     c_r2(("node 2"))
     c_t(("node 3"))

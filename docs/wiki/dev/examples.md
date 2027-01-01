@@ -32,10 +32,10 @@ and `--executed` attributes a test in a `src/bin/` target to that binary. What t
 prose is still true, whether the example demonstrates the feature — is `/doc-coverage`'s feature-pages pass, recorded in
 [`doc-coverage.md` § Feature pages](../../analysis/doc-coverage.md#feature-pages) with the next pass's baseline. Its
 first run's lesson: a CI ✓ in the example index says the example ran, not that it checks anything — two cited
-examples (`knowledge_layer`, `federated_domains`) assert nothing — and a scope named on a page holds only in a `compliance` build, which the published stem is not.
+examples asserted nothing (`knowledge_layer` still does; `foodbank_federation` took the other's place and asserts each step) — and a scope named on a page holds only in a `compliance` build, which the published stem is not.
 
 
-**Teaching the current surfaces.** [The developer tutorial sequence](../../guide/tutorials/README.md)
+**Teaching the current surfaces.** [The developer tutorial sequence](../../develop/README.md#lessons-in-order)
 connects stem differentiation, declarations, acceptance, authority, replay and observation.
 `mycelium-wasm-host/examples/first_stem_fleet.rs` is the model-free starting point;
 `examples/compare_stem_observations.rs` validates its exported declaration and joins
@@ -60,20 +60,18 @@ III consensus · IV capability/agent) **and** facet — *Level* (Intro/Adv, ★ 
 facet changes (a demo gains a browser UI, the metrics feature, a signed-audit surface). The same grid
 rendered — colour-coded dots + facet chips + a per-layer summary strip, self-contained, opens offline —
 is [`examples-layer-matrix.html`](examples-layer-matrix.html).
-Layer explainers: gossip-KV [ch01](../../guide/01-gossip-kv.md) · signal-mesh
-[ch03](../../guide/03-signals.md) · consensus [ch04](../../guide/04-consensus.md).
+Layer explainers: gossip-KV [share state between nodes](../../develop/sharing-state.md) · signal-mesh
+[send an event to the nodes it concerns](../../develop/events-and-scopes.md) · consensus [agree where only one answer may stand](../../develop/agreeing.md).
 
-- **Starter ladder (zero-LLM, the junior-dev entry point).** `hello_mesh`
-  (`examples/hello_mesh.rs`, ~25 lines: two agents on loopback share a KV value by gossip) →
-  `hello_capability` (`examples/hello_capability.rs`, ~45 lines: one node advertises `math/double`
-  and serves it, another resolves it *by name* and calls it over RPC — broker-less discovery in one
-  file) → `llm_agent` (the richer, LLM-driven capability version). The README front-door leads with
-  `hello_mesh`; guide chapters 01–02 explain them. Added #142/#143.
+- **The five steps** (`docs/positioning.md` holds the text; the root README, the Developer hub and the example index repeat
+  it, and `check-positioning.sh` compares them): `first_fleet` from the published programs → `fridge_board` in a program of
+  one's own → `provisioning` → guide 20 with `authority_drain` → `what-is-proven.md`. `hello_capability` stays as the smallest
+  call by name; `fridge_board` took the place of `hello_mesh`.
 - **The v3 contracts axis' decisive demonstrations** (plan §12.1) — one per item, each a single
   file that walks its item's lifecycle and **ends by printing what it did not demonstrate**:
   `receipt_ladder` (the same write four ways — `set` · `set_with_receipt` · `set_requiring_sync` ·
   `set_with_replica_sync` — then a peer shut down and the store reopened, so `unknown` and
-  `Buffered` are shown rather than described), `knowledge_layer`, `federated_domains`. Since
+  `Buffered` are shown rather than described), `knowledge_layer`, and once `federated_domains`, now `foodbank_federation`. Since
   2026-09-19 CI **runs** them rather than only building them: building proves the API still
   compiles, running proves the demonstration still demonstrates. `replay_a_bundle`
   (`mycelium-sim/examples/`) is item 6's — a recorded sweep written as a bundle, replayed clean,
@@ -196,7 +194,7 @@ Layer explainers: gossip-KV [ch01](../../guide/01-gossip-kv.md) · signal-mesh
   example: Mycelium over *any* OpenAI-compatible engine — PAIR, LM Studio, vLLM — static ad, runs
   deterministically against `examples/community/mock_llm.py`; 0.6.0), `fleet_reasoning`
   (all three Tier-3 wedges in-process). Guide:
-  [15-reasoning-and-langgraph](../../guide/15-reasoning-and-langgraph.md).
+  [use Python, TypeScript or an agent framework](../../develop/sdks-and-frameworks.md).
 - **Guardrails** (`mycelium-guardrails/examples/`): `guardrail_wedge` (an off-allowlist caller
   structurally stopped at a Tier-C gate, with a cryptographic denial proof) + `guardrail_fleet` (all
   three policy tiers composed in one co-op fleet) + `guardrail_viz` — the **browser showcase**: fire

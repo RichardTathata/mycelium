@@ -1,0 +1,25 @@
+{"format":"mycelium-flow-trace","version":2,"source":"authored","title":"Ask for a model, and not for a machine","descr":"A coordinator needs a model that nobody offers yet. Two workers start to offer it. The coordinator sends its questions to whoever offers the model. When one worker stops, the next question goes to the other. Each step is written into a record that can be read back.","patterns":["P22","P13"],"anchors":["mycelium-reason/src/trace.rs","mycelium-reason/src/lib.rs","mycelium-reason/examples/fleet_reasoning.rs"],"example":"fleet_reasoning","crate":"mycelium-reason","concepts":[{"tag":"IV","name":"router","gloss":"picks a node that offers the model"},{"tag":"audit","name":"trace","gloss":"what was asked, where it went and how it ended"}],"run":"cargo run -p mycelium-reason --features llm --example fleet_reasoning","duration_ms":17460,"components":[{"id":"c","kind":"node","label":"coordinator","layer":"IV","x":0.16,"y":0.4,"x2":0.5,"y2":0.3,"decorations":[{"deco":"chip","name":"fable-mini","fill":"hollow"}]},{"id":"a","kind":"provider","label":"worker A","layer":"IV","x":0.68,"y":0.16,"x2":0.16,"y2":0.6,"decorations":[{"deco":"chip","name":"fable-mini","fill":"none"}]},{"id":"b","kind":"provider","label":"worker B","layer":"IV","x":0.68,"y":0.64,"x2":0.62,"y2":0.6,"decorations":[{"deco":"chip","name":"fable-mini","fill":"none"}]},{"id":"t","kind":"store","label":"the record","layer":"audit","x":0.16,"y":0.84,"x2":0.5,"y2":0.88,"decorations":[{"deco":"trace","length":0}]}],"edges":[{"id":"c-a","from":"c","to":"a"},{"id":"c-b","from":"c","to":"b"},{"id":"c-t","from":"c","to":"t"}],"steps":[{"n":1,"label":"a model is missing","t":0,"at":"c","alt":"The coordinator says that it needs the model fable-mini. Nobody offers it. It waits a moment, and then knows that it is not ready."},{"n":2,"label":"two offer it","t":2420,"at":"a","alt":"Two workers start to offer the model. Each tells all the others. Now the coordinator is ready."},{"n":3,"label":"three questions","t":5210,"at":"a","alt":"The coordinator asks three times for the model. Its router picks the worker that is least busy. Nobody is busy here, so all three go to the same one."},{"n":4,"label":"one stops","t":11510,"at":"b","alt":"The worker that answered stops. The next question is the same as before, and it goes to the other worker."},{"n":5,"label":"read it back","t":15110,"at":"t","alt":"Each choice and each answer was written down, under log/reason/{run_id}/{node}. Read back in order, it says which worker answered which question, and that there was only one left at the end."}]}
+{"t":0,"seq":1,"ev":"step","n":1}
+{"t":150,"seq":2,"ev":"msg","kind":"gossip","from":"c","to":"a","layer":"IV"}
+{"t":270,"seq":3,"ev":"msg","kind":"gossip","from":"c","to":"b","layer":"IV"}
+{"t":2420,"seq":4,"ev":"step","n":2}
+{"t":2570,"seq":5,"ev":"state","on":"a","deco":"chip","set":{"fill":"filled"}}
+{"t":2690,"seq":6,"ev":"state","on":"b","deco":"chip","set":{"fill":"filled"}}
+{"t":2890,"seq":7,"ev":"msg","kind":"gossip","from":"a","to":"c"}
+{"t":3010,"seq":8,"ev":"msg","kind":"gossip","from":"b","to":"c"}
+{"t":3810,"seq":9,"ev":"state","on":"c","deco":"chip","set":{"fill":"none"}}
+{"t":5210,"seq":10,"ev":"step","n":3}
+{"t":5360,"seq":11,"ev":"msg","kind":"call","from":"c","to":"a"}
+{"t":6160,"seq":12,"ev":"msg","kind":"receipt","from":"a","to":"c","layer":"IV"}
+{"t":6960,"seq":13,"ev":"msg","kind":"call","from":"c","to":"a"}
+{"t":7760,"seq":14,"ev":"msg","kind":"receipt","from":"a","to":"c","layer":"IV"}
+{"t":8560,"seq":15,"ev":"msg","kind":"call","from":"c","to":"a"}
+{"t":9360,"seq":16,"ev":"msg","kind":"receipt","from":"a","to":"c","layer":"IV"}
+{"t":11510,"seq":17,"ev":"step","n":4}
+{"t":11660,"seq":18,"ev":"state","on":"a","set":{"dead":true}}
+{"t":11660,"seq":19,"ev":"state","on":"a","deco":"chip","set":{"fill":"none"}}
+{"t":12160,"seq":20,"ev":"msg","kind":"call","from":"c","to":"b"}
+{"t":12960,"seq":21,"ev":"msg","kind":"receipt","from":"b","to":"c","layer":"IV"}
+{"t":15110,"seq":22,"ev":"step","n":5}
+{"t":15260,"seq":23,"ev":"msg","kind":"deposit","from":"c","to":"t","label":"log/reason/{run_id}/{node}","layer":"audit"}
+{"t":16060,"seq":24,"ev":"state","on":"t","deco":"trace","set":{"length":9}}

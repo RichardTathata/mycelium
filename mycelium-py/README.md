@@ -12,7 +12,7 @@ Choose and pin your node and SDK together using [installation and integration mo
 
 No toolchain is needed. The node is a [published release](../docs/guide/installation.md#the-published-node), and
 `mycelium init` writes a Python project that already runs an agent against it — the node, a declared unit, a write
-the gateway refuses by scope ([the first hour](../docs/guide/tutorials/07-the-first-hour.md)):
+the gateway refuses by scope ([the first hour](../docs/develop/first-hour.md)):
 
 With `mycelium` on your `PATH` (`install -m 0755 mycelium-<ver>-<arch>/mycelium /usr/local/bin/`, as the tutorial's
 step 1 does):
@@ -183,7 +183,7 @@ with agent.declare_from("units/matcher.toml") as unit:   # a food co-op's matche
 # drop() on exit retracts the whole unit
 ```
 
-See [guide 10 — Declaring a unit file](../docs/guide/10-language-bridges.md#declaring-a-unit-file-from-python-or-typescript).
+See [guide 10 — Declaring a unit file](../docs/features/declare.md#declaring-a-unit-file-from-python-or-typescript).
 
 ---
 

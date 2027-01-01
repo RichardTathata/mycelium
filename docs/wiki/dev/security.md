@@ -1153,7 +1153,7 @@ service on everyone else — with two domains "per partner" and "per gateway" ar
 
 **What is still not built:** streaming
 (`tasks/sendSubscribe` under a credential is refused: federated calls are unary, §5).
-`examples/federated_domains.rs` still runs in one process and says so. Ledger: [history](history.md) → *item 2*.
+`examples/foodbank_federation.rs` runs the link over pinned HTTPS, both sides in one process. Ledger: [history](history.md) → *item 2*.
 
 ## A named token is a token model (2026-09-23)
 

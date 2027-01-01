@@ -170,12 +170,14 @@ async fn main() {
 
     // ── 5. On disk ────────────────────────────────────────────────────────────────────────────
     step(5, "`set_requiring_sync` on the same node — `OnDisk`");
+    // ANCHOR: on-disk
     let op = OperationId::new("ladder/ondisk");
     let receipt = keeper
         .kv()
         .set_requiring_sync(&op, "ladder/ondisk", bytes::Bytes::from_static(b"ondisk"))
         .await
         .expect("the node can sync, so the contract is honoured");
+    // ANCHOR_END: on-disk
     show(&receipt);
     note("`OnDisk` is the one state that establishes durability: a forced `fdatasync` returned.");
     note("Same node, same key shape, same millisecond — a different claim, because a different");
@@ -196,6 +198,7 @@ async fn main() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     note(format!("the two nodes see each other: keeper={} peer={}", keeper.peers().len(), peer.peers().len()));
+    // ANCHOR: replicas
     let receipt = keeper
         .set_with_replica_sync("ladder/replicated", bytes::Bytes::from_static(b"replicated"), Duration::from_secs(3))
         .await
@@ -204,6 +207,7 @@ async fn main() {
     for n in &receipt.replica_sync.persisted_by {
         note(format!("  holds it : {n}"));
     }
+    // ANCHOR_END: replicas
     note("Rung 3 is the only rung about another machine, and it is the only one this node cannot");
     note("establish by itself: it asked, and reports what came back.");
 

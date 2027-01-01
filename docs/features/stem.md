@@ -17,7 +17,7 @@ evaluator from that unit's `[[rule]]`s (below).
   you would rather publish an artifact than roll an image.
 - **Not when** the capability is new native code: only WASM components and blobs for a runtime already on the host load
   dynamically, so anything else is a new image and a rolling upgrade
-  ([capability lifecycle § What this page does not claim](../operations/capability-lifecycle.md#what-this-page-does-not-claim)).
+  ([capability lifecycle § What this page does not claim](../operate/capability-lifecycle.md#limitations)).
 
 ## Turn it on
 
@@ -31,7 +31,7 @@ stem-examples Docker suite runs as stems, in a path-filtered workflow (`cluster-
 
 - `mycelium-stem --units <file>`, with `--library` (a directory or object-store URL; without it, artifacts are pulled
   over the mesh), `--config`, `--peers`, `--tick-ms`, `--self-elect` and `--trace-dir`
-  ([capability lifecycle § Running a stem](../operations/capability-lifecycle.md#running-a-stem)); an option given
+  ([capability lifecycle § Running a stem](#building-and-starting-a-stem)); an option given
   without its value, or followed by another option, exits 2 naming it
   ([deprecations § 172](../guide/deprecations.md#172-an-option-that-takes-a-value-and-has-none-is-a-usage-error-2410-engineering-review-er47)).
 - **Credentials and authority:** with [`compliance`](../../mycelium-wasm-host/Cargo.toml) (in the published set), a
@@ -135,11 +135,40 @@ signed echo component, invoked by discovery, and recover when one goes. CI runs 
 - **Evidence:** the ledger row
   [every artifact-shaped co-op demo reaches the same outcome as stem nodes](../operations/what-is-proven.md#coop-demos-same-outcome-as-stems).
 
+### Building and starting a stem
+
+The binary needs feature `stem`. `gateway` adds the publish route `POST /gateway/artifacts/publish`;
+without it there is no route. With it, the route is mounted only when `[hosts].trusted_publishers`
+is non-empty and served only when the node's config sets `http_port`; with `compliance` it admits only
+a bearer token holding `artifact:publish` (without it, any valid bearer). `compliance` also lets the
+stem's configuration carry a token table, `[oidc]` and `[authority]` — a build without it refuses
+each at start — and brings `tls`, so the stem takes `[tls]` and joins an mTLS fleet. `object_store`
+reads a library by URL. `llm` is needed for `[[serve]]`: a stem built without it refuses to start
+when the unit file has a `[[serve]]` section.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--units <file>` | required | the unit file to declare from |
+| `-c, --config <file>` | env overrides on `GossipConfig` defaults | the `GossipConfig` TOML |
+| `-p, --port <port>` | from the config | bind port |
+| `--host <ip>` | from the config | bind address |
+| `-r, --peers <ip:port,…>` | from the config | bootstrap peers |
+| `--library <dir \| url>` | none: pull over the mesh (5 s per fetch; a blob past the frame cap in 4 MiB ranges) | read artifact bytes from this directory, or from an object store by URL (`s3://`, `gs://`, `file://`; feature `object_store`, credentials from the environment) |
+| `--stage-dir <dir>` | `<placement_root>/stage-<node>` | where a mesh or store pull stages what it fetches, verified, before the runtime reads it; one directory per process — opening it removes an earlier run's half-written parts |
+| `--stage-limit-gib <n>` | `256` | the most a stem's stage holds in all; files no line it would install names are removed to make room, and what still does not fit is refused. A librarian's mirror is not limited |
+| `--stage-least-kib-per-sec <n>` | `256` | a pull that comes in slower is given up, so that a holder cannot keep a place for ever. Lower it on a site with a slow line |
+| `--librarian <manifest>` | off | also take the librarian role over `--library` and this manifest file; needs `--library` and `--publisher` |
+| `--manifest-source <url>` | off | with `--librarian`: read the manifest from the store at this URL instead of the file; with a URL `--library`, the librarian also mirrors what the manifest names to its stage |
+| `--publisher pair:<hex>` | none | the manifest's publisher key (with `--librarian`) |
+| `--tick-ms <n>` | `500` (minimum `50`) | the provisioner's tick |
+| `--self-elect <p>` | `0.5` (clamped to `0..1`) | self-election probability per round |
+| `--trace-dir <dir>` | off | the **decision trace**: every provisioning decision (what it read, how it ended, the typed reason) recorded from the values the round produced, written as `<dir>/decisions.jsonl` with `decisions.stats.json` (what was dropped) and `coverage.json` (which rules this stem could record) on shutdown; read it with `mycelium explain <dir>/decisions.jsonl --catalogue docs/reference/rule-catalogue.json`. It changes no decision and never waits; the catalogue of what each record means is the [rule catalogue and decision trace](rule-catalogue-and-decision-trace.md) |
+
 ## Go deeper
 
 - **Guide:** [tutorial 1, your first stem fleet](../guide/tutorials/01-first-stem-fleet.md) and
-  [tutorial 6, declared versus observed](../guide/tutorials/06-declared-versus-observed.md).
-- **Runbook:** [capability lifecycle](../operations/capability-lifecycle.md) (declare, check, deploy, publish, watch).
+  [declared versus observed](../audit/declared-versus-observed.md).
+- **Runbook:** [capability lifecycle](../operate/capability-lifecycle.md) (declare, check, deploy, publish, watch).
 - **Design:** [`plans/design-time-tooling.md`](../plans/design-time-tooling.md) §13.
 - **Code:** [`mycelium-wasm-host/src/stem.rs`](../../mycelium-wasm-host/src/stem.rs) and the binary
   [`mycelium-wasm-host/src/bin/mycelium-stem.rs`](../../mycelium-wasm-host/src/bin/mycelium-stem.rs).

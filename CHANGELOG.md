@@ -105,6 +105,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Each release publishes `seeds-lookup.wasm`**, the sample component that the first example installs. It is unsigned on
+  purpose: its reader compares it with its line in `SHA256SUMS`, reads its source and the
+  dependencies in its lock file, and signs it with a key of their own. It is attested as the tarballs are. CI builds it
+  from its source on every change, and the release does so again on its tag, and both compare the bytes.
 - **`mycelium dev consent revoke`** (#1167): a person with a consent key ends a grant at the terminal, in the steps of `approve`; what is
   revoked is shown before it is signed. New: `GET /gateway/grants/issued/{request}` (`grant:read`), which serves the grant.
   `dev_consent::serve` takes `Asked::Requests { ttl_secs }` where it took `ttl_secs`.
@@ -205,11 +209,16 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   leading pages at three widths in both schemes; it publishes to GitHub Pages once that is switched on. Example pages and
   theme pages have templates and a gate, code on a page is copied from a program CI runs (`scripts/sync-snippets.py`), and
   `docs/coverage-map.toml` holds one row for each reader page. The diagrams' renderer draws its whole vocabulary, with a
-  page that explains it, and writes the static figure from the same scene. First page in this form: `redistribution_cn`,
+  page that explains it, and writes the static figure from the same scene; 23 patterns show what a fleet does, one each. First page in this form: `redistribution_cn`,
   six food pickups shared out with no dispatcher.
+- **Every capability in one list**, `docs/reference/capabilities.md`: 130, each with its feature page and the example
+  that shows it. A gate holds it against the features, the subcommands, the programs, the gateway's routes and both SDKs.
 
 ### Changed
 
+- **The examples have new first steps.** `first_fleet`, `fridge_board`, `provisioning`, `authority_drain`, and then what is
+  proven. Gone are the programs `hello_mesh` (now `fridge_board`), `mcp_tool_authority` and `a2a_skill_authority` (now
+  `two_doors`), and `federated_domains` (now `foodbank_federation`).
 - **Breaking: a capability name that ends in `.store` is reserved** (`deprecations.md` §293, #1176) for the state of a companion's
   store: every door that advertises for a client refuses it, and no catalogue line may provide it.
 - **Breaking: knowledge records, stream heads, cohort declarations and rights heads are signed in the signing envelope**
@@ -15324,7 +15333,7 @@ the substrate and their APIs may still evolve within the 2.x line — pin exact 
   **stop-the-world** upgrade: drain, stop the cluster, deploy `2.0.0`, restart. WAL/snapshots persisted
   by the former codec load without migration.
 - **No public API removals** in `mycelium` itself; new capability arrives behind additive feature flags.
-  Before a production go-live, walk [`docs/operations/production-readiness.md`](docs/operations/production-readiness.md);
+  Before a production go-live, walk [`docs/operations/production-readiness.md`](docs/operate/before-go-live.md);
   for a first customer engagement, [`docs/operations/customer-pilot.md`](docs/operations/customer-pilot.md).
 
 - **`mycelium-wiki` companion crate** — a group-scoped, LLM-curated wiki: the durable, curated third coordination primitive (long-term-memory sibling of the blackboard's working memory), built on the public `mycelium` API only. **Control-plane / data-plane**: the corpus lives in a node-independent pluggable store (the `WikiStore` trait + an `FsStore` reference impl — manifest-last, torn-read-safe); a single elected **curator** serialises writes while group agents **read the store directly, in parallel** (no curator on the read path). Curator **election + ring-failover** on the capability ring; an evaporating KV **proposal queue** (`wiki/{group}/proposal/`); a **single-writer reconcile** that groups proposals by section (`DirectReconciler` lossless append-merge, or `LlmReconciler` 3-way merge behind `llm`); a **change-driven lint** loop (structural dead-cross-link/empty-section checks always on, LLM self-consistency behind `llm`; runs only after a write); **MCP tools** (`wiki.read`/`query`/`propose`) and an **HTTP gateway** (`/gateway/wiki/*`, feature `gateway`) with Python/TS `Wiki` SDKs; and a membership-gated **access broker** (`Wiki::request_store_access` → `StoreGrant`, RPC point-to-point). `Wiki::shutdown` reclaims the curator's background tasks. Features `control-plane` / `llm` / `gateway`; cross-node `tests/{failover,gateway,access}.rs` + the `wiki_chat` worked example (`ci_smoke.sh`, both use-case corpora). Audited in analysis Run 32 (one Major finding found + fixed same-session). Design/plan: `docs/plans/mycelium-wiki.md`; companion page `docs/wiki/dev/companions/wiki.md`.

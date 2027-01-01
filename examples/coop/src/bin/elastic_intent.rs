@@ -8,7 +8,8 @@
 //!   1. Converge: with MIN..=MAX and N candidates, the pool holds a subset in the band.
 //!   2. Operator vanishes: the intent persists in gossip (within its TTL), so the cluster keeps
 //!      running on it — the band still holds with no operator present.
-//!   3. Self-heal: kill a pool member; the governors notice the deficit and re-elect to restore MIN.
+//!   3. Self-heal: stop pool members until one is left, which is below MIN; the governors notice the
+//!      deficit, and depots outside the pool join until MIN is met again.
 //!
 //! No coordinator, no barrier — each node acts on local information. (When the intent finally
 //! evaporates, membership reverts to emergent/un-bounded — the litmus: *if management vanishes,
@@ -77,13 +78,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             health_secs: Some(4),
         })
         .await?;
+        // ANCHOR: offer
         _regs.push(depot.agent.capabilities()
             .advertise_capability(Capability::new("rush", "worker"), Duration::from_secs(30)));
         depot.agent.start_membership_governor();
         candidates.push(depot);
+        // ANCHOR_END: offer
     }
 
     // The operator owns the group definition (it gossips to every candidate).
+    // ANCHOR: group
     let _grp = operator.agent.capabilities().define_capability_group(
         GROUP,
         CapabilityGroupDef {
@@ -94,6 +98,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
         Duration::from_secs(60),
     );
+    // ANCHOR_END: group
     println!("{N_CANDIDATES} candidates eligible for {GROUP}; governors on, awaiting intent");
 
     // Structural readiness gate (not a fixed sleep): don't start the *timed* convergence phase
@@ -116,11 +121,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // ── Phase 1 — publish the band; the pool converges to a subset in [MIN, MAX] ─
     println!("\n[operator] intent: keep {GROUP} in [{MIN}, {MAX}]  (of {N_CANDIDATES} eligible)");
+    // ANCHOR: band
     let _ = operator.agent
         .publish_membership_intent(MembershipIntent::new(GROUP, MIN, Some(MAX)));
+    // ANCHOR_END: band
 
+    // ANCHOR: in-the-band
     let converged = wait_until(60, || (MIN..=MAX).contains(&members(&candidates))).await;
     let m1 = members(&candidates);
+    // ANCHOR_END: in-the-band
     println!("[phase 1] pool members: {m1} (band [{MIN}, {MAX}], a subset of {N_CANDIDATES})");
     assert!(converged && (MIN..=MAX).contains(&m1),
         "pool must converge into the band [{MIN}, {MAX}] — got {m1}");
@@ -134,21 +143,35 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("[phase 2] operator gone; pool members still: {m2} (band maintained without a controller)");
     assert!((MIN..=MAX).contains(&m2), "band maintained without the operator — got {m2}");
 
-    // ── Phase 3 — kill a pool member; governors self-heal back to >= MIN ─────────
-    let victim = candidates.iter().position(|d| d.agent.groups().iter().any(|g| g.as_ref() == GROUP))
-        .expect("a pool member exists");
-    println!("[phase 3] removing pool member {} …", candidates[victim].name);
-    candidates[victim].shutdown().await;
-    candidates.remove(victim);
+    // ── Phase 3 — stop pool members until one is left; the governors heal back to >= MIN ──
+    // One member stays, so the pool is below MIN whatever phase 1 settled on, and a depot that is not
+    // a member has to join for it to heal. The count is read before the others stop: no governor can
+    // have answered the loss yet.
+    let in_pool = |d: &Depot| d.agent.groups().iter().any(|g| g.as_ref() == GROUP);
+    let (pool, mut candidates): (Vec<Depot>, Vec<Depot>) = candidates.into_iter().partition(in_pool);
+    let mut pool = pool.into_iter();
+    candidates.extend(pool.next());
+    let leaving: Vec<Depot> = pool.collect();
+    // ANCHOR: lose
+    let left = members(&candidates);
+    println!("[phase 3] stopping {}: {left} pool member stays, and the floor is {MIN}",
+        leaving.iter().map(|d| d.name.as_str()).collect::<Vec<_>>().join(" and "));
+    assert!(left < MIN, "the pool must fall below MIN, or nothing has to heal — {left} left");
+    for d in &leaving {
+        d.shutdown().await;
+    }
+    // ANCHOR_END: lose
 
     // Heal is a *guaranteed* outcome (intent stays fresh for MEMBERSHIP_INTENT_TTL_MS = 5 min), so
     // only its latency varies: a surviving governor may still be inside its post-action cooldown
-    // (COOLDOWN_TICKS 3 × ~4 s health tick = ~12 s) when the victim drops, then must observe
-    // members<MIN and rejoin. 45 s was marginal against cooldown + loss-detection under CI load (the
+    // (COOLDOWN_TICKS 3 × ~4 s health tick = ~12 s) when the members stop, then must observe
+    // members<MIN and join. 45 s was marginal against cooldown + loss-detection under CI load (the
     // coop-suite flake); 90 s clears that tail while staying far under the 5-min intent freshness.
+    // ANCHOR: heal
     let healed = wait_until(90, || members(&candidates) >= MIN).await;
     let m3 = members(&candidates);
-    println!("[phase 3] after loss, pool self-healed to: {m3} (>= MIN {MIN})");
+    // ANCHOR_END: heal
+    println!("[phase 3] after loss, pool self-healed from {left} to: {m3} (>= MIN {MIN})");
     assert!(healed && m3 >= MIN, "governors must self-heal the pool back to >= MIN — got {m3}");
 
     println!("\nAll assertions passed — elastic band held by intent + local self-election, no coordinator.");

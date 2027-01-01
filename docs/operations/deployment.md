@@ -3,7 +3,7 @@
 **Mycelium is a library, not a platform** — there is no control plane or orchestrator to deploy — **with several deployment modes.** Embed it in a Rust application, run a gateway process for Python/TypeScript clients, or run generic `mycelium-stem` hosts from unit declarations. Each mode operates mesh nodes without an obligatory central coordinator. Choose a mode and pin its source in [installation and integration modes](../guide/installation.md), then follow the port, identity, persistence and recovery guidance below.
 
 > Audience: **DevOps**. The developer-side "how do I embed it" is in the
-> [cookbook](../guide/cookbook.md).
+> [errors, tests and habits](../develop/building-on-it.md).
 
 ## Get the node
 
@@ -23,12 +23,16 @@ off loopback it refuses to start without a credential (`gateway_auth_token`, or 
 [installation § Pin the source](../guide/installation.md); v2.37.0 is the first release with an image:
 
 ```sh
-docker run --rm -p 8080:8080/tcp -p 8080:8080/udp -p 8300:8300 \
+docker run --rm --network host -e GOSSIP_BIND_ADDRESS=10.0.0.12 \
   -v "$PWD/node.toml:/etc/mycelium/node.toml:ro" -v mycelium-data:/var/lib/mycelium \
   "ghcr.io/richardtathata/mycelium:${MYCELIUM_RELEASE_TAG#v}" -c /etc/mycelium/node.toml   # the image tag has no v
 ```
 
-where `node.toml` sets `bind_address = "0.0.0.0"`, `http_port = 8300`, `http_addr = "0.0.0.0"` and a token table.
+**Set `GOSSIP_BIND_ADDRESS` to an address the container has and the other nodes reach.** The program is named after the address it
+binds, so one that is left at the image's `0.0.0.0` has a name nobody can reach it by
+([get a node and start it](../operate/get-and-start-a-node.md#start-it)). `node.toml` sets `http_port = 8300`, and, for a gateway
+others may reach, `http_addr` and a token table.
+
 Linux binaries need glibc 2.36+ and `libssl3`. From the first tag after security-operations SO3 each tarball, the
 sums and the image carry a verified build-provenance attestation; check it with `gh attestation verify`
 ([installation § The published node](../guide/installation.md#the-published-node); [what-is-proven](what-is-proven.md#binary-provenance)).
@@ -36,8 +40,9 @@ sums and the image carry a verified build-provenance attestation; check it with 
 ## The minimum
 
 ```rust
-let node = NodeId::new("0.0.0.0", 7946)?;
+let node = NodeId::new("10.0.0.12", 7946)?;            // the address the other nodes reach this one at
 let mut cfg = GossipConfig::default();
+cfg.bind_address = "10.0.0.12".into();
 cfg.bind_port = 7946;                                  // gossip (TCP)
 cfg.bootstrap_peers = vec![NodeId::new("seed.internal", 7946)?];
 let agent = Arc::new(GossipAgent::new(node, cfg));
@@ -51,7 +56,7 @@ mesh (a seed needs none). Everything else is optional.
 > what the declarations call for from the catalogue at runtime, and a fleet can be nothing but such
 > hosts. How a deployment is declared, checked before anything runs, deployed, published to, watched
 > and read back — for capabilities you deploy *and* for the ones the fleet installs — is one page:
-> [capability-lifecycle.md](capability-lifecycle.md). Before deploying anything, run
+> [capability lifecycle](../operate/capability-lifecycle.md). Before deploying anything, run
 > `mycelium wire-check <units-dir> --library <artifacts-dir> --schemas <schemas-dir>`: it applies the
 > mesh's own match rule to the declarations and exits 1 naming what could not bind, which is cheaper
 > than reading `sys/load/*/req/` after the fact. It says *would bind*, never *is bound*.
@@ -69,7 +74,7 @@ headless node; set it (and `http_addr = "0.0.0.0"`) to expose the gateway — **
 (`gateway_auth_token`, or under `compliance` a token table or `[oidc]`): a non-loopback `http_addr`
 with none refuses to start, naming `http_addr`, unless `gateway_allow_unauthenticated = true`
 (`GOSSIP_GATEWAY_ALLOW_UNAUTHENTICATED=1`) says the network in front of the port is the boundary. See
-[observability.md](observability.md) for what the gateway serves.
+[watching the fleet](../operate/watching-the-fleet.md) for what the gateway serves.
 
 ## Seeds & bootstrapping
 
@@ -77,14 +82,14 @@ There is no special "master." A **seed** is just a node others list in their
 `bootstrap_peers`; it has no extra role and can fail without electing a
 replacement (peers re-bootstrap off any reachable member). Run 2–3 seeds for
 redundancy and point everyone at all of them. Topology, sizing, and partition
-recovery: [guide 13 · Cluster topology](../guide/13-cluster-topology.md).
+recovery: [who is in the fleet, and who talks to whom](../operate/membership-and-topology.md).
 
 ## TLS / identity (recommended)
 
 This snippet sets up the **development posture**: the fleet CA's private key sits in `auto_cert_dir` on every node,
 so one compromised host can mint a certificate for every node, and the node warns at start unless it runs
 `profile = "dev"`. For production, issue node certificates on a separate CA host (`mycelium tls issue`) and give
-each node `[tls] cert_pem` + `key_pem` ([cert-rotation](cert-rotation.md), [production readiness](production-readiness.md)).
+each node `[tls] cert_pem` + `key_pem` ([cert-rotation](cert-rotation.md), [before go-live](../operate/before-go-live.md)).
 
 ```rust
 let mut tls = TlsConfig::default(); // `#[non_exhaustive]`: default() plus assignment
@@ -108,7 +113,7 @@ Set `GOSSIP_CLUSTER_NAME` (or `GossipConfig::cluster_name`) to label the
 environment — `prod-eu`, `staging`, … It is a pure operator label (no effect on
 gossip, identity, or membership) that flows to `/stats`, the `/metrics` `cluster`
 label, and AgentFacts, so one monitoring stack can tell environments apart. See
-[observability.md](observability.md#naming-environments--monitoring-many-clusters).
+[how a fleet runs](../operate/how-a-fleet-runs.md#give-the-fleet-a-name).
 
 ## Containers / Compose
 
@@ -154,21 +159,21 @@ The manifests in [`deploy/kubernetes/`](../../deploy/kubernetes/) give you the S
 headless Service, probes and scrape annotations — **and stop there**: they mount no volume,
 gossip without TLS, and leave the gateway unauthenticated, so they are the demonstration
 profile, not this section's persistent one. Start from them and add the two requirements
-above plus [production-readiness.md](production-readiness.md)'s gates; and see
+above plus [before go-live](../operate/before-go-live.md)'s gates; and see
 [`deploy/terraform/`](../../deploy/terraform/) to provision the EKS/GKE cluster they run on. **AWS/GCP/bare metal:** an instance/ECS-task
 per node with a stable address (Elastic IP / internal DNS) + a durable disk (EBS /
 PD) for `auto_cert_dir` + WAL; a sample systemd unit is just `ExecStart=mycelium`
 with the `GOSSIP_*` env in the unit's `Environment=`. Elastic membership (add/remove
-nodes) is then driven by [dynamic-scaling.md](dynamic-scaling.md) — the governors
+nodes) is then driven by [tuning and scaling](../operate/tuning-and-scaling.md) — the governors
 self-heal the count; the substrate needs no orchestrator hook.
 
 ## Sizing & tuning
 
 Most defaults auto-derive from cluster size (WS-C). For large clusters or
-constrained nodes, [tuning.md](tuning.md) covers `gossip_shards`,
+constrained nodes, [tuning and scaling](../operate/tuning-and-scaling.md) covers `gossip_shards`,
 `writer_channel_depth`, health/anti-entropy intervals, and
 `GOSSIP_MAX_ACTIVE_CONNECTIONS` (the partial-mesh cap that avoids the O(N²)
-connection ceiling). These can be set live — see [dynamic-scaling.md](dynamic-scaling.md).
+connection ceiling). These can be set live — see [tuning and scaling](../operate/tuning-and-scaling.md).
 
 ## Restart behaviour
 
@@ -213,7 +218,7 @@ What a write acknowledgement means is the one operator decision:
 
 | `sync_mode` | Meaning of an acked write | Cost |
 |---|---|---|
-| `Flush` | the write returns after the record's `fdatasync`; a stopped WAL writer or disk error is **logged at `warn`** — plain `set`/`set_async` do not surface it (their `bool` is the gossip-queue result). Consensus commits and leases *do* surface it, on the commit's receipt, and **any write can ask for a receipt** — see below. Records the node *receives* are synced too, by the writer's batch, but its connection reader does not wait for that sync before the next frame | ~1 ms/write on SSD |
+| `Flush` | `set_async` and the receipt calls return after the record's `fdatasync`, or after `wal_ack_timeout_ms`; plain `set` does not wait; a stopped WAL writer or disk error is **logged at `warn`** — plain `set`/`set_async` do not surface it (their `bool` is the gossip-queue result). Consensus commits and leases *do* surface it, on the commit's receipt, and **any write can ask for a receipt** — see below. Records the node *receives* are synced too, by the writer's batch, but its connection reader does not wait for that sync before the next frame | ~1 ms/write on SSD |
 | `Async` (default) | OS-buffered; the last few writes can be lost on power failure | none |
 | `Os` | no explicit sync — development only; the writer treats it exactly as `Async`, so the guarantee `persist.sync_mode` reads `not_configured` and `secure-single-domain` refuses it | none |
 
@@ -239,7 +244,7 @@ bounded; the snapshot pass raises the node's opacity for its duration. Since v2.
 keeps the records it has taken and writes them when the disk is back. Set every client's and load balancer's timeout above it and
 [`gossip_room_timeout_ms`](../reference/configuration.md#gossip_room_timeout_ms) together, 7 s with the defaults, or the
 answer never arrives. A snapshot of a large store does the same on a healthy
-disk: [size the bound for the store](tuning.md#wal-ack-timeout-sizing). Alert on `gossip_local_write_wait_timeouts_total`.
+disk: [size the bound for the store](../operate/tuning-and-scaling.md#wal-ack-timeout-sizing). Alert on `gossip_local_write_wait_timeouts_total`.
 
 **A failed append stops the writer** (since 2026-10-09): after a write error (`ENOSPC`, `EIO`) the WAL
 writer refuses every later append — `Err` to a caller awaiting one, `local_durability: "failed"` on a
@@ -391,7 +396,7 @@ degraded — each was running without the protection it was configured for, so c
 | 2.25.0 | `http_port` or `[gateway_tls]` is set in a build without `gateway` | run no gateway while advertising its port |
 | 2.32.0 | the gateway binds a non-loopback `http_addr` (`0.0.0.0`, `::`, a LAN address) with no credential model and `gateway_allow_unauthenticated` unset | serve every gateway route to anyone who could reach the port |
 
-Each refusal names the setting; the Dev view is [error-handling.md](../guide/error-handling.md) §
+Each refusal names the setting; the Dev view is [errors, tests and habits](../develop/building-on-it.md) §
 *Start refusals*, the persistence ones are [above](#persistence-modes).
 
 ## Backup & restore

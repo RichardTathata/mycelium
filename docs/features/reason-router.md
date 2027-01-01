@@ -61,11 +61,11 @@ adapter ([knowledge layer](knowledge-layer.md)).
 
 ## See it work
 
-The [example index](../../examples/README.md#the-capability-matrix) lists
-[`fleet_reasoning`](../../examples/README.md#the-capability-matrix): a three-node co-op where a coordinator's model calls
-are routed and failed over, its reasoning traced and replayed, and a model dependency awaited. CI runs it against a
-mock engine. [`reason_node`](../../examples/README.md#the-capability-matrix) and
-[`reheal_node`](../../examples/README.md#the-capability-matrix) keep a gateway up for the Python side.
+[Ask for a model, and not for a machine](../examples/fleet-reasoning.md) shows it as a moving diagram and walks through
+the code of [`fleet_reasoning`](../../examples/README.md#the-capability-matrix), which CI runs on every change with
+an echo in place of a model. [`reason_node`](../../examples/README.md#the-capability-matrix) and
+[`reheal_node`](../../examples/README.md#the-capability-matrix) keep a gateway up for the Python side
+([Carry on with a conversation on another machine](../examples/langgraph.md)).
 
 ## What it guarantees, and what it does not
 
@@ -88,11 +88,63 @@ mock engine. [`reason_node`](../../examples/README.md#the-capability-matrix) and
 - **Evidence:** the ledger row
   [a routed model call is decided per candidate](../operations/what-is-proven.md#routed-model-call-decided-per-candidate).
 
+### What a provider says about its model
+
+The ad is a plain attributed capability, so any key
+is *expressible*; `mycelium_reason::llm_meta` fixes the names, types, and sources that mean the
+same thing fleet-wide, so a constraint written on one node matches an ad written on another:
+
+| attribute | type | source |
+|---|---|---|
+| `ctx_window` | Integer | engine (`/api/show`) or profile |
+| `family` | Text | engine or profile |
+| `engine` | Text | serve side: `ollama` · `lmstudio` · `openai` · `echo` |
+| `warm` | Bool | engine process list — weights resident now (a cold model pays its load first) |
+| `vram_used_mb` | Integer | engine process list |
+| `vram_free_mb` | Integer | embedder-measured (`nvidia-smi`, Metal) — engines do not report it |
+| `tokens_per_sec` | Float | embedder-measured decode throughput |
+| `param_size` · `quant` | Text | engine (`/api/show`) |
+| `locality` | Text | serve side: `in_domain` (an engine on this fleet) · `external` (the backend calls off the mesh) — `ModelProfile::in_domain()` / `external()`; what an inference-routing policy decides on ([guide 20](../guide/20-authorising-actions.md#deciding-where-data-may-go-inference-routing-as-policy)) |
+
+Static attributes ride the profile (`ModelProfile::new(m).with(llm_meta::CTX_WINDOW, …)`);
+dynamic ones are re-advertised by `ModelReg::refresh_meta`, which retracts the old ad and
+*observes* the retraction before publishing the new one. The **Ollama
+collector** (feature `ollama`: `OllamaProbe` + `spawn_meta_refresher`) fills the vocabulary
+from a local daemon — `/api/ps` for `warm`/`vram_used_mb`, `/api/show` for the statics — and
+keeps the ad current. The `ollama_serve` example is the whole story in one binary: serve a
+local model into the mesh with a live ad and the façade, on as many machines as you like.
+
+### How calls in flight are counted
+
+The pheromone is the provider's self-report and reaches you a
+gossip hop after it changes; between your dispatch and that update, the only evidence a
+provider is busier than its trail says is what *you* sent it. So each call the router has
+open against a provider counts as a **node-local reservation** weighted into the rank
+(`RouterConfig::reservation_weight`, default 0.1). Without it, N concurrent callers on one node
+read the same stale fill and — via the deterministic id tiebreak — all pick the same provider.
+The reservation is never gossiped and never written as a pheromone: local knowledge composed
+with the shared medium, not a global schedule.
+
+### The OpenAI-compatible door
+
+`POST /gateway/reason/v1/chat/completions`
+and `GET /gateway/reason/v1/models` speak the OpenAI chat wire shape, so any OpenAI-speaking
+client becomes a mesh client by changing its base URL to
+`http://node:port/gateway/reason/v1` (when the gateway is token-protected, the gateway bearer
+is its API key). The `model` field is the `llm/{model}` capability; the call is routed exactly
+as `/route` routes it. Mapping, honestly: the last `user` message is the prompt skill's
+`input`, `system` messages join into context `system`, earlier turns render into context
+`history` (a template that wants them says `{{system}}`/`{{history}}`); `max_tokens` and
+`temperature` are bound by the serving template, not the request; `stream: true` is honoured
+as a one-chunk SSE stream (the mesh RPC is not streamed); `usage.total_tokens` is what the
+backend reported and the prompt/completion split is unknown — so `prompt_tokens` /
+`completion_tokens` are **absent**, not `0`, and `mycelium.usage.split_known` is `false`.
+
 ## Go deeper
 
-- **Guide:** [15, reasoning and LangGraph](../guide/15-reasoning-and-langgraph.md), including
-  [§ The three differentiators](../guide/15-reasoning-and-langgraph.md#the-three-differentiators-mycelium-reason-tier-3) and
-  [§ Honest limits](../guide/15-reasoning-and-langgraph.md#honest-limits).
+- **Guide:** [use Python, TypeScript or an agent framework](../develop/sdks-and-frameworks.md), including
+  [several nodes with the same model](../develop/tools-and-agents.md#several-nodes-with-the-same-model) and
+  [§ Honest limits](../develop/sdks-and-frameworks.md#limitations).
 - **Runbook:** [companions](../operations/companions.md).
 - **Design:** [`plans/mycelium-reason.md`](../plans/mycelium-reason.md).
 - **Code:** [`mycelium-reason/src/`](../../mycelium-reason/src/lib.rs) (`route.rs`, `http.rs`, `trace.rs`, `blob.rs`,

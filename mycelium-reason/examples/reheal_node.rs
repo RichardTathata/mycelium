@@ -200,8 +200,10 @@ async fn main() {
 async fn reheal(agent: Arc<GossipAgent>, store: Arc<FsBlobStore>, model: String, blob_dir: String) {
     // The real demand signal: a gossiped `req/{node}/llm/{model}` requirement. Held for the
     // task's life — dropping it retracts the demand.
+    // ANCHOR: need
     let _dep = require_model(&agent, &model, Duration::from_secs(5));
     let mesh = MeshBlobStore::new(Arc::clone(&agent), Arc::clone(&store), Duration::from_secs(10));
+    // ANCHOR_END: need
     // A run id is one bounded segment (`validate_run_id`); a model name may carry `/`, which is folded.
     let run_id: String = format!("reheal-{model}").chars().map(|c| if c == '/' { '-' } else { c }).collect();
     let trace = TraceRecorder::new(Arc::clone(&agent), run_id).expect("one bounded segment");
@@ -231,6 +233,7 @@ async fn reheal(agent: Arc<GossipAgent>, store: Arc<FsBlobStore>, model: String,
             // The BRIDGE: the fetched artifact becomes a live, mesh-invocable prompt skill
             // on B. Echo fixture — EchoBackend, not the fetched bytes as a real model (see
             // the module doc); the seam is what is exercised.
+            // ANCHOR: bridge
             let reg = serve_model(
                 &agent,
                 echo_profile(&model),
@@ -239,6 +242,7 @@ async fn reheal(agent: Arc<GossipAgent>, store: Arc<FsBlobStore>, model: String,
             )
             .await
             .expect("bridge serve_model failed");
+            // ANCHOR_END: bridge
 
             let waited_ms = started.elapsed().as_millis() as u64;
             trace.record(

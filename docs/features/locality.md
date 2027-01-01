@@ -41,7 +41,8 @@ A node declares its path in configuration; the ranking and the gate are asked fo
 
 ## See it work
 
-No runnable example exists. The tests run each part on its own:
+[Ask one library or all of them](../examples/seed-exchange-calls.md) ranks three providers by what their paths share, in
+the code of [`seed_exchange_calls`](../../examples/README.md#the-capability-matrix), which CI runs on every change. The tests run each part on its own:
 `a_restart_without_a_locality_retracts_the_one_it_left_behind` and
 `a_stale_locality_arriving_after_a_restart_without_persistence_is_withdrawn`, in
 [`src/lib_tests.rs`](../../src/lib_tests.rs), write and withdraw a node's path at a started node;
@@ -70,7 +71,7 @@ commits a two-node, two-zone vote through the gateway whose proposer runs no lis
 - **The Hard gate.** Under `enforcement = "Hard"`, a `group_propose` whose quorum is met but whose voters
   show fewer than `spread_min_distinct` distinct segments at `spread_depth` is not committed: it ends
   `TopologyUnsatisfied` (`CommitError::TopologyUnsatisfied` from the receipt form;
-  [guide 04 § Dev Notes](../guide/04-consensus.md#dev-notes)). The gateway's group proposals read the same
+  [agree where only one answer may stand](../develop/agreeing.md#ask-for-a-spread)). The gateway's group proposals read the same
   `topology_policies[group]` (`overlay_make_engine`, [`src/agent/http/overlay.rs`](../../src/agent/http/overlay.rs)):
   `POST /gateway/overlay/elect`, and the lock and consistent-write routes when they decide in an electorate group
   with a policy, answer **409** `topology_unsatisfied`
@@ -86,10 +87,10 @@ commits a two-node, two-zone vote through the gateway whose proposer runs no lis
   owner has a path configured — *bounded, not detected*
   ([owner-signed-records](../wiki/dev/owner-signed-records.md)). An owner with **no** path withdraws any live record
   under its own key, at start and whenever one lands, with a tombstone stamped after the record; each withdrawal the
-  store applies is counted on `/stats` `locality_withdrawals` ([reading /stats](../operations/observability.md#reading-stats))
+  store applies is counted on `/stats` `locality_withdrawals` ([reading /stats](../operations/metrics.md#reading-stats))
   and `mycelium_locality_withdrawals_total`. The start-time withdrawal comes before the metrics recorder is installed,
   so it shows on `/stats` only, and the metric is summed over every node in the process
-  ([metrics.md § Node lifecycle](../operations/metrics.md#node-lifecycle);
+  ([metrics.md § Node lifecycle](../operations/metrics.md#the-store);
   [§220](../guide/deprecations.md#220-a-withdrawal-of-this-nodes-own-locality-is-counted-and-its-log-line-rate-limited-2430-housekeeping-after-er38)).
   The path is written once at start and not refreshed; a clean shutdown tombstones it.
 - **Not built:** `prefer_shared_depth` in a topology policy is parsed and
@@ -103,9 +104,9 @@ commits a two-node, two-zone vote through the gateway whose proposer runs no lis
 
 ## Go deeper
 
-- The guide: [02 § Locality-Aware Resolution](../guide/02-capabilities.md#locality-aware-resolution) and the Hard
-  topology note in [04 § Dev Notes](../guide/04-consensus.md#dev-notes); the operator's runbook for a refused commit,
-  [diagnostics § Consensus refused](../operations/diagnostics.md#consensus-refused--topology_unsatisfied).
+- The guide: [call a service by what it does](../develop/service-calls.md#prefer-somebody-near) and the Hard
+  topology note in [agree where only one answer may stand](../develop/agreeing.md#ask-for-a-spread); the operator's runbook for a refused commit,
+  [diagnosing](../operate/diagnosing.md#consensus-refused--topology_unsatisfied).
 - The withdrawal's plan row: [external-engineering-review-2026-11-26](../plans/external-engineering-review-2026-11-26.md)
   (ER38, R11-05). No design record; the code is the record.
 - Code: [`locality.rs`](../../mycelium-core/src/locality.rs), the cache in

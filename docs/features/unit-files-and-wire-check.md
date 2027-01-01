@@ -30,7 +30,7 @@ This feature is turned on in code: the check is in the `mycelium` binary, and a 
 
 - `mycelium wire-check <units-dir> [--library <dir>] [--schemas <dir>] [--format text|json|dot] [--strict-deployed]
   [--no-authority]` — a file that does not load exits 2 naming the field
-  ([capability lifecycle § Check](../operations/capability-lifecycle.md#2--check--before-anything-runs)); an option
+  ([capability lifecycle § Check](../operate/declaring-a-fleet.md#check-them-together)); an option
   given without its value (a trailing `--library`, `--schemas`, `--revision` or `--format`) exits 2 naming it rather
   than checking without it ([deprecations § 172](../guide/deprecations.md#172-an-option-that-takes-a-value-and-has-none-is-a-usage-error-2410-engineering-review-er47)).
   `--format dot` names each node by its kind and name (`unit:`, `group:`, `artifact:`, `lane:`, one `unbound:…` per
@@ -49,7 +49,7 @@ This feature is turned on in code: the check is in the `mycelium` binary, and a 
 The [example index](../../examples/README.md#the-capability-matrix) lists
 [`compare_stem_observations`](../../examples/README.md#the-capability-matrix): [`first_stem_fleet`](../../examples/README.md#the-capability-matrix)'s exported
 wire-check report beside one observer's snapshot of who provides `demo/echo` — what would bind against what did. CI
-runs it, and the [sixth tutorial](../guide/tutorials/06-declared-versus-observed.md) walks it.
+runs it, and [declared versus observed](../audit/declared-versus-observed.md) walks it.
 
 ## What it guarantees, and what it does not
 
@@ -127,11 +127,54 @@ runs it, and the [sixth tutorial](../guide/tutorials/06-declared-versus-observed
 - **Evidence:** the ledger row
   [the declared fleet checks offline and runs as stem nodes](../operations/what-is-proven.md#declared-fleet-checks-offline-runs-stem).
 
+### Findings, flags and exit codes
+
+| Kind | Severity |
+|---|---|
+| `unwired requirement` — no declared capability satisfies the filter | error |
+| `schema-only mismatch` — it matches except for `schema_id` | error |
+| `type-cross constraint` — a constraint's value type can never compare with the offered attribute | error; a warning when an artifact a unit could host matches the filter (a proposed one only where a host names a reviewer) |
+| `empty group` — nothing satisfies the group's filter | error |
+| `unknown schema` — a `schema_id` the schema directory does not define (only with `--schemas`) | error |
+| `group requires unmet` — a group's `requires` binds to nothing | error |
+| `orphan lane` — consumed and never produced, or the reverse | error |
+| `unhostable entry` — an artifact would satisfy the filter but no `[hosts]` can take it, and nothing else binds the edge. A host can take it only if its kind and budget fit **and** a trusted key is bound to the artifact's namespace or `ns/name` in `publisher_namespaces`, or it accepts unsigned entries. A description names no signer, so a host counts when **any** trusted key is bound there; a line signed by a key bound nowhere, or elsewhere, is still refused at run time (`namespace_not_bound`). | error |
+| `unacceptable proposal` — a **proposed** artifact would satisfy the filter, but no unit that could host it names a `trusted_reviewers` key, so it never loads for real; reported only when nothing else binds the edge | error |
+| `presence unhostable` — a `[[presence]]` floor cannot be met (it counts every unit that could host a matching artifact — a proposed one only where the unit names a reviewer; the finding names those that do not declare the band, which do not fill it at run time) | error |
+| `presence met by undeclared hosts` — a `[[presence]]` floor is met only by counting hosts that do not declare the band | warning |
+| `presence bands overlap` — two `[[presence]]` bands, at least one capped, can match the same providers | warning |
+| `unauthorisable edge` — no declared rule and mandate could admit the call; for a hosted component, no rule of a unit that could host it admits a calling node | error |
+| `would bind by provisioning` — no deployed provider, but a hostable artifact matches | warning; error with `--strict-deployed` |
+| `would bind after acceptance` — as above, but the artifact is **proposed** and loads only into a shadow lane until accepted, on the hosts that name a `trusted_reviewers` key | warning; error with `--strict-deployed` |
+| `ungoverned edge` — the requirer declares no mandate and no rule while other units do | warning |
+| `node-decided edge` — an edge to a hosted component is admitted only by a rule or mandate naming the requirer's unit principal, where its provider decides the calling node (`node:{sender}`): a provider built from `[authority]` refuses the call | error |
+| `host-dependent edge` — of the units that could host a component, one's own rules admit the call and another's do not | warning |
+| `mandate-dependent edge` — the rule that would admit a hosted edge requires a mandate scope; a provider built from `[authority]` entitles no authority to one, and refuses | error |
+| `unranked ranking` — a ranking on an attribute no matching capability carries | warning |
+| `single provider` — exactly one possible provider | warning |
+
+Flags (`mycelium wire-check <units-dir> --help`):
+
+| Flag | Effect |
+|---|---|
+| `--library <dir>` | read every `*.toml` in `<dir>` as an artifact description |
+| `--schemas <dir>` | the [schema](../develop/logs-and-schemas.md#publish-a-schema) directory; every declared `schema_id` must name a `.json` file in it |
+| `--format text\|json\|dot` | text (default), the versioned JSON declaration document, or a Graphviz picture |
+| `--strict-deployed` | the two *would bind* warnings become errors |
+| `--no-authority` | skip the authority overlay (`unauthorisable edge`, `ungoverned edge`, `node-decided edge`, `host-dependent edge`, `mandate-dependent edge`, `unissuable grant`) |
+| `--revision <rev>` | the revision stamped on the JSON; defaults to `git rev-parse HEAD` in the units directory |
+
+Exit codes: **0** no errors, **1** at least one error, **2** a usage error or a file that does not
+load. The JSON output's schema is [`docs/reference/declaration.schema.json`](../reference/declaration.schema.json)
+(`$id` `mycelium.design/declaration/1`); a field removed, renamed or made required is a new schema version, a
+field added is optional and keeps it. Put the check
+in CI beside the schema gate: a red check stops a merge.
+
 ## Go deeper
 
-- **Guide:** [tutorial 2, code to declarations](../guide/tutorials/02-code-to-declarations.md) and
+- **Guide:** [tutorial 2, code to declarations](../operate/declaring-a-fleet.md) and
   [20 § Checking authority before deployment](../guide/20-authorising-actions.md#checking-authority-before-deployment-the-wire-check-overlay).
-- **Runbook:** [capability lifecycle](../operations/capability-lifecycle.md) (declare, check, deploy).
+- **Runbook:** [capability lifecycle](../operate/capability-lifecycle.md) (declare, check, deploy).
 - **Design:** [`plans/design-time-tooling.md`](../plans/design-time-tooling.md).
 - **Code:** [`src/wire_check.rs`](../../src/wire_check.rs) and [`src/capability_config.rs`](../../src/capability_config.rs);
   the reference is [`unit-file.md`](../reference/unit-file.md).

@@ -29,6 +29,8 @@ Reads the checked-in registry, docs/features/registry.toml, and fails on:
   h. P2: an example-index row for a feature recorded `example = "none"`, an `example` not in the index or with no
      CI status, and a page whose *See it work* does not match what the registry records;
   i. a page that does not link every id its registry entry lists;
+  k. a `plans` entry of the registry that names no plan file, no anchor in it, or no row of it (the plan rows that bear
+     on a feature stand there and never on its page: /doc-coverage reads them);
   j. the adapter contract (adopter-surface X7): docs/reference/adapter-contract.md has a row for every adapter
      `src/adapter_contract.rs` declares, every row has one cell per property reading carried / not carried / not
      applicable, every *carried* cell names a test that exists in the file it links (a Rust `fn`, a pytest `def`, a
@@ -64,7 +66,8 @@ NOT_PAGES = {'README.md', '_template.md', 'registry.toml'}
 SECTIONS = ['What it is', 'When to use it, and when not', 'Turn it on', 'See it work',
             'What it guarantees, and what it does not', 'Go deeper']
 SOURCES = ('concept', 'guarantee', 'rule', 'unit', 'cargo', 'companion-guarantee', 'crate')
-FEATURE_KEYS = {'name', 'page', 'example', 'example_watch', 'ids', 'links'}
+FEATURE_KEYS = {'name', 'page', 'example', 'example_watch', 'ids', 'links', 'plans'}
+PLAN = re.compile(r'(docs/plans/[\w./-]+\.md)(?:#([\w-]+)| ([A-Z]{1,3}\d{0,2}[a-z]?(?:-[A-Z])?))?')
 EXCLUSION_KEYS = {'reason', 'ids'}
 IN_CODE = 'This feature is turned on in code'
 NO_EXAMPLE = 'No runnable example exists'
@@ -395,13 +398,39 @@ def check_shape(reg, errors):
             label = entry.get('name') or str(entry.get('reason', ''))[:50]
             for key in sorted(set(entry) - allowed):
                 errors.append(f'{REGISTRY}: {kind} "{label}" has an unknown key `{key}` (known: {", ".join(sorted(allowed))})')
-            for key in ('ids', 'links', 'example_watch'):
+            for key in ('ids', 'links', 'example_watch', 'plans'):
                 value = entry.get(key, [])
                 if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
                     errors.append(f'{REGISTRY}: {kind} "{label}": `{key}` must be a list of strings')
             for key in ('name', 'page', 'example', 'reason'):
                 if key in entry and not isinstance(entry[key], str):
                     errors.append(f'{REGISTRY}: {kind} "{label}": `{key}` must be a string')
+
+
+def plan_rows(text):
+    """The row ids a plan names where a row is: in a heading, or first in a table row."""
+    out = set()
+    for line in text.splitlines():
+        head = line if line.startswith('#') else (table_cells(line) or [''])[0]
+        out.update(re.findall(r'(?<![\w-])[A-Z]{1,3}\d{0,2}[a-z]?(?:-[A-Z])?(?![\w-])', head))
+    return out
+
+
+def check_plans(root, reg, errors):
+    """(k): each `plans` entry is a plan file, a file and an anchor, or a file and a row."""
+    texts = {}
+    for f in reg.get('feature', []):
+        for entry in strs(f, 'plans'):
+            m = PLAN.fullmatch(entry)
+            if not m or not (root / m[1]).is_file():
+                errors.append(f'{REGISTRY}: feature "{f.get("name")}": plans names `{entry}`, which is no plan (docs/plans/<file>.md, '
+                              f'with `#<anchor>` or a row)')
+                continue
+            text = texts.setdefault(m[1], read(root, m[1]))
+            if m[2] and m[2] not in slugs(text):
+                errors.append(f'{REGISTRY}: feature "{f.get("name")}": {m[1]} has no anchor `{m[2]}`')
+            if m[3] and m[3] not in plan_rows(text):
+                errors.append(f'{REGISTRY}: feature "{f.get("name")}": {m[1]} has no row `{m[3]}`')
 
 
 def real_pages(reg):
@@ -644,6 +673,8 @@ def check_page(root, feature, rows, fields, patterns, errors, tests_named):
         path = url.partition('#')[0]
         if not code or not path.endswith('.rs'):
             continue
+        if '/examples/' in path and code.group(1) == Path(path).stem:
+            continue  # an example is called by its file's name
         target = (root / rel).parent / path
         if not target.exists():
             continue
@@ -856,6 +887,7 @@ def check(root):
     check_anchored_rows(root, errors)
     rows, _ = pages_checked(root, reg, errors)
     check_examples(reg, rows, errors)
+    check_plans(root, reg, errors)
     check_indexes(root, reg, errors)
     return errors
 

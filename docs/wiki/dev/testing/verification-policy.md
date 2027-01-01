@@ -44,7 +44,9 @@ an auditor enumerated surfaces from the code instead of the description:
    the PR before merge.
 5. **A feature's page changes with the feature.** A PR that adds or changes a feature adds or updates its page
    under [`docs/features/`](../../../features/README.md) and its entry in
-   [`registry.toml`](../../../features/registry.toml), and the independent reviewer of rule 4 checks both. One
+   [`registry.toml`](../../../features/registry.toml), and the independent reviewer of rule 4 checks both. A limit
+   on the page is a present-tense **Limitation** linked to its `what-is-proven.md` row; the plan rows that bear on the
+   feature stand in the entry's `plans` key, which the gate resolves and `/doc-coverage` reads. One
    exception, stated in the PR: a change that leaves the page true needs no edit, and the PR says why. A new
    feature lands with its page in the same PR: the gate refuses an entry at `page = "todo"`. **What the gate can see:** `scripts/check-feature-pages.py` reads ids from seven
    sources — the concepts glossary, the guarantee and rule catalogues, the unit-file keys, every workspace crate's
@@ -195,11 +197,11 @@ whose `kind()` is the one definition of the reader-page scope and whose docstrin
   a change edits: the author, or the release lead, removes the history in a line they touch. Run on the last three
   release merges, it would have failed each (5–8 findings: the old `#N`, `§N` and `(2.41.0;` on the lines each release
   rewrote), which is now intended: a release removes a stamp rather than swapping `(unreleased; …)` for a version. A rename within the scope adds no
-  lines; one into it from outside (or from `docs/features/`, held to less) counts whole, or a `git mv` from the wiki
+  lines; one into it from outside counts whole, or a `git mv` from the wiki
   would launder history onto a guide page. File names come from `--name-status -z`, hunks from a per-file diff read
   only after its first `@@`, so a C-quoted path or an added line starting `++ ` cannot drop a file.
 - **`--all`** counts the backlog per file and lists every allowance; it never fails. At its introduction: 1 159
-  strict findings, 582 held report-only on `docs/features/`, 136 reported, over 302 files.
+  strict findings, 582 more on `docs/features/`, 136 reported, over 302 files.
 - **Strict:** issue and PR numbers (`#N`, `PR N`, `issue N`, `pull request N`, GitHub URLs; a numbering such as
   "invariants #1 and #2" is not one), dates (ISO, month and year), plan-row ids within 60 characters of plan
   vocabulary ("table row" is not plan vocabulary), a letter row ("row S") or a plan named by its file
@@ -213,8 +215,7 @@ whose `kind()` is the one definition of the reader-page scope and whose docstrin
   "added / landed / since / as of" breaks the clause, so "supports batching, added in 2.30" is a stamp), a
   *Scheduled change* box, an install command. `<!-- history-ok: reason -->` at a line's end, with a reason of 12
   characters or more, allows that line only.
-- **Carve-outs:** `what-is-proven.md` is exempt (the evidence record); on `docs/features/` every rule only reports until
-  the feature-page contract PR rewrites the template, which still asks for plan rows (`REPORT_ONLY_PREFIXES`).
+- **Carve-outs:** `what-is-proven.md` is exempt (the evidence record).
 - **Not built:** the "Last updated", strike-through and dated-slug rules; library rustdoc (each crate joins with its
   refresh); the `what-is-proven.md` ledger check.
 

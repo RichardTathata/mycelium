@@ -1,0 +1,17 @@
+# the kitchen: one way to order, as a tool and as a skill, and who may use it.
+principal = "kitchen"
+
+[[capability]]
+ns       = "kitchen"
+name     = "order"
+ttl_secs = 60
+
+[[rule]]
+actor     = "dana"
+operation = "tools/call"
+resource  = "tool:kitchen.order"
+
+[[rule]]
+actor     = "dana"
+operation = "skill.invoke"
+resource  = "skill:kitchen/order"

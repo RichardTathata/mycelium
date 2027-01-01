@@ -72,13 +72,13 @@ CASES = (['clean-page-passes']
              'allowed-scheduled-change-box', 'scheduled-box-ends-at-blank-line', 'install-command',
              'release-pin-bump',
              # the feature pages: reported, never failing, until the feature-page contract changes
-             'features-reported-not-failing',
+             'features-fail-too',
              # example sources: only the `//!` header is a reader page
              'example-header-line', 'example-code-line', 'example-header-fence',
              # diff mode against --all
              'diff-ignores-untouched-lines', 'diff-sees-modified-line', 'edited-line-read-whole', 'release-swap-fails', 'diff-sees-committed-and-uncommitted',
              'untracked-ignored-by-default', 'untracked-with-flag', 'rename-within-scope-ignored',
-             'rename-into-scope-counts', 'rename-from-features-counts', 'plus-plus-content-line', 'quoted-path-added',
+             'rename-into-scope-counts', 'plus-plus-content-line', 'quoted-path-added',
              'quoted-path-modified', 'diff-base-argument', 'all-counts-never-fails', 'all-counts-clean-tree',
              'all-lists-allowances'])
 if sys.argv[1:] == ['--list']:
@@ -378,10 +378,10 @@ case('release-pin-bump')  # an install pin in a code block moves at a release an
 PIN = '# Install\n\n```toml\nmycelium = { git = "https://example.invalid/m", tag = "v2.44.0" }\n```\n\n```bash\nTAG=v2.44.0\n```\n'
 passes({'docs/guide/planted.md': PIN.replace('2.44.0', '2.45.0')}, base={'docs/guide/planted.md': PIN})
 
-# The feature pages: every rule reported, none failing (the template still asks for plan rows).
-case('features-reported-not-failing')
-out = noted('issue-ref', {'docs/features/planted.md': '# Planted\n\nClosed by row I4 (#1060) on 2026-12-21, in 2.44.0.\n'})
-assert '[plan-row]' in out and '[date]' in out and '[version-stamp]' in out, out
+# The feature pages are held like every reader page: a plan row goes in the registry's `plans` key.
+case('features-fail-too')
+fails('plan-row', {'docs/features/planted.md': '# Planted\n\nClosed by row I4 of the plan.\n'})
+fails('issue-ref', {'docs/features/planted.md': '# Planted\n\nClosed (#1060).\n'})
 
 # Example sources: only the `//!` header.
 EX = 'examples/planted.rs'
@@ -427,12 +427,6 @@ with Repo(base={WIKI: '## [2026-07-05] ingest | x\n\nFixed in #12 on 2026-07-05.
     git(repo.root, 'mv', WIKI, 'docs/guide/moved.md')
     code, out = repo.run()
     assert code == 1 and 'docs/guide/moved.md' in out and '[issue-ref]' in out, out
-case('rename-from-features-counts')
-with Repo(base={'docs/features/x.md': '# X\n\nThe limit is row I4 of the plan.\n'}) as repo:
-    (repo.root / 'docs/guide').mkdir(parents=True, exist_ok=True)
-    git(repo.root, 'mv', 'docs/features/x.md', 'docs/guide/x.md')
-    code, out = repo.run()
-    assert code == 1 and '[plan-row]' in out, out
 case('plus-plus-content-line')  # an added line that starts "++ " is content, not a file header
 LINES = [f'Line {i}.' for i in range(1, 13)]
 HEAD = list(LINES)
@@ -455,8 +449,8 @@ code, out = lint({}, base={**BASE, 'docs/operations/x.md': '# X\n\nUsed to fail 
                            'CHANGELOG.md': '# Changes\n\n- #1, 2026-01-01.\n'}, args=('--all',))
 assert code == 0, out
 assert 'docs/guide/planted.md' in out and 'docs/operations/x.md' in out and 'CHANGELOG.md' not in out, out
-assert 'docs/features/y.md: 0 strict, 2 held report-only' in out, out
-assert 'total: 5 strict, 2 held report-only' in out, out
+assert 'docs/features/y.md: 2 strict' in out, out
+assert 'total: 7 strict' in out, out
 case('all-counts-clean-tree')
 code, out = lint({}, base=page('Present tense only.'), args=('--all',))
 assert code == 0 and 'total: 0 strict' in out, out

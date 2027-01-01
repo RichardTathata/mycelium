@@ -1,0 +1,13 @@
+principal = "ledger"
+
+[[capability]]
+ns       = "office"
+name     = "ledger"
+ttl_secs = 30
+# ANCHOR: schedule
+[[schedule]]
+id          = "close-the-day"
+period_secs = 86400            # once a day
+phase_secs  = 75600            # at 21:00 UTC
+holders     = { ns = "office", name = "ledger" }   # only nodes that offer this take part
+# ANCHOR_END: schedule

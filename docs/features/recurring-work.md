@@ -53,8 +53,11 @@ the embedding application or, through the gateway, by an SDK agent.
 
 ## See it work
 
-No runnable example exists: the [example index's capability matrix](../../examples/README.md#the-capability-matrix)
-has no row for this feature. The tests, in [`src/schedule_tests.rs`](../../src/schedule_tests.rs):
+[Compare the fleet with its files](../examples/bike-depots.md) shows it as a moving diagram and walks through the
+code of [`bike_depots`](../../examples/README.md#the-capability-matrix), which CI runs on every change: three
+depots share a round, and it moves on when its holder stops.
+
+The tests, in [`src/schedule_tests.rs`](../../src/schedule_tests.rs):
 `two_holders_under_a_partition_give_one_effect_at_the_destination` (a real link cut at the frame layer: the other
 side holds once the holder's lease has left its view, never before),
 `a_missed_run_is_a_decision_in_the_trace_with_its_reason` (a holder's clock stepped five periods through the seam;

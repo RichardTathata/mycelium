@@ -412,7 +412,7 @@ impl<S: WikiStore + 'static> Wiki<S> {
     /// The change sink is deliberately **not** notified: a projection (e.g. `GitMirror`) keeps the
     /// erased content in its git *history*, so a tip-removal commit there would misrepresent the
     /// erasure — the projection side of the procedure is delete-the-mirror + `rebuild()`, per the
-    /// sink's documented erasure procedure and `docs/operations/data-erasure.md`.
+    /// sink's documented erasure procedure and `docs/audit/export-retention-erasure.md`.
     pub fn erase_page(&self, page: &str, label: &str) -> Result<bool, WikiError> {
         if !self.is_curator() {
             return Err(WikiError::Io(std::io::Error::other(

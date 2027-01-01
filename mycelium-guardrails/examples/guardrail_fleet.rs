@@ -147,8 +147,10 @@ async fn main() {
     // a region-north dispatch is admitted. Honest note: Tier A is *self-imposed* — this is an honest
     // north node declining to act outside its region; a malicious node could ignore its own
     // boundary (which is why the hard gate, Tier C, exists).
+    // ANCHOR: regions
     let _north_applied = apply(Policy::new().act_within_groups(["region-north"]), &north).await;
     let _south_applied = apply(Policy::new().act_within_groups(["region-south"]), &south).await;
+    // ANCHOR_END: regions
 
     // Subscribe on north BEFORE any emit, so the receiver exists when an admitted dispatch arrives.
     let mut north_rx = north.mesh().signal_rx(DISPATCH);
@@ -182,8 +184,10 @@ async fn main() {
     // legitimate assertion here precisely because the drop is a *non-event*: an admission-dropped
     // signal cannot be surfaced by waiting longer, only a delayed-but-admitted one could — and we
     // just proved (positive #1) that admitted region dispatches arrive fast.
+    // ANCHOR: elsewhere
     let _ = coordinator.mesh().emit(DISPATCH, SignalScope::Group("region-south".into()), b"south-surplus".to_vec());
     let dropped = tokio::time::timeout(Duration::from_secs(3), north_rx.recv()).await;
+    // ANCHOR_END: elsewhere
     assert!(
         dropped.is_err(),
         "north structurally IGNORES the region-south dispatch (boundary drop): unexpectedly got {dropped:?}"
@@ -211,11 +215,13 @@ async fn main() {
     // The planner's policy denies `wire_transfer` and budgets tool calls. The guard fires at the
     // agent's `→ Invoking{tool}` transition — self-imposed and transition-level (a side effect not
     // preceded by a policed transition would not be caught; the chapter states this honestly).
+    // ANCHOR: deny-tool
     let planner_applied = apply(
         Policy::new().deny_tools(["wire_transfer"]).tool_budget(5),
         &planner,
     )
     .await;
+    // ANCHOR_END: deny-tool
     let sm = planner_applied.state_machine();
 
     // A normal working step: Idle → Planning is fine.
@@ -229,11 +235,13 @@ async fn main() {
         .expect("the allowed tool 'match_surplus' is invocable");
 
     // The denied tool is refused at the transition with ToolDenied — Tier B firing.
+    // ANCHOR: blocked
     let verdict = sm.transition(ExecutionState::Invoking { tool: "wire_transfer".into() }).await;
     assert!(
         matches!(&verdict, Err(PolicyViolation::ToolDenied(t)) if t == "wire_transfer"),
         "the denied tool 'wire_transfer' is blocked at the transition: {verdict:?}"
     );
+    // ANCHOR_END: blocked
     println!("✓ Tier B: agent blocked from the denied tool 'wire_transfer' at its state transition");
 
     // ══ Act 3 — Tier C: an unauthorized caller is rejected at the provider gate, sealed, proven. ══
@@ -255,16 +263,20 @@ async fn main() {
 
     // The Tier-C gate in front of the settlement handler: authorized callers reach it; unauthorized
     // callers are dropped with a sealed `Invoke`/`Denied` and an error reply.
+    // ANCHOR: gate
     let _guard = guarded_rpc_serve(&settle_applied, SETTLE, move |agent, req| async move {
         agent.service().rpc_respond(&req, b"settled".to_vec());
     });
+    // ANCHOR_END: gate
 
     // The rogue node invokes → structurally stopped at the provider gate (error reply, not a hang).
+    // ANCHOR: stranger
     let rogue_reply = rogue
         .service()
         .rpc_call(settlement.node_id().clone(), SETTLE, b"pay-me".to_vec(), Duration::from_secs(10))
         .await
         .expect("the rogue call still gets a reply (an error), not a timeout");
+    // ANCHOR_END: stranger
     assert!(
         String::from_utf8_lossy(&rogue_reply).contains("unauthorized"),
         "the rogue caller is refused: {}",
@@ -294,10 +306,12 @@ async fn main() {
         .await,
         "the observer sees the provider's verified chain with the sealed rogue denial"
     );
+    // ANCHOR: proof
     let proof = prove_denials(&planner, settlement.node_id(), Some(&rogue_id));
     assert!(proof.chain.is_some(), "the provider's chain verifies");
     assert_eq!(proof.denials.len(), 1, "exactly one sealed rogue denial");
     assert_eq!(proof.denials[0].caller, rogue_id, "the sealed principal is the rogue caller");
+    // ANCHOR_END: proof
     assert_eq!(proof.denials[0].target, SETTLE, "the sealed target is the guarded settlement kind");
 
     println!("proof (reconstructed by a neutral observer node — the chain is readable fleet-wide):");

@@ -38,11 +38,13 @@ use mycelium::NodeId;
 use mycelium::election::{winner, Rule};
 
 /// The three single-writer rings a fully-provisioned co-op node would join.
+// ANCHOR: rings
 const RINGS: [&str; 3] = [
     "tuple/depot.primary",
     "blackboard/depot.primary",
     "wiki/depot.curator",
 ];
+// ANCHOR_END: rings
 
 /// What share of the single-writer roles does the busiest node hold?
 ///
@@ -59,11 +61,13 @@ fn concentration_pct(holders: &[String]) -> u64 {
 
 fn show(rule: Rule, nodes: &[NodeId]) -> Vec<String> {
     let mut holders = Vec::new();
+    // ANCHOR: choose
     for ring in RINGS {
         let w = winner(ring, nodes, rule).expect("a non-empty candidate set elects").to_string();
         println!("   {ring:28} → {w}");
         holders.push(w);
     }
+    // ANCHOR_END: choose
     holders
 }
 
@@ -77,6 +81,7 @@ fn main() {
 
     // ── Arm A — the rule that produced the pathology ────────────────────────────────────────
     println!("\n── A · lowest candidate id wins ──");
+    // ANCHOR: lowest
     let a = show(Rule::LowestId, &nodes);
     let a_pct = concentration_pct(&a);
     let a_distinct = a.iter().collect::<std::collections::HashSet<_>>().len();
@@ -84,11 +89,13 @@ fn main() {
 
     assert_eq!(a_distinct, 1, "the whole point: one rule, one candidate set, one winner");
     assert_eq!(a_pct, 100);
+    // ANCHOR_END: lowest
     println!("   ⚠ one node holds every single-writer role — and P2 (churn) and P6 (gaps)");
     println!("     both read this fleet as healthy, because neither looks at this axis");
 
     // ── Arm B — the ring's own name breaks the tie ──────────────────────────────────────────
     println!("\n── B · rendezvous: hash(ring, node) ──");
+    // ANCHOR: spread
     let b = show(Rule::Rendezvous, &nodes);
     let b_pct = concentration_pct(&b);
     let b_distinct = b.iter().collect::<std::collections::HashSet<_>>().len();
@@ -96,6 +103,7 @@ fn main() {
 
     assert!(b_distinct > 1, "rendezvous must not reproduce the single-holder outcome here");
     assert!(b_pct < a_pct, "concentration must fall");
+    // ANCHOR_END: spread
     println!("   ✓ the same candidates, spread — because the ring name participates in the order");
 
     // ── What is deliberately *not* claimed ──────────────────────────────────────────────────

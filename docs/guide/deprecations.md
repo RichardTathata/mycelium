@@ -2250,7 +2250,7 @@ the resource counts; a `@<node>` suffix on either side is not matched — the re
 `profile = "secure-multi-domain"` is new: `start()` refuses a node unless the twenty guarantees `secure-single-domain`
 rev 5 requires hold and the seven federation facts too — `fed.domain_enforced` (`domain_profile = "enforced"`), and
 on a node with an edge or clients `fed.pinned`, `fed.body_bound`, `fed.partner_slots`, `fed.caller_named`,
-`fed.catalogue_signed`, `fed.partner_egress` ([federation § Starting under `secure-multi-domain`](../operations/federation.md#starting-under-secure-multi-domain)).
+`fed.catalogue_signed`, `fed.partner_egress` ([federation § Starting under `secure-multi-domain`](../features/multi-domain-profile.md#what-each-guarantee-asks-for)).
 `secure-single-domain` is **unchanged** (rev 5), and no node changes behaviour unless it selects the new profile.
 
 **What a reader of the report sees change.** Every node's report gains ten entries in the `federation` subsystem —
@@ -2280,7 +2280,7 @@ keeps working once the page is served on that port.
 that origin: `gateway_cors_origins = ["http://127.0.0.1:8099"]` (or `GOSSIP_GATEWAY_CORS_ORIGINS`). The setting is
 **off by default** and changes nothing for a node that does not set it — no response carries
 `Access-Control-Allow-Origin`. Set, it answers only `GET`/`HEAD` on the read-only routes
-([observability § Cross-origin reads](../operations/observability.md#cross-origin-reads-gateway_cors_origins)), and the
+([observability § Cross-origin reads](../operate/watching-the-fleet.md#look-at-all-nodes-at-once)), and the
 bearer still decides every read. `validate()` refuses `*`, `null`, an entry with a path, query, fragment, credentials,
 uppercase, a default port or any form a browser would not send, and a non-empty list on a node with no `http_port`,
 naming `gateway_cors_origins`; `start()` refuses a non-loopback origin on a gateway with no credential model.
@@ -2327,7 +2327,7 @@ pin, refusing a CA certificate and a file that carries a private key. `mycelium:
 A gateway's `/a2a` now serves each federated credential **once**: the same signed bytes presented again are refused
 `-32003` (`Replayed`), and while a partner's window is full a credential expiring no later than the oldest one it had
 to forget is refused `-32004` (`ReplayUndecidable`). Before, the edge kept no record and served a captured credential
-as often as it was sent inside its lifetime ([federation § A credential is one call](../operations/federation.md#a-credential-is-one-call-replays)).
+as often as it was sent inside its lifetime ([federation § A credential is one call](../features/federation.md#a-credential-is-one-call-replays)).
 `FederationClient` now mints each credential with a strictly later `issued_at_ms` than its last, and puts a random
 JSON-RPC `id` in each call's body (it was `1`). **Any answer spends a credential:** one `/a2a` refused before its
 dispatch, presented again, is refused `-32003` `AlreadyAnswered` (counted apart from replays,
@@ -2654,7 +2654,7 @@ restart, which a bulk fetch refuses once the old key is revoked).
   holds up to this much per in-flight fetch, and keeps it while the handler runs; while `max_concurrent_bulk_handlers`
   (64) is non-zero that bounds the total, and at `0` (unlimited) nothing does.
 - A `BulkError::Timeout` can now be permanent: a responder that refuses the fetch sends nothing back. Do not retry it
-  blindly; read the responder's `bulk_fetches_refused` and its log (`docs/guide/error-handling.md`).
+  blindly; read the responder's `bulk_fetches_refused` and its log (`docs/develop/building-on-it.md`).
 - Code that matches `BulkError` exhaustively: it is `#[non_exhaustive]`, so a `_` arm already covers
   `PayloadTooLarge`. Code that builds a `GatewayTlsConfig` with an exhaustive struct literal: add
   `bulk_ca_pem_path` or `..Default::default()`. `GossipConfig` gained `max_bulk_payload_bytes` and `SystemStats`
@@ -9821,7 +9821,7 @@ the gate (not built); `sys/topology-override/{group}` still lifts it; the status
 
 **What you do.** Treat **409** `topology_unsatisfied` as the library's `TopologyUnsatisfied`: restore nodes in the
 missing domains, or relax the group with `POST /gateway/govern/topology-override {"group": "G", "override": true}`
-([diagnostics § Consensus refused](../operations/diagnostics.md#consensus-refused--topology_unsatisfied)).
+([diagnostics § Consensus refused](../operate/diagnosing.md#consensus-refused--topology_unsatisfied)).
 
 - ***Check:*** `cargo test --lib --features tls,metrics -- the_gateway_applies_the_nodes_topology_gate_as_the_library_does
   the_elect_route_answers_topology_unsatisfied_under_a_hard_policy the_gateway_self_vote_carries_this_nodes_locality_into_the_gate`.
@@ -12151,7 +12151,7 @@ form existed for proposers that predate the bound vote. A 3.0 fleet has neither.
 **Who is affected.** The table's row above. An operator who opted out because an electorate's voters cannot dial its
 proposer loses that remedy: such votes flood, at about 1.7× the group scope's sends as measured (§229's degraded
 cases). Fix the path or the proposer's connection caps, or propose from a member the others can dial
-([tuning § electorate routes](../operations/tuning.md#electorate-routes)).
+([tuning § electorate routes](../features/consensus-electorates.md#electorate-routes)).
 
 **What you do.** Delete the key and the variable from every node's configuration before starting 3.0.0. Lower what you
 expect of `gossip_signals_delivered_total{kind="consensus.vote"}` by one signal for each vote admitted. The kind also
@@ -12576,10 +12576,10 @@ domain without a signing key needs one.
 **What you do.**
 
 1. **Before the window: every domain has an Ed25519 signing key, and every partner holds its public half.** A domain that only
-   provides may never have made one: it served unsigned catalogues. Make it ([one command](../operations/federation.md#standing-a-partner-up)),
+   provides may never have made one: it served unsigned catalogues. Make it ([one command](../features/federation.md#standing-a-partner-up)),
    and send the public half over a channel other than the link. A domain that calls has one already, and its partners hold it in their trust bundles.
 2. Agree one window with every partner and upgrade every gateway and every process that holds a `FederationClient`
-   ([runbook](../operations/federation.md#partners-upgrade-together)). The Python and TypeScript SDKs need no change: the
+   ([runbook](../features/federation.md#partners-upgrade-together)). The Python and TypeScript SDKs need no change: the
    node signs.
 3. Check that each partner's client names your domain exactly as your edge does. A difference that went unnoticed before is
    refused now.
@@ -12701,7 +12701,7 @@ unknown never carries.
 write. On a healthy disk that passes the default bound at about 600 MB of store for a disk that writes 125 MB a second, and
 each such snapshot then answers `unknown` to the writes behind it. The log line, the receipt's detail and `/stats`
 `local_write_wait_timeouts_behind_snapshot` say so. **Set `wal_ack_timeout_ms` above the size of the store divided by the
-rate of the disk** ([sizing](../operations/tuning.md#wal-ack-timeout-sizing)), and the clients' timeouts above that.
+rate of the disk** ([sizing](../operate/tuning-and-scaling.md#wal-ack-timeout-sizing)), and the clients' timeouts above that.
 
 **How long a verb can take.** A verb that writes more than one record waits for each; one wait that runs out ends it. So a log
 that does not answer at all costs one bound, and the longest is a log that answers each record just inside its bound. That
@@ -13046,7 +13046,7 @@ An alert on `mycelium_consensus_timeouts_total{reason="contended"}` or on `504` 
 the general default of 30 s. A `timeout` you gave the client stands for all of them, 30 s included: raise it above 38 s, or leave it out.
 
 Code that took `AlreadyDecided` as "my value stands" was wrong in the fourth case and is right now; give `Superseded` the branch it
-needs. Do not remove a retry on `Timeout`: it is still right ([guide 04](04-consensus.md#when-several-propose-at-once)).
+needs. Do not remove a retry on `Timeout`: it is still right ([guide 04](../develop/agreeing.md#decide-a-value)).
 
 **Will the compiler tell me?** No.
 
@@ -13529,13 +13529,13 @@ and one key in two fleets, what was signed in the one counted in the other.
   stolen, its owner had no way back for a record a reader held. The new signature now takes the place of one that no longer counts.
 - **A record under a stolen key counts for nothing, whatever its date**
   ([§277](#277-a-replaced-key-ends-by-itself-and-a-stolen-one-needs-a-time-300)): [what an honest node does
-  then](23-knowledge.md#after-a-key-is-stolen), **its withdrawals and replacements first**. Until then support it had
+  then](../features/knowledge-layer.md#after-a-key-is-stolen), **its withdrawals and replacements first**. Until then support it had
   withdrawn stays out at readers that held the withdrawal before (`Exclusion::WithdrawnUnderStolenKey`).
 - **A checkpoint a thief moved gives way** to a head under the present key, as `HeadVerdict::ReplacedAfterTheft`, counted. The reader keeps what it
   held, and [tenure rules](21-mandates.md) decide nothing from such a stream until its heads pass that one again.
 - **A key the member replaced counts for what it said until then.** A record dated later is refused as `after_key_ended`. A head and a cohort
   declaration say how things are now and need the present key. After a rotation or a start, send
-  [`own_knowledge_heads()`](23-knowledge.md#after-a-rotation-and-after-a-start) again; until then readers refuse the old copies by name.
+  [`own_knowledge_heads()`](../features/knowledge-layer.md#after-a-rotation-and-after-a-start) again; until then readers refuse the old copies by name.
 - **A node holds the newest head it signed on each stream**, in `{base_path}/{node}/knowledge/own-heads.journal` under `[persistence]`, and signs none that does not
   continue it. After a loss of that file, or an older backup, take the last head from your own records, never from the shared store.
 - **A rights ledger whose last change is in doubt changes nothing more** until it is opened again (`LedgerRefusal::Unsettled`,

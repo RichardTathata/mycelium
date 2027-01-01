@@ -6,8 +6,8 @@
 //!
 //! # The claim this exists to make checkable
 //!
-//! [`federated_domains`](federated_domains.rs) tells the two-domain story: identity, a filtered
-//! catalogue, an authenticated call, budgets, revocation. Two domains cannot ask the question that
+//! [`foodbank_federation`](foodbank_federation.rs) tells the two-domain story: identity, a filtered
+//! catalogue, an authenticated call, the end of the link. Two domains cannot ask the question that
 //! matters most once a federation is real, because it needs a **third**:
 //!
 //! > Alpha trusts Beta. Beta trusts Gamma. **Does Alpha trust Gamma?**
@@ -73,11 +73,13 @@ fn main() {
     let alpha_trusts = PartnerKeys::read(TrustBundle::trusting([(beta.clone(), beta_vk)]));
     // Alpha grants beta exactly one export — and grants gamma nothing, because alpha has never
     // heard of gamma.
+    // ANCHOR: grants
     let policy = DomainPolicy {
         domain: alpha.clone(),
         revision: 3,
         grants: vec![(beta.clone(), "delivery.book".into())],
     };
+    // ANCHOR_END: grants
     let call_policy = CallPolicy::default();
     let now_ms = 1_789_000_000_000;
 
@@ -170,6 +172,7 @@ fn main() {
 
     // An edge that will carry at most ONE call per partner at a time — small enough to exhaust
     // in a demonstration, and the same mechanism at any limit.
+    // ANCHOR: edge
     let mut metered = CallPolicy::default();
     metered.max_in_flight_per_partner = 1;
     let edge = std::sync::Arc::new(FederationEdge::new(
@@ -180,6 +183,7 @@ fn main() {
         TrustBundle::trusting([(beta.clone(), beta_vk), (gamma.clone(), gamma_vk)]),
         metered,
     ));
+    // ANCHOR_END: edge
     note("edge carries max_in_flight_per_partner = 1");
 
     // Gamma takes its one slot and holds it.

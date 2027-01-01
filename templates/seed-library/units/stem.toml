@@ -1,0 +1,8 @@
+# What a spare machine may run, and whose work it trusts. Both stems read this one file.
+principal = "stem"
+
+[hosts]
+kinds = ["wasm-component"]
+# The only key whose lines these machines install, and the only name it may provide. Put your own here.
+trusted_publishers = ["pair:YOUR-KEY"]
+publisher_namespaces = { "pair:YOUR-KEY" = ["tool/seeds-lookup"] }

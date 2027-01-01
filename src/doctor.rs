@@ -161,7 +161,7 @@ pub const MATRIX_ROWS: &[(&str, &str)] = &[
     ("persist.sync_mode", "Availability (Confidentiality & Availability)"),
     ("persist.unreadable_refused", "Availability (Confidentiality & Availability)"),
     ("at_rest.cipher", "Encryption at rest (CC6)"),
-    ("cons.safety_profile", "no row — an exclusive outcome decided once is processing integrity, a category this matrix does not cover; guide 04 is its record"),
+    ("cons.safety_profile", "no row — an exclusive outcome decided once is processing integrity, a category this matrix does not cover; the page on agreement is its record"),
     ("fed.domain_enforced", "Cross-domain access (federated domains) (CC6)"),
     ("fed.pinned", "Cross-domain access (federated domains) (CC6)"),
     ("fed.body_bound", "Cross-domain access (federated domains) (CC6)"),

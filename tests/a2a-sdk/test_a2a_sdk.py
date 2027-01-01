@@ -50,6 +50,7 @@ async def _card(http):
     return await A2ACardResolver(http, URL).get_agent_card()
 
 
+# ANCHOR: message
 def _message(text, skill=None):
     from a2a.helpers.proto_helpers import new_text_message
     from a2a.types import Role, SendMessageRequest
@@ -58,6 +59,7 @@ def _message(text, skill=None):
     if skill is not None:
         msg.metadata.update({"skillId": skill})
     return SendMessageRequest(message=msg)
+# ANCHOR_END: message
 
 
 async def _send(text, *, skill=None, streaming):

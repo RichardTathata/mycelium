@@ -1,0 +1,152 @@
+# What the library can do: one row for each capability, in the order of the journey's chapters.
+# scripts/check-capabilities.py checks it (make check, CI) and makes docs/reference/capabilities.md from it.
+#   features   the pages of docs/features/ it covers; every registry feature is on a row
+#   surfaces   what the registry has no id for: cli: subcommands, bin: programs, route: gateway paths, py: and ts: SDK
+#              methods. Each is on exactly one row; a trailing * takes all that begin so
+#   examples   the programs that show it: names of the matrix in examples/README.md, or of [planned]
+#   without_example   why no example shows it
+# An example page names its capabilities in its front matter.
+
+[capability]
+ST1 = { chapter = 1, name = "Embed the library in a program, and leave out what it does not need", examples = ["fridge_board"] }
+ST2 = { chapter = 1, name = "Run the published node", features = ["published-node"], surfaces = ["bin:mycelium"], examples = ["first_fleet"] }
+ST3 = { chapter = 1, name = "`mycelium init`: a project to start from", features = ["init"], surfaces = ["cli:init"], examples = ["first_fleet"] }
+ST4 = { chapter = 1, name = "`mycelium doctor`: what a node enforces, before it starts", features = ["doctor"], surfaces = ["cli:doctor"], examples = ["first_fleet"] }
+ST5 = { chapter = 1, name = "`mycelium skills get fleet`: the guide for a coding agent", features = ["agent-guide"], surfaces = ["cli:skills"], examples = ["first_fleet"] }
+ST6 = { chapter = 1, name = "Choose what is built in", examples = ["operators_morning"] }
+KV1 = { chapter = 2, name = "Shared state that every node holds: the later write wins, and gaps repair themselves", features = ["gossip-kv"], surfaces = ["route:/gateway/kv", "route:/gateway/kv/keys", "py:get", "py:set", "py:delete", "py:keys", "py:scan_prefix", "ts:get", "ts:set", "ts:delete", "ts:keys", "ts:scanPrefix"], examples = ["conway", "fridge_board"] }
+KV2 = { chapter = 2, name = "Entries that expire", examples = ["fridge_board"] }
+KV3 = { chapter = 2, name = "A limit on the size of a write, refused by name", examples = ["fridge_board"] }
+KV4 = { chapter = 2, name = "State that survives a restart", features = ["persistence"], examples = ["receipt_ladder", "fridge_board", "pledge_receipts"] }
+KV5 = { chapter = 2, name = "State encrypted on disk", features = ["data-at-rest-encryption"], examples = ["pledge_receipts"] }
+KV6 = { chapter = 2, name = "Receipts that say how far a write got", features = ["durability-receipts"], surfaces = ["route:/gateway/kv/quorum", "py:set_with_min_acks", "ts:setWithMinAcks"], examples = ["receipt_ladder", "pledge_receipts"] }
+KV7 = { chapter = 2, name = "Logs that nodes append to and follow", features = ["log-overlay"], surfaces = ["route:/gateway/overlay/log/*", "py:append", "py:scan_log", "py:compact_log", "py:subscribe_log*", "ts:append", "ts:scanLog", "ts:compactLog"], examples = ["three_node_demo", "harvest_log"] }
+KV8 = { chapter = 2, name = "Schemas, and changing them", examples = ["harvest_log"] }
+KV9 = { chapter = 2, name = "A manifest of the mesh", examples = ["harvest_log"] }
+KV10 = { chapter = 2, name = "Who owns which keys, and how a stray write is noticed", examples = ["private_mesh"] }
+KV11 = { chapter = 2, name = "How nodes find each other", examples = ["three_node_demo", "fridge_board"] }
+KV12 = { chapter = 2, name = "Noticing that a node has failed", features = ["failure-detector"], examples = ["fridge_board"] }
+KV13 = { chapter = 2, name = "Nearest first", features = ["locality"], examples = ["seed_exchange_calls"] }
+SG1 = { chapter = 3, name = "Signals to everyone, a group or one node", features = ["signal-mesh"], surfaces = ["route:/signals/{kind}"], examples = ["semantic_coordination", "ride_share_signals"] }
+SG2 = { chapter = 3, name = "Groups, and who may join", features = ["governed-membership"], surfaces = ["route:/gateway/mesh/group"], examples = ["elastic_intent"] }
+SG3 = { chapter = 3, name = "Routing by load, with no router", features = ["opacity"], examples = ["stigmergy"] }
+SG4 = { chapter = 3, name = "Intents: a wanted state that fades when nobody renews it", features = ["intents"], examples = ["elastic_intent"] }
+SG5 = { chapter = 3, name = "A mailbox: delivered in order, and kept", features = ["mailbox"], surfaces = ["route:/gateway/mailbox/*", "py:mailbox", "py:deliver_event", "ts:deliverEvent"], examples = ["mailbox_llm"] }
+SG6 = { chapter = 3, name = "Calls: to one node, to many, and in bulk", features = ["service-calls"], surfaces = ["route:/bulk/{corr_id}", "route:/gateway/rpc/*", "route:/gateway/scatter", "py:rpc_*", "py:scatter_gather", "ts:rpc*", "ts:scatterGather"], examples = ["three_node_demo", "seed_exchange_calls"] }
+SG7 = { chapter = 3, name = "Signals that are confirmed, ordered or spread over shards", surfaces = ["route:/gateway/overlay/emit_reliable", "route:/gateway/shard/*", "py:emit_reliable", "py:shard_for", "py:emit_sharded", "ts:emitReliable", "ts:shardFor", "ts:emitSharded"], examples = ["three_node_demo", "ride_share_signals"] }
+SG8 = { chapter = 3, name = "Lanes, so that urgent traffic is not held up", without_example = "the control lane carries the cancelling of calls and nothing of a program's own" }
+SG9 = { chapter = 3, name = "Coordinating by meaning instead of address", examples = ["semantic_coordination", "ride_share_signals"] }
+SG10 = { chapter = 3, name = "Signals over HTTP", surfaces = ["route:/gateway/signal/*", "py:emit", "py:on_signal", "ts:emit"], examples = ["sdk_quickstart"] }
+AG1 = { chapter = 4, name = "Deciding one value: proposals, votes and a quorum", features = ["consensus-electorates"], surfaces = ["route:/consensus/{*slot}", "route:/gateway/consensus/*", "py:cross_group_propose", "ts:crossGroupPropose"], examples = ["consensus", "coordination_integrity", "battery_dispatch"] }
+AG2 = { chapter = 4, name = "Who may vote", features = ["consensus-electorates"], examples = ["battery_dispatch"] }
+AG3 = { chapter = 4, name = "Choosing a leader, and what winning means", features = ["consensus-electorates"], surfaces = ["route:/gateway/overlay/elect*", "py:elect_leader*", "ts:electLeader*"], examples = ["coordination_integrity", "battery_dispatch"] }
+AG4 = { chapter = 4, name = "Locks with fencing tokens", features = ["consensus-electorates"], surfaces = ["route:/gateway/overlay/lock/*", "py:distributed_lock", "ts:distributedLock"], examples = ["distributed_lock", "three_node_demo", "battery_dispatch"] }
+AG5 = { chapter = 4, name = "A value that everybody reads the same", surfaces = ["route:/gateway/overlay/consistent/*", "py:consistent_*", "ts:consistent*"], examples = ["three_node_demo", "battery_dispatch"] }
+AG6 = { chapter = 4, name = "The pitfall of one node that collects every single-writer role", examples = ["coordinator_by_accretion"] }
+AG7 = { chapter = 4, name = "The contract net: announce, offer, award, report", features = ["contract-net"], examples = ["redistribution_cn"] }
+GC1 = { chapter = 5, name = "Finding who can do something", features = ["capability-discovery"], surfaces = ["route:/gateway/capability/*", "route:/gateway/demand", "py:advertise_capability", "py:resolve_capability", "py:demand", "ts:advertiseCapability", "ts:resolveCapability", "ts:demand"], examples = ["hello_capability", "first_fleet"] }
+GC2 = { chapter = 5, name = "Groups that form around a capability", examples = ["elastic_intent"] }
+GC3 = { chapter = 5, name = "The stem: a generic host", features = ["stem"], surfaces = ["bin:mycelium-stem"], examples = ["first_stem_fleet", "first_fleet", "provisioning"] }
+GC4 = { chapter = 5, name = "Installing what is asked for and missing", features = ["demand-provisioning"], examples = ["first_fleet", "provisioning", "first_stem_fleet"] }
+GC5 = { chapter = 5, name = "The signed catalogue, and the peer cache", features = ["signed-catalogue"], examples = ["first_fleet", "catalog", "first_stem_fleet"] }
+GC6 = { chapter = 5, name = "Publishing a component", features = ["artifact-library"], surfaces = ["route:/gateway/artifacts/publish", "py:artifacts", "ts:artifacts", "bin:mycelium-artifact"], examples = ["model_deploy", "repair_manuals"] }
+GC7 = { chapter = 5, name = "Presence bands: floors and ceilings", features = ["presence-bands"], examples = ["first_stem_fleet"] }
+GC8 = { chapter = 5, name = "Trying a new version in its shadow before accepting it", features = ["shadow-acceptance"], examples = ["provisioning"] }
+GC9 = { chapter = 5, name = "Programs started from a declaration", features = ["declared-activation"], examples = ["model_deploy", "repair_manuals"] }
+GC10 = { chapter = 5, name = "Programs confined to what they need", features = ["confined-activations"], examples = ["repair_manuals"] }
+GC11 = { chapter = 5, name = "A proxy that holds a program to the hosts it may reach", features = ["activation-egress-proxy"], examples = ["repair_manuals"] }
+GC12 = { chapter = 5, name = "Serving a model as a skill", features = ["model-serving"], examples = ["reheal_deploy", "reheal_node", "fleet_reasoning"] }
+GC13 = { chapter = 5, name = "WASM components", features = ["hosted-components"], examples = ["mcp_toolgrowth"] }
+GC14 = { chapter = 5, name = "What a host agrees to install, and from whom", examples = ["provisioning", "catalog", "repair_manuals"] }
+GC15 = { chapter = 5, name = "Replacing a provider that stopped", examples = ["rotation", "reheal_node", "provisioning"] }
+GC16 = { chapter = 5, name = "Unit files, and checking that they fit", features = ["unit-files-and-wire-check"], surfaces = ["cli:wire-check"], examples = ["compare_stem_observations", "bike_depots"] }
+GC17 = { chapter = 5, name = "`mycelium declare`: units kept current at a gateway", features = ["declare"], surfaces = ["route:/gateway/units/declare", "py:declare_*", "ts:declareUnits", "cli:declare"], examples = ["bike_depots"] }
+GC18 = { chapter = 5, name = "Comparing what was declared with what is there", examples = ["compare_stem_observations", "bike_depots"] }
+GC19 = { chapter = 5, name = "Work that recurs", features = ["recurring-work"], surfaces = ["route:/gateway/schedules/*", "py:schedule_*", "ts:schedule*", "ts:runSchedule"], examples = ["bike_depots"] }
+GC20 = { chapter = 5, name = "Skill files and `skillrunner`", features = ["skills"], surfaces = ["bin:skillrunner"], examples = ["community", "invoke_skill"] }
+GC21 = { chapter = 5, name = "MCP tools", features = ["mcp-tools"], surfaces = ["route:/mcp"], examples = ["three_node_demo", "mcp_toolgrowth", "two_doors"] }
+GC22 = { chapter = 5, name = "An MCP tool served from Python or TypeScript", surfaces = ["route:/gateway/mcp/provide*", "py:serve_tool", "py:respond_tool", "py:arespond_tool", "ts:respondTool"], examples = ["mcp_toolgrowth"] }
+GC23 = { chapter = 5, name = "Prompts as skills", features = ["llm-prompt-skills"], surfaces = ["route:/gateway/prompts*"], examples = ["mailbox_llm", "llm_pipeline"] }
+GA1 = { chapter = 6, name = "Deciding on an action: permit, deny, or not established", features = ["action-authorisation"], examples = ["procurement_authority", "two_doors"] }
+GA2 = { chapter = 6, name = "Rules and mandates from the declaration", features = ["declared-authority"], examples = ["pantry_approvals"] }
+GA3 = { chapter = 6, name = "Checking again where the work runs", features = ["provider-enforcement"], examples = ["authority_drain"] }
+GA4 = { chapter = 6, name = "Mandates, and authority that ends", features = ["mandates"], examples = ["authority_drain", "curator_handover"] }
+GA5 = { chapter = 6, name = "Only those with a known history are eligible", examples = ["strict_eligibility"] }
+GA6 = { chapter = 6, name = "Grants: a person approves, and silence refuses", features = ["grants"], surfaces = ["route:/gateway/grants/*", "py:grant*", "ts:grant*"], examples = ["pantry_approvals"] }
+GA7 = { chapter = 6, name = "The evidence journal", features = ["evidence-journal"], examples = ["procurement_authority"] }
+GA8 = { chapter = 6, name = "Linking a request to everything it caused", features = ["causal-records"], examples = ["pantry_approvals"] }
+GA9 = { chapter = 6, name = "Holding new work while an effect is unknown", features = ["exposure-policy"], examples = ["kitchen_budgets"] }
+GA10 = { chapter = 6, name = "Limits over the whole fleet's history", features = ["fleet-history-limits"], examples = ["kitchen_budgets"] }
+GA11 = { chapter = 6, name = "Sending data only to models that may see it", features = ["inference-routing"], examples = ["kitchen_budgets"] }
+GA12 = { chapter = 6, name = "Guardrails", features = ["guardrails"], examples = ["guardrail_fleet", "guardrail_wedge"] }
+GA13 = { chapter = 6, name = "Budgets and governors that keep a fleet steady", features = ["adaptive-stability"], examples = ["kitchen_budgets"] }
+GA14 = { chapter = 6, name = "A change committed once at its destination", features = ["destination-commit"], examples = ["destination_commit", "composed_commit", "exactly_once_delivery"] }
+GA15 = { chapter = 6, name = "Saying what an action changes outside, and how to find out", features = ["side-effects"], examples = ["counting_destination", "exactly_once_delivery"] }
+GA16 = { chapter = 6, name = "Repeating only what failed", features = ["selective-recovery"], examples = ["pantry_approvals"] }
+GA17 = { chapter = 6, name = "Turning work away before the queue is too long", examples = ["admission", "redistribution"] }
+GA18 = { chapter = 6, name = "Cancelling a call that is running", examples = ["authority_drain"] }
+GA19 = { chapter = 6, name = "Limits on an agent's turns and tools", examples = ["llm_agent", "kitchen_budgets"] }
+SE1 = { chapter = 7, name = "Encrypted links and signed writes", features = ["mesh-mtls", "signing-envelope"], examples = ["private_mesh"] }
+SE2 = { chapter = 7, name = "Node identity, and ending a key", features = ["node-identity"], surfaces = ["route:/gateway/identity/revoke*", "route:/gateway/identity/carry", "cli:identity"], examples = ["identity_one_record", "private_mesh"] }
+SE3 = { chapter = 7, name = "The certificate authority off the node, and its successor", surfaces = ["cli:tls"], examples = ["private_mesh"] }
+SE4 = { chapter = 7, name = "Certificates for services, and signed calls", features = ["client-certificates"], surfaces = ["route:/gateway/identity/client-cert"], examples = ["eve_fleet_node", "member_portal"] }
+SE5 = { chapter = 7, name = "Certificates for a developer's consent", features = ["consent-certificates"], surfaces = ["cli:dev"], examples = ["member_portal"] }
+SE6 = { chapter = 7, name = "The HTTP gateway and its tokens", features = ["http-gateway"], examples = ["member_portal"] }
+SE7 = { chapter = 7, name = "Single sign-on", features = ["gateway-sso"], examples = ["member_portal"] }
+SE8 = { chapter = 7, name = "TLS at the gateway", features = ["gateway-tls"], examples = ["member_portal"] }
+SE9 = { chapter = 7, name = "Telling a provider who called the gateway", features = ["gateway-caller-identity"], examples = ["two_doors"] }
+SE10 = { chapter = 7, name = "The hosts a node may call", features = ["egress-allow-list"], examples = ["egress_guard"] }
+SE11 = { chapter = 7, name = "Credentials added on the way out", features = ["credentials-at-egress"], examples = ["egress_guard"] }
+SE12 = { chapter = 7, name = "Agents that reach nothing but their gateway", features = ["confined-fleet"], examples = ["confined_fleet_node", "egress_guard"] }
+SE13 = { chapter = 7, name = "Roles, who may use or offer a capability, and removing a member", surfaces = ["cli:authority", "route:/gateway/authority/carry"], examples = ["identity_one_record", "private_mesh"] }
+SE14 = { chapter = 7, name = "Key exchange that also resists a quantum computer", examples = ["private_mesh"] }
+SE15 = { chapter = 7, name = "Calls between separate organisations", features = ["federation"], surfaces = ["route:/gateway/federation/*", "py:federation", "ts:federation"], examples = ["foodbank_federation"] }
+SE16 = { chapter = 7, name = "Trust that does not pass through a third party", examples = ["federation_trust_is_not_transitive", "foodbank_federation"] }
+SE17 = { chapter = 7, name = "AgentFacts: what an organisation says in public about its agents", features = ["agentfacts"], examples = ["federation_facts"] }
+SE18 = { chapter = 7, name = "The profile for several organisations", features = ["multi-domain-profile"], without_example = "the project `two-domains`, which `mycelium init` writes, runs four nodes under it; it is a project of its own, not an example" }
+SE19 = { chapter = 7, name = "Records checked against their owner's signature when read", examples = ["private_mesh"] }
+OP1 = { chapter = 8, name = "Metrics, traces and health", features = ["metrics-and-tracing"], surfaces = ["route:/stats", "route:/metrics", "route:/health", "route:/ready", "py:health", "py:stats", "py:node_id", "ts:health", "ts:stats", "ts:nodeId"], examples = ["observed_fleet", "operators_morning"] }
+OP2 = { chapter = 8, name = "The Ops Console", features = ["ops-console"], examples = ["ops_console", "operators_morning"] }
+OP3 = { chapter = 8, name = "Finding out why something is missing", surfaces = ["route:/gateway/diagnose", "route:/gateway/fleet"], examples = ["diagnostics"] }
+OP4 = { chapter = 8, name = "Exporting spans", features = ["span-export"], examples = ["operators_morning"] }
+OP5 = { chapter = 8, name = "The report of what a node guarantees, and profiles", features = ["guarantee-report"], surfaces = ["route:/gateway/guarantees"], examples = ["operators_morning"] }
+OP6 = { chapter = 8, name = "Changing limits while the fleet runs", surfaces = ["route:/gateway/govern*"], examples = ["kitchen_budgets"] }
+OP7 = { chapter = 8, name = "`mycelium test --faults`: a declaration against faults", features = ["test-faults"], surfaces = ["cli:test"], examples = ["operators_morning"] }
+OP8 = { chapter = 8, name = "A fleet that reports the model card its agent runs", examples = ["card_feed"] }
+OP9 = { chapter = 8, name = "Deploying with Compose or Kubernetes", examples = ["fluid_pipeline"] }
+OP10 = { chapter = 8, name = "Advice on settings from the fleet itself", examples = ["operators_morning"] }
+OP11 = { chapter = 8, name = "Counters that say what the next release will refuse", without_example = "what is counted changes with each release; the release notes name the counters" }
+AU1 = { chapter = 9, name = "The audit trail, and exporting it", features = ["audit-trail"], surfaces = ["route:/gateway/audit", "route:/gateway/audit/branch"], examples = ["auditor_questions"] }
+AU2 = { chapter = 9, name = "Every rule, and the trace of what each decided", features = ["rule-catalogue-and-decision-trace"], surfaces = ["cli:rules", "cli:explain"], examples = ["why_not_installed"] }
+AU3 = { chapter = 9, name = "Replaying a recorded run", features = ["replay"], examples = ["replay_a_bundle"] }
+AU4 = { chapter = 9, name = "Looking up one decision and its evidence", surfaces = ["route:/gateway/records/*", "route:/gateway/transparency", "route:/gateway/explain"], without_example = "no example asks these routes yet; `why_not_installed` reads a trace on its own host" }
+AU5 = { chapter = 9, name = "What is proven, and the model of the consensus", without_example = "it is a page and a job of CI, not something a program shows" }
+AU6 = { chapter = 9, name = "The comparisons behind the papers", without_example = "research programs, run from the research guide" }
+EX1 = { chapter = 10, name = "The tuple space: a queue with stages", features = ["tuple-space"], surfaces = ["route:/gateway/tuple/*"], examples = ["llm_pipeline", "redistribution"] }
+EX2 = { chapter = 10, name = "The blackboard: facts that many read and one uses", features = ["blackboard"], surfaces = ["route:/gateway/bb/*"], examples = ["microgrid"] }
+EX3 = { chapter = 10, name = "Routing a request to a model", features = ["reason-router"], surfaces = ["route:/gateway/reason/route", "route:/gateway/reason/trace/*", "route:/gateway/reason/blob*"], examples = ["fleet_reasoning", "reason_node"] }
+EX4 = { chapter = 10, name = "Choosing what a model gets to read", features = ["context-selection"], examples = ["seed_knowledge"] }
+EX5 = { chapter = 10, name = "Knowledge that keeps its source and its disagreements", features = ["knowledge-layer"], examples = ["knowledge_layer", "seed_knowledge"] }
+EX6 = { chapter = 10, name = "A wiki that agents write", features = ["wiki-substrate"], surfaces = ["route:/gateway/wiki/*"], examples = ["wiki_chat"] }
+EX7 = { chapter = 10, name = "Pipelines that slow down instead of filling up", examples = ["fluid_pipeline"] }
+EX8 = { chapter = 10, name = "Several prompts that decide together", examples = ["llm_council"] }
+EX9 = { chapter = 10, name = "Models on your own machine", surfaces = ["route:/gateway/llm/*", "route:/gateway/reason/v1/*"], examples = ["ollama_serve", "openai_serve", "local_models"] }
+EX10 = { chapter = 10, name = "Python", examples = ["langgraph", "a2a_langchain", "sdk_quickstart"] }
+EX11 = { chapter = 10, name = "TypeScript", examples = ["sdk_quickstart"] }
+EX12 = { chapter = 10, name = "LangGraph checkpoints", examples = ["langgraph"] }
+EX13 = { chapter = 10, name = "Strands sessions", examples = ["strands_fleet_node"] }
+EX14 = { chapter = 10, name = "A2A: agents of other frameworks", features = ["a2a"], surfaces = ["route:/a2a", "route:/.well-known/agent*"], examples = ["two_doors", "a2a_langchain"] }
+EX15 = { chapter = 10, name = "Eve agents", features = ["eve-loader"], examples = ["eve_fleet_node"] }
+EX16 = { chapter = 10, name = "What each adapter carries", features = ["adapter-contract"], examples = ["sdk_quickstart"] }
+
+# Examples still to be written, with the programs they take in. A name leaves this list when it is in the matrix.
+[planned]
+pledge_receipts = "donation pledges and their receipts; takes in receipt_ladder"
+pantry_approvals = "a supervisor approves a restock"
+exactly_once_delivery = "a delivery booked once; takes in destination_commit, counting_destination, composed_commit"
+kitchen_budgets = "the kitchen's limits on its models; takes in control_envelope_viz, llm_agent"
+private_mesh = "two sites and one certificate authority; takes in identity_one_record"
+member_portal = "the co-op's member portal"
+egress_guard = "agents that may call one supplier"
+seed_knowledge = "seed-saving knowledge; takes in knowledge_layer"
+local_models = "models on the kitchen's own machine; takes in ollama_serve, openai_serve"

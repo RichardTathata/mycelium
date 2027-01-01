@@ -212,11 +212,13 @@ def build() -> StateGraph:
         resp.raise_for_status()
         return {"said": state["said"] + [resp.json()["output"]]}
 
+    # ANCHOR: graph
     builder = StateGraph(State)
     builder.add_node("speak", speak)
     builder.add_edge(START, "speak")
     builder.add_edge("speak", END)
     return builder
+    # ANCHOR_END: graph
 
 
 def main() -> int:
@@ -247,10 +249,12 @@ def main() -> int:
 
     # ── 3–4. Run the graph on A to the interrupt (before speak); checkpoint on A. ──
     Port.value = A_HTTP
+    # ANCHOR: save
     saver_a = MyceliumCheckpointSaver(HOST, A_HTTP)
     graph_a = build().compile(checkpointer=saver_a, interrupt_before=["speak"])
     graph_a.invoke({"prompt": prompt, "said": []}, config)
     head_a = saver_a.get_tuple(config)
+    # ANCHOR_END: save
     assert head_a is not None, "no checkpoint written on A"
     expected_id = head_a.checkpoint["id"]
     saver_a.close()
@@ -262,12 +266,14 @@ def main() -> int:
     while True:
         # The row can arrive before its blobs are fetchable on B: that raises IncompleteCheckpoint
         # (0.2.0), which here means *not converged yet* — retry, never "no checkpoint".
+        # ANCHOR: arrived
         try:
             head_b = saver_b.get_tuple(config)
         except IncompleteCheckpoint as e:
             if not e.retriable:   # a refused read or a corrupt blob: waiting will not fix it (0.3.0)
                 raise
             head_b = None
+        # ANCHOR_END: arrived
         if head_b is not None and head_b.checkpoint["id"] == expected_id:
             break
         assert time.monotonic() < deadline, "checkpoint never gossiped to B"
@@ -306,10 +312,12 @@ def main() -> int:
     print(f"✓ model rehealed on B — routes land on {b_node} (A is dead)")
 
     # ── 8. Resume on B: point the speak node at B and invoke(None, config). ────────
+    # ANCHOR: resume
     Port.value = B_HTTP
     saver_b_resume = MyceliumCheckpointSaver(HOST, B_HTTP)
     graph_b = build().compile(checkpointer=saver_b_resume, interrupt_before=["speak"])
     final = graph_b.invoke(None, config)
+    # ANCHOR_END: resume
     saver_b.close()
     saver_b_resume.close()
 

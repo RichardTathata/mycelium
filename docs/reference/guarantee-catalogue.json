@@ -24,7 +24,7 @@
         "GossipAgent::start",
         "guarantee::gateway_exposure"
       ],
-      "docs": "docs/operations/production-readiness.md"
+      "docs": "docs/operate/before-go-live.md"
     },
     {
       "id": "gw.extra_routes_auth",
@@ -249,7 +249,7 @@
         "http::a2a_optional_auth",
         "a2a preflight"
       ],
-      "docs": "docs/operations/production-readiness.md"
+      "docs": "docs/operate/before-go-live.md"
     },
     {
       "id": "authz.execution_authority",
@@ -343,7 +343,7 @@
       "subsystem": "persistence",
       "kind": "node_enforced",
       "promise": "a WAL acknowledgement is a durability claim: the write is on disk before the ack",
-      "needs": "`[persistence]` with `sync_mode = \"flush\"` — the writer syncs only in `flush` (or on `append_sync`); `os` is buffered like `async`",
+      "needs": "`[persistence]` with `sync_mode = \"Flush\"` — the writer syncs only in `Flush` (or on `append_sync`); `Os` is buffered like `Async`",
       "enforcement_points": [
         "wal::append (SyncMode)"
       ],
@@ -410,7 +410,7 @@
         "federation::client::FederationClient::call_as (insecure_endpoint)",
         "federation::pinning::PinnedServerVerifier"
       ],
-      "docs": "docs/operations/federation.md"
+      "docs": "docs/operate/federation-in-operation.md"
     },
     {
       "id": "fed.body_bound",
@@ -423,7 +423,7 @@
         "federation::call::verify_federated_call",
         "federation::edge::FederationEdge::authorize"
       ],
-      "docs": "docs/operations/federation.md"
+      "docs": "docs/operate/federation-in-operation.md"
     },
     {
       "id": "fed.partner_slots",
@@ -435,7 +435,7 @@
       "enforcement_points": [
         "federation::edge::FederationEdge::admit"
       ],
-      "docs": "docs/operations/federation.md"
+      "docs": "docs/operate/federation-in-operation.md"
     },
     {
       "id": "fed.caller_named",
@@ -447,7 +447,7 @@
       "enforcement_points": [
         "agent::http::federation_routes (call_as with the resolved principal)"
       ],
-      "docs": "docs/operations/federation.md"
+      "docs": "docs/operate/federation-in-operation.md"
     },
     {
       "id": "fed.catalogue_signed",
@@ -460,7 +460,7 @@
         "federation::edge::CatalogReply::verify",
         "federation::edge::FederationEdge::catalog_for"
       ],
-      "docs": "docs/operations/federation.md"
+      "docs": "docs/operate/federation-in-operation.md"
     },
     {
       "id": "fed.partner_egress",
@@ -473,7 +473,7 @@
         "federation::client::FederationClient::call_as (egress_permits)",
         "config::EgressPolicy::permits_url"
       ],
-      "docs": "docs/operations/federation.md"
+      "docs": "docs/operate/federation-in-operation.md"
     },
     {
       "id": "trace.spans_not_evidence",
@@ -608,7 +608,7 @@
       "promise": "the partner domain runs its side of the edge as this one does: pinned, body-bound, metered, signing its catalogue",
       "needs": "the partner's own report — its `GET /gateway/guarantees` under `secure-multi-domain`, exchanged out of band",
       "enforcement_points": [],
-      "docs": "docs/operations/federation.md"
+      "docs": "docs/operate/federation-in-operation.md"
     },
     {
       "id": "fed.non_merger",
@@ -628,7 +628,7 @@
       "promise": "the partner's clock agrees with this node's within `CallPolicy::skew_tolerance` for the credentials an edge accepts and within `FederationClient::with_clock_tolerance` for the catalogues a client relies on, 30 s each unless set",
       "needs": "time-sync on both sides of the edge",
       "enforcement_points": [],
-      "docs": "docs/operations/federation.md"
+      "docs": "docs/operate/federation-in-operation.md"
     }
   ]
 }

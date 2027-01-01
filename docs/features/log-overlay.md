@@ -35,10 +35,10 @@ This feature is turned on in code: every node has it, from `agent.kv()`.
 
 ## See it work
 
-The [example index](../../examples/README.md#the-capability-matrix) lists
-[`three_node_demo`](../../examples/README.md#the-capability-matrix), whose `overlay` node serves the log routes to the
-Python SDK and to the overlay scenarios under `tests/overlay/` (S11 the group consumer's failover, S13 a shared
-reasoning log).
+[Keep one log that everybody writes into](../examples/harvest-log.md) shows it as a moving diagram and walks through the
+code of [`harvest_log`](../../examples/README.md#the-capability-matrix), which CI runs on every change. The overlay
+scenarios under `tests/overlay/` drive the log routes of the gateway from the Python SDK (S11 the group consumer's
+failover, S13 a shared reasoning log).
 
 ## What it guarantees, and what it does not
 
@@ -46,13 +46,13 @@ reasoning log).
   each later batch are in `(hlc, key)` order; an entry that arrives late — a peer's append at the same stamp, or
   one stamped below the last delivered — is delivered when it arrives, so across batches the order is arrival
   order and a stamp can be lower than the one before. `since` is a floor, not a resume token
-  ([language bridges § a dropped stream](../guide/10-language-bridges.md)). The subscription ends when its
+  ([language bridges § a dropped stream](../develop/sdks-and-frameworks.md)). The subscription ends when its
   receiver is dropped, its HTTP client disconnects, or the node shuts down.
 - **A live subscription's memory** is one key suffix per live entry of the stream at or after `since`;
   `compact_log` shrinks it. Nothing caps it.
 - **A group consumer** delivers each entry after its persisted `(hlc, key)` position, recording the position as the
   entry is handed on; in process it is best-effort (an LWW claim), at the gateway single-active (a consensus claim)
-  ([guide 04 § consumer groups](../guide/04-consensus.md)). The gateway's stream ends when its
+  ([agree where only one answer may stand](../develop/agreeing.md)). The gateway's stream ends when its
   claim is lost or its lease ends, with a renewal still running or not: reconnect to stand for the claim again. Two consumers
   at one node are two: the second waits. A consumer that goes, or whose node shuts down, releases its claim; when a renewal was cut off,
   nobody may hold it for up to 30 s, and a client that vanished without closing its connection holds it until the gateway's system
@@ -71,8 +71,8 @@ reasoning log).
 
 ## Go deeper
 
-- **Guide:** [04, the ordered durable log](../guide/04-consensus.md) and
-  [10, language bridges](../guide/10-language-bridges.md).
+- **Guide:** [agree where only one answer may stand](../develop/agreeing.md) and
+  [use Python, TypeScript or an agent framework](../develop/sdks-and-frameworks.md).
 - **Design:** no design record; the [runtime invariants](../wiki/dev/architecture/runtime-invariants.md) hold the
   group consumer's contract, and the module doc of
   [`mycelium-core/src/log_cursor.rs`](../../mycelium-core/src/log_cursor.rs) the two cursors.
