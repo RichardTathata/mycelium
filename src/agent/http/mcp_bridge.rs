@@ -282,16 +282,9 @@ pub(super) async fn mcp_handler(
             }
             #[cfg(all(feature = "gateway", feature = "tls"))]
             {
-                use super::action_evaluator::Execution;
-                let mut observed = observed_execution(&dispatched);
                 // A reply that arrived is a completed RPC; whether the tool inside it succeeded is
                 // a separate question the consumer reads as `effect: failed`.
-                if observed == Execution::Completed
-                    && dispatched.as_ref().is_ok_and(|b| reply_reports_failure(b))
-                {
-                    observed = Execution::Failed;
-                }
-                ae_record_execution(&ctx.agent_ctx, &preflight, observed).await;
+                ae_record_execution(&ctx.agent_ctx, &preflight, observed_of_reply(&dispatched)).await;
             }
 
             match dispatched {

@@ -680,15 +680,14 @@ impl AgentStateMachine {
             }
         };
         let issued_key: Arc<str> = format!("{}/issued", self.grant_key(&request)).into();
-        let refused_key: Arc<str> = format!("{}/refused", self.grant_key(&request)).into();
         let mut rx = mycelium_core::kv_handle::KvHandle::from_core(Arc::clone(&self.ctx.core)).subscribe_prefix(format!("{}/", self.grant_key(&request)));
         // An unknown standing is waited out, not refused: the issuer's checkpoint may land after the grant (#678's
         // review, finding 3); the revoked standing is final; the expiry names the last reason seen.
         let mut last_unknown: Option<String> = None;
         loop {
-            if let Some(bytes) = mycelium_core::ops::kv_get(&self.ctx, &refused_key) {
-                let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_default();
-                return Err(PolicyViolation::GrantRefused(format!("{tool}: refused by {} — {}", v["issuer"].as_str().unwrap_or("?"), v["reason"].as_str().unwrap_or("no reason given"))));
+            if let Some(r) = super::grant_refusals::for_the_agent(&self.ctx, &self.grant_key(&request)) {
+                let reason = if r.reason.is_empty() { "no reason given" } else { &r.reason };
+                return Err(PolicyViolation::GrantRefused(format!("{tool}: refused by {} — {reason}", r.issuer)));
             }
             if let Some(bytes) = mycelium_core::ops::kv_get(&self.ctx, &issued_key) {
                 let grant: SignedMandateGrant = serde_json::from_slice(&bytes)
@@ -718,6 +717,7 @@ impl AgentStateMachine {
                     // From the arguments, at the agent's own point: a provider without `with_provider_enforcement` never
                     // assesses the call.
                     let assessment = authority.assess_arguments(&agent, "tools/call", &resource, arguments, Some(&presented), now, super::fleet_of(&self.ctx), &super::gateway_member_keys(&self.ctx));
+                    let assessment = super::gateway_authority::unless_barred(&self.ctx, &presented.grant.mandate, assessment);
                     match assessment.binding.map(|b| b.state) {
                         Some(super::action_evaluator::MandateState::Established) => {
                             #[cfg(feature = "metrics")]
@@ -727,7 +727,7 @@ impl AgentStateMachine {
                                 .map_err(|e| PolicyViolation::GrantRefused(format!("{tool}: the grant does not serialise: {e}")));
                         }
                         Some(super::action_evaluator::MandateState::Refused(r)) => return Err(PolicyViolation::GrantRefused(format!("{tool}: {r}"))),
-                        Some(super::action_evaluator::MandateState::Unknown(why)) if why == super::gateway_authority::GRANT_REVOKED => {
+                        Some(super::action_evaluator::MandateState::Unknown(why)) if why == super::gateway_authority::GRANT_REVOKED || why == super::gateway_authority::GRANT_BARRED => {
                             return Err(PolicyViolation::GrantRefused(format!("{tool}: not established — {why}")));
                         }
                         // Not established *yet*: the issuer's checkpoint may land after the grant did. Wait on, to the expiry.
@@ -899,12 +899,11 @@ impl Drop for AgentStateMachine {
 #[cfg(all(feature = "gateway", feature = "tls", feature = "metrics"))]
 pub(crate) fn pending_grants(ctx: &TaskCtx, now_ms: u64) -> usize {
     let entries = crate::store::scan_kv_prefix(&ctx.kv_state, "grant/");
-    let answered: std::collections::HashSet<String> = entries.iter().filter_map(|(k, _)| {
-        k.strip_suffix("/issued").or_else(|| k.strip_suffix("/refused")).map(str::to_string)
-    }).collect();
+    let issued: std::collections::HashSet<&str> = entries.iter().filter_map(|(k, _)| k.strip_suffix("/issued")).collect();
     entries.iter().filter(|(k, v)| {
-        k.matches('/').count() == 2 && !answered.contains(k.as_ref())
+        k.matches('/').count() == 2 && !issued.contains(k.as_ref())
             && serde_json::from_slice::<serde_json::Value>(v).ok().and_then(|r| r["expires_at_ms"].as_u64()).is_some_and(|e| e > now_ms)
+            && !super::grant_refusals::stands(ctx, k, now_ms)
     }).count()
 }
 
@@ -1115,8 +1114,18 @@ pub(crate) fn write_owned_kv(ctx: &Arc<super::TaskCtx>, key: &str, value: Vec<u8
 /// `fdatasync` the node's `sync_mode` would not otherwise make. A node with no `[persistence]` has no disk to
 /// reach: the write is in memory, as every write there is, and `Ok` says only that (`grants.md` § A restart re-waits).
 /// A write the store refuses at its live-entry cap is `Err` on either path (`store_full`, engineering review ER43).
+///
+/// **`Ok` says that the store held this value when it was read back** (#1225): one that another member's newer write beat is written over
+/// that, and is `Err` where it still does not stand. The caller goes on from the record being there.
 #[cfg(all(feature = "gateway", feature = "tls"))]
 pub(crate) async fn write_owned_kv_durable(ctx: &Arc<super::TaskCtx>, key: &str, value: Vec<u8>) -> Result<(), String> {
+    let bytes = Bytes::from(value.clone());
+    write_owned_kv_once(ctx, key, value).await?;
+    if super::grant_revocations::stands(ctx, key, &bytes) { Ok(()) } else { Err(format!("another member keeps writing over {key}")) }
+}
+
+#[cfg(all(feature = "gateway", feature = "tls"))]
+async fn write_owned_kv_once(ctx: &Arc<super::TaskCtx>, key: &str, value: Vec<u8>) -> Result<(), String> {
     if ctx.wal.get().is_none() {
         if write_owned_kv(ctx, key, value) == mycelium_core::receipt::LocalApplication::Refused {
             return Err(mycelium_core::receipt::ReceiptError::StoreFull { key: Arc::from(key), cap: ctx.kv_state.max_store_entries }.to_string());

@@ -340,7 +340,7 @@ async fn an_evidence_record_is_served_from_the_journal_and_verified_against_the_
             target: "ae:cat".into(), outcome: AuditOutcome::Success, detail: Some(detail.to_string()), prev_hash: [9u8; 32],
         };
         let key = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
-        assert!(n.agent.kv().set(audit_key(&tc.node_id, seq), SignedAuditRecord::sign(forged, &key).encode()));
+        assert!(n.agent.kv().set(audit_key(&tc.node_id, seq), SignedAuditRecord::sign(forged, n.agent.fleet_id().unwrap(), &key).unwrap().encode()));
     }
     super::authz::ae_record(&tc, &evidence("op-2"), super::authz::Recording::Awaited).await.unwrap();
     let frames = crate::read_evidence_journal(&n.dir.join("evidence.log")).unwrap();
@@ -395,10 +395,8 @@ async fn a_journal_repaired_at_open_cannot_rule_out_an_evicted_record() {
         let path = dir.join("evidence.log");
         // One whole frame, then a torn one: a length prefix promising more bytes than follow.
         let body = serde_json::to_vec(&evidence("op-1")).unwrap();
-        let mut bytes = (body.len() as u32).to_le_bytes().to_vec();
-        bytes.extend_from_slice(&body);
-        bytes.extend_from_slice(&64u32.to_le_bytes());
-        bytes.extend_from_slice(b"{\"torn\":");
+        let mut bytes = crate::agent::journal::frame(&body).unwrap();
+        bytes.extend_from_slice(&crate::agent::journal::frame(&[b' '; 64]).unwrap()[..24]);
         std::fs::write(&path, bytes).unwrap();
         a.with_evidence_journal(EvidenceJournal::open(&path, EvidenceProfile::Strict).unwrap());
     })

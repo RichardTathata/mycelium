@@ -34,7 +34,9 @@ This feature is turned on in code, through `agent.service()`.
   loop races `authority_lapsed()` and ends a call whose authority lapsed. At an enforcing provider a call under a
   cancellable rule is served only to a receiver that has declared it, and refused `door_cannot_stop` otherwise
   ([provider enforcement](provider-enforcement.md); [§110](../guide/deprecations.md)). Its stop is recorded as
-  confirmed — its own promise — even when the node counts its answer as late (`rpc_rx_answered_after_lapse`).
+  confirmed — its own promise — even when the node counts its answer as late (`rpc_rx_answered_after_lapse`). What it
+  answers after the lapse is sent as it is, but for `skill.invoke`, `mcp.invoke` and `llm.invoke`: there the caller is
+  answered `cancelled`.
 - On the SDK serve stream, `GET /gateway/rpc/serve/{kind}?stops_on_cancel=true` (`rpc_serve(kind, stops_on_cancel=True)`,
   `rpcServe(kind, { stopsOnCancel: true })`): the subscriber declares that it stops a call on its `cancel` event — its
   own promise, as `stops_when_authority_lapses` is a receiver's — and is then served a call under a cancellable rule.

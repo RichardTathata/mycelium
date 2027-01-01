@@ -519,8 +519,9 @@ class Cmd:
 
 # A step or job counts only when its condition is absent or one of these: each holds on every pull request
 # or push to main (the fuzz job's `!= 'pull_request'` holds on push). Anything else — a schedule, a
-# dispatch, a label — is treated as not running (allow-list, not deny-list).
-RUNS_ON_EVERY_CHANGE = {"always()", "success()", "!cancelled()", "github.event_name != 'pull_request'"}
+# dispatch, a label — is treated as not running (allow-list, not deny-list). The last one leaves out a pull request of pages that no code reads
+# (scripts/ci-changes.py); every push to main runs the job.
+RUNS_ON_EVERY_CHANGE = {"always()", "success()", "!cancelled()", "github.event_name != 'pull_request'", "needs.changes.outputs.code == 'true'"}
 
 
 def _runs(v) -> bool:

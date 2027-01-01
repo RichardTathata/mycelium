@@ -312,24 +312,30 @@ Verification checks every record's signature *and* the `prev_hash` linkage *and*
 sequence contiguity — not just timestamps:
 
 ```rust
-// Programmatic: verify a node's whole stream against its identity key.
+// Programmatic: verify a node's whole stream.
 match agent.audit_verify(&node) {
-    Ok(())  => { /* intact from genesis */ }
-    Err(e)  => { /* e names the first bad seq: BadSignature / BrokenLink / … */ }
+    Ok(tally) => { /* intact; tally says how many records stand on which basis */ }
+    Err(e)    => { /* e names the first bad seq: BadSignature / BrokenLink / Unattested / … */ }
 }
 
-// Or verify a slice you already hold:
-let chain = agent.audit_stream(&node);          // decoded, seq-ordered
-verify_stream_from_genesis(&chain, &node, &verifying_key)?;
+// Each record with what its standing rests on. Cite the basis with the record.
+for j in agent.audit_history(&node) {
+    println!("{} {}: {}", j.signed.record.seq, j.standing.basis(), j.standing.explain());
+}
+
+// An export, with the certificates the sink was given and the CA certificates it was signed under:
+let signers = AuditSigners::from_certificates(&node, &ca_certs, &certificates)?;
+verify_stream_from_genesis(&records, &node, &signers)?;   // signatures and links, not when
 ```
 
 Or over HTTP — `GET /gateway/audit` (scope `audit:read`) returns each stream with
-`verified`, the chain-tip `head_hash`, and a `content_hash` per record:
+the `standing` of its records ([what it rests on](../operations/audit.md#3-verifying-evidence)), the chain-tip `head_hash`, and a `content_hash` per record:
 
 ```bash
 curl -H 'Authorization: Bearer <audit-token>' \
      'http://NODE:PORT/gateway/audit?node=127.0.0.1:8080&limit=50'
-# → { "streams": [ { "node": "...", "verified": true, "head_hash": "…",
+# → { "streams": [ { "node": "...", "standing": { "attested:current_key": 48, "attested:linked_by_current_key": 2 },
+#                    "conflict_from_seq": null, "explained_branches": [], "verify_error": null, "head_hash": "…",
 #                    "records": [ { "seq":0, "principal":"…", "content_hash":"…" }, … ] } ] }
 ```
 
@@ -340,7 +346,7 @@ self-attestation layer references.
 [`community`](../../examples/community/README.md) skills cluster and invoke a skill — every invocation
 writes a record, and its mgmt UI at `:9050/mgmt` shows the trail — or point the
 [Ops Console](../../examples/README.md#ops-console)'s **Audit** tab at any `compliance`-built node that lists
-the page's origin in `gateway_cors_origins` (it renders each stream's verified badge, chain-tip hash, and
+the page's origin in `gateway_cors_origins` (it renders what each stream's records rest on, its chain-tip hash, and
 records over `GET /gateway/audit`; `cargo run --example observed_fleet --features metrics,compliance` is one).
 The community cluster's skill runner has no setting for that origin, so the console reads it `blocked`.
 

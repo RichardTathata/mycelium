@@ -1036,3 +1036,42 @@ fn a_ticket_that_is_kept_keeps_its_place() {
     assert_eq!((lane.next(busy), lane.tickets()), (None, 2));
     assert_eq!(lane.next(|_| Offer::Take).map(|t| t.at), Some(at(0, 0, 0)));
 }
+
+// ── the store's leases ──
+
+/// Without a driver a store is its owner's: it hands out, takes back and lets a lease run out.
+#[test]
+fn a_store_hands_an_item_to_one_at_a_time() {
+    let (store, _) = Store::<super::log_tests::Text>::open("127.0.0.1:1", None).unwrap();
+    let ticket = store.put(super::log_tests::Text("a".into())).unwrap().ticket.unwrap();
+    assert_eq!(store.lease(&ticket, 60_000).unwrap(), Offer::Take);
+    assert_eq!(store.lease(&ticket, 60_000).unwrap(), Offer::Drop, "somebody has it");
+    assert!(store.waiting().is_empty() && store.leased() == 1 && store.next_lapse_ms().unwrap() > 50_000);
+    assert_eq!(store.give_back(ticket.at), Some(ticket));
+    assert_eq!(store.give_back(ticket.at), None, "once");
+    assert_eq!(store.waiting().len(), 1);
+    assert_eq!(store.lease(&ticket, 0).unwrap(), Offer::Take);
+    assert_eq!((store.lapsed(), store.lapsed()), (vec![ticket], vec![]));
+    // finished or advanced under a lease: the lease goes with it
+    store.lease(&ticket, 60_000).unwrap();
+    let next = store.advance(ticket.at, super::log_tests::Text("b".into())).unwrap().ticket.unwrap();
+    assert_eq!(store.leased(), 0);
+    assert_eq!(store.lease(&next, 60_000).unwrap(), Offer::Take);
+    store.finish(next.at).unwrap();
+    assert_eq!((store.leased(), store.lapsed()), (0, vec![]));
+}
+
+/// Of two leases of an item the longer one counts.
+#[test]
+fn a_lease_is_only_ever_made_longer() {
+    let at = |c| ItemRef { id: ItemId::new(Term::for_test(5, None, 1), c).unwrap(), hop: 0 };
+    let mut t = super::lease::LeaseTable::default();
+    t.hold(at(1), 100);
+    t.hold(at(1), 50);
+    t.hold(at(2), 70);
+    assert_eq!((t.next_end(), t.len()), (Some(70), 2));
+    assert!(t.runs(at(1), 99) && !t.runs(at(1), 100));
+    assert_eq!(t.ended(69), vec![]);
+    assert_eq!(t.ended(100), vec![at(2), at(1)]);
+    assert_eq!((t.next_end(), t.len()), (None, 0));
+}

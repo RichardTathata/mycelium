@@ -38,7 +38,7 @@ DOMAINS = [
     ('audit/checkpoint', PAIR, FLEET), ('capability/policy', PAIR, FLEET), ('consensus/message', ED, FLEET),
     ('call/envelope', ED, FLEET), ('call/client', ED, FLEET),
     ('call/window', ED, FLEET), ('grant/decision-service', ED, FLEET), ('grant/decision-consent', P256, FLEET),
-    ('grant/use', ED, FLEET), ('mandate/grant', ED, FLEET), ('mandate/possession', ED, FLEET),
+    ('grant/use', ED, FLEET), ('grant/refusal', ED, FLEET), ('mandate/grant', ED, FLEET), ('mandate/possession', ED, FLEET),
     ('mandate/checkpoint', ED, FLEET), ('federation/call', ED, NONE), ('federation/catalogue', ED, NONE),
     ('federation/descriptor', ED, NONE), ('knowledge/member-record', ED, FLEET), ('knowledge/member-head', ED, FLEET),
     ('knowledge/external-record', ED, NONE), ('knowledge/external-head', ED, NONE), ('knowledge/cohort', ED, FLEET),
@@ -266,6 +266,15 @@ def grant_use(u: dict) -> bytes:
             + struct.pack('<QQ', u['at_ms'], u['until_ms']))
 
 
+# A node's refusal of a grant request; `grant` is the holder and the request as the record's key names them.
+GRANT_REFUSAL = {'grant': 'bm9kZToxMC4wLjAuMzo3OTQ2/r1', 'node': '10.0.0.1:7946', 'issuer': 'token:fleet/treasurer', 'reason': 'not this season',
+                 'at_ms': 1735214400123}
+
+
+def grant_refusal(r: dict) -> bytes:
+    return b''.join(text(r[k]) for k in ('grant', 'node', 'issuer', 'reason')) + struct.pack('<Q', r['at_ms'])
+
+
 # A mandate, as its authority grants it, and that authority's statement of what it has revoked in the scope.
 GRANT = {'holder': 'token:fleet/forecaster', 'established_by': 'node:10.0.0.1:7946', 'purpose': 'grant for request r1', 'scope': 'grant:r1',
          'operations': ['tools/call:tool:weather.forecast', 'bound:policy:rev-9'], 'epoch': 1, 'term': 'r1',
@@ -400,6 +409,7 @@ STATED = {
     'grant/decision-service': (decision, [DECISION, {**DECISION, 'decision': 'revoke', 'ttl_secs': None, 'reason': 'season over', 'grade': None, 'shown': None}]),
     'grant/decision-consent': (decision, [CONSENT, {**CONSENT, 'decision': 'refuse', 'ttl_secs': None, 'reason': 'not today'}]),
     'grant/use': (grant_use, [GRANT_USE, {**GRANT_USE, 'kind': 'release', 'door': 'provider'}]),
+    'grant/refusal': (grant_refusal, [GRANT_REFUSAL, {**GRANT_REFUSAL, 'issuer': 'consent:fleet/richard', 'reason': ''}]),
 }
 
 

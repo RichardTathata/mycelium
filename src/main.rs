@@ -119,7 +119,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         // `mycelium skills list | get <name>` — the agent guide this binary embeds (identity-and-lifecycle N5).
         // Pure over the embedded text; reads no file and starts no node.
         Some("skills") => std::process::exit(skills_cli(std::env::args().skip(2).collect())),
-        // `mycelium dev consent key | enrol | approve` — the developer's consent key and its signer
+        // `mycelium dev consent key | enrol | approve | revoke` — the developer's consent key and its signer
         // (identity-and-lifecycle I7, PR 3a). Starts no node; behind the provisional gate.
         Some("dev") => std::process::exit(dev_cli(std::env::args().skip(2).collect())),
         _ => {}
@@ -1598,11 +1598,15 @@ fn tls_json(fields: serde_json::Value, certs: &[(&str, &std::path::Path)]) -> i3
 ///   answered `busy` — ids on the command line are all queued before the first prompt, so past the bound they are
 ///   `busy`. One JSON line per request on stdout (`mycelium.dev.consent/1`).
 ///
-/// Exit 0 when everything asked was done (for `approve`: every request signed and admitted by the gateway), 1 when
+/// - `revoke --issuer <issuer> --name <name> [--gateway <url>] [--token <bearer>] <request>… | -` takes the same ids for
+///   grants that were issued: it reads the signed grant from the node that issued it (`grant:read`), shows what it lets its holder
+///   do, and signs only `revoke`, typed at the terminal. One that is not found, has ended or is revoked is said so, with no prompt.
+///
+/// Exit 0 when everything asked was done (for `approve` and `revoke`: everything signed and admitted by the gateway), 1 when
 /// some request was not (busy, dismissed, unknown, refused by the gateway), 2 on usage or a refusal by name —
 /// `consent_grade_oid_provisional` in every build that reads no consent certificate, before anything is touched.
 fn dev_cli(args: Vec<String>) -> i32 {
-    const USAGE: &str = "Usage: mycelium dev consent key --issuer <issuer> --name <name> [--force]\n       mycelium dev consent enrol --issuer <issuer> --name <name> --cert <cert.pem> [--ca-dir <dir>] [--gateway <url>] [--token <bearer>]\n       mycelium dev consent approve --issuer <issuer> --name <name> [--gateway <url>] [--token <bearer>] [--ttl-secs <n>] <request>... | -";
+    const USAGE: &str = "Usage: mycelium dev consent key --issuer <issuer> --name <name> [--force]\n       mycelium dev consent enrol --issuer <issuer> --name <name> --cert <cert.pem> [--ca-dir <dir>] [--gateway <url>] [--token <bearer>]\n       mycelium dev consent approve --issuer <issuer> --name <name> [--gateway <url>] [--token <bearer>] [--ttl-secs <n>] <request>... | -\n       mycelium dev consent revoke --issuer <issuer> --name <name> [--gateway <url>] [--token <bearer>] <request>... | -";
     // `--help` anywhere is help, exit 0 — in every build, including one without the features `dev consent` needs (R26).
     if args.iter().any(|a| a == "-h" || a == "--help") { eprintln!("{USAGE}"); return 0; }
     let mut it = args.into_iter();
@@ -1633,20 +1637,20 @@ fn dev_consent_cli(verb: &str, args: Vec<String>, usage: &str) -> i32 {
             ("key", "--force") => force = true,
             ("enrol", "--cert") => match value("--cert") { Ok(v) => cert = Some(v), Err(c) => return c },
             ("enrol", "--ca-dir") => match value("--ca-dir") { Ok(v) => ca_dir = Some(v), Err(c) => return c },
-            ("enrol" | "approve", "--gateway") => match value("--gateway") { Ok(v) => gateway = Some(v), Err(c) => return c },
-            ("enrol" | "approve", "--token") => match secret_value(&mut it, "--token") { Ok(v) => token = Some(v), Err(e) => { eprintln!("{e}\n{usage}"); return 2; } },
+            ("enrol" | "approve" | "revoke", "--gateway") => match value("--gateway") { Ok(v) => gateway = Some(v), Err(c) => return c },
+            ("enrol" | "approve" | "revoke", "--token") => match secret_value(&mut it, "--token") { Ok(v) => token = Some(v), Err(e) => { eprintln!("{e}\n{usage}"); return 2; } },
             ("approve", "--ttl-secs") => match value("--ttl-secs").map(|v| v.parse::<u64>()) {
                 Ok(Ok(n)) if (1..=3_600).contains(&n) => ttl_secs = n,
                 Ok(_) => { eprintln!("--ttl-secs is a number of seconds from 1 to 3600\n{usage}"); return 2; }
                 Err(c) => return c,
             },
-            ("approve", "-") => from_stdin = true,
+            ("approve" | "revoke", "-") => from_stdin = true,
             (_, flag) if flag.starts_with('-') => { eprintln!("unknown option `{flag}` for `dev consent {verb}`\n{usage}"); return 2; }
-            ("approve", _) => requests.push(a),
+            ("approve" | "revoke", _) => requests.push(a),
             _ => { eprintln!("{usage}"); return 2; }
         }
     }
-    if !matches!(verb, "key" | "enrol" | "approve") {
+    if !matches!(verb, "key" | "enrol" | "approve" | "revoke") {
         eprintln!("{usage}");
         return 2;
     }
@@ -1737,7 +1741,7 @@ fn dev_consent_cli(verb: &str, args: Vec<String>, usage: &str) -> i32 {
             // `-` reads ids from standard input while the answers are read from the terminal: when standard input IS
             // the terminal the two read the same keyboard, and a typed answer is taken as an id (#813's review, F10).
             if from_stdin && std::io::IsTerminal::is_terminal(&std::io::stdin()) {
-                eprintln!("dev consent approve: refused (requests_from_a_terminal): `-` reads request ids from standard input, and standard input is this terminal, where the answers are typed; pipe the ids in, or name them on the command line");
+                eprintln!("dev consent {verb}: refused (requests_from_a_terminal): `-` reads request ids from standard input, and standard input is this terminal, where the answers are typed; pipe the ids in, or name them on the command line");
                 return 2;
             }
             // Checked before anything is asked — and again before every prompt (`serve`): the key, its certificate,
@@ -1779,10 +1783,11 @@ fn dev_consent_cli(verb: &str, args: Vec<String>, usage: &str) -> i32 {
                 for request in &requests { offer(&handle, request); }
                 drop(handle);
             }
-            let served = dev_runtime().map(|rt| rt.block_on(dc::serve(&gateway, &store, &mut dc::TtyApprover, queue, ttl_secs, &mut |r, a| say(r, a))));
+            let asked = if verb == "revoke" { dc::Asked::Revocations } else { dc::Asked::Requests { ttl_secs } };
+            let served = dev_runtime().map(|rt| rt.block_on(dc::serve(&gateway, &store, &mut dc::TtyApprover, queue, asked, &mut |r, a| say(r, a))));
             match served {
                 Ok((_, not)) => i32::from(not + unqueued.load(std::sync::atomic::Ordering::Relaxed) > 0),
-                Err(e) => { eprintln!("dev consent approve: {e}"); 2 }
+                Err(e) => { eprintln!("dev consent {verb}: {e}"); 2 }
             }
         }
     }
@@ -1826,7 +1831,7 @@ fn skills_cli(args: Vec<String>) -> i32 {
 
 fn print_usage() {
     eprintln!(
-        "Usage: mycelium [OPTIONS]\n       mycelium init <dir> [--template <name>] | --list\n       mycelium declare [project-dir] [--gateway <url>] [--token <bearer>] [--watch] [--format text|json]\n       mycelium doctor [config.toml] [--units <dir>] [--format text|json]\n       mycelium wire-check <units-dir> [--library <dir>] [--schemas <dir>] [--format text|json|dot] [--strict-deployed] [--no-authority]\n       mycelium rules [--format md|json]\n       mycelium test --faults [<class>,…] <units-dir> [--config <node.toml>] [--against <units-dir>] [--format text|json]\n       mycelium explain <decisions.jsonl> [--catalogue <rule-catalogue.json>] [--target <target>] [--format text|json]\n       mycelium explain --correlation <id> <files…> | --closure <sha256> <files…> [--fleet <n>] [--format text|json]\n       mycelium tls ca --out <dir> | issue --ca-dir <dir> (--node <ip:port> | --client <name> --issuer <issuer> [--consent --public-key <spki.pem> --grade <grade>]) --out <dir> [--force] | pin <cert.pem> | renew --ca-dir <dir> <cert.pem or dir> --out <dir> --revocations <file> | revoke --ca-dir <dir> --node <ip:port> --key <hex> --stolen-since <time> --out <file> | show <file or dir>  [--format text|json]\n       mycelium identity revocations [--node <ip:port>] | revoke --key <hex> --stolen-since <time> | carry <file>  [--gateway <url>] [--token <bearer>] [--format text|json]\n       mycelium skills list | get <name> [--format text|json]  (agent guides)\n       mycelium dev consent key | enrol --cert <cert.pem> | approve <request>…  --issuer <issuer> --name <name>  (a developer's consent key)\n\
+        "Usage: mycelium [OPTIONS]\n       mycelium init <dir> [--template <name>] | --list\n       mycelium declare [project-dir] [--gateway <url>] [--token <bearer>] [--watch] [--format text|json]\n       mycelium doctor [config.toml] [--units <dir>] [--format text|json]\n       mycelium wire-check <units-dir> [--library <dir>] [--schemas <dir>] [--format text|json|dot] [--strict-deployed] [--no-authority]\n       mycelium rules [--format md|json]\n       mycelium test --faults [<class>,…] <units-dir> [--config <node.toml>] [--against <units-dir>] [--format text|json]\n       mycelium explain <decisions.jsonl> [--catalogue <rule-catalogue.json>] [--target <target>] [--format text|json]\n       mycelium explain --correlation <id> <files…> | --closure <sha256> <files…> [--fleet <n>] [--format text|json]\n       mycelium tls ca --out <dir> | issue --ca-dir <dir> (--node <ip:port> | --client <name> --issuer <issuer> [--consent --public-key <spki.pem> --grade <grade>]) --out <dir> [--force] | pin <cert.pem> | renew --ca-dir <dir> <cert.pem or dir> --out <dir> --revocations <file> | revoke --ca-dir <dir> --node <ip:port> --key <hex> --stolen-since <time> --out <file> | show <file or dir>  [--format text|json]\n       mycelium identity revocations [--node <ip:port>] | revoke --key <hex> --stolen-since <time> | carry <file>  [--gateway <url>] [--token <bearer>] [--format text|json]\n       mycelium skills list | get <name> [--format text|json]  (agent guides)\n       mycelium dev consent key | enrol --cert <cert.pem> | approve <request>… | revoke <request>…  --issuer <issuer> --name <name>  (a developer's consent key)\n\
          \n\
          Options:\n\
          -c, --config <file>      Load configuration from a TOML file\n\
@@ -1964,7 +1969,6 @@ mod record {
 
         match take() {
             Some(ctx) => {
-                std::fs::create_dir_all(&dir)?;
                 let coverage = mycelium::rule::Catalogue::gather_partial(&[mycelium::rules::RULES])
                     .map(|(cat, _)| mycelium::decision::coverage_manifest(&cat.rules))
                     .unwrap_or_else(|_| "{}".into());
@@ -1972,7 +1976,8 @@ mod record {
                     .with_attachment(mycelium_sim::bundle::DECISION_ATTACHMENT, sink.to_jsonl().into_bytes())
                     .with_attachment(mycelium_sim::bundle::COVERAGE_MANIFEST, coverage.into_bytes())
                     .with_attachment("decisions.stats.json", sink.stats_json().into_bytes())
-                    .write(&dir)
+                    // It holds what the node held.
+                    .write_with(&dir, &mycelium::owner_only::write)
                     .map_err(|e| format!("writing the bundle: {e:?}"))?;
                 tracing::info!(dir = %dir.display(), "bundle written — add a witness before you trust a replay");
             }

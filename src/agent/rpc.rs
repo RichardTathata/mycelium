@@ -71,6 +71,10 @@ impl RpcRequest {
     ///
     /// Awaiting it records that the work **acknowledged** the cancellation; dropping the request
     /// records the stop as **confirmed**.
+    ///
+    /// Answer all the same: the requester waits for a reply. For `skill.invoke`, `mcp.invoke` and `llm.invoke` the node sends
+    /// the refusal `cancelled` in place of whatever is answered after the lapse, a finished result included, so that no caller
+    /// takes the text above for the work's output. For another kind the reply goes out as it is: say in its own form that the work was stopped.
     pub async fn authority_lapsed(&self) {
         // Either registration (identity-and-lifecycle I4, N4): the caller's mandate, or the gateway's `call:` mandate
         // — a cancel of the call.
