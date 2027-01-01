@@ -99,7 +99,10 @@ pub struct KvStore {
     /// allocated from [`KvStore::next_pred_watcher_id`]; one entry per
     /// registration (no sharing).
     pub prefix_predicate_watchers: Arc<papaya::HashMap<u64, PrefixPredicateWatcher>>,
-    /// Monotonic id allocator for [`KvStore::prefix_predicate_watchers`].
+    /// Who is handed the values that arrive at the keys it asked for ([`crate::arrivals`]), and how many found a queue full.
+    pub arrival_observers: Arc<papaya::HashMap<u64, crate::arrivals::Observer>>,
+    pub arrivals_missed: Arc<AtomicU64>,
+    /// Monotonic id allocator for [`KvStore::prefix_predicate_watchers`] and [`KvStore::arrival_observers`].
     pub next_pred_watcher_id: Arc<AtomicU64>,
     /// Cache of peer `LocalityPath`s populated by `apply_and_notify` from
     /// `cap/{node_id}/locality/self` writes. Used on hot gossip-forwarding paths
@@ -184,6 +187,8 @@ impl KvState {
                 grp_generation:    Arc::new(AtomicU64::new(0)),
                 prefix_watchers:           Arc::new(papaya::HashMap::new()),
                 prefix_predicate_watchers: Arc::new(papaya::HashMap::new()),
+                arrival_observers:         Arc::new(papaya::HashMap::new()),
+                arrivals_missed:           Arc::new(AtomicU64::new(0)),
                 next_pred_watcher_id:      Arc::new(AtomicU64::new(0)),
                 peer_localities:           Arc::new(papaya::HashMap::new()),
             },
@@ -872,6 +877,8 @@ fn cap_warn_admit() -> Option<u64> {
 /// the receipt must not flatten them (review, 2026-09-15).
 fn apply_and_notify_inner(kv: &KvState, update: &GossipUpdate, slot_held: bool) -> crate::receipt::LocalApplication {
     use crate::receipt::LocalApplication;
+    // An observation, for the keys somebody asked for: nothing below depends on it.
+    crate::arrivals::hand_over(kv, update);
     // A new-key live write holds a slot across its check and its insert (ER43 S1): the check is the reservation
     // counter's read-modify-write, so two writes racing for the last slot are ordered by it, and a slot the
     // required-sync path holds across its WAL sync is never taken. Released when this returns.

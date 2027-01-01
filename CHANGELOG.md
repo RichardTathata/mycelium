@@ -391,6 +391,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   allocator had given to somebody else instead. The ledger now refuses every further change of rights as `LedgerRefusal::Unsettled`
   until it is opened again and has read what is on the disk. A full queue wrote nothing and stops nothing. `LedgerRefusal` has one
   variant more.
+- **A member that writes without a pause does not keep revoked or cancelled work going** (#1167, #1225). A provider read a revocation from the store, where
+  the member had written over it by then; it reads each as it arrives now (`mycelium_core::arrivals`). New in `/stats`: `kv_arrivals_missed`.
 - **A grant's revocation stands against what a member writes** (#1167, `docs/guide/deprecations.md` §295). A member could prevent one by writing an
   unsigned `grant/…/revoked`, and undo one by writing the grant's first checkpoint back. The issuing node writes its signed
   revocation at two keys and keeps it there while the grant stands; a door refuses on anything at the second, a deletion too. New for a holder:

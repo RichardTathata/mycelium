@@ -1001,6 +1001,47 @@ async fn a_member_that_never_stops_writing_hides_no_revocation() {
     }
 }
 
+/// **Work under way is stopped while a member writes over the revocation without a pause** (the delay under a flood, 2027-01-01): at the
+/// provider it writes the grant's first checkpoint back and deletes at the revocation key, every 0.2 ms, so that the issuer's signature is
+/// hardly ever in the store when that is read; and with the latest stamp there is, so that it never wins there. The call under way ends
+/// with an error, long before its tool is done. Seen failing first: with the flood the signature was not read within 40 s, in six of seven runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn work_under_way_is_stopped_while_a_member_writes_over_the_revocation() {
+    for never_wins in [false, true] {
+        let f = GrantedAcross::up_as(|_, b| (b.slow_ms, b.freshness_ms) = (60_000, Some(2_000))).await;
+        let (b, mandate) = (Arc::clone(&f.b), f.mandate.clone());
+        let call = tokio::spawn(async move { b.service().rpc_call_with_mandate(b.node_id().clone(), "mcp.invoke", serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "deploy", "arguments": GrantedAcross::args()}}).to_string().into_bytes(), &mandate, &format!("tool:deploy@{}", b.node_id()), Duration::from_secs(50)).await });
+        let running = until(|| f.b.task_ctx.execution_authority.get().unwrap().running_count() == 1, Duration::from_secs(10)).await;
+        let (first, stop) = (f.first_checkpoint(), Arc::new(std::sync::atomic::AtomicBool::new(false)));
+        let hammer = {
+            let (b, stop, [checkpoint, revoked]) = (Arc::clone(&f.b), Arc::clone(&stop), ["checkpoint", "revoked"].map(|r| f.at(r)));
+            let latest = move |key: &str, value: &'static [u8]| crate::store::apply_and_notify(&b.task_ctx.kv_state, &crate::framing::make_gossip_update_stamped(b.node_id(), 1, Arc::from(key), bytes::Bytes::from_static(value), false, u64::MAX));
+            let kv = f.b.kv();
+            if never_wins {
+                latest(&checkpoint, b"~");
+                latest(&revoked, b"~");
+            }
+            tokio::spawn(async move {
+                while !never_wins && !stop.load(Ordering::Relaxed) {
+                    let _ = kv.set(checkpoint.clone(), first.clone());
+                    let _ = kv.delete(revoked.clone());
+                    tokio::time::sleep(Duration::from_micros(200)).await;
+                }
+            })
+        };
+        let status = f.revoke().await.0;
+        let ended = until(|| f.b.task_ctx.execution_authority.get().unwrap().running_count() == 0, Duration::from_secs(40)).await;
+        stop.store(true, Ordering::Relaxed);
+        hammer.await.unwrap();
+        let said = tokio::time::timeout(Duration::from_secs(10), call).await;
+        let ran = f.ran_at_b.load(Ordering::SeqCst);
+        f.down().await;
+        assert!(running && matches!(status, 200 | 503), "{never_wins}: {running} {status}");
+        assert!(ended && ran == 0, "{never_wins}: the work under way goes on, ended {ended}, ran {ran}");
+        assert!(matches!(&said, Ok(Ok(reply)) if reply.as_ref().map_or(true, |r| String::from_utf8_lossy(r).contains("error"))), "{never_wins}: {said:?}");
+    }
+}
+
 /// **A revocation that arrived is not undone by what a member writes and a restart of the provider** (#1167, the reviewer's probe), the
 /// issuing node gone: the first checkpoint back and something or nothing at the revocation key. And once the store has dropped the deletion,
 /// which it does sooner than a grant may end, the provider remembers it. Seen failing first: the call ran.
