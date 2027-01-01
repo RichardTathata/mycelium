@@ -41,7 +41,7 @@ covered by a live #56 integration test in `src/lib_tests.rs`.
 | **P6** capability-coverage gap (RT3 flagship) | `capability_coverage_gaps` | fresh `req/` with zero fresh `cap/` providers | loop + hysteresis |
 | **P2** failover flap | `membership_flaps` | a `(group,node)` toggling `grp/` membership | loop + sliding-window `FlapTracker` |
 | **P3** opacity oscillation | `opacity_oscillations` | a `(node,kind)` toggling `sys/load/` opacity | reuses P2's `FlapTracker` |
-| **P10** a coordinator by accretion (2026-09-24) | `role_concentration_pct` | one node's share of fresh `.primary` / `.curator` advertisements | loop + hysteresis, **withheld below 2 holders** |
+| **P10** a coordinator by accretion (2026-09-24) | `role_concentration_pct` | one node's share of fresh `.primary` / `.curator` advertisements, and of `.store` ones that say `serving` | loop + hysteresis, **withheld below 2 holders** |
 
 **P10 is the one the others could not see**, and the reason generalises: P2 watches *churn*, P6
 watches *gaps*, and concentration is the orthogonal axis — a node calmly holding every single-writer

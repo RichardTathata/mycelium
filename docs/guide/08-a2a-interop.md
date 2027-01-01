@@ -138,7 +138,7 @@ capability KV entries at request time. Since 2.27.0 it leaves out what `tasks/se
 
 - the fleet's own plumbing — a provisioning tier (`{ns}/loading`, `{ns}/installable`), a stem's shed mark
   (`prov-shed/*`), model metadata (`llm-meta/*`), the artifact librarian, the reason blob cache, and a
-  companion's election and role marks (`{ns}/{x}.primary`, `.secondary`, `.candidate`, `.curator`);
+  companion's election and role marks (`{ns}/{x}.primary`, `.secondary`, `.candidate`, `.curator`, `.store`);
 - **prompt skills** (`register_prompt_skill` — `mycelium-reason`'s `llm/{model}`, a stem's `[[serve]]`):
   they answer `llm.invoke`, not the `skill.invoke` `/a2a` sends, and are called through
   `POST /gateway/llm/call` under `llm:invoke`. The refusal names that route.

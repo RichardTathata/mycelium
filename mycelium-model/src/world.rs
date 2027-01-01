@@ -68,6 +68,8 @@ pub struct Setup {
     /// Most entries in one page: 1 makes the most steps.
     pub page: usize,
     pub events: usize,
+    /// Stores are stopped too, and not only killed. Off, a seed is the run it was before there were stops.
+    pub stops: bool,
 }
 
 struct Station {
@@ -77,6 +79,8 @@ struct Station {
     hung: bool,
     sick: bool,
     hurt: bool,
+    /// Its callers are shut out, and it has been told to stop.
+    stops: bool,
     machine: Option<Machine<Content>>,
     ledger: Ledger<Content>,
     ids: IdSource,
@@ -177,6 +181,7 @@ impl World {
                 adverts: Vec::new(),
                 received: vec![None; count],
                 saw: [None; N],
+                stops: false,
                 copy: None,
                 began: None,
                 ended: None,
@@ -207,6 +212,7 @@ impl World {
             puts: false,
             walk: true,
             lands: true,
+            wakes: true,
         };
         World { setup, nodes, net: Vec::new(), waiting: Vec::new(), tokens: HashMap::new(), next: 0, items: [None; K], now: 1_000_000, model, state, random: seed, trace: Vec::new(), seen: Default::default(), quiet: false, late: [false; N] }
     }
@@ -355,7 +361,7 @@ impl World {
                         Action::See(..) => false,
                         // or its mirrors had ended with this very life, and one follows another since it said so
                         Action::Limit(i) => late[i as usize] || self.had_ended(s, i as usize),
-                        Action::Forget(_) | Action::LateYes(..) | Action::LateEnd(_) | Action::Rash(_) | Action::Lean(_) | Action::LateStep(_) | Action::Wait(_) => true,
+                        Action::Forget(_) | Action::LateYes(..) | Action::LateEnd(_) | Action::Rash(_) | Action::Lean(_) | Action::Woke(_) | Action::LateStep(_) | Action::Wait(_) => true,
                         _ => !crate::store::outside(&a),
                     };
                     if !mine {
@@ -446,6 +452,8 @@ impl World {
                     Request::State { .. } => "state",
                     Request::Compare { .. } => "compare",
                     Request::Values { .. } => "values",
+                    Request::Leaves { you: true, .. } => "leaves, serve",
+                    Request::Leaves { .. } => "leaves",
                 })).or_default() += 1;
                 self.waiting.push((i, life, call));
                 self.net.push(Flight { from: i, to, call, life, message: Message::Ask(request), held: [0; K] });
@@ -705,7 +713,7 @@ impl World {
 
     fn work(&mut self, i: usize) -> Option<String> {
         let node = &self.nodes[i];
-        if !node.up || node.hung || node.sick || !node.open_doors {
+        if !node.up || node.hung || node.sick || !node.open_doors || node.stops {
             return None;
         }
         let k = self.below(self.setup.items);
@@ -744,8 +752,22 @@ impl World {
 
     fn fault(&mut self, i: usize, exact: &mut Option<Action>) -> Option<String> {
         let me = i as u8;
+        // a stop ends as a crash does, so it needs one of them
+        let stopping = self.nodes.iter().filter(|n| n.stops).count();
+        let spare = usize::from(self.state.crash) > stopping;
+        let left = self.nodes[i].stops && self.nodes[i].machine.as_ref().is_some_and(Machine::has_left);
+        let works = self.nodes[i].under_way.iter().any(|l| matches!(l, Later::Work { .. }));
         match self.below(6) {
-            0 if self.nodes[i].up && self.state.crash > 0 => {
+            0 if left || (self.nodes[i].stops && self.below(4) == 0) => {
+                *exact = Some(Action::Crash(me, self.crash(i)));
+                Some(format!("{} {i}: with {:?}", if left { "left" } else { "killed-as-it-stops" }, self.holds(i)))
+            }
+            0 if self.setup.stops && spare && !self.nodes[i].stops && !works && !self.nodes[i].hung && self.nodes[i].machine.is_some() && self.below(2) == 0 => {
+                self.nodes[i].stops = true;
+                self.step(i, Input::Stop);
+                Some(format!("stop {i}"))
+            }
+            0 if self.nodes[i].up && spare && !self.nodes[i].stops => {
                 *exact = Some(Action::Crash(me, self.crash(i)));
                 Some(format!("crash {i}: left with {:?}", self.holds(i)))
             }
@@ -799,7 +821,7 @@ impl World {
         (node.up, node.opening, node.machine, node.sick, node.hung) = (false, false, None, false, false);
         node.hurt = self.setup.logs[i] == 'd';
         (node.open_doors, node.copy, node.saw) = (false, None, [None; N]);
-        (node.began, node.ended) = (None, None);
+        (node.began, node.ended, node.stops) = (None, None, false);
         node.told_ended.clear();
         node.lives += 1;
         node.leases = Table::default();
@@ -841,6 +863,10 @@ impl World {
     pub fn settle(&mut self) -> Result<(), Broken> {
         self.quiet = true;
         for i in 0..self.nodes.len() {
+            if self.nodes[i].stops {
+                let left = self.crash(i); // the stop is over, wherever it had got to
+                self.done(format!("stopped {i}: with {left:?}"), Some(Action::Crash(i as u8, left)))?;
+            }
             if self.nodes[i].hung {
                 self.nodes[i].hung = false;
                 self.done(format!("hang {i}: false"), Some(Action::Wake(i as u8)))?;

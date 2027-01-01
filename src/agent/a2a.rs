@@ -2621,7 +2621,7 @@ mod tests {
                            ("llm-meta", "qwen"), ("artifact", "librarian"), ("reason", "blob-cache"),
                            // A companion's election and role marks (the review of #550).
                            ("tuple", "orders.primary"), ("blackboard", "plan.secondary"), ("tuple", "orders.candidate"),
-                           ("wiki", "council.curator"),
+                           ("wiki", "council.curator"), ("tuple", "orders.store"),
                            // A prompt skill answers llm.invoke, which `/a2a` does not send.
                            ("llm", "qwen3")] {
             let key = format!("cap/127.0.0.1:9001/{ns}/{name}");

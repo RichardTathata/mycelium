@@ -553,7 +553,7 @@ gateway client reaches of a slot's value; a member is not bound by them. Tests:
 **`/a2a` calls only what its agent card lists (2.27.0 — #550).** The agent card
 listed every advertised capability as a skill, so an external agent was offered the fleet's plumbing — provisioning
 tiers (`{ns}/loading`, `{ns}/installable`), `prov-shed/*` marks, `llm-meta/*`, `artifact/librarian`,
-`reason/blob-cache`, the companions' election and role marks (`.primary`/`.secondary`/`.candidate`/`.curator`) — none
+`reason/blob-cache`, the companions' election and role marks (`.primary`/`.secondary`/`.candidate`/`.curator`, and `.store`, which the advertise doors refuse too: `capability::reserved_capability`) — none
 of which answers `skill.invoke`, and **prompt skills** (`register_prompt_skill`: `mycelium-reason`'s `llm/{model}`, a
 stem's `[[serve]]`), which answer `llm.invoke`. Worse, `tasks/send` resolved an id the card left out and dispatched
 `skill.invoke` there, where a co-hosted receiver could run under the guessed name. One predicate now serves both
