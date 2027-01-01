@@ -35,6 +35,10 @@
 //!   the record again after the answer and signs only if what it showed is still what the gateway serves
 //!   ([`Answer::RecordChanged`]).
 //!
+//! - **A revocation is asked the same way** ([`revoke_one`], #1167): by the request's id, from the **signed grant** the node that
+//!   issued it serves, with what it lets its holder do shown before the question, and only `revoke`, typed whole, is signed.
+//!   Neither `approve` nor `refuse` answers it, nor `revoke` a request. A grant that is not found, has ended, is revoked
+//!   already or is another node's is answered by that name, with no prompt ([`NoGrant`]).
 //! - **For which fleet.** A decision is signed for one fleet, whose id `mycelium tls issue --consent` writes beside the
 //!   certificate and `enrol` keeps with it ([`Store::fleet_path`]). It is never asked of a gateway, which could name
 //!   another fleet, and without it nothing is signed ([`Refusal::NoFleet`]).
@@ -509,12 +513,26 @@ impl Enrolment {
     /// [`PromptRecord::find`] checked hashes, under RFC 8785, from the arguments shown — what the node compares with. A
     /// request recorded in the pre-I3 form is refused there since identity-and-lifecycle §9 O5 (`deprecations.md` §241).
     pub fn sign(&self, node: &str, record: &PromptRecord, decision: &str, ttl_secs: Option<u64>, reason: Option<&str>, now_ms: u64) -> Result<crate::SignedDecision, Refusal> {
+        self.sign_naming(node, (&record.holder, &record.request), decision, ttl_secs, reason, now_ms, Some(record.shown()))
+    }
+
+    /// Sign the revocation of `grant`, addressed to `node`. It names the holder and the request, which the node's grant is signed
+    /// for, and no block: the node refuses one on a revocation (`decision_shown_on_revoke`).
+    pub fn sign_revocation(&self, node: &str, grant: &GrantRecord, reason: Option<&str>, now_ms: u64) -> Result<crate::SignedDecision, Refusal> {
+        self.sign_naming(node, (&grant.holder, &grant.request), "revoke", None, reason, now_ms, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn sign_naming(&self, node: &str, (holder, request): (&str, &str), decision: &str, ttl_secs: Option<u64>, reason: Option<&str>, now_ms: u64, shown: Option<crate::Shown>) -> Result<crate::SignedDecision, Refusal> {
         use base64::Engine as _;
         let grade = self.grade().as_str();
-        let shown = record.shown();
-        let payload = crate::grant_decision_payload(&self.principal, node, &record.holder, &record.request, decision, ttl_secs, reason, now_ms, Some(grade), Some(&shown));
+        let payload = crate::grant_decision_payload(&self.principal, node, holder, request, decision, ttl_secs, reason, now_ms, Some(grade), shown.as_ref());
         let sig = self.key.sign_decision(self.fleet, &payload)?;
-        Ok(crate::SignedDecision::from_parts(self.fleet.to_string(), self.principal.as_str(), node, record.holder.as_str(), record.request.as_str(), now_ms, base64::engine::general_purpose::STANDARD.encode(self.key.point()), sig.to_base64(), Some(grade)).naming(shown))
+        let signed = crate::SignedDecision::from_parts(self.fleet.to_string(), self.principal.as_str(), node, holder, request, now_ms, base64::engine::general_purpose::STANDARD.encode(self.key.point()), sig.to_base64(), Some(grade));
+        Ok(match shown {
+            Some(shown) => signed.naming(shown),
+            None => signed,
+        })
     }
 }
 
@@ -661,6 +679,155 @@ impl PromptRecord {
     }
 }
 
+/// A grant as the node that issued it serves it, for a revocation: every field from the **signed** grant but the arguments.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GrantRecord {
+    /// The request the grant answers.
+    pub request: String,
+    /// Who holds the grant.
+    pub holder: String,
+    /// The tool the grant lets its holder call.
+    pub tool: String,
+    /// The resource it was issued on.
+    pub resource: String,
+    /// The digest of the arguments it is bound to.
+    pub arguments_digest: String,
+    /// The arguments, as JSON text, where the request's record still holds some that hash to the digest.
+    pub arguments: Option<String>,
+    /// When the grant ends by itself.
+    pub valid_until_ms: u64,
+    /// The grant's KV key, `grant/{holder segment}/{request}`: where the revocation is sent.
+    pub key: String,
+    /// No door takes the grant for a new call already, though its issuer has not revoked it (`barred`).
+    pub barred: bool,
+}
+
+/// Why there is no grant to revoke under a request id.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NoGrant {
+    /// The node holds nothing under this id.
+    Unknown,
+    /// More than one holder has a live grant under this id: `dev` does not choose between them.
+    Ambiguous(usize),
+    /// A request has this id and no grant answers it: it is `pending`, was `refused`, or `expired`.
+    NotIssued(String),
+    /// The grant has ended by itself.
+    Ended,
+    /// This node has revoked it.
+    AlreadyRevoked,
+    /// Another node issued it (its principal), and only that one can revoke it.
+    IssuedElsewhere(String),
+    /// What stands there is no grant for this request, or not one this device can show (the reason).
+    Unreadable(&'static str),
+}
+
+impl NoGrant {
+    fn word(&self) -> &'static str {
+        match self {
+            NoGrant::Unknown => "unknown_request",
+            NoGrant::Ambiguous(_) => "ambiguous_request",
+            NoGrant::NotIssued(_) => "not_issued",
+            NoGrant::Ended => "grant_ended",
+            NoGrant::AlreadyRevoked => "already_revoked",
+            NoGrant::IssuedElsewhere(_) => "issued_elsewhere",
+            NoGrant::Unreadable(_) => "grant_unreadable",
+        }
+    }
+
+    fn detail(&self) -> String {
+        match self {
+            NoGrant::Unknown => "this node holds no request and no grant with this id".into(),
+            NoGrant::Ambiguous(n) => format!("{n} holders have a live grant under this id"),
+            NoGrant::NotIssued(state) if state == "pending" => "the request is still open, and no grant answers it: `dev consent approve` asks you about it".into(),
+            NoGrant::NotIssued(state) => format!("no grant was issued: the request is {state}"),
+            NoGrant::Ended => "the grant has ended by itself: there is nothing left to revoke".into(),
+            NoGrant::AlreadyRevoked => "the node that issued the grant has revoked it, and refuses it. It writes the revocation again until it stands: after a 503 or a 507, or while a provider is away, another node may not have it yet".into(),
+            NoGrant::IssuedElsewhere(issuer) => format!("{} issued the grant, and only that node can revoke it: name its gateway with --gateway", shown_id(issuer, ID_SHOWN_MAX)),
+            NoGrant::Unreadable(why) => (*why).into(),
+        }
+    }
+}
+
+impl GrantRecord {
+    /// The one grant to revoke, `live` or `barred`, with id `request` among `grants`, the rows of a gateway's `GET /gateway/grants/issued/{request}`, or why
+    /// there is none. `node` is the node the revocation will be addressed to.
+    ///
+    /// A live grant counts before anything else under the id: any member can write a request record under another holder, and that
+    /// hides no grant. What is shown is read here from the signed grant, which has to be `node`'s, for this request, on the
+    /// one tool it names. `dev` does not check its signature: it holds no key of a node, and the node that serves it does.
+    pub fn find(grants: &serde_json::Value, request: &str, node: &str, now_ms: u64) -> Result<Self, NoGrant> {
+        let rows = grants.as_array().map(Vec::as_slice).unwrap_or_default();
+        let state = |row: &serde_json::Value| row["state"].as_str().unwrap_or_default().to_string();
+        let live: Vec<_> = rows.iter().filter(|r| matches!(state(r).as_str(), "live" | "barred")).collect();
+        let row = match live.as_slice() {
+            [row] => *row,
+            [] => {
+                let of = |wanted: &[&str]| rows.iter().find(|r| wanted.contains(&state(r).as_str()));
+                return Err(if let Some(r) = of(&["issued_elsewhere"]) {
+                    NoGrant::IssuedElsewhere(r["issuer"].as_str().unwrap_or_default().into())
+                } else if of(&["revoked"]).is_some() {
+                    NoGrant::AlreadyRevoked
+                } else if of(&["ended"]).is_some() {
+                    NoGrant::Ended
+                } else if let Some(r) = of(&["pending", "refused", "expired"]) {
+                    NoGrant::NotIssued(state(r))
+                } else if rows.is_empty() {
+                    NoGrant::Unknown
+                } else {
+                    NoGrant::Unreadable("what stands under this id is no grant for it")
+                });
+            }
+            many => return Err(NoGrant::Ambiguous(many.len())),
+        };
+        let unreadable = NoGrant::Unreadable;
+        let grant: crate::mandate::grant::SignedMandateGrant = serde_json::from_value(row["grant"].clone()).map_err(|_| unreadable("the gateway serves no grant this device can read"))?;
+        let mandate = &grant.mandate;
+        let key = row["key"].as_str().unwrap_or_default().to_string();
+        if mandate.term.as_str() != request || !crate::agent::gateway_authority::grant_answers_key(mandate, &key) {
+            return Err(unreadable("the grant the gateway serves is for another request"));
+        }
+        if mandate.established_by.as_str() != format!("node:{node}") {
+            return Err(NoGrant::IssuedElsewhere(mandate.established_by.as_str().into()));
+        }
+        if mandate.valid_until_ms <= now_ms {
+            return Err(NoGrant::Ended);
+        }
+        let mut tools = mandate.operations.iter().filter_map(|op| op.strip_prefix("tools/call:tool:"));
+        let (Some(tool), None) = (tools.next(), tools.next()) else { return Err(unreadable("the grant names no one tool")) };
+        // Both are signed into every grant a node issues for a client; one for a node's own agent names its node.
+        let resource = mandate.grant_resource().map(str::to_string).or_else(|| mandate.holder.as_str().strip_prefix("node:").map(|n| format!("tool:{tool}@{n}")));
+        let (Some(resource), Some(binding)) = (resource, mandate.grant_binding()) else { return Err(unreadable("the grant names no resource or no arguments")) };
+        let arguments = &row["arguments"];
+        let checked = !arguments.is_null()
+            && !crate::agent::client_sig::holds_unsafe_integer(arguments)
+            && crate::agent::gateway_authority::recorded_digest_matches(&binding.arguments_digest.as_str().into(), arguments);
+        Ok(Self {
+            request: request.to_string(),
+            holder: mandate.holder.as_str().to_string(),
+            tool: tool.to_string(),
+            resource,
+            arguments_digest: binding.arguments_digest,
+            arguments: checked.then(|| arguments.to_string()),
+            valid_until_ms: mandate.valid_until_ms,
+            key,
+            barred: state(row) == "barred",
+        })
+    }
+
+    /// The holder's segment of the grant's key: the revoke route's `{agent}`.
+    pub fn holder_segment(&self) -> &str {
+        self.key.split('/').nth(1).unwrap_or_default()
+    }
+
+    /// Whether `other` is the same grant. Not the arguments: they come from a record any member can remove, and are shown only
+    /// where they hash to the digest, which is compared. Nor whether it is barred, which any member can cause.
+    pub fn is_the_same_as(&self, other: &Self) -> bool {
+        let of = |g: &Self| Self { arguments: None, barred: false, ..g.clone() };
+        of(self) == of(other)
+    }
+}
+
 /// Whether a character is shown as itself: printable ASCII other than the backslash (which is written as its
 /// escape, so an escape in the output is always one this module wrote). Everything else — every control, format,
 /// separator and combining character, and **every letter and digit beyond ASCII** — is an escape.
@@ -766,6 +933,52 @@ impl Prompt {
     }
 }
 
+/// What the person is asked before a revocation is signed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RevocationPrompt {
+    /// The grant the prompt shows.
+    pub grant: GrantRecord,
+    /// The text, ready for a terminal.
+    pub text: String,
+}
+
+impl RevocationPrompt {
+    /// The prompt to revoke `grant`, laid out as [`Prompt::render`] lays out a request: what the holder chose freely first and cut,
+    /// the lines the signature is about last, directly above the question.
+    pub fn render(grant: &GrantRecord, principal: &str, grade: ConsentGrade, gateway: &str, node: &str, now_ms: u64) -> Self {
+        let left = grant.valid_until_ms.saturating_sub(now_ms) / 1_000;
+        let arguments = match &grant.arguments {
+            Some(arguments) => shown_text(arguments, ARGUMENTS_SHOWN_MAX),
+            None => "not shown: the request's record no longer holds any that hash to the digest below".into(),
+        };
+        let id = |text: &str| shown_id(text, ID_SHOWN_MAX);
+        let barred = if grant.barred { "\x20 state      barred: something that is not its node's revocation refuses it for new calls already\n" } else { "" };
+        let text = format!(
+            "\nmycelium consent: a grant to revoke. The signed grant, as {} serves it:\n\
+             \x20 arguments  {arguments}\n\
+             \x20 ends       by itself in {left} s\n{barred}\
+             \x20 decided as {}, by a software key in a file (grade {grade}), addressed to node {}\n\
+             What `revoke` signs is the end of this grant:\n\
+             \x20 request    {}\n\
+             \x20 holder     {}\n\
+             \x20 tool       {}\n\
+             \x20 resource   {}\n\
+             \x20 digest     {}\n\
+             \x20 A revoked grant cannot be given back. Work running under it is stopped.\n\
+             Type `revoke` to sign that, or anything else to leave the grant as it is and the question unanswered: ",
+            id(gateway),
+            id(principal),
+            id(node),
+            id(&grant.request),
+            id(&grant.holder),
+            id(&grant.tool),
+            id(&grant.resource),
+            id(&grant.arguments_digest),
+        );
+        Self { grant: grant.clone(), text }
+    }
+}
+
 /// What the person answered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Approval {
@@ -773,6 +986,8 @@ pub enum Approval {
     Approve,
     /// `refuse`, typed.
     Refuse,
+    /// `revoke`, typed at a [`RevocationPrompt`].
+    Revoke,
     /// Anything else: an empty line, another word, end of input.
     Dismissed,
     /// No terminal could be opened to ask at.
@@ -789,12 +1004,23 @@ impl Approval {
             _ => Approval::Dismissed,
         }
     }
+
+    /// The answer a line typed at a [`RevocationPrompt`] gives: exactly `revoke`, else dismissed.
+    pub fn of_revocation_line(line: &str) -> Self {
+        if line.trim() == "revoke" { Approval::Revoke } else { Approval::Dismissed }
+    }
 }
 
 /// Who is asked. The binary has one: [`TtyApprover`].
 pub trait Approver {
     /// Show `prompt` and return the answer.
     fn ask(&mut self, prompt: &Prompt) -> Approval;
+
+    /// Show `prompt` and return [`Approval::Revoke`] or why not. One that is written for requests alone asks nothing.
+    fn ask_to_revoke(&mut self, prompt: &RevocationPrompt) -> Approval {
+        let _ = prompt;
+        Approval::NoTerminal
+    }
 }
 
 /// The terminal `dev` was started from, opened by name (`/dev/tty`) for each prompt: never standard input, which a
@@ -805,34 +1031,43 @@ pub struct TtyApprover;
 
 impl Approver for TtyApprover {
     fn ask(&mut self, prompt: &Prompt) -> Approval {
-        #[cfg(unix)]
-        {
-            use std::io::{BufRead as _, Write as _};
-            let Ok(tty) = std::fs::OpenOptions::new().read(true).write(true).open("/dev/tty") else { return Approval::NoTerminal };
-            // An answer is one typed after the prompt is shown: whatever waits at the terminal goes first — the lines
-            // already entered (counted, so the prompt can say so), then everything the terminal still holds, entered
-            // or not.
-            let discarded = discard_typed_ahead(&tty);
-            let mut out = &tty;
-            let note = match discarded {
-                0 => String::new(),
-                n => format!("\n({n} characters typed before this prompt was shown were discarded)"),
-            };
-            if out.write_all(note.as_bytes()).and_then(|()| out.write_all(prompt.text.as_bytes())).and_then(|()| out.flush()).is_err() {
-                return Approval::NoTerminal;
-            }
-            let mut line = String::new();
-            // One line: in the terminal's line mode a read returns at most the line that was entered.
-            match std::io::BufReader::new(&tty).read_line(&mut line) {
-                Ok(n) if n > 0 => Approval::of_line(&line),
-                _ => Approval::Dismissed,
-            }
+        ask_at_the_terminal(&prompt.text, Approval::of_line)
+    }
+
+    fn ask_to_revoke(&mut self, prompt: &RevocationPrompt) -> Approval {
+        ask_at_the_terminal(&prompt.text, Approval::of_revocation_line)
+    }
+}
+
+/// Show `text` at the terminal, and read the line typed after it with `answer`.
+fn ask_at_the_terminal(text: &str, answer: fn(&str) -> Approval) -> Approval {
+    #[cfg(unix)]
+    {
+        use std::io::{BufRead as _, Write as _};
+        let Ok(tty) = std::fs::OpenOptions::new().read(true).write(true).open("/dev/tty") else { return Approval::NoTerminal };
+        // An answer is one typed after the prompt is shown: whatever waits at the terminal goes first — the lines
+        // already entered (counted, so the prompt can say so), then everything the terminal still holds, entered
+        // or not.
+        let discarded = discard_typed_ahead(&tty);
+        let mut out = &tty;
+        let note = match discarded {
+            0 => String::new(),
+            n => format!("\n({n} characters typed before this prompt was shown were discarded)"),
+        };
+        if out.write_all(note.as_bytes()).and_then(|()| out.write_all(text.as_bytes())).and_then(|()| out.flush()).is_err() {
+            return Approval::NoTerminal;
         }
-        #[cfg(not(unix))]
-        {
-            let _ = prompt;
-            Approval::NoTerminal
+        let mut line = String::new();
+        // One line: in the terminal's line mode a read returns at most the line that was entered.
+        match std::io::BufReader::new(&tty).read_line(&mut line) {
+            Ok(n) if n > 0 => answer(&line),
+            _ => Approval::Dismissed,
         }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (text, answer);
+        Approval::NoTerminal
     }
 }
 
@@ -926,9 +1161,11 @@ pub enum Answer {
     Enrolment(&'static str, String),
     /// No record: nothing was shown.
     NoRecord(NoRecord),
+    /// No grant to revoke: nothing was shown.
+    NoGrant(NoGrant),
     /// The gateway could not be read. Nothing was shown.
     Gateway(String),
-    /// The prompt was shown and not answered with `approve` or `refuse`. Nothing was signed.
+    /// The prompt was shown and not answered with a word it asks for. Nothing was signed.
     Dismissed,
     /// No terminal to ask at. Nothing was signed.
     NoTerminal,
@@ -936,6 +1173,8 @@ pub enum Answer {
     RecordChanged,
     /// The key could not sign. Nothing was sent.
     NotSigned(String),
+    /// `dev` signed `decision` and sent it, and read no answer (`why`): whether the gateway took it is not known.
+    OutcomeUnknown { decision: &'static str, why: String },
     /// `dev` signed `decision` and sent it; `status` and `gateway` are **the gateway's answer**, quoted.
     Signed { decision: &'static str, status: u16, gateway: serde_json::Value },
 }
@@ -951,7 +1190,9 @@ impl Answer {
             Answer::NoRecord(NoRecord::Ambiguous(_)) => "ambiguous_request",
             Answer::NoRecord(NoRecord::Unreadable(_)) => "record_unreadable",
             Answer::NoRecord(NoRecord::ArgumentsUnverified(_)) => "arguments_unverified",
+            Answer::NoGrant(why) => why.word(),
             Answer::Gateway(_) => "gateway",
+            Answer::OutcomeUnknown { .. } => "outcome_unknown",
             Answer::Dismissed => "dismissed",
             Answer::NoTerminal => "no_terminal",
             Answer::RecordChanged => "record_changed",
@@ -965,19 +1206,24 @@ impl Answer {
         matches!(self, Answer::Signed { status, .. } if (200..300).contains(status))
     }
 
-    /// The line `mycelium dev consent approve` prints for `request`: one JSON object, [`SCHEMA`].
+    /// The line `mycelium dev consent approve` or `revoke` prints for `request`: one JSON object, [`SCHEMA`].
     pub fn line(&self, request: &str) -> serde_json::Value {
         let mut line = serde_json::json!({ "schema": SCHEMA, "request": request, "answer": self.word() });
         match self {
             Answer::NoRecord(NoRecord::Ambiguous(n)) => line["detail"] = format!("{n} holders have an open request with this id").into(),
             Answer::NoRecord(NoRecord::Unreadable(field)) => line["detail"] = format!("the record lacks `{field}`, or it contradicts the rest of the record").into(),
             Answer::NoRecord(NoRecord::ArgumentsUnverified(why)) => line["detail"] = (*why).into(),
+            Answer::NoGrant(why) => line["detail"] = why.detail().into(),
             Answer::IdTooLong => line["detail"] = format!("a request id is at most {REQUEST_ID_MAX} bytes; the line's start is given as the request").into(),
             Answer::Enrolment(code, why) => {
                 line["refusal"] = (*code).into();
                 line["detail"] = why.as_str().into();
             }
             Answer::Gateway(why) | Answer::NotSigned(why) => line["detail"] = why.as_str().into(),
+            Answer::OutcomeUnknown { decision, why } => {
+                line["decision"] = (*decision).into();
+                line["detail"] = format!("sent, and no answer was read, so whether the node took it is not known. {}: {why}", if *decision == "revoke" { "Revoke it again: that is safe, and the answer is `already_revoked` if it did" } else { "Ask about the request again: that is safe, and it is no longer open if it did" }).into();
+            }
             Answer::Signed { decision, status, gateway } => {
                 line["decision"] = (*decision).into();
                 line["gateway_status"] = (*status).into();
@@ -989,7 +1235,42 @@ impl Answer {
     }
 }
 
-/// A gateway, asked over HTTP with a bearer: `grant:read` to read the open requests, `grant:relay` to carry a signed
+/// No answer of a gateway was read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoAnswer {
+    /// The request may have reached the gateway: the connection was made.
+    pub may_have_arrived: bool,
+    /// What went wrong.
+    pub why: String,
+}
+
+impl NoAnswer {
+    /// The answer for a signed `decision` that got none.
+    fn to(self, decision: &'static str) -> Answer {
+        if self.may_have_arrived { Answer::OutcomeUnknown { decision, why: self.why } } else { Answer::Gateway(self.why) }
+    }
+}
+
+impl From<String> for NoAnswer {
+    /// The request was not made.
+    fn from(why: String) -> Self {
+        Self { may_have_arrived: false, why }
+    }
+}
+
+impl From<NoAnswer> for String {
+    fn from(none: NoAnswer) -> Self {
+        none.why
+    }
+}
+
+impl std::fmt::Display for NoAnswer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.why)
+    }
+}
+
+/// A gateway, asked over HTTP with a bearer: `grant:read` to read the open requests and the grants, `grant:relay` to carry a signed
 /// decision, `identity:write` to publish a certificate. The bearer signs nothing. **`dev` trusts this gateway, and
 /// the path to it, for what the record says**: nothing signs the record, and `http://` is not confidential or
 /// authenticated.
@@ -1013,17 +1294,19 @@ impl Gateway {
         &self.base
     }
 
-    async fn send(&self, req: reqwest::RequestBuilder) -> Result<(u16, serde_json::Value), String> {
+    async fn send(&self, req: reqwest::RequestBuilder) -> Result<(u16, serde_json::Value), NoAnswer> {
         let req = match &self.token {
             Some(t) => req.bearer_auth(t),
             None => req,
         };
-        let mut resp = req.send().await.map_err(|e| format!("{}: {e}", self.base))?;
+        // Without a connection nothing was sent. After that the gateway may have read all of it.
+        let broke = |e: reqwest::Error| NoAnswer { may_have_arrived: !(e.is_connect() || e.is_builder()), why: format!("{}: {e}", self.base) };
+        let mut resp = req.send().await.map_err(broke)?;
         let status = resp.status().as_u16();
         let mut body = Vec::new();
-        while let Some(chunk) = resp.chunk().await.map_err(|e| format!("{}: {e}", self.base))? {
+        while let Some(chunk) = resp.chunk().await.map_err(broke)? {
             if body.len() + chunk.len() > GATEWAY_ANSWER_MAX {
-                return Err(format!("{}: the answer is over {GATEWAY_ANSWER_MAX} bytes, and is not read further", self.base));
+                return Err(NoAnswer { may_have_arrived: true, why: format!("{}: the answer is over {GATEWAY_ANSWER_MAX} bytes, and is not read further", self.base) });
             }
             body.extend_from_slice(&chunk);
         }
@@ -1048,15 +1331,37 @@ impl Gateway {
     }
 
     /// Send a decision on `record` (`POST /gateway/grants/{holder segment}/{request}`): the gateway's status and body.
-    pub async fn decide(&self, record: &PromptRecord, body: &serde_json::Value) -> Result<(u16, serde_json::Value), String> {
+    pub async fn decide(&self, record: &PromptRecord, body: &serde_json::Value) -> Result<(u16, serde_json::Value), NoAnswer> {
+        self.send(self.client.post(self.grants(&[record.holder_segment(), &record.request])?).json(body)).await
+    }
+
+    /// Send a revocation of `grant` (`POST /gateway/grants/{holder segment}/{request}/revoke`): the gateway's status and body.
+    pub async fn revoke(&self, grant: &GrantRecord, body: &serde_json::Value) -> Result<(u16, serde_json::Value), NoAnswer> {
+        self.send(self.client.post(self.grants(&[grant.holder_segment(), &grant.request, "revoke"])?).json(body)).await
+    }
+
+    /// What became of the requests with id `request`, and the gateway's clock (`GET /gateway/grants/issued/{request}`).
+    pub async fn issued(&self, request: &str) -> Result<(serde_json::Value, u64), String> {
+        let url = self.grants(&["issued", request])?;
+        let (status, body) = self.send(self.client.get(url.clone())).await?;
+        // A clock that is not said would call every grant ended or none.
+        match (status, body["now_ms"].as_u64()) {
+            (200, Some(now_ms)) => Ok((body["grants"].clone(), now_ms)),
+            (404 | 405, _) => Err(format!("{url}: HTTP {status}: this gateway does not serve the grants it issued; it runs a release before 3.0")),
+            _ => Err(format!("{url}: HTTP {status} {body}")),
+        }
+    }
+
+    /// `/gateway/grants/` and `segments`, each percent-encoded as one.
+    fn grants(&self, segments: &[&str]) -> Result<reqwest::Url, String> {
         let mut url = reqwest::Url::parse(&self.base).map_err(|e| format!("{}: {e}", self.base))?;
-        url.path_segments_mut().map_err(|()| format!("{}: not a base URL", self.base))?.pop_if_empty().extend(["gateway", "grants", record.holder_segment(), record.request.as_str()]);
-        self.send(self.client.post(url).json(body)).await
+        url.path_segments_mut().map_err(|()| format!("{}: not a base URL", self.base))?.pop_if_empty().extend(["gateway", "grants"]).extend(segments);
+        Ok(url)
     }
 
     /// Publish a consent certificate through the client-certificate door (`POST /gateway/identity/client-cert`).
     pub async fn publish(&self, cert_pem: &str) -> Result<(u16, serde_json::Value), String> {
-        self.send(self.client.post(format!("{}/gateway/identity/client-cert", self.base)).json(&serde_json::json!({ "cert_pem": cert_pem }))).await
+        self.send(self.client.post(format!("{}/gateway/identity/client-cert", self.base)).json(&serde_json::json!({ "cert_pem": cert_pem }))).await.map_err(String::from)
     }
 }
 
@@ -1086,7 +1391,7 @@ pub async fn answer_one(gateway: &Gateway, enrolment: &Enrolment, approver: &mut
     let (decision, ttl, reason): (&'static str, _, _) = match approver.ask(&prompt) {
         Approval::Approve => ("issue", Some(ttl_secs), None),
         Approval::Refuse => ("refuse", None, Some("refused at the developer's terminal")),
-        Approval::Dismissed => return Answer::Dismissed,
+        Approval::Dismissed | Approval::Revoke => return Answer::Dismissed,
         Approval::NoTerminal => return Answer::NoTerminal,
     };
     match read().await {
@@ -1107,8 +1412,54 @@ pub async fn answer_one(gateway: &Gateway, enrolment: &Enrolment, approver: &mut
     }
     match gateway.decide(&record, &body).await {
         Ok((status, gateway)) => Answer::Signed { decision, status, gateway },
-        Err(why) => Answer::Gateway(why),
+        Err(none) => none.to(decision),
     }
+}
+
+/// Answer one request to **revoke** the grant issued under `request`, in the steps of [`answer_one`]: read the signed grant from the
+/// node that issued it, show it, sign only `revoke` typed at the prompt, and only if the node still serves the same live grant.
+pub async fn revoke_one(gateway: &Gateway, enrolment: &Enrolment, approver: &mut dyn Approver, request: &str) -> Answer {
+    let node = match gateway.node_id().await {
+        Ok(node) => node,
+        Err(why) => return Answer::Gateway(why),
+    };
+    let read = || async {
+        let (grants, now_ms) = gateway.issued(request).await.map_err(Answer::Gateway)?;
+        GrantRecord::find(&grants, request, &node, now_ms).map(|g| (g, now_ms)).map_err(Answer::NoGrant)
+    };
+    let (grant, now_ms) = match read().await {
+        Ok(found) => found,
+        Err(answer) => return answer,
+    };
+    match approver.ask_to_revoke(&RevocationPrompt::render(&grant, enrolment.principal(), enrolment.grade(), gateway.base(), &node, now_ms)) {
+        Approval::Revoke => {}
+        Approval::NoTerminal => return Answer::NoTerminal,
+        Approval::Approve | Approval::Refuse | Approval::Dismissed => return Answer::Dismissed,
+    }
+    match read().await {
+        Ok((again, _)) if again.is_the_same_as(&grant) => {}
+        Ok(_) => return Answer::RecordChanged,
+        // Ended or revoked meanwhile: that is the answer.
+        Err(answer) => return answer,
+    }
+    let reason = "revoked at the developer's terminal";
+    let signed = match enrolment.sign_revocation(&node, &grant, Some(reason), mycelium_core::sim_seam::wall_now_ms()) {
+        Ok(signed) => signed,
+        Err(why) => return Answer::NotSigned(why.to_string()),
+    };
+    match gateway.revoke(&grant, &serde_json::json!({ "reason": reason, "signed": signed })).await {
+        Ok((status, gateway)) => Answer::Signed { decision: "revoke", status, gateway },
+        Err(none) => none.to("revoke"),
+    }
+}
+
+/// What the ids in a [`Queue`] are asked about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asked {
+    /// Open requests: approve or refuse, an approved grant standing `ttl_secs`.
+    Requests { ttl_secs: u64 },
+    /// Grants: revoke.
+    Revocations,
 }
 
 /// Drain `queue`, one prompt at a time, until every [`QueueHandle`] is dropped; `said` hears each answer as it is
@@ -1116,11 +1467,14 @@ pub async fn answer_one(gateway: &Gateway, enrolment: &Enrolment, approver: &mut
 /// ([`Store::enrolment`]): a key file widened, replaced or re-certified while `dev` runs is refused for the requests
 /// that follow ([`Answer::Enrolment`]), and no key is held between prompts. Returns how many requests were signed and
 /// admitted, and how many were not.
-pub async fn serve(gateway: &Gateway, store: &Store, approver: &mut dyn Approver, mut queue: Queue, ttl_secs: u64, said: &mut dyn FnMut(&str, &Answer)) -> (usize, usize) {
+pub async fn serve(gateway: &Gateway, store: &Store, approver: &mut dyn Approver, mut queue: Queue, asked: Asked, said: &mut dyn FnMut(&str, &Answer)) -> (usize, usize) {
     let (mut admitted, mut not) = (0, 0);
     while let Some(request) = queue.0.recv().await {
         let answer = match store.enrolment() {
-            Ok(enrolment) => answer_one(gateway, &enrolment, approver, &request, ttl_secs).await,
+            Ok(enrolment) => match asked {
+                Asked::Requests { ttl_secs } => answer_one(gateway, &enrolment, approver, &request, ttl_secs).await,
+                Asked::Revocations => revoke_one(gateway, &enrolment, approver, &request).await,
+            },
             Err(refusal) => Answer::Enrolment(refusal.code(), refusal.to_string()),
         };
         if answer.admitted() { admitted += 1 } else { not += 1 }

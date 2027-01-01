@@ -107,9 +107,9 @@ pub struct EvidenceJournal {
 
 /// How many refusals may wait for the disk at once (#1079). Permits and executions are not counted, and have the rest of the queue.
 ///
-/// Few, because a place in the queue is not enough: a permit's record is written after those ahead of it, each with a sync of its
-/// own, and its action is refused once it has waited `evidence_ack_timeout_ms`. With 32 ahead a disk may take about 150 ms a
-/// sync at the default of 5 000, and about 15 ms at 500.
+/// They leave the permits the rest of the queue, and they are what a crash can lose unseen: an answered refusal whose record had not
+/// reached the disk. They do not make a permit wait longer, for its record goes to the disk with those ahead of it. A permit behind
+/// all 32 waits for two syncs at most, the one under way and its own.
 const REFUSALS_WAITING: usize = 32;
 
 /// One of the [`REFUSALS_WAITING`] places, given back when this goes.
@@ -180,8 +180,15 @@ impl EvidenceJournal {
         self.inner.path()
     }
 
-    /// Whether opening it truncated records (a torn tail, or a frame damaged mid-file): a history folded
+    /// What opening it cut away, once ([`Journal::untold_cut`]).
+    #[cfg(feature = "compliance")]
+    pub(crate) fn untold_cut(&self) -> Option<(&'static str, super::journal::Cut)> {
+        self.inner.untold_cut()
+    }
+
+    /// Whether opening it truncated records (a torn tail, or a hole in the last group): a history folded
     /// from it cannot say which records are gone, only that some before the open may be.
+    #[cfg(all(feature = "gateway", feature = "tls"))]
     pub(crate) fn truncated_at_open(&self) -> bool {
         self.inner.truncated_at_open()
     }
@@ -251,6 +258,12 @@ impl EvidenceJournal {
 // Test-only, in its own top-level block (the forbidden-call check's rule, `journal.rs`).
 #[cfg(test)]
 impl EvidenceJournal {
+    /// A journal on a disk that takes `takes` for each sync.
+    #[cfg(all(feature = "gateway", feature = "tls", feature = "compliance"))]
+    pub(crate) fn slow_for_test(path: &std::path::Path, profile: EvidenceProfile, takes: std::time::Duration) -> Arc<Self> {
+        Self::over(Journal::open_with_slow_sync(path, STREAM, takes).unwrap(), profile)
+    }
+
     /// A journal on a disk that does not answer while `hold` says so (`Journal::open_with_held_sync`).
     #[cfg(feature = "compliance")]
     pub(crate) fn held_for_test(path: &Path, profile: EvidenceProfile, hold: Arc<super::journal::HeldSync>) -> Arc<Self> {
@@ -938,10 +951,10 @@ mod history_tests {
                 j.append(serde_json::to_vec(&record("alice", &format!("a{i}"), 9_000 + i, Verdict::Permit)).unwrap()).await.unwrap();
             }
         }
-        // Damage the second record's length prefix: the reopen truncates there, dropping two records.
+        // Cut the file in the second record's header: the reopen truncates there, and two records are gone.
         let mut bytes = std::fs::read(&path).unwrap();
-        let first = u32::from_le_bytes(bytes[0..4].try_into().unwrap()) as usize;
-        bytes[4 + first..4 + first + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+        let first = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
+        bytes.truncate(28 + first + 9);
         std::fs::write(&path, &bytes).unwrap();
         let j = EvidenceJournal::open(&path, EvidenceProfile::Strict).unwrap();
         assert!(j.truncated_at_open());

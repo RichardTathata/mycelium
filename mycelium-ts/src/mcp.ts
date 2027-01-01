@@ -59,10 +59,12 @@ export interface GrantRequestAnswer {
 /** The answer of `GET /gateway/grants/request/{request}`. */
 export interface GrantStatus {
   ok: boolean;
-  state: "pending" | "issued" | "refused" | "revoked" | "expired";
+  /** `barred`: something that is not the issuer's revocation stands where only that may, and no door takes the grant. */
+  state: "pending" | "issued" | "refused" | "revoked" | "barred" | "expired";
   /** With `state: "issued"`: the signed grant, to pass to {@link McpClient.callTool}. */
   grant?: SignedMandateGrant;
   refusal?: Record<string, unknown>;
+  /** With `state: "revoked"`: the node that revoked it (`authority`), and, where its record is there, when (`at_ms`) and its number (`checkpoint_seq`). */
   revocation?: Record<string, unknown>;
   request?: Record<string, unknown>;
 }

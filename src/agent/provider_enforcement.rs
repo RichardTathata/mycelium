@@ -555,7 +555,7 @@ async fn admit_after(ctx: &Arc<TaskCtx>, principal: &str, call: Option<&Admitted
         super::gateway_authority::feed_grant_checkpoint(ctx, authority, &presented.grant.mandate, now);
         // From the arguments, as the preflight assessed them: the RFC 8785 digest only since identity-and-lifecycle §9 O5.
         let assessed = authority.assess_arguments(principal, &call.operation, &call.resource, &call.arguments, Some(&presented), now, super::fleet_of(ctx), &super::gateway_member_keys(ctx));
-        let state = assessed.binding.map(|b| b.state);
+        let state = super::gateway_authority::unless_barred(ctx, &presented.grant.mandate, assessed).binding.map(|b| b.state);
         if let Some(why) = lapsed.as_mut() {
             *why = match &state {
                 Some(super::action_evaluator::MandateState::Established) => String::new(),
@@ -626,7 +626,7 @@ async fn admit_after(ctx: &Arc<TaskCtx>, principal: &str, call: Option<&Admitted
     // Identity-and-lifecycle I4 (D-3): the call's `call:` mandate is assessed **here, once**, immediately before its
     // work is registered — there is no earlier assessment for it to disagree with. Established: the work is
     // registered a second time, under the `call:` mandate, so a cancel stops it. Revoked: the gateway cancelled the
-    // call before it began, and it is refused whatever the rule. Anything else: under a cancellable rule (D-2) the
+    // call before it began, and it is refused whatever the rule; so it is where its revocation may be hidden (`Barred`). Anything else: under a cancellable rule (D-2) the
     // call is refused, so stripping or spoiling the slot cannot make it run uncancellable; under any other rule it
     // runs unregistered, as it did before I4.
     let mut call_work = None;
@@ -634,7 +634,7 @@ async fn admit_after(ctx: &Arc<TaskCtx>, principal: &str, call: Option<&Admitted
         match assess_call_slot(ctx, call) {
             // A stop at a door that cannot stop is the door's release, not a confirmed stop (#794's review).
             Ok(guard) => call_work = Some(if call.unstoppable_at.is_some() { guard.unconfirmed() } else { guard }),
-            Err((cause, found)) if cause == CallCause::Revoked || call.cancellable => {
+            Err((cause, found)) if matches!(cause, CallCause::Revoked | CallCause::Barred) || call.cancellable => {
                 #[cfg(feature = "metrics")]
                 metrics::counter!("mycelium_provider_call_mandate_refusals_total", "cause" => cause.label()).increment(1);
                 if let Some(permit) = call.permit.as_ref() {
@@ -647,6 +647,8 @@ async fn admit_after(ctx: &Arc<TaskCtx>, principal: &str, call: Option<&Admitted
                 }
                 let message = if cause == CallCause::Revoked {
                     format!("authority not established: the call was cancelled before it ran ({found}); nothing ran (call_mandate_not_established)")
+                } else if cause == CallCause::Barred {
+                    format!("authority not established: the call may have been cancelled before it ran ({found}); nothing ran (call_mandate_not_established)")
                 } else {
                     format!("authority not established: the rule that permits this call is cancellable, and the call's call: mandate is not established at this provider ({found}); nothing ran (call_mandate_not_established)")
                 };
@@ -699,6 +701,9 @@ pub(crate) enum CallCause {
     Malformed,
     /// The term is not this envelope's: the mandate was minted for another call.
     OtherEnvelope,
+    /// Something other than the gateway's revocation stands at the call's revocation key (#1225): it hides a cancel, or a member ended the
+    /// call. Either way the call does not run, whatever the rule.
+    Barred,
     /// The mandate verified and is refused for another reason than revocation (its window, its operation).
     Refused,
     /// The mandate did not verify here (its issuer, its key, its checkpoint), or this node holds as many windows
@@ -710,8 +715,9 @@ impl CallCause {
     /// Every cause, for the test that pins the set (`the_causes_of_a_call_mandate_refusal_are_a_closed_list`, whose
     /// own exhaustive `match` stops compiling when a variant is added and not listed).
     #[cfg(all(test, feature = "compliance"))]
-    pub(crate) const ALL: [Self; 9] = [
+    pub(crate) const ALL: [Self; 10] = [
         Self::Revoked,
+        Self::Barred,
         Self::NoEnvelope,
         Self::NoCallMandate,
         Self::UnsignedEnvelope,
@@ -725,6 +731,7 @@ impl CallCause {
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Revoked => "revoked",
+            Self::Barred => "barred",
             Self::NoEnvelope => "no_envelope",
             Self::NoCallMandate => "no_call_mandate",
             Self::UnsignedEnvelope => "unsigned_envelope",
@@ -767,7 +774,7 @@ fn assess_call_slot(ctx: &Arc<TaskCtx>, call: &AdmittedCall) -> Result<super::ga
     }
     let now = ctx.hlc.decision_now_ms();
     let assessed = authority.assess_call(&slot.gateway, &call.operation, &call.resource, &call.arguments, &presented, now, super::fleet_of(ctx), &super::gateway_member_keys(ctx), |key| {
-        mycelium_core::ops::kv_get(ctx, key)
+        super::grant_revocations::entry(ctx, key).map(|(_, value)| value)
     });
     match assessed.binding.map(|b| b.state) {
         Some(MandateState::Established) => {
@@ -784,6 +791,7 @@ fn assess_call_slot(ctx: &Arc<TaskCtx>, call: &AdmittedCall) -> Result<super::ga
         }
         Some(MandateState::Refused(crate::mandate::MandateRefusal::Revoked { term })) => Err((CallCause::Revoked, format!("term {term} is revoked"))),
         Some(MandateState::Refused(r)) => Err((CallCause::Refused, format!("refused: {r}"))),
+        Some(MandateState::Unknown(why)) if why == super::gateway_authority::CALL_BARRED => Err((CallCause::Barred, why)),
         Some(MandateState::Unknown(why)) => Err((CallCause::NotVerified, why)),
         None => not(CallCause::NotVerified, "the call: mandate was not assessed"),
     }
@@ -810,6 +818,39 @@ pub(crate) fn assess_answer(ctx: &TaskCtx, request: &RpcRequest) {
     #[cfg(feature = "metrics")]
     metrics::counter!("mycelium_rpc_rx_answered_after_lapse_total", "kind" => kind.clone()).increment(1);
     ctx.rpc_rx_late_answers.pin().update_or_insert(kind, |n| n + 1, 1);
+}
+
+/// **What the requester is answered once the authority has asked the call's work to stop**: the refusal `cancelled`, in place
+/// of the receiver's own reply. A skill's reply is raw output, and the text it stops with (`stopped: authority lapsed`) reads
+/// as the result of a call that completed.
+///
+/// So work that ended just after the lapse is answered `cancelled` too: nobody can tell the two apart here, and `cancelled`
+/// says that the work may have been done. A lapse the authority has not yet noticed (its sweep) changes nothing. Only the
+/// kinds whose readers know the refusal are answered so ([`cancelled_answer`]); any other keeps its own reply.
+pub(crate) fn answer_or_cancelled(request: &RpcRequest, reply: bytes::Bytes) -> bytes::Bytes {
+    if !request.admission().is_some_and(Admission::is_lapsed) {
+        return reply;
+    }
+    cancelled_answer(request.kind(), &request.payload()).unwrap_or(reply)
+}
+
+/// The refusal `cancelled` in the form the readers of `kind` take: `skill.invoke`, `mcp.invoke` (under the request's own id)
+/// and `llm.invoke`. `None` for a kind whose replies have a form of their own: a hosted capability's, a registered door
+/// kind's, an application's.
+fn cancelled_answer(kind: &str, payload: &[u8]) -> Option<bytes::Bytes> {
+    use crate::signal::signal_kind::{LLM_INVOKE, MCP_INVOKE};
+    let refusal = ProviderRefusal {
+        reason: "cancelled".into(),
+        message: "cancelled: the call's authority lapsed while it ran; some or all of its work may have been done".into(),
+        code: -32603,
+        data: json!({ "reason": "cancelled" }),
+    };
+    Some(match kind {
+        "skill.invoke" => refusal.rpc_body().into(),
+        MCP_INVOKE => refusal.jsonrpc_body(&serde_json::from_slice::<Value>(payload).unwrap_or_default()["id"]).into(),
+        LLM_INVOKE => json!({ "error": refusal.reason, "detail": refusal.message, "code": refusal.code, "data": refusal.data }).to_string().into(),
+        _ => return None,
+    })
 }
 
 /// **Was this answer late for a receiver that promised to stop?** `promised`: the receiver declared it stops on a
@@ -1336,5 +1377,26 @@ mod tests {
 
         agent.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod cancelled_answer_tests {
+    use super::*;
+
+    /// **The refusal `cancelled` is read as one by each kind's own reader**, under the request's id where it has one; a kind whose
+    /// replies are its own is left alone.
+    #[test]
+    fn each_protected_kind_is_cancelled_in_the_form_its_reader_takes() {
+        let answer = |kind: &str, payload: &[u8]| cancelled_answer(kind, payload).map(|b| serde_json::from_slice::<Value>(&b).unwrap());
+        let skill = answer("skill.invoke", b"go").unwrap();
+        assert_eq!((skill.as_object().unwrap().len(), &skill["reason"]), (3, &json!("cancelled")), "{skill}");
+        let tool = answer("mcp.invoke", br#"{"jsonrpc":"2.0","id":7,"method":"tools/call"}"#).unwrap();
+        assert_eq!((&tool["id"], &tool["error"]["data"]["reason"]), (&json!(7), &json!("cancelled")), "{tool}");
+        let prompt = answer("llm.invoke", b"{}").unwrap();
+        assert_eq!((&prompt["error"], &prompt["data"]["reason"]), (&json!("cancelled"), &json!("cancelled")), "{prompt}");
+        for kind in ["cap.invoke/units/convert", "tuple.demo.take", "an.application"] {
+            assert_eq!(answer(kind, b"{}"), None, "{kind}");
+        }
     }
 }

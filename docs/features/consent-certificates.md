@@ -10,7 +10,7 @@ A consent principal **decides grants**: it signs a grant decision, any bearer ho
 the node it is addressed to verifies it and records which key signed and the grade its certificate carries
 (`signed_with`). Identity-and-lifecycle I7 builds it. This page covers the certificate and its principal, the
 decision, and the developer's side for a **software** key: `mycelium dev consent`, which creates the key, shows the
-request and signs what is typed. The macOS Secure Enclave key and its Swift shim are I7's last PR.
+request or the grant and signs what is typed. The macOS Secure Enclave key and its Swift shim are I7's last PR.
 
 ## When to use it, and when not
 
@@ -165,6 +165,28 @@ request and signs what is typed. The macOS Secure Enclave key and its Swift shim
     `arguments_unverified`, `record_changed`, `enrolment_refused`, `request_id_too_long`, `no_terminal`,
     `not_signed`, `gateway`. Exit 0 when every request was signed and admitted, 1 when one was not, 2 on a refusal
     by name.
+- **To revoke a grant, at a terminal:** `mycelium dev consent revoke --issuer <issuer> --name <name> [--gateway <url>]
+  [--token <bearer>] <request>… | -` ([`revoke_one`](../../src/dev_consent.rs)). The steps, the queue, the bearer's scopes and
+  the exit codes are those of `approve`, with these differences:
+  - **`--gateway` is the node that issued the grant.** Only its key can end the grant. Asked elsewhere, `dev` answers
+    `issued_elsewhere` and names the node.
+  - It reads the grant itself (`GET /gateway/grants/issued/{request}`, `grant:read`), and shows what the node issued: the holder, the
+    tool, the resource, the digest of the arguments, and when the grant ends by itself. The arguments come from the request's
+    record, which is not signed, so they are shown only where they hash to that digest. A grant that is `barred` can be revoked too:
+    a member's record refuses it for new calls already, and only the revocation stops the work under way.
+  - Type `revoke`. Anything else, `approve` included, signs nothing. There is no way back: a request has to be made again.
+  - It reads the grant again before it signs. The signature names the holder, the request and the node.
+  - **What cannot be revoked is answered by name, with no prompt:** `unknown_request`, `not_issued` (the request is open, was
+    refused or lapsed), `grant_ended`, `already_revoked`, `issued_elsewhere`, and `grant_unreadable`: what stands there is not
+    a grant the node signed for this request. A node with `[persistence]`
+    goes by what it remembers issuing, so a member that removes or writes over the grant's record changes neither what is shown nor what is
+    revoked ([grants](grants.md)).
+  - **`outcome_unknown`**: the revocation was sent and no answer was read, so the node may have taken it. Revoke again; that is safe, and the
+    answer is `already_revoked` if it did. `approve` answers the same of a decision. `gateway` says that nothing was sent.
+  - After `503` or `507` the node that issued the grant has revoked it and refuses it, and `already_revoked` is true of that node. Another provider
+    may not have the revocation yet: the node writes it again until it stands.
+  - The person needs what an approver needs, an entry in `gateway_consent_principals`, and a rule that lets the
+    principal do `grant.revoke` on the tool.
 
 ## See it work
 
@@ -184,7 +206,8 @@ and the grade recorded with it.
 read the record, and sign an approval, a dismissal and a refusal against a node, with a scripted approver in place of
 a person. `an_answer_typed_at_the_terminal_is_what_dev_signs_and_the_key_stays_off_the_worktree`, in
 [`tests/dev_consent_cli.rs`](../../tests/dev_consent_cli.rs), runs the binary at a pseudo-terminal against a stub
-gateway.
+gateway. `the_binary_revokes_a_grant_at_a_node_and_the_tool_refuses_it`, in the same file, runs it against a node: it publishes the
+certificate, approves two requests, revokes one of the grants, and the tool then runs under the other alone.
 
 ## What it guarantees, and what it does not
 
@@ -236,7 +259,7 @@ gateway.
   - *What it showed:* the prompt is rendered from the record a gateway served under the id, never from text a caller
     passed, and only from a record whose arguments hash to its digest. A request with no record, or an id two
     holders share, prompts nothing.
-  - *What it signed:* only `approve` or `refuse`, typed whole at the terminal after the prompt was shown. It has no
+  - *What it signed:* only `approve`, `refuse` or, for a grant, `revoke`, typed whole at the terminal after the prompt was shown. It has no
     flag that approves without a prompt, standard input is never read for an answer, and whatever was typed ahead
     of a prompt is discarded.
 - **What `dev` cannot promise.**

@@ -275,6 +275,8 @@ def a_theme_page_is_held_to_its_template():
     has(page_problems(extra={'docs/audit/x.md': good.replace('## How\n', '')}), 'the sections are not the template\'s')
     has(page_problems(extra={'docs/audit/x.md': good.replace('([y](z.md))', '')}), 'a limitation links nothing')
     has(page_problems(extra={'docs/secure/x.md': good}), 'does not name the theme secure')
+    has(page_problems(extra={'docs/audit/x.md': good.replace('../examples/redistribution-cn.md', 'x.md')}), 'it links no example')
+    assert not page_problems(extra={'docs/audit/x.md': good.replace('../examples/redistribution-cn.md', '../../examples/README.md')})
 
 
 @case

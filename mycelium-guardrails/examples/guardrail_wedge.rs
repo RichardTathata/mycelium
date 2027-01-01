@@ -157,7 +157,7 @@ async fn main() {
         poll_until(
             || {
                 let p = prove_denials(&observer, provider.node_id(), Some(&unauthorized_id));
-                p.chain_verified && !p.denials.is_empty()
+                p.chain.is_some() && !p.denials.is_empty()
             },
             Duration::from_secs(30),
         )
@@ -166,7 +166,7 @@ async fn main() {
     );
 
     let proof = prove_denials(&observer, provider.node_id(), Some(&unauthorized_id));
-    assert!(proof.chain_verified, "the provider's chain verifies");
+    assert!(proof.chain.is_some(), "the provider's chain verifies");
     assert!(!proof.denials.is_empty(), "the denial is sealed");
     let denial = &proof.denials[0];
     assert_eq!(denial.caller, unauthorized_id, "the sealed principal is the unauthorized caller");
