@@ -41,7 +41,8 @@ A node declares its path in configuration; the ranking and the gate are asked fo
 
 ## See it work
 
-No runnable example exists. The tests run each part on its own:
+[Ask one library or all of them](../examples/seed-exchange-calls.md) ranks three providers by what their paths share, in
+the code of [`seed_exchange_calls`](../../examples/README.md#the-capability-matrix), which CI runs on every change. The tests run each part on its own:
 `a_restart_without_a_locality_retracts_the_one_it_left_behind` and
 `a_stale_locality_arriving_after_a_restart_without_persistence_is_withdrawn`, in
 [`src/lib_tests.rs`](../../src/lib_tests.rs), write and withdraw a node's path at a started node;

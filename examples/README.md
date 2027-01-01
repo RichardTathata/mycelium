@@ -141,6 +141,7 @@ not to raw source. The suite READMEs carry the per-example walkthrough + the exa
 | [`ride_share_signals`](../docs/examples/ride-share-signals.md) · [src](ride_share_signals.rs) | · | ● | · | ○ | Intro | CLI | · | · | · | ✓ | [✓](units/ride_share_signals/) |
 | **Top-level** — beyond the ladder | | | | | | | | | | | |
 | [`harvest_log`](../docs/examples/harvest-log.md) · [src](harvest_log.rs) | ● | · | · | ○ | Adv | CLI | · | · | · | ✓ | · |
+| [`seed_exchange_calls`](../docs/examples/seed-exchange-calls.md) · [src](seed_exchange_calls.rs) | ● | ● | · | ● | Adv | CLI | · | · | · | ✓ | · |
 | [`bike_depots`](../docs/examples/bike-depots.md) · [src](bike_depots.rs) | ● | ○ | · | ● | Adv | CLI | · | · | · | ✓ | [✓](units/bike_depots/) |
 | [`llm_agent`](../docs/develop/a-fleet-that-grows.md#examples-that-show-this) · [src](llm_agent.rs) | ○ | ○ | · | ● | Adv | Web | mock | · | ✓ | · | [✓](units/llm_agent/) |
 | [`coordinator_comparison`](../docs/plans/three_arm_workdist.md#outcome-metrics-decision-level-metrics-deliberately-absent) · [src](coordinator_comparison.rs) | ● | · | · | ● | Adv | CLI | · | · | · | · | · |
@@ -216,6 +217,7 @@ not to raw source. The suite READMEs carry the per-example walkthrough + the exa
 | [`guardrail_viz`](../docs/examples/guardrail-fleet.md) · [src](../mycelium-guardrails/examples/guardrail_viz.rs) ★ | · | · | · | ● | Adv | Web | · | ✓ | ✓ | · | · |
 | **Python interop** — external agents & skills | | | | | | | | | | | |
 | [`a2a_langchain`](a2a_langchain/README.md#4--run-the-langchain-agent) · [src](a2a_langchain) | · | · | · | ● | Adv | CLI | real | · | · | · | · |
+| [`sdk_quickstart`](../docs/examples/sdk-quickstart.md) · [src](sdk_quickstart) | ● | ● | · | ● | Intro | CLI | · | · | · | ✓ | · |
 | [`langgraph`](../docs/examples/langgraph.md) · [src](langgraph) | ○ | · | ○ | ● | Adv | CLI | mock | · | · | ✓ | · |
 | [`community`](../docs/examples/community.md) · [src](community) | · | · | · | ● | Adv | Web | real | ✓ | · | ✓ | · |
 

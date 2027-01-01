@@ -1,0 +1,19 @@
+{"format":"mycelium-flow-trace","version":2,"source":"authored","title":"Two programs, two nodes, and one fleet","descr":"A bakery and a pantry run programs in Python or TypeScript, each with a node next to it. The pantry writes what it needs, and the bakery reads it. The pantry asks for bread and the bakery sees who asked. The bakery says that the bread is ready. At last its node refuses a write that its token does not allow.","patterns":["P1","P4"],"anchors":["src/agent/http/kv.rs","src/agent/http/signals.rs","src/agent/http/mod.rs","src/agent/http/authz.rs","src/lib.rs","examples/sdk_quickstart/quickstart.py","examples/sdk_quickstart/with_two_nodes.sh"],"example":"sdk_quickstart","crate":"mycelium","concepts":[{"tag":"I","name":"gateway","gloss":"the HTTP door of a node, for the program next to it"}],"run":"examples/sdk_quickstart/with_two_nodes.sh python3 examples/sdk_quickstart/quickstart.py","duration_ms":17180,"components":[{"id":"b","kind":"client","label":"bakery","layer":"I","x":0.1,"y":0.5,"x2":0.5,"y2":0.08},{"id":"x","kind":"gateway","label":"its node","layer":"I","x":0.36,"y":0.5,"x2":0.5,"y2":0.34},{"id":"y","kind":"gateway","label":"its node","layer":"I","x":0.64,"y":0.5,"x2":0.5,"y2":0.62},{"id":"p","kind":"client","label":"pantry","layer":"I","x":0.9,"y":0.5,"x2":0.5,"y2":0.88}],"edges":[{"id":"b-x","from":"b","to":"x"},{"id":"p-y","from":"p","to":"y"},{"id":"y-x","from":"y","to":"x"}],"steps":[{"n":1,"label":"connect","t":0,"at":"x","alt":"Each program talks to the node next to it, over HTTP. The two nodes talk to each other."},{"n":2,"label":"share","t":2380,"at":"y","alt":"The pantry writes at its own node that it needs bread. The note spreads, and the bakery reads it at its own node."},{"n":3,"label":"ask","t":6280,"at":"x","alt":"The bakery offers bread. The pantry finds the offer and asks. The question goes from node to node, and the bakery sees that the pantry has asked."},{"n":4,"label":"say it","t":10980,"at":"y","alt":"The bakery tells the pantry that the bread is ready. A pantry that does not listen at this moment would not hear it."},{"n":5,"label":"refuse","t":14880,"at":"x","alt":"The bakery tries to change what the pantry has written. Its token has no right to write, so its own node refuses."}]}
+{"t":0,"seq":1,"ev":"step","n":1}
+{"t":150,"seq":2,"ev":"msg","kind":"command","from":"b","to":"x"}
+{"t":230,"seq":3,"ev":"msg","kind":"command","from":"p","to":"y"}
+{"t":2380,"seq":4,"ev":"step","n":2}
+{"t":2530,"seq":5,"ev":"msg","kind":"command","from":"p","to":"y"}
+{"t":3330,"seq":6,"ev":"msg","kind":"gossip","from":"y","to":"x"}
+{"t":4130,"seq":7,"ev":"msg","kind":"command","from":"x","to":"b","reply":true}
+{"t":6280,"seq":8,"ev":"step","n":3}
+{"t":6430,"seq":9,"ev":"msg","kind":"command","from":"p","to":"y"}
+{"t":7230,"seq":10,"ev":"msg","kind":"call","from":"y","to":"x"}
+{"t":8030,"seq":11,"ev":"msg","kind":"command","from":"x","to":"b","reply":true}
+{"t":8830,"seq":12,"ev":"msg","kind":"receipt","from":"x","to":"y"}
+{"t":10980,"seq":13,"ev":"step","n":4}
+{"t":11130,"seq":14,"ev":"msg","kind":"command","from":"b","to":"x"}
+{"t":11930,"seq":15,"ev":"msg","kind":"signal","from":"x","to":"y","scope":"Individual:y"}
+{"t":12730,"seq":16,"ev":"msg","kind":"command","from":"y","to":"p","reply":true}
+{"t":14880,"seq":17,"ev":"step","n":5}
+{"t":15030,"seq":18,"ev":"msg","kind":"command","from":"b","to":"x","outcome":"refused","reason":"FORBIDDEN"}

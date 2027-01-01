@@ -36,7 +36,7 @@ SG6 = { chapter = 3, name = "Calls: to one node, to many, and in bulk", features
 SG7 = { chapter = 3, name = "Signals that are confirmed, ordered or spread over shards", surfaces = ["route:/gateway/overlay/emit_reliable", "route:/gateway/shard/*", "py:emit_reliable", "py:shard_for", "py:emit_sharded", "ts:emitReliable", "ts:shardFor", "ts:emitSharded"], examples = ["three_node_demo", "ride_share_signals"] }
 SG8 = { chapter = 3, name = "Lanes, so that urgent traffic is not held up", without_example = "the control lane carries the cancelling of calls and nothing of a program's own" }
 SG9 = { chapter = 3, name = "Coordinating by meaning instead of address", examples = ["semantic_coordination", "ride_share_signals"] }
-SG10 = { chapter = 3, name = "Signals over HTTP", surfaces = ["route:/gateway/signal/*", "py:emit", "py:on_signal", "ts:emit"], examples = ["sdk_quickstart_py", "sdk_quickstart_ts"] }
+SG10 = { chapter = 3, name = "Signals over HTTP", surfaces = ["route:/gateway/signal/*", "py:emit", "py:on_signal", "ts:emit"], examples = ["sdk_quickstart"] }
 AG1 = { chapter = 4, name = "Deciding one value: proposals, votes and a quorum", features = ["consensus-electorates"], surfaces = ["route:/consensus/{*slot}", "route:/gateway/consensus/*", "py:cross_group_propose", "ts:crossGroupPropose"], examples = ["consensus", "coordination_integrity", "battery_dispatch"] }
 AG2 = { chapter = 4, name = "Who may vote", features = ["consensus-electorates"], examples = ["battery_dispatch"] }
 AG3 = { chapter = 4, name = "Choosing a leader, and what winning means", features = ["consensus-electorates"], surfaces = ["route:/gateway/overlay/elect*", "py:elect_leader*", "ts:electLeader*"], examples = ["coordination_integrity", "battery_dispatch"] }
@@ -131,19 +131,18 @@ EX6 = { chapter = 10, name = "A wiki that agents write", features = ["wiki-subst
 EX7 = { chapter = 10, name = "Pipelines that slow down instead of filling up", examples = ["fluid_pipeline"] }
 EX8 = { chapter = 10, name = "Several prompts that decide together", examples = ["llm_council"] }
 EX9 = { chapter = 10, name = "Models on your own machine", surfaces = ["route:/gateway/llm/*", "route:/gateway/reason/v1/*"], examples = ["ollama_serve", "openai_serve", "local_models"] }
-EX10 = { chapter = 10, name = "Python", examples = ["langgraph", "a2a_langchain", "sdk_quickstart_py"] }
-EX11 = { chapter = 10, name = "TypeScript", examples = ["sdk_quickstart_ts"] }
+EX10 = { chapter = 10, name = "Python", examples = ["langgraph", "a2a_langchain", "sdk_quickstart"] }
+EX11 = { chapter = 10, name = "TypeScript", examples = ["sdk_quickstart"] }
 EX12 = { chapter = 10, name = "LangGraph checkpoints", examples = ["langgraph"] }
 EX13 = { chapter = 10, name = "Strands sessions", examples = ["strands_fleet_node"] }
 EX14 = { chapter = 10, name = "A2A: agents of other frameworks", features = ["a2a"], surfaces = ["route:/a2a", "route:/.well-known/agent*"], examples = ["two_doors", "a2a_langchain"] }
 EX15 = { chapter = 10, name = "Eve agents", features = ["eve-loader"], examples = ["eve_fleet_node"] }
-EX16 = { chapter = 10, name = "What each adapter carries", features = ["adapter-contract"], examples = ["sdk_quickstart_py", "sdk_quickstart_ts"] }
+EX16 = { chapter = 10, name = "What each adapter carries", features = ["adapter-contract"], examples = ["sdk_quickstart"] }
 
 # Examples still to be written, with the programs they take in. A name leaves this list when it is in the matrix.
 [planned]
 first_fleet = "from the published program to a fleet that installs what it lacks; takes the place of hello_capability as the first step"
 pledge_receipts = "donation pledges and their receipts; takes in receipt_ladder"
-seed_exchange_calls = "seed libraries answer each other"
 pantry_approvals = "a supervisor approves a restock"
 exactly_once_delivery = "a delivery booked once; takes in destination_commit, counting_destination, composed_commit"
 kitchen_budgets = "the kitchen's limits on its models; takes in control_envelope_viz, llm_agent"
@@ -153,5 +152,3 @@ egress_guard = "agents that may call one supplier"
 foodbank_federation = "two organisations work together; takes in the three federation examples"
 seed_knowledge = "seed-saving knowledge; takes in knowledge_layer"
 local_models = "models on the kitchen's own machine; takes in ollama_serve, openai_serve"
-sdk_quickstart_py = "food matching in Python"
-sdk_quickstart_ts = "food matching in TypeScript"

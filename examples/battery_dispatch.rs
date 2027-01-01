@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use mycelium::{
-    ConsensusConfig, ConsensusListenerHandle, ConsensusResult, ConsistencyError, GossipAgent, GossipConfig, GroupQuorum, LeadershipBasis,
+    ConsensusConfig, ConsensusListenerHandle, ConsensusResult, ConsistencyError, GossipAgent, GossipConfig, GroupQuorum, Leadership, LeadershipBasis,
     NodeId, PersistenceConfig,
 };
 
@@ -76,8 +76,8 @@ async fn main() -> Result<(), Error> {
 
     // ── 3. a dispatcher ─────────────────────────────────────────────────────────────────────────
     // ANCHOR: leader
-    let chosen = roof.consensus().elect_leader_receipt(COUNCIL).await?;
-    let seen = kitchen.consensus().elect_leader_receipt(COUNCIL).await?;
+    let chosen = leader(roof).await?;
+    let seen = leader(kitchen).await?;
     assert_eq!((&chosen.leader, chosen.basis), (roof.node_id(), LeadershipBasis::Decided));
     assert_eq!(seen.leader, chosen.leader, "the kitchen asks later and is told the same name");
     println!("[council] the roof steers the battery, and the kitchen knows it");
@@ -87,9 +87,14 @@ async fn main() -> Result<(), Error> {
     let mut battery = Battery::default();
     // ANCHOR: lock
     let locks = roof.consensus().locks();
-    let first = locks.lock("battery", Duration::from_secs(20), Duration::from_secs(20)).await?;
-    let second = bakery.consensus().distributed_lock("battery", Duration::from_secs(20)).await;
-    assert!(second.is_err(), "the roof has the lock, so the bakery does not");
+    let first = locks.lock("battery", Duration::from_secs(60), Duration::from_secs(20)).await?;
+    let second = loop {
+        match bakery.consensus().distributed_lock("battery", Duration::from_secs(20)).await {
+            Err(ConsistencyError::Timeout { .. }) => continue, // nobody knows: ask again
+            other => break other,
+        }
+    };
+    assert!(matches!(second, Err(ConsistencyError::Superseded)), "the roof has the lock, so the bakery does not");
     let old = first.token;
     battery.order(old, "charge")?;
     first.release();
@@ -160,6 +165,17 @@ async fn decide(node: &GossipAgent, key: &str, value: &'static str) -> Result<()
     node.consensus().consistent_set(key, value).await
 }
 // ANCHOR_END: decide
+
+/// Who leads the council, asked again when nobody knows.
+async fn leader(node: &GossipAgent) -> Result<Leadership, ConsistencyError> {
+    for _ in 0..5 {
+        match node.consensus().elect_leader_receipt(COUNCIL).await {
+            Err(ConsistencyError::Timeout { .. }) => continue,
+            other => return other,
+        }
+    }
+    node.consensus().elect_leader_receipt(COUNCIL).await
+}
 
 /// More rounds than the three that are usual, for a slow machine.
 fn patient() -> ConsensusConfig {

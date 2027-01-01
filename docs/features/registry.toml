@@ -418,8 +418,7 @@ plans = ["docs/plans/identity-and-lifecycle.md#9--open-items-tracked", "docs/pla
 [[feature]]
 name = "Topology locality"
 page = "locality.md"
-example = "none"
-example_watch = ["locality", "topology"]
+example = "seed_exchange_calls"
 ids = []
 links = ["concept:data-class", "unit:[[group]]"]
 plans = ["docs/plans/external-engineering-review-2026-11-26.md"]
@@ -646,7 +645,7 @@ ids = ["concept:mcp-tool"]
 [[feature]]
 name = "Service calls: RPC, scatter-gather and bulk"
 page = "service-calls.md"
-example = "none"
+example = "seed_exchange_calls"
 ids = []
 plans = ["docs/plans/external-review-2026-10-31.md R7"]
 

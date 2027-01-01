@@ -39,6 +39,7 @@ nav:
       - Signal · Pass over a depot that is full: docs/examples/stigmergy.md
       - Signal · Hand a question to one node: docs/examples/mailbox-llm.md
       - Signal · A pool keeps its size: docs/examples/elastic-intent.md
+      - Signal · Ask one library or all of them: docs/examples/seed-exchange-calls.md
       - Agree · Who steers the battery: docs/examples/battery-dispatch.md
       - Agree · Six pickups, one driver each: docs/examples/redistribution-cn.md
       - Agree · One node with every job: docs/examples/coordinator-by-accretion.md
@@ -63,6 +64,7 @@ nav:
       - Extend · A conversation moves: docs/examples/langgraph.md
       - Extend · Several agents, one plan: docs/examples/strands-fleet.md
       - Extend · A tool from elsewhere: docs/examples/eve-weather.md
+      - Extend · Python and TypeScript: docs/examples/sdk-quickstart.md
   - Examples:
       - Every example: examples/README.md
       - How to read the diagrams: docs/examples/reading-the-diagrams.md
