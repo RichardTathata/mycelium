@@ -5806,6 +5806,8 @@ as before. Then move the deciders to the record form:
 
 Revocations are unchanged.
 
+**Removed in 3.0:** the setting below is gone, and `true` in a file refuses the start.
+
 **The one-release opt-out.** Until every decider names the block, set `gateway_accept_unnamed_decisions = true` on the
 gateways: an unnamed decision is then admitted, counted (`/stats` `grant_decisions_unnamed`,
 `mycelium_gateway_decisions_unnamed_total{decision}`) and warned about. **The field is removed in the release after
@@ -5827,7 +5829,7 @@ fresh — up to 900 s of node time at the default `max_clock_drift_ms`. I7-S's s
   `the_shown_decision_vector_is_the_same_in_every_language` (Rust, jest, pytest).
 
 *Check:* `curl -s $GATEWAY/stats | jq '.grant_decisions_unnamed, .grant_decisions_naming_another'` — the first stays
-`0` once the deciders name the block (then leave `gateway_accept_unnamed_decisions` unset); the second rising is a
+`0` once the deciders name the block (then leave `gateway_accept_unnamed_decisions` unset; both are gone in 3.0); the second rising is a
 member rewriting grant requests after they were read.
 
 ## 124. A gateway's cancel is forwarded to the provider at once; only the caller's acknowledgement waits for the disk, and a cancel the disk refuses has still been forwarded (2.41.0, identity-and-lifecycle §9 O10, the maintainer's decision of 2026-11-20)

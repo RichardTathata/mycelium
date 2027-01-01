@@ -33,10 +33,12 @@ from .agent import (
     ProtectedSlotError,
     ProtectedStreamError,
     SupersededError,
+    audit_stands,
 )
-from .a2a import A2aClient, TaskCanceledError, arguments_digest, mandate_request_bytes
+from .a2a import A2aClient, A2aError, ActionRefusedError, TaskCanceledError, arguments_digest, mandate_request_bytes
 from .client_sig import ClientSigner, a2a_binding, canonical_json, client_arguments_digest, client_signature_payload, grant_decision_payload, holds_unsafe_integer, mandate_canonical_bytes, mandate_digest, mcp_binding, possession_payload, shown_from_record, signed_bytes
 from .mcp import GrantNotIssuedError, McpClient, McpError
+from .blackboard import Blackboard, BlackboardNotFoundError
 from .artifacts import Artifacts, ArtifactError
 from .federation import Federation, FederationError, DeliveryUnknown
 from .prompt_skill import PromptTemplate, PromptSkillClient
@@ -49,10 +51,15 @@ from .reason import (
 from .tuple import TupleSpace, TupleBackpressureError, TupleNotFoundError
 from .typed import TypedCallError, call_typed
 from .wiki import Wiki
+from ._version import API, VERSION, IncompatibleNodeError
 from ._pool import SCHEMES, TOKEN_ENV, auth_headers, base_url, resolve_token
 
 __all__ = [
     "MyceliumAgent",
+    "API",
+    "VERSION",
+    "IncompatibleNodeError",
+    "audit_stands",
     "TaskCanceledError",
     "ProtectedKindError",
     "ServeEvictedError",
@@ -88,6 +95,10 @@ __all__ = [
     "Leadership",
     "KvReceipt",
     "A2aClient",
+    "A2aError",
+    "ActionRefusedError",
+    "Blackboard",
+    "BlackboardNotFoundError",
     "arguments_digest",
     "ClientSigner",
     "GrantNotIssuedError",

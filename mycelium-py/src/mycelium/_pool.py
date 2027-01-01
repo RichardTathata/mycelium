@@ -36,6 +36,8 @@ from urllib.parse import quote
 
 import httpx
 
+from ._version import LOOK_SECS, USER_AGENT, Looks, api_of, verdict
+
 
 class _Bound:
     """A borrowed client with an optional per-borrow timeout override.
@@ -215,6 +217,50 @@ DEFAULT_TIMEOUT = 15.0
 _LIMITS = httpx.Limits(max_connections=None, max_keepalive_connections=None)
 
 
+def _json_or_none(resp: httpx.Response) -> Any:
+    try:
+        return resp.json()
+    except ValueError:
+        return None
+
+
+def _version_in(resp: httpx.Response) -> Any:
+    """The version a guarantee report names, or ``None`` where this token may not read it."""
+    body = _json_or_none(resp) if resp.status_code == 200 else None
+    return body.get("version") if isinstance(body, dict) else None
+
+
+#: The nodes asked which API they speak, for every handle of this process.
+LOOKS = Looks()
+
+
+class _Client(httpx.Client):
+    """A client that notices a node it no longer reaches: what stands there next is asked again which API it speaks."""
+
+    #: The address as the handle names it.
+    address = ""
+
+    def send(self, request: httpx.Request, **kw: Any) -> httpx.Response:
+        try:
+            return super().send(request, **kw)
+        except httpx.TransportError:
+            LOOKS.lost(self.address)
+            raise
+
+
+class _AsyncClient(httpx.AsyncClient):
+    """:class:`_Client`, for an event loop."""
+
+    address = ""
+
+    async def send(self, request: httpx.Request, **kw: Any) -> httpx.Response:
+        try:
+            return await super().send(request, **kw)
+        except httpx.TransportError:
+            LOOKS.lost(self.address)
+            raise
+
+
 class ClientPool:
     """Lazily-created persistent httpx clients (one sync; one async per loop)."""
 
@@ -230,7 +276,7 @@ class ClientPool:
         self._timeout = timeout
         #: Headers every pooled request carries (the gateway bearer, if any). Handles
         #: that open dedicated clients (SSE streams) pass this to them too.
-        self.headers: dict[str, str] = auth_headers(resolve_token(token))
+        self.headers: dict[str, str] = {"User-Agent": USER_AGENT, **auth_headers(resolve_token(token))}
         #: The ``verify=`` every client built here is given (and the dedicated SSE clients): the
         #: system trust store, or a context pinned to ``ca_file``. Never ``False``.
         self.verify: ssl.SSLContext | bool = ssl_verify(ca_file)
@@ -249,10 +295,11 @@ class ClientPool:
     def sync(self, timeout: float | None | object = _UNSET) -> Iterator[_Bound]:
         with self._lock:
             if self._sync_client is None or self._sync_client.is_closed:
-                self._sync_client = httpx.Client(
+                self._sync_client = _Client(
                     base_url=self._base_url, timeout=self._timeout, limits=_LIMITS,
-                    headers=self.headers, verify=self.verify,
+                    headers=self.headers, verify=self.verify, event_hooks={"request": [self._before]},
                 )
+                self._sync_client.address = self._base_url
             client = self._sync_client
         yield _Bound(client, timeout)
 
@@ -270,12 +317,70 @@ class ClientPool:
                 for k, (l, _c) in list(self._async_clients.items()):
                     if k != key and l.is_closed():
                         self._async_clients.pop(k, None)
-                client = httpx.AsyncClient(
+                client = _AsyncClient(
                     base_url=self._base_url, timeout=self._timeout, limits=_LIMITS,
-                    headers=self.headers, verify=self.verify,
+                    headers=self.headers, verify=self.verify, event_hooks={"request": [self._alook]},
                 )
+                client.address = self._base_url
                 self._async_clients[key] = (loop, client)
         yield _Bound(client, timeout)
+
+    def stream_client(self) -> httpx.AsyncClient:
+        """A client of its own for one stream: the pool's headers, trust and look at the node, and no timeout."""
+        client = _AsyncClient(
+            base_url=self._base_url, timeout=None, headers=self.headers, verify=self.verify,
+            event_hooks={"request": [self._alook]},
+        )
+        client.address = self._base_url
+        return client
+
+    # ── the look at the node before the first call ───────────────────────────
+    #
+    # Each look is a client of its own, so no hook runs in a hook. One look for an address (`Looks`): a node's answer stays, and so does
+    # an answer that is no node's, and silence. A connection that fails is not an answer.
+
+    # `/health` itself is never refused: it is what shows an operator the node that is.
+
+    def _before(self, request: httpx.Request) -> None:
+        if request.url.path != "/health":
+            self.look()
+
+    def look(self) -> None:
+        """Ask the node which API it speaks, once; raises :class:`IncompatibleNodeError` for another one than this SDK's."""
+        if not LOOKS.due(self._base_url):
+            return
+        with httpx.Client(base_url=self._base_url, timeout=LOOK_SECS, headers=self.headers, verify=self.verify) as c:
+            try:
+                r = c.get("/health")
+                api, version = api_of(r.status_code, _json_or_none(r)), None
+                if api == 0:
+                    version = _version_in(c.get("/gateway/guarantees"))
+            except httpx.TimeoutException:
+                api, version = None, None
+            except httpx.HTTPError:
+                return LOOKS.lost(self._base_url)
+        self._decide(api, version)
+
+    async def _alook(self, request: httpx.Request) -> None:
+        if request.url.path == "/health" or not LOOKS.due(self._base_url):
+            return
+        async with httpx.AsyncClient(base_url=self._base_url, timeout=LOOK_SECS, headers=self.headers, verify=self.verify) as c:
+            try:
+                r = await c.get("/health")
+                api, version = api_of(r.status_code, _json_or_none(r)), None
+                if api == 0:
+                    version = _version_in(await c.get("/gateway/guarantees"))
+            except httpx.TimeoutException:
+                api, version = None, None
+            except httpx.HTTPError:
+                return LOOKS.lost(self._base_url)
+        self._decide(api, version)
+
+    def _decide(self, api: Optional[int], version: Any) -> None:
+        refusal = verdict(self._base_url, api, version) if api is not None else None
+        if refusal is not None:
+            raise refusal
+        LOOKS.taken(self._base_url)
 
     # ── lifecycle ────────────────────────────────────────────────────────────
 

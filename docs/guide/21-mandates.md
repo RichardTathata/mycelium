@@ -424,8 +424,8 @@ that a member removed or wrote over is written again ([grants](../features/grant
 
 `shown` is what the decider read of the request — its record's `tool`, `resource`, `arguments_digest` and
 `expires_at_ms` as `request_expires_at_ms`, inside `signed`. The
-node refuses a decision whose block its record contradicts (`409 decision_names_another_request`) and, by default, one
-naming none (`403 decision_names_nothing`; `gateway_accept_unnamed_decisions` admits it for one release). The SDKs'
+node refuses a decision whose block its record contradicts (`409 decision_names_another_request`) and one
+naming none (`403 decision_names_nothing`). The SDKs'
 `grant_decide(record, …)` / `grantDecide(record, …)` sign it from the pending row, given a `signer`.
 
 `signed` is a supervisor's own signature over its answer (identity-and-lifecycle I3): the node records the signer as

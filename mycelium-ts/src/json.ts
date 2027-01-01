@@ -59,12 +59,28 @@ export function parseLossless(text: string): unknown {
   return JSON.parse(copiedTo === 0 ? text : out + text.slice(copiedTo));
 }
 
-const BIGINT_MARK = "\u0000bigint:";
+/** A response's body as JSON, by {@link parseLossless}. Throws for a body that is not JSON, as `Response.json()` does. */
+export async function readJson(resp: Response): Promise<unknown> {
+  return parseLossless(await resp.text());
+}
+
+/** 24 letters and digits, other ones for each call. Nobody sees them before they are used, so `Math.random` is enough. */
+function drawMark(): string {
+  let mark = "";
+  while (mark.length < 24) mark += Math.random().toString(36).slice(2);
+  return mark.slice(0, 24);
+}
 
 /** `JSON.stringify` that writes a `bigint` as a bare JSON integer, exactly. */
 export function stringifyLossless(value: unknown): string {
-  const text = JSON.stringify(value, (_key, v) => (typeof v === "bigint" ? BIGINT_MARK + v.toString() : v));
-  return text.replace(/"\\u0000bigint:(-?\d+)"/g, "$1");
+  let some = false;
+  const rest = JSON.stringify(value, (_key, v) => (typeof v === "bigint" ? ((some = true), 0) : v));
+  if (!some) return rest;
+  // Each bigint is written as a string behind a mark that stands nowhere else in the text, so that no text is taken for a number.
+  let mark = drawMark();
+  while (rest.includes(mark)) mark = drawMark();
+  const [head, ...marked] = JSON.stringify(value, (_key, v) => (typeof v === "bigint" ? mark + v.toString() : v)).split(`"${mark}`);
+  return head + marked.map((part) => part.replace('"', "")).join(""); // the first quote behind the digits closes the string
 }
 
 /** A 64-bit value as the SDK receives it — a safe number or a decimal string — as a `bigint`. */

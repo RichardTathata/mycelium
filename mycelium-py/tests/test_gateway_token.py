@@ -136,4 +136,4 @@ def test_a2a_card_and_reason_client_send_bearer(stub):
     assert _auths() == ["Bearer a"]
     # ReasonClient shares the pool: constructing with a token wires the header
     rc = ReasonClient("127.0.0.1", stub, token="r")
-    assert rc._pool.headers == {"Authorization": "Bearer r"}
+    assert rc._pool.headers["Authorization"] == "Bearer r"

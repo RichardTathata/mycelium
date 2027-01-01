@@ -113,6 +113,24 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   verify <file> --ca <ca-cert.pem>` checks it with no node and no network. The report names the CA of each signer, and says what the file does not show.
 - **Other nodes note each audit stream in their own**, every six hours (`audit_witness_secs`) or when asked (`mycelium audit note`), so that after a theft a record
   can stand on more than the robbed node's word.
+- **The SDKs know a 3.0 node's answers, and refuse a node of another generation**. `GET /health` names the generation of the
+  HTTP API, `"api": 3`, and `mycelium-py` and `mycelium-ts` read it before their first call: another one is `IncompatibleNodeError`, with both versions,
+  and nothing is sent. New in both: `audit` and `audit_stands`, `grants_issued`, `attempted_via` on every federated refusal, `partner_status`,
+  `partner_code`, and `reason` and `mandate_cause` on an A2A or MCP error. Python exports `A2aError`, `ActionRefusedError` and `Blackboard` at its top, as
+  TypeScript does, and a test compares the two packages' names. Each request says `User-Agent: mycelium-py/…` or `mycelium-ts/…`.
+- **Breaking: no grant decision is admitted that names nothing of what its decider saw.** The setting `gateway_accept_unnamed_decisions` is gone: `true` in a
+  file is refused at load, and the refusal of such a decision (`decision_names_nothing`) says what is missing. Gone with it: the counters
+  `grant_decisions_unnamed` and `mycelium_gateway_decisions_unnamed_total`, and in both SDKs `grant_decide(agent, request, decision)`. Pass the pending
+  request: `grant_decide(record, decision)`.
+- **A federated call that your own gateway refuses says that nothing was sent**, whatever refused it: `sent: false` and `delivery: none` now come with a
+  missing bearer or scope, a body it cannot read, a missing field and an unknown partner too. An SDK raised `DeliveryUnknown` for these. And a
+  `POST /gateway/federation/connect` that asked a silent gateway no longer says so because another one was refused here.
+- **Numbers beyond 2^53 in tool calls are exact in `mycelium-ts`**: the arguments a tool is handed and the result a caller reads have them as strings of
+  digits, as every other answer does; they were rounded. `callTool` and `requestGrant` take a `bigint`.
+- **`langgraph-checkpoint-mycelium` 1.0.0 and `strands-session-mycelium` 1.0.0** speak to nodes of 3.x, and refuse another generation before the first
+  call with `IncompatibleNodeError`: it is never read as *no checkpoint* or as an absent session.
+- **A2A says why a provider did not take a call's own mandate**: `data.cause` (`revoked`, `barred` …) beside `data.reason`, as `/mcp` does.
+- **A2A `tasks/cancel` says by a reason that a cancel does not stand**: `-32603` with `data.reason` `cancel_not_standing`.
 - **`mycelium dev consent revoke`** (#1167): a person with a consent key ends a grant at the terminal, in the steps of `approve`; what is
   revoked is shown before it is signed. New: `GET /gateway/grants/issued/{request}` (`grant:read`), which serves the grant.
   `dev_consent::serve` takes `Asked::Requests { ttl_secs }` where it took `ttl_secs`.

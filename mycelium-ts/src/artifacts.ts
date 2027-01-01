@@ -32,6 +32,9 @@
  * installs a reserved line either way (§235).
  */
 
+import { nodeFetch } from "./version";
+import { readJson } from "./json";
+
 /** The gateway's receipt for a published line. */
 export interface PublishReceipt {
   key: string;
@@ -70,7 +73,7 @@ export class ArtifactError extends Error {
 async function refuse(r: Response): Promise<never> {
   let body: Record<string, unknown> = {};
   try {
-    const parsed: unknown = await r.json();
+    const parsed: unknown = await readJson(r);
     if (parsed && typeof parsed === "object") body = parsed as Record<string, unknown>;
   } catch {
     body = {};
@@ -91,13 +94,13 @@ export class Artifacts {
   /** Publish one signed catalogue line (lowercase hex of the manifest line). Returns the receipt;
    * throws `ArtifactError` with the refusal's name otherwise. */
   async publish(entryHex: string): Promise<PublishReceipt> {
-    const r = await fetch(`${this.base}/gateway/artifacts/publish`, {
+    const r = await nodeFetch(this.base, "/gateway/artifacts/publish", {
       method: "POST",
       headers: { "Content-Type": "application/json", ...this.auth },
       body: JSON.stringify({ entry_hex: entryHex.trim() }),
       signal: AbortSignal.timeout(this.timeout),
     });
     if (!r.ok) return refuse(r);
-    return (await r.json()) as PublishReceipt;
+    return (await readJson(r)) as PublishReceipt;
   }
 }

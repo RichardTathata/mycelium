@@ -75,6 +75,24 @@ asyncio.run(main())
 
 ---
 
+### Which nodes it speaks to
+
+mycelium-py 1.x speaks to nodes of Mycelium 3.x. Before its first call a handle reads `api` from the node's public `GET /health`: the
+generation of the HTTP API, a number that moves with a major version. Another generation is refused with `IncompatibleNodeError`, which names this
+package's version and what the node said (`.node_version`), and nothing was sent. Where a node names no generation, the SDK
+asks `GET /gateway/guarantees` for its version, and where the token may not read that (`fleet:read`) it says *older than 3.0*. `health()` is never
+refused.
+
+**Silence is no mismatch.** Where `/health` cannot be read, behind a proxy that keeps it back, say, or within 5 s, nothing is refused, and the call gives
+its own error.
+
+**One look serves a whole process.** An address is asked once, for every handle on it. After a connection that failed it is asked again, at most once in
+5 s. A node that is replaced behind the same address while no connection fails is not noticed until your program starts again.
+
+Every request says `User-Agent: mycelium-py/<version>`, for your logs. Anyone can send it, and no decision at a node rests on it.
+
+---
+
 ### Authentication (gateway bearer)
 
 A node with `gateway_auth_token` (or scoped tokens / OIDC) set answers every `/gateway/*` route
@@ -234,9 +252,8 @@ A service with a client certificate (`mycelium tls issue --client <name> --issue
 (`pip install 'mycelium-py[sign]'`). **A signer signs for one fleet**: `from_client_file` reads the principal and the fleet's id from the
 `client-<issuer>-<name>.json` that `tls issue` writes beside the key, and `ClientSigner(key, principal, fleet_id)` takes them as
 they are. The certificate lasts a year: the operator
-[renews it](../docs/operations/cert-rotation.md#once-a-year) and publishes it again, and the service keeps its key. Never ask a gateway for the id: it could name another fleet. Against
-a 3.0 gateway use 1.0 or later: what an earlier one signs names no fleet and is refused `request_malformed`
-([upgrade note](../docs/guide/deprecations.md)). `McpClient(url, signer=…).call_tool(name, arguments)` sends a `tools/call` to
+[renews it](../docs/operations/cert-rotation.md#once-a-year) and publishes it again, and the service keeps its key. Never ask a gateway for the id: it could name another fleet. What is
+signed for no fleet is refused `request_malformed`. `McpClient(url, signer=…).call_tool(name, arguments)` sends a `tools/call` to
 `/mcp` with `params._meta.cs`/`cn`; `A2aClient(url, signer=…)` signs every `send` and `stream`. A tool that needs a
 grant is called under one the service holds:
 
@@ -260,7 +277,7 @@ answers `400 unsafe_integer`, and a call presenting a grant over it is refused a
 **Refusals, and which to retry.** A refused `tools/call` raises `ActionRefusedError` for the evaluator's three answers
 (`.reason`: `action_denied` is final; `authority_not_established` means nobody decided — a grant not yet established,
 a revoked or used one, or a possession proof that did not verify; `evidence_not_recorded` is worth a retry) and
-`McpError` otherwise, with the provider's reason in `.data["reason"]`: `client_key_unknown` (the gateway has not read
+`McpError` otherwise, with the provider's reason in `.reason`, and in `.mandate_cause` why it did not take the call's own mandate (`barred`: the call may have been cancelled, and did not run). Reasons: `client_key_unknown` (the gateway has not read
 the certificate yet — retry), `client_key_superseded`, `client_signature_wrong_fleet`, `client_signature_invalid`, `client_signature_unsafe_integer`
 (final). A replayed `cn` is dropped unanswered, so it surfaces as a timeout. The grant door refuses with an HTTP
 status, raised as `httpx.HTTPStatusError` whose JSON body names `error`: `not_a_client_holder` (publish the
@@ -273,12 +290,12 @@ wrong key and a proof over other arguments look the same to the gateway, which s
 `grants_pending()` reads `GET /gateway/grants/pending` (`grant:read`) — every unanswered request this node holds — the records gossip, so the fleet's, not only this node's agents' —
 oldest first — and `grant_decide(record, "issue" | "refuse", ttl_secs=…, reason=…)` posts the answer to
 `POST /gateway/grants/{agent}/{request}` (`grant:issue`), `record` a row of `grants_pending()` or a `grant_request`
-event: since 0.2.16 the decision **names what it was made on** — the record's tool, resource, digest and expiry
+event: the decision **names what it was made on** — the record's tool, resource, digest and expiry
 (`shown_from_record`) — and the node refuses it if its own record says otherwise (`decision_names_another_request`).
-The ids-only `grant_decide(agent, request, decision)` is deprecated: a gateway after identity-and-lifecycle I7-S
-refuses it (`decision_names_nothing`) unless its operator sets `gateway_accept_unnamed_decisions`. Upgrade the gateways first: one before I7-S refuses a
-signed decision naming the block, and **admits a bearer's `shown` while ignoring it** (no comparison); issuing is itself an action the node's evaluator decides,
-so a refusal is the route's 403, and 409 `not_a_member` names an agent on no member node this gateway knows. A node's
+Issuing is itself an action the node's evaluator decides,
+so a refusal is the route's 403, and 409 `not_a_member` names an agent on no member node this gateway knows. `grants_issued(request)` says what became of a
+request, one row for each holder (`live`, `ended`, `revoked`, `barred`, `issued_elsewhere` …), for a supervisor about to revoke. Two refusals of an issue are not for a retry:
+`malformed_request_id` and `revocation_key_taken`; after the second the agent asks again. A node's
 grant is presented by its holder, the agent's node; a client's own grant by the client (above). `grant_revoke(agent, request, reason=…)` revokes at the issuing
 node, and `grants_stream()` is the requests as they come (an async iterator of `grant_request` and `grant_answered`
 events). **Pass `signer=` (a `ClientSigner`) to both verbs: the gateway refuses a decision without one**
@@ -291,7 +308,7 @@ cancel records the task `canceled`, which its send, its stream and `get_task` th
 gateway that mints `call:` mandates and where the provider's agent promised to stop; a terminal task raises
 `A2aError` (adopter-surface X7, the adapter contract). A `send` whose task was cancelled raises `TaskCanceledError`
 (an `A2aError`, `code` `0`, `task_id`), never `""`; a send or stream whose cancel was not recorded, or whose outcome the
-gateway does not know, gets the cancel's `-32603` (`A2aError`) or a final event with no `status` (engineering review
+gateway does not know, gets the cancel's `-32603` (`A2aError`; `.reason` is `cancel_not_standing` where the cancel is made and another member writes over its record: cancel again) or a final event with no `status` (engineering review
 ER26).
 
 ### A refused signal stream is an error you can catch (0.2.14)
@@ -301,14 +318,14 @@ raises `httpx.HTTPStatusError` — a companion's kind (`blackboard.*`, `tuple.*`
 on the signal streams from mycelium v2.39.0 (`mycelium-py` 0.2.14) — and a protected kind raises `ProtectedKindError`. Earlier
 versions surfaced any `403` there as httpx-sse's content-type `SSEError`. `mailbox` checks the same way from 0.2.16.
 
-From the next mycelium MINOR (after v2.40.1) the gateway also answers `403 protected_kind` — `ProtectedKindError` here —
+The gateway also answers `403 protected_kind` — `ProtectedKindError` here —
 for **the substrate's own kinds** at every door that takes a kind (`on_signal`, `mailbox`, `rpc_serve`, `emit`,
 `rpc_call`, `deliver_event`, …): `consensus.propose`, `consensus.vote`, `consensus.commit`, `consensus.nack`,
 `sys.explain`, `sys.replica-sync.v1`, `invoke.bulk` and anything starting `consensus.` or `sys.`; for the reply
 kinds `rpc.result` and `bulk.result` when sent (answer a served request with `rpc_respond`); and, on `on_signal`,
 `mailbox` and the send verbs, for a hosted capability's `cap.invoke/…` (call a component as a tool through
 `McpClient`). Name your own kinds outside those prefixes. These cases are stub-tested here, not in the live suite
-([deprecations §103](https://github.com/RichardTathata/mycelium/blob/main/docs/guide/deprecations.md)).
+([what a scope admits](../docs/operations/rbac.md#2-scope-vocabulary-gateway-acls)).
 
 ### The causal fields (0.2.13)
 
@@ -453,9 +470,8 @@ A key in a namespace the substrate or a companion owns — `sys/`, `grp/`, `cap/
 `mailbox/`, … — is refused: `set`, `delete`, `set_with_min_acks` and `consistent_set` raise
 `ProtectedKeyError`, whose message names the route that writes it ([Errors](#errors)).
 
-**Reads are application keys only as well (0.2.16; the gateway's kv:read decision,
-[deprecations §99](https://github.com/RichardTathata/mycelium/blob/main/docs/guide/deprecations.md)).** `get`, `consistent_get` and `scan_prefix` raise it too, and `keys` for a prefix inside a namespace whose names the gateway hides (`grant/`, `mailbox/`, `audit/`, `sys/audit/`, `sys/audit-checkpoint/`, `sys/client-cert/`, `mandate/`, `rights/`, `sched/`, `call/`); `keys` otherwise lists names without those, and without a component's log streams' (`log/cn/`, `log/wiki/`, `log/reason/` and the same three under `clog/`; a prefix inside one raises it too). The message names the route that reads the namespace — `GET /gateway/audit` for the audit trail,
-`GET /gateway/grants/pending` for grants. Before 0.2.16 these verbs returned an owned key's value.
+**Reads are application keys only as well ([the gateway's rules](../docs/features/http-gateway.md#what-it-guarantees-and-what-it-does-not)).** `get`, `consistent_get` and `scan_prefix` raise it too, and `keys` for a prefix inside a namespace whose names the gateway hides (`grant/`, `mailbox/`, `audit/`, `sys/audit/`, `sys/audit-checkpoint/`, `sys/client-cert/`, `mandate/`, `rights/`, `sched/`, `call/`); `keys` otherwise lists names without those, and without a component's log streams' (`log/cn/`, `log/wiki/`, `log/reason/` and the same three under `clog/`; a prefix inside one raises it too). The message names the route that reads the namespace — `GET /gateway/audit` for the audit trail,
+`GET /gateway/grants/pending` for grants.
 
 #### `set_with_min_acks(key, value, min_acks, *, timeout_secs=5.0) → int`
 
@@ -504,9 +520,24 @@ async for event in agent.mailbox("task.result"):
 ### Introspection
 
 ```python
-agent.health()  # → {"status": "ok", "node_id": "..."}
+agent.health()  # → {"status": "ok", "api": 3, "node_id": "...", "persistence": {...}, "certificate": {...}}: the whole answer
 agent.node_id   # → "IP:PORT" — this node's id, read once from /health and cached (since 0.2.6)
 agent.stats()   # → {"node_id": "...", "store_entries": N, "dropped_frames": N}
+```
+
+#### `audit(*, node=None, limit=None) → dict`
+
+`GET /gateway/audit` (`audit:read`, a node built with `compliance`): the audit streams this node holds. A record's `standing` says whether it
+counts, on what basis, and why not ([the table](https://github.com/RichardTathata/mycelium/blob/main/docs/operations/audit.md#3-verifying-evidence)):
+
+```python
+from mycelium import audit_stands
+
+for stream in agent.audit(limit=100)["streams"]:
+    print(stream["node"], stream["standing"])              # {"attested:current_key": 98, "unattested:key_stolen": 2}
+    for r in stream["records"]:
+        if not audit_stands(r):
+            print(r["seq"], r["standing"]["why"])
 ```
 
 ---
@@ -590,15 +621,13 @@ res.local_durability   # "on_disk" · "not_configured": that node promises nothi
 `consistent_set` and `cross_group_propose` return a `CommitResult`. The commit is cluster-wide either
 way: `local_durability` is the *gateway node's* disk, the same receipt the Rust API reports. The result has no
 truth value — `if res:` raises `TypeError` — because "committed", "on disk" and "nothing was promised" are three
-questions. The `persisted` field is gone
-([upgrade note](../docs/guide/deprecations.md#263-a-commits-durability-is-on-its-receipt-alone-persisted-is-removed-300)).
+questions.
 
-**`cross_group_propose` proposes on application slots only (0.2.16; the gateway's `deprecations.md` §102).** A
+**`cross_group_propose` proposes on application slots only ([the gateway's rules](../docs/features/http-gateway.md#what-it-guarantees-and-what-it-does-not)).** A
 slot in a family a component or one of the substrate's own verbs proposes in — `cn/` (a commitment's award),
 `clog/` (a consumer group's claim), `electorate/`, `ae-seat/`, `lock/`, `leader/`, `consistent/` —
 raises `ProtectedSlotError` ([Errors](#errors)) before anything is proposed; its message names the route to use
-(`distributed_lock`, `elect_leader` and `consistent_set` for the last three). Against an older gateway the
-proposal was made.
+(`distributed_lock`, `elect_leader` and `consistent_set` for the last three).
 
 #### `distributed_lock(name, *, ttl_secs=30) → LockGuard`
 
@@ -659,12 +688,11 @@ hlc = agent.append("events", b"order-placed")
 
 Range scan over a log stream. Returns `LogEntry(hlc, value)` objects sorted by HLC.
 
-**Application streams only (0.2.16; the gateway's `deprecations.md` §101).** A stream under `cn/`, `wiki/` or
-`reason/` belongs to a component, and the gateway no longer reads it through the log routes: `scan_log`,
+**Application streams only ([the gateway's rules](../docs/features/http-gateway.md#what-it-guarantees-and-what-it-does-not)).** A stream under `cn/`, `wiki/` or
+`reason/` belongs to a component, and the gateway does not read it through the log routes: `scan_log`,
 `subscribe_log` and `subscribe_log_group` raise `ProtectedStreamError` ([Errors](#errors)), the two subscriptions
 before yielding anything. Read a trace with `ReasonClient.trace(run_id)`; a commitment's records and a wiki's
-proposals are read in process, by the application that embeds the component. Against an older gateway these verbs
-returned an owned stream's entries.
+proposals are read in process, by the application that embeds the component.
 
 ```python
 entries = agent.scan_log("events")                   # full log
@@ -788,6 +816,9 @@ except FederationError as e:
         retry_later()
 ```
 
+`e.partner_status` and `e.partner_code` are the HTTP status and the JSON-RPC code the partner answered with, `None` where no answer of it is behind the error;
+a partner's edge that refused the credential or a catalogue request says so there. `e.attempted_via` is on every refusal that names gateways.
+
 `e.delivery` is `none` · `refused` · `completed` · `unknown`, and `e.sent` is false only
 when no byte can have reached the partner. `unknown` is a gateway that went silent, or a partner that does not know itself. `repeatable=True` on `call` states that *your* effect tolerates being run
 twice — it is the only thing that lets a silent gateway be retried elsewhere, and it defaults to
@@ -862,7 +893,10 @@ these codes) stays an `httpx.HTTPStatusError`.
 | `ProtectedKeyError` (since 0.2.7; reads since 0.2.16) | `403 protected_key` — a key in a namespace the substrate or a companion owns | `set`, `delete`, `set_with_min_acks`, `consistent_set`; `get`, `consistent_get`, `scan_prefix`, `keys` (a prefix inside a hidden namespace) | `.key`, `.message`, `.response` |
 | `ProtectedStreamError` (since 0.2.7; reads since 0.2.16) | `403 protected_stream` — a log stream under `cn/`, `wiki/`, `reason/` | `append`, `compact_log`; `scan_log`, `subscribe_log`, `subscribe_log_group` (raised before any entry) | `.stream`, `.message`, `.response` |
 | `ProtectedSlotError` | `403 protected_slot` — a consensus slot in a family a component or one of the substrate's own verbs proposes in (`cn/`, `clog/`, `electorate/`, `ae-seat/`, `lock/`, `leader/`, `consistent/`) | `cross_group_propose` (raised before anything is proposed) | `.slot`, `.message`, `.response` |
+| `IncompatibleNodeError` | another generation of the HTTP API ([above](#which-nodes-it-speaks-to)) | every verb but `health` | `.sdk_version`, `.node_version` |
 | `SupersededError` (since 0.2.8) | `409 superseded` — the slot was decided for another value (a concurrent writer, holder or leader won) | `consistent_set`, `cross_group_propose`, `distributed_lock`, `elect_leader` | `.response` |
+
+A tuple-space or blackboard payload, name or answer that is too long is a `400` or `413` with the node's text, which names the limit: no type of its own.
 
 `ProtectedKeyError` and `ProtectedStreamError` are also `httpx.HTTPStatusError`s — what these verbs
 raised for the same `403` before 0.2.7 — so an existing `except httpx.HTTPStatusError` still catches them.
@@ -930,6 +964,8 @@ All methods talk to the embedded HTTP gateway on the Rust node:
 | `mailbox` | `GET /gateway/mailbox/{kind}` | SSE stream |
 | `deliver_event` | `POST /gateway/mailbox/deliver` | |
 | `health` | `GET /health` | |
+| `audit` | `GET /gateway/audit` | |
+| `grants_issued` | `GET /gateway/grants/issued/{request}` | |
 | `stats` | `GET /stats` | |
 | `consistent_set` | `POST /gateway/overlay/consistent/set` | |
 | `consistent_get` | `GET /gateway/overlay/consistent/get` | |

@@ -1418,7 +1418,7 @@ jobs:
       # the reason nodes above are built without the binary's default features.
       - run: cargo build --bin mycelium
       # The node for the companions' clients (PR 6 of #1176): a tuple space and a blackboard behind one gateway.
-      - run: cargo build --example companions_node --features gateway
+      - run: cargo build --example companions_node --features gateway,compliance
       - name: mycelium-py live gateway suite
         run: |
           GOSSIP_HTTP_PORT=9312 ./target/debug/mycelium --port 9302 > "$RUNNER_TEMP/py-node.log" 2>&1 &
@@ -1671,7 +1671,7 @@ jobs:
           save-if: "false"
       - run: cargo build --bin mycelium
         working-directory: .
-      - run: cargo build --example companions_node --features gateway
+      - run: cargo build --example companions_node --features gateway,compliance
         working-directory: .
       - name: Start a node for the live suite
         working-directory: .

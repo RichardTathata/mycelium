@@ -115,7 +115,7 @@ work.
   The gateway writes the signed revocation at two keys, over the call's checkpoint and at `call/{gateway}/{term}/revoked-{tag}`. Whatever stands at the
   second refuses a call that has not begun, a deletion too, under any rule (cause `barred`). A call that runs is stopped by the gateway's signature
   alone. The gateway writes both again while the call's window lasts: at once, then after 1 s, 2 s, 4 s and so on to 30 s, however often a member writes.
-  - `cancel_call` answers `NotStanding`, and A2A `-32603`, where the cancel is made and forwarded and the KV does not hold it: the
+  - `cancel_call` answers `NotStanding`, and A2A `-32603` with `data.reason` `cancel_not_standing`, where the cancel is made and forwarded and the KV does not hold it: the
     store has no room, or a member keeps writing. Asked again it says so again. It is written again meanwhile.
   - A gateway without `[persistence]`, or whose journal cannot be read, does this only until it stops. While the gateway is down nothing is written
     or forwarded again: a member can hide a cancel that has not reached the provider, and the call runs to the end of its window.

@@ -2108,17 +2108,6 @@ pub struct GossipConfig {
     #[serde(default)]
     pub gateway_consent_principals: Vec<GatewayConsentPrincipal>,
 
-    /// **Admit a grant decision that names nothing of what its decider saw** (identity-and-lifecycle I7-S, D2;
-    /// `gateway` + `tls`): a service's signed issue or refusal with no `signed.shown`. Default `false`: such a
-    /// decision is refused by name (`decision_names_nothing`), since the node could not tell the request the
-    /// decider decided from one a member rewrote after it read. `true` admits it for a rollout, each one answered
-    /// counted (`/stats` `grant_decisions_unnamed`, `mycelium_gateway_decisions_unnamed_total`) and warned about.
-    /// **One release only:** the field is removed in the release after the one that adds it (`deprecations.md`
-    /// §123). A consent decider's decision names its block whatever this says, and an unsigned decision is
-    /// refused whatever this says (`decision_unsigned`). There is no environment form.
-    #[serde(default)]
-    pub gateway_accept_unnamed_decisions: bool,
-
     /// The issuing authority that qualifies every gateway-local caller principal (item 7):
     /// `token:{issuer}/…` for bearer tokens, and the `via` a provider sees. `None` (default) = this
     /// node's id, so two gateways never mint the same identity by accident. Set the **same** value on
@@ -2758,7 +2747,6 @@ impl Default for GossipConfig {
             gateway_scoped_tokens:         Vec::new(),
             gateway_named_tokens:          Vec::new(),
             gateway_consent_principals:    Vec::new(),
-            gateway_accept_unnamed_decisions: false,
             gateway_identity_issuer:       None,
             require_identity_proofs:       true,
             protected_rpc_kinds:           Vec::new(),
@@ -3524,6 +3512,12 @@ impl GossipConfig {
             "It did nothing. With [tls] a node refuses every unsigned write that is gossiped to it, and without [tls] none, whatever \
              this said. Take the line out, and set [tls] where such writes must be refused (docs/guide/deprecations.md section 260)",
             None,
+            "gateway_accept_unnamed_decisions",
+            "GOSSIP_GATEWAY_ACCEPT_UNNAMED_DECISIONS",
+            "A grant decision always names what its decider saw of the request; one that names nothing is refused \
+             (decision_names_nothing), and there is no opt-out. Delete the setting, and decide with \
+             grant_decide(record, decision)",
+            Some("false"),
         ),
     ];
 
@@ -5028,6 +5022,9 @@ mod tests {
             set_test_env(&_lock, var, None);
         }
         GossipConfig::default().apply_env_overrides().expect("unset, nothing is refused");
+        let e = GossipConfig::parse_file_text("gateway_accept_unnamed_decisions = true\n").map(|_| ()).expect_err("a removed key was not refused").to_string();
+        assert!(e.contains("decision_names_nothing") && e.contains("no opt-out"), "{e}");
+        GossipConfig::parse_file_text("gateway_accept_unnamed_decisions = false\n").expect("what every node does");
         let (_, unknown) = GossipConfig::parse_file_text("consensus_votes_to_propose = false\nlater_key = 1\n").expect("a misspelt key is not refused");
         assert_eq!(unknown, ["consensus_votes_to_propose", "later_key"]);
     }
