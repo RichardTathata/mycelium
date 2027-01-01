@@ -268,7 +268,7 @@
 "docs/secure/installing-code-safely.md" = { state = "refreshed", fate = "new" }
 "docs/secure/records-you-can-trust.md" = { state = "refreshed", fate = "new" }
 "docs/secure/securing-the-gateway.md" = { state = "refreshed", fate = "new" }
-"docs/sovereignty.md" = { state = "old", fate = "kept" }
+"docs/sovereignty.md" = { state = "refreshed", fate = "kept" }
 "docs/start-here.md" = { state = "refreshed", fate = "new" }
 "docs/threat-model.md" = { state = "old", fate = "kept" }
 "examples/README.md" = { state = "refreshed", fate = "kept" }
