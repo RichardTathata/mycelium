@@ -346,7 +346,8 @@ async fn an_end_that_nears_is_said_before_it_comes() {
 }
 
 /// **The end is said when it comes, and once a day after**: near it, at once when it has passed though the last warning was an hour
-/// ago, and again where the last one lies ahead of the clock, which was set back.
+/// ago, and again where the last one lies ahead of the clock, which was set back. As an error from 14 days before. Each names the file and
+/// the command.
 ///
 /// Seen failing first: the two warnings shared one day, so the second could come a day late, and none came after a clock set back.
 #[tokio::test]
@@ -359,19 +360,21 @@ async fn an_end_is_warned_of_when_it_comes_and_then_daily() {
     let (_, n) = started(cfg).await;
     let log = crate::test_util::Warnings::capture();
     let mut said = Vec::new();
-    for (days, hours) in [(1, 0), (50, 0), (50, 23), (51, 1), (99, 23), (100, 1), (100, 5), (101, 2), (150, 0), (120, 0), (120, 1)] {
+    for (days, hours) in [(1, 0), (50, 0), (50, 23), (51, 1), (85, 23), (86, 1), (86, 5), (99, 23), (100, 1), (100, 5), (101, 2), (150, 0), (120, 0), (120, 1)] {
         step((days * DAY + hours * HOUR) as i64);
         log.take();
         renewal::round(&n.task_ctx);
-        let lines: Vec<String> = log.take().into_iter().filter(|l| l.contains("certificate ends") || l.contains("CERTIFICATE ENDED")).collect();
-        said.push(((days, hours), lines.iter().map(|l| l.contains("ENDED")).collect::<Vec<_>>()));
+        let lines: Vec<String> = log.take().into_iter().filter(|l| l.contains("certificate ends") || l.contains("CERTIFICATE END")).collect();
+        assert!(lines.iter().all(|l| l.contains("node.cert.pem") && l.contains("`mycelium tls renew --ca-dir")), "{lines:?}");
+        said.push(((days, hours), lines.iter().map(|l| (l.starts_with("ERROR"), l.contains("ENDED"))).collect::<Vec<_>>()));
     }
     step(0);
     n.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
-    let (near, ended, nothing) = (vec![false], vec![true], vec![]);
+    let (near, soon, ended, nothing) = (vec![(false, false)], vec![(true, false)], vec![(true, true)], vec![]);
     assert_eq!(said, [
-        ((1, 0), nothing.clone()), ((50, 0), near.clone()), ((50, 23), nothing.clone()), ((51, 1), near.clone()), ((99, 23), near),
+        ((1, 0), nothing.clone()), ((50, 0), near.clone()), ((50, 23), nothing.clone()), ((51, 1), near.clone()), ((85, 23), near),
+        ((86, 1), soon.clone()), ((86, 5), nothing.clone()), ((99, 23), soon),
         ((100, 1), ended.clone()), ((100, 5), nothing.clone()), ((101, 2), ended.clone()), ((150, 0), ended.clone()), ((120, 0), ended), ((120, 1), nothing),
     ]);
 }
@@ -486,6 +489,7 @@ async fn after_the_old_end_a_new_connection_needs_the_renewed_certificate() {
 /// started after the end and has the certificates from the store. A record dated later does not count, and nothing the key signs now does.
 ///
 /// Seen failing first: the record of the member that left read `UnknownMember` once its certificate had ended.
+/// And the removed member's read `Current` at the later reader, which had its key from the certificate alone.
 #[cfg(feature = "compliance")]
 #[tokio::test]
 async fn a_members_records_outlive_its_certificate() {
@@ -508,7 +512,7 @@ async fn a_members_records_outlive_its_certificate() {
     let data = Some(dir.join("data"));
     let (_, r) = started(config(pr, issued(&ca, &dir.join("r"), &replaced, now + HOUR), vec![ib.clone()], data.clone())).await;
     let of_replaced = signed(&r, &replaced);
-    let keys = [l.identity_public_key().unwrap(), r.identity_public_key().unwrap()];
+    let replaced_key = r.identity_public_key().unwrap();
     let seen = within(20, || trusts(&b, &l) && trusts(&b, &r)).await;
     l.shutdown().await;
     r.shutdown().await;
@@ -527,12 +531,19 @@ async fn a_members_records_outlive_its_certificate() {
     step(2 * HOUR as i64);
     let after = read(&b);
     let live = b.task_ctx.trusted_keys(&left);
-    let (_, late) = started(config(alloc_port(), beside(&ca), vec![ib], None)).await;
+    // A reader to come learns of the members' keys by their certificates alone: any member can take the bare identity records away.
+    for (node, kind) in [&left, &replaced].into_iter().flat_map(|n| ["identity", "identity-signed", "identity-proof"].map(|k| (n, k))) {
+        let _ = b.kv().delete(format!("sys/{kind}/{node}"));
+    }
+    let mut cfg = config(alloc_port(), beside(&ca), vec![ib], None);
+    cfg.membership_authorities = vec![crate::test_util::authority_line(51)];
+    let (_, late) = started(cfg).await;
     let synced = within(20, || [&left, &replaced].iter().all(|n| !revocation::certificates_of(&late.task_ctx, n).is_empty())).await;
     let at_late = read(&late);
-    // The one member is removed since, and the other calls its first key stolen: both after the end.
-    late.task_ctx.removed.remove(&left, [keys[0]]);
-    r.revoke_identity_key(keys[1], now).unwrap();
+    // The one member is removed since, by a record that names no key, and the other calls its first key stolen: both after the end. This reader never
+    // trusted either key, so the removal finds none of the member's to take with it.
+    late.carry_standing_record(&crate::test_util::removal_by(51, late.fleet_id().unwrap(), &left, vec![]).to_text()).unwrap();
+    r.revoke_identity_key(replaced_key, now).unwrap();
     let revoked = |got: &[[Authenticity; 3]; 2]| got.iter().flatten().all(|a| matches!(a, Authenticity::Revoked { .. }));
     let taken_back = within(20, || revoked(&read(&late))).await;
     let then = read(&late);
@@ -602,4 +613,31 @@ async fn the_cas_end_is_said_from_a_year_before() {
     n.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(said, [vec![], vec![], vec![false], vec![], vec![false], vec![false], vec![], vec![true]]);
+}
+
+/// **A node that renews its own certificate says nothing of its end, unless it cannot renew**: here the CA's key has gone from beside it. Then it says
+/// why, each day, and that stops once the key is back and the certificate is made.
+#[tokio::test]
+async fn a_node_that_cannot_renew_itself_says_why() {
+    let dir = fresh("cannot");
+    let (_, n) = started(config(alloc_port(), beside(&dir), vec![], None)).await;
+    let log = crate::test_util::Warnings::capture();
+    let (key, away) = (dir.join("ca-key.pem"), dir.join("away.pem"));
+    std::fs::rename(&key, &away).unwrap();
+    let mut said = Vec::new();
+    for (days, back) in [(300, false), (310, false), (311, false), (355, false), (356, true)] {
+        if back { std::fs::rename(&away, &key).unwrap(); }
+        step((days * DAY) as i64 + HOUR as i64);
+        log.take();
+        renewal::round(&n.task_ctx);
+        said.push(log.take().into_iter().filter(|l| l.contains("certificate ends") || l.contains("CERTIFICATE END")).collect::<Vec<_>>());
+    }
+    let ends = tls::record_ends_ms(&n.task_ctx.tls.get().unwrap().node_record()).unwrap();
+    let now = wall_now_ms();
+    step(0);
+    n.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(said.iter().map(|l| l.iter().map(|l| l.starts_with("ERROR")).collect::<Vec<_>>()).collect::<Vec<_>>(), [vec![], vec![false], vec![false], vec![true], vec![]], "{said:?}");
+    assert!(said[1][0].contains("could not") && said[1][0].contains("ca-key.pem") && !said[1][0].contains("tls renew"), "{}", said[1][0]);
+    assert!(ends > now + 364 * DAY, "renewed once the key is back");
 }

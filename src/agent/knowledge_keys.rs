@@ -109,7 +109,12 @@ pub(crate) fn live_member_keys_of(ctx: &super::TaskCtx) -> HashMap<NodeId, Membe
 fn ended_certificates(ctx: &super::TaskCtx) -> HashMap<NodeId, HashMap<[u8; 32], u64>> {
     let (rows, now) = (super::revocation::AllRows::of(ctx), mycelium_core::sim_seam::wall_now_ms());
     let ended = |node: &NodeId| {
-        let signers = super::audit_history::signers_by(ctx, node, &rows.certificates_of(ctx, node));
+        let certificates = rows.certificates_of(ctx, node);
+        // Who has no ended certificate has no such key, and judging the others is most of the work.
+        if !certificates.iter().any(|c| mycelium_core::tls::record_ends_ms(c).is_some_and(|ends| ends <= now)) {
+            return HashMap::new();
+        }
+        let signers = super::audit_history::signers_by(ctx, node, &certificates);
         signers.ends().filter(|(_, ends_ms)| *ends_ms <= now).collect::<HashMap<_, _>>()
     };
     rows.nodes().map(|node| (node.clone(), ended(node))).filter(|(_, keys)| !keys.is_empty()).collect()
@@ -157,9 +162,11 @@ fn keys_of(ctx: &super::TaskCtx, past: bool) -> HashMap<NodeId, MemberKeys> {
     // Post-360 plan row Q: a key is revoked — ended, or called stolen — *for the node that revoked it* (and a removed member's
     // keys for everyone) — the same answer every other verifier of a node's key reads.
     for (node, entry) in out.iter_mut() {
+        // A removed member has no key that counts, whichever of them the removal named or this node knew when it took the removal up.
+        let removed = ctx.removed.is_node_removed(node);
         let certificate_ended = |k: &[u8; 32]| ended_of.get(node).and_then(|keys| keys.get(k)).copied();
         let mut trusted = entry.retained.clone();
-        trusted.retain(|k| {
+        trusted.retain(|k| !removed && {
             let mut one = vec![*k];
             ctx.retain_trusted(node, &mut one);
             !one.is_empty() || (past && ctx.is_key_retired(node, k)) || (certificate_ended(k).is_some() && !ctx.is_key_revoked(node, k))
@@ -170,7 +177,7 @@ fn keys_of(ctx: &super::TaskCtx, past: bool) -> HashMap<NodeId, MemberKeys> {
         }
         // A key neither trusted nor revoked is one whose certificate record this node has not judged: it says nothing yet
         // about who signed, so it is not offered, and a record under it reads as unknown rather than as revoked.
-        entry.retained.retain(|k| trusted.contains(k) || ctx.is_key_revoked(node, k));
+        entry.retained.retain(|k| trusted.contains(k) || removed || ctx.is_key_revoked(node, k));
         entry.revoked = entry.retained.iter().filter(|k| !trusted.contains(*k)).copied().collect();
         if past {
             let replaced = |k: &[u8; 32]| ctx.is_key_retired(node, k).then(|| ctx.key_standing.end_of(node, k)).flatten();

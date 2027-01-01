@@ -200,7 +200,7 @@ that forks its stream. An outside issuer's heads count under the keys its reader
 **What a member said outlives it.** A member that left, and let its certificate end, goes on counting for what it signed before. A reader needs the
 certificate record for that, which every member has from the shared store.
 
-**A back-dated record under a replaced key counts,** and one under a key whose certificate has ended. Its date is its signer's word, and nothing in it shows that it was made later. A
+**A back-dated record under a replaced key counts,** and one under a key whose certificate has ended: whoever still holds such a key can write an earlier date, until the key is called stolen. Its date is its signer's word, and nothing in it shows that it was made later. A
 replaced key is not a stolen one: whoever fears that somebody kept a copy calls the key stolen, as below, and then nothing it signed
 counts.
 

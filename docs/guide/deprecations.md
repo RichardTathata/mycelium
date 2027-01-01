@@ -13848,6 +13848,9 @@ people. [Renewing one](../operations/cert-rotation.md#once-a-year) keeps the key
 | a start under a certificate that has ended | the node ran, and nobody believed it | refused, with the end, this host's clock and what to do |
 | a knowledge record of a member whose certificate has ended | of an unknown member | counts, if it is dated up to the end |
 
+**The log says it in time.** From 60 days before a node's certificate ends it warns once a day, from 14 days before as an error, with the days left, the
+file and the command. A node that renews its own says so only when it could not, and why.
+
 **What to do.** Put the yearly renewal in a calendar, and alert on `gossip_identity_cert_days_left` below 60. A node that has the CA's key beside it
 renews its own certificate. Keep an eye on hosts whose clock may be wrong at the start: a clock a year ahead reads a good certificate as ended.
 
