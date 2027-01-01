@@ -13555,7 +13555,7 @@ The payloads are what they were, and so are the ids of records and the digests o
 | `SignedRecord { record, signature: Vec<u8> }`, `SignedHead`, `SignedCohortDeclaration` | `signature: mycelium::sig::Signature`; one base64 string in JSON |
 | `sign_knowledge_record(&record)`: `[u8; 64]` | `Signature` |
 | `sign_with_identity(&head.canonical_bytes())` | `sign_knowledge_head(head).await`: `SignedHead`, for this node's own streams |
-| a `MemberKeys` literal | has `retired`: each replaced key and when it was replaced |
+| a `MemberKeys` literal | has `retired`: each key that was replaced, or whose certificate has ended, and when |
 | a `match` on `Authenticity`, `UnverifiableReason`, `HeadVerdict` or `SignAsMemberError` | more of them: `Retired`; `NoFleet`, `AfterKeyEnded`; `SignedUnderRetiredKey`, `ReplacedAfterTheft`; `MismatchedRecord`, `NotContinued`, `NotKept` |
 | an outside issuer's `key.sign(&record.canonical_bytes())` | `SignedRecord::sign(record, &SecretKey::ed25519(&key), None)`; `SignedHead::sign` likewise |
 | an operator's `key.sign(&declaration.canonical_bytes())` | `SignedCohortDeclaration::sign(declaration, &SecretKey::ed25519(&key), fleet)` |

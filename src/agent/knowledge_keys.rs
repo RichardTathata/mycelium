@@ -26,14 +26,15 @@ impl GossipAgent {
     ///
     /// A **snapshot**: the keys a judged certificate record names (current and historical, so a signature made before a
     /// routine rotation still verifies) and, separately, the subset this node has seen **validly revoked**, and the subset the node
-    /// replaced, each with the time of it.
+    /// replaced, each with the time of it. So too the keys whose certificate has ended, with its end: a member that left, or never renewed, still
+    /// said what it said before. They come from the certificate records this node has, each judged as of its own issue.
     /// Revoked keys are kept in `retained` on purpose — a record signed under one is still
     /// attributable as history, and verification reports it as `Revoked` rather than failing it.
     ///
     /// Includes this node itself, with its current key, even before its own `sys/identity` write has
     /// cycled back through the watcher.
     pub fn knowledge_member_keys(&self) -> HashMap<NodeId, MemberKeys> {
-        member_keys_of(&self.task_ctx)
+        keys_of(&self.task_ctx, Past::AndEndedCertificates)
     }
     /// Sign `record` with this node's identity key — **only if the record is issued by this node**
     /// ([`IssuerId::for_node`] of this node's id).
@@ -94,17 +95,40 @@ impl GossipAgent {
 /// verifies one, so a routine rotation takes none of them back; `retired` says until when, which the knowledge layer holds a record's
 /// date against. One it called stolen does not.
 pub(crate) fn member_keys_of(ctx: &super::TaskCtx) -> HashMap<NodeId, MemberKeys> {
-    keys_of(ctx, true)
+    keys_of(ctx, Past::Keys)
 }
 
 /// The same for what takes effect **now** — a mandate, a grant, a possession proof, a revocation checkpoint — where a retired
 /// key is refused as a stolen one is: whoever kept a copy of it could sign one.
 #[cfg(feature = "gateway")]
 pub(crate) fn live_member_keys_of(ctx: &super::TaskCtx) -> HashMap<NodeId, MemberKeys> {
-    keys_of(ctx, false)
+    keys_of(ctx, Past::No)
 }
 
-fn keys_of(ctx: &super::TaskCtx, past: bool) -> HashMap<NodeId, MemberKeys> {
+/// Which keys count besides those a member has now.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Past {
+    #[cfg(feature = "gateway")]
+    No,
+    /// Those it replaced, while their certificates last.
+    Keys,
+    /// Those, and every key whose certificate has ended. For a reader that holds a record's date against the end.
+    AndEndedCertificates,
+}
+
+/// The keys whose certificate has ended, by member, with the end.
+fn ended_certificates(ctx: &super::TaskCtx) -> HashMap<NodeId, HashMap<[u8; 32], u64>> {
+    let (rows, now) = (super::revocation::AllRows::of(ctx), mycelium_core::sim_seam::wall_now_ms());
+    let ended = |node: &NodeId| {
+        let signers = super::audit_history::signers_by(ctx, node, &rows.certificates_of(ctx, node));
+        signers.ends().filter(|(_, ends_ms)| *ends_ms <= now).collect::<HashMap<_, _>>()
+    };
+    rows.nodes().map(|node| (node.clone(), ended(node))).filter(|(_, keys)| !keys.is_empty()).collect()
+}
+
+fn keys_of(ctx: &super::TaskCtx, which: Past) -> HashMap<NodeId, MemberKeys> {
+    let past = which == Past::Keys || which == Past::AndEndedCertificates;
+    let ended_of = if which == Past::AndEndedCertificates { ended_certificates(ctx) } else { HashMap::new() };
     let mut out: HashMap<NodeId, MemberKeys> = HashMap::new();
     for (node, keys) in ctx.peer_keys.pin().iter() {
         let entry = out.entry(node.clone()).or_default();
@@ -133,14 +157,23 @@ fn keys_of(ctx: &super::TaskCtx, past: bool) -> HashMap<NodeId, MemberKeys> {
             entry.retained.insert(0, cur);
         }
     }
+    for (node, keys) in &ended_of {
+        let entry = out.entry(node.clone()).or_default();
+        for k in keys.keys() {
+            if !entry.retained.contains(k) {
+                entry.retained.push(*k);
+            }
+        }
+    }
     // Post-360 plan row Q: a key is revoked — ended, or called stolen — *for the node that revoked it* (and a removed member's
     // keys for everyone) — the same answer every other verifier of a node's key reads.
     for (node, entry) in out.iter_mut() {
+        let certificate_ended = |k: &[u8; 32]| ended_of.get(node).and_then(|keys| keys.get(k)).copied();
         let mut trusted = entry.retained.clone();
         trusted.retain(|k| {
             let mut one = vec![*k];
             ctx.retain_trusted(node, &mut one);
-            !one.is_empty() || (past && ctx.is_key_retired(node, k))
+            !one.is_empty() || (past && ctx.is_key_retired(node, k)) || (certificate_ended(k).is_some() && !ctx.is_key_revoked(node, k))
         });
         if node == &ctx.node_id && let Some(t) = ctx.tls.get() {
             let cur = t.verifying_key_bytes();
@@ -151,8 +184,9 @@ fn keys_of(ctx: &super::TaskCtx, past: bool) -> HashMap<NodeId, MemberKeys> {
         entry.retained.retain(|k| trusted.contains(k) || ctx.is_key_revoked(node, k));
         entry.revoked = entry.retained.iter().filter(|k| !trusted.contains(*k)).copied().collect();
         if past {
-            let ended = |k: &[u8; 32]| ctx.is_key_retired(node, k).then(|| ctx.key_standing.end_of(node, k)).flatten();
-            entry.retired = entry.retained.iter().filter_map(|k| Some((*k, mycelium_core::hlc::physical_ms(ended(k)?.cut_off)))).collect();
+            let replaced = |k: &[u8; 32]| ctx.is_key_retired(node, k).then(|| ctx.key_standing.end_of(node, k)).flatten();
+            let until = |k: &[u8; 32]| replaced(k).map(|end| mycelium_core::hlc::physical_ms(end.cut_off)).into_iter().chain(certificate_ended(k)).min();
+            entry.retired = entry.retained.iter().filter(|k| !entry.revoked.contains(*k)).filter_map(|k| Some((*k, until(k)?))).collect();
         }
     }
     out

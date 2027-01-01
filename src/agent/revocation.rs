@@ -2120,6 +2120,11 @@ impl AllRows {
         Self(rows_by_node(ctx))
     }
 
+    /// Every node the store has a certificate or a revocation of.
+    pub(crate) fn nodes(&self) -> impl Iterator<Item = &NodeId> {
+        self.0.keys()
+    }
+
     /// [`certificates_of`] of a node.
     pub(crate) fn certificates_of(&self, ctx: &TaskCtx, node: &NodeId) -> Vec<Arc<[u8]>> {
         certificates_in(ctx, node, self.0.get(node).unwrap_or(&NodeRows::default()))

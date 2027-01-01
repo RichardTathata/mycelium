@@ -476,3 +476,77 @@ async fn after_the_old_end_a_new_connection_needs_the_renewed_certificate() {
     assert!(!ended, "plant: a node whose certificate ended was believed");
     assert!(named > 0, "UNNAMED: the refusal says nothing of an end");
 }
+
+/// **What a member signed while its certificate was good goes on counting when the certificate has ended**, up to that end: a knowledge
+/// record of a member that left and never renewed, and one under a key the member replaced since. At the reader that saw it, and at one that
+/// started after the end and has the certificates from the store. A record dated later does not count, and nothing the key signs now does.
+///
+/// Seen failing first: the record of the member that left read `UnknownMember` once its certificate had ended.
+#[cfg(feature = "compliance")]
+#[tokio::test]
+async fn a_members_records_outlive_its_certificate() {
+    use crate::knowledge::issuer::{verify_issuer, Authenticity, TrustedExternalIssuers, UnverifiableReason};
+    use crate::knowledge::{IssuerId, KnowledgeRecord, RecordKind};
+    let dir = fresh("outlive");
+    let ca = dir.join("ca");
+    let (ib, b) = started(config(alloc_port(), beside(&ca), vec![], None)).await;
+    let (pl, pr) = (alloc_port(), alloc_port());
+    let (left, replaced) = (NodeId::new("127.0.0.1", pl).unwrap(), NodeId::new("127.0.0.1", pr).unwrap());
+    let now = wall_now_ms();
+    let record = |node: &NodeId, at_ms: u64| {
+        KnowledgeRecord::new(IssuerId::for_node(node), RecordKind::Observation, at_ms, "release/a", b"ok".to_vec(), vec![]).unwrap()
+    };
+    let signed = |a: &GossipAgent, node: &NodeId| {
+        [now, now + 30 * 60_000, now + 90 * 60_000].map(|at| { let r = record(node, at); let s = a.sign_knowledge_record(&r).unwrap(); (r, s) })
+    };
+    let (_, l) = started(config(pl, issued(&ca, &dir.join("l"), &left, now + HOUR), vec![ib.clone()], None)).await;
+    let of_left = signed(&l, &left);
+    let data = Some(dir.join("data"));
+    let (_, r) = started(config(pr, issued(&ca, &dir.join("r"), &replaced, now + HOUR), vec![ib.clone()], data.clone())).await;
+    let of_replaced = signed(&r, &replaced);
+    let keys = [l.identity_public_key().unwrap(), r.identity_public_key().unwrap()];
+    let seen = within(20, || trusts(&b, &l) && trusts(&b, &r)).await;
+    l.shutdown().await;
+    r.shutdown().await;
+    drop(r);
+    // Another key for the one, which retires the first at its start.
+    std::fs::remove_dir_all(dir.join("r")).unwrap();
+    let (_, r) = started(config(pr, issued(&ca, &dir.join("r"), &replaced, now + 365 * DAY), vec![ib.clone()], data)).await;
+    let retired = within(20, || trusts(&b, &r)).await;
+    let read = |at: &GossipAgent| {
+        revocation::refresh_through_for_test(&at.task_ctx);
+        let keys = at.knowledge_member_keys();
+        let of = |(r, s): &(KnowledgeRecord, mycelium_core::sig::Signature)| verify_issuer(r, s, at.fleet_id(), &keys, &TrustedExternalIssuers::new());
+        [&of_left, &of_replaced].map(|three| [of(&three[0]), of(&three[1]), of(&three[2])])
+    };
+    let before = read(&b);
+    step(2 * HOUR as i64);
+    let after = read(&b);
+    let live = b.task_ctx.trusted_keys(&left);
+    let (_, late) = started(config(alloc_port(), beside(&ca), vec![ib], None)).await;
+    let synced = within(20, || [&left, &replaced].iter().all(|n| !revocation::certificates_of(&late.task_ctx, n).is_empty())).await;
+    let at_late = read(&late);
+    // The one member is removed since, and the other calls its first key stolen: both after the end.
+    late.task_ctx.removed.remove(&left, [keys[0]]);
+    r.revoke_identity_key(keys[1], now).unwrap();
+    let revoked = |got: &[[Authenticity; 3]; 2]| got.iter().flatten().all(|a| matches!(a, Authenticity::Revoked { .. }));
+    let taken_back = within(20, || revoked(&read(&late))).await;
+    let then = read(&late);
+    step(0);
+    for a in [&late, &r, &b] {
+        a.shutdown().await;
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(seen && retired && synced, "setup: {seen} {retired} {synced}");
+    assert!(before.iter().all(|two| matches!(two[0], Authenticity::Current { .. })), "setup: {before:?}");
+    for (who, got) in [("the reader that saw it", after), ("one that came after the end", at_late)] {
+        let ended = |a: &Authenticity| matches!(a, Authenticity::Unverifiable(UnverifiableReason::AfterKeyEnded { .. }));
+        let counts = |a: &Authenticity| matches!(a, Authenticity::Current { .. });
+        // Dated now, before the certificate ended, and after it. The second lies after the one key was replaced.
+        let [left, replaced] = &got;
+        assert!(counts(&left[0]) && counts(&left[1]) && ended(&left[2]), "{who}, a member that left: {left:?}");
+        assert!(counts(&replaced[0]) && ended(&replaced[1]) && ended(&replaced[2]), "{who}, a member that replaced its key: {replaced:?}");
+    }
+    assert!(live.is_empty(), "an ended key signs nothing live");
+    assert!(taken_back, "a removed member's key and a stolen one count for nothing, ended or not: {then:?}");
+}

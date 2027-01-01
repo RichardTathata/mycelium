@@ -234,6 +234,11 @@ const NOBODY: u16 = u16::MAX;
 const UNKNOWN: u16 = u16::MAX - 1;
 
 impl Signers {
+    /// Each key, and when its certificate ends, ms: the last of those this node has.
+    pub(crate) fn ends(&self) -> impl Iterator<Item = ([u8; 32], u64)> {
+        self.keys.iter().map(|k| (k.key, k.ends_ms))
+    }
+
     /// Who signed each of `records`, by `known` where it has the answer, and the same for next time.
     fn who_signed(&self, node: &NodeId, records: &[SignedAuditRecord], hashes: &[[u8; 32]]) -> (Vec<Who>, Checked) {
         let mut set: Vec<&[u8]> = self.keys.iter().map(|k| &k.key[..]).chain(self.unchecked.iter().map(|k| k.as_bytes())).collect();
