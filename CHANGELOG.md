@@ -404,6 +404,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Whoever holds a mark now stamps it again about every 3.3 s at the defaults, one KV write per held mark.
   `is_node_opaque`, `suggest_leader`, `opaque_node_pct` and, where `count_opaque_as_absent` is set, the counted quorum
   see such a node as full for as long as it is (`deprecations.md` §307).
+- **A cancel reaches a provider that has restarted.** It was signed for the process that the gateway knew, and sent again as the same bytes, which the provider's new process refused each time: the receipt
+  said `DeliveryUnknown` after five seconds, and a call that the new process ran went on until the cancel came by the KV. It is signed anew for the process that answers, and sent at once.
 - **A federated call that the partner does not know the end of is no longer recorded as failed** (#1226, `deprecations.md`
   §296). Every error a partner answered was `ClientError::Refused`: a provider that did not answer in time, or a call
   stopped while it ran, was recorded `failed` and answered `delivery: "refused"`, and a caller could send it again. It is
