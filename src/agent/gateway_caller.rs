@@ -1022,7 +1022,7 @@ pub(crate) async fn call_until_known(
 /// An [`OwnCall`], sent unsigned **once**, and as a rule answered: this waits for that one answer and no more. Where the provider does not see whose call it is (this node's key
 /// changed and the connection is of the old one, or the provider does not hold the new key yet), it goes on as [`call_until_known`] does, signed.
 pub(crate) async fn call_as_itself(ctx: &TaskCtx, target: NodeId, kind: std::sync::Arc<str>, own: OwnCall, timeout: std::time::Duration) -> Result<Bytes, super::rpc::RpcError> {
-    let (begun, deadline) = (mycelium_core::sim_seam::mono_instant(), tokio::time::Instant::now() + timeout);
+    let (begun, deadline) = (mycelium_core::sim_seam::mono_instant(), super::rpc::ends_in(timeout));
     let first = super::rpc::PendingReply::register(ctx, &target, super::rpc::draw_nonce);
     let nonce = first.nonce();
     let as_it_is = Some((own.name, own.sealed.clone()));

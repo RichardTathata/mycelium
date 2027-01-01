@@ -825,6 +825,11 @@ pub(crate) async fn send_request(ctx: &TaskCtx, target: &NodeId, kind: Arc<str>,
     handed_on
 }
 
+/// When a wait for a reply that begins now is over.
+pub(crate) fn ends_in(timeout: Duration) -> tokio::time::Instant {
+    tokio::time::Instant::now() + timeout
+}
+
 async fn call_framed(
     ctx:     &TaskCtx,
     target:  NodeId,
@@ -836,7 +841,7 @@ async fn call_framed(
     // Registered before the request leaves: a provider on this node can answer before `emit_signal` returns.
     let reply = PendingReply::register(ctx, &target, draw_nonce);
 
-    let deadline = tokio::time::Instant::now() + timeout;
+    let deadline = ends_in(timeout);
     if lane {
         let frame = match super::gateway_caller::named_in(&payload) {
             Some(mycelium_core::framing::CallName::Process(name)) => mycelium_core::control_lane::ControlFrame::RequestFor(name),
