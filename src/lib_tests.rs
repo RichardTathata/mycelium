@@ -22150,7 +22150,7 @@ async fn a_start_over_damaged_files_keeps_what_it_read_of_both_and_the_highest_s
         let a = GossipAgent::new(id.clone(), cfg.clone());
         a.start().await.unwrap();
         // A minute ahead, as a clock that is set back a minute afterwards would leave it. In the log alone: taken before the stop writes its snapshot.
-        let written = a.task_ctx.hlc.current() + crate::hlc::pack(60_000, 0);
+        let written = crate::hlc::pack(a.task_ctx.hlc.decision_now_ms() + 60_000, 0);
         let entry = crate::framing::SyncEntry { key: "stamp/x".into(), value: Bytes::from_static(b"v"), timestamp: written, is_tombstone: false };
         a.task_ctx.wal.get().unwrap().append_sync(entry).await.unwrap();
         let kv = base.join(id.to_string()).join("kv");
@@ -22166,12 +22166,12 @@ async fn a_start_over_damaged_files_keeps_what_it_read_of_both_and_the_highest_s
         cfg.persistence.as_mut().unwrap().on_unreadable = OnUnreadable::Quarantine;
         let b = GossipAgent::new(id, cfg);
         b.start().await.expect("the damaged files are set aside");
-        let (now, why, kept) = (b.task_ctx.hlc.current(), b.votes_withheld().map(str::to_owned), b.kv().get("stamp/x"));
+        let (next, why, kept) = (b.task_ctx.hlc.tick(), b.votes_withheld().map(str::to_owned), b.kv().get("stamp/x"));
         b.shutdown().await;
         let _ = std::fs::remove_dir_all(&base);
         assert!(why.as_deref().is_some_and(|w| w.contains(damaged)), "precondition, {damaged}: {why:?}");
         assert_eq!(kept.as_deref(), Some(&b"v"[..]), "LOST: an entry of a log that reads, {damaged} damaged");
-        assert!(now >= written, "BACK: the clock stands at {now}, before what the node wrote, {written}; {damaged} damaged");
+        assert!(next > written, "BACK: what the node writes next is stamped {next}, before what it wrote, {written}; {damaged} damaged");
     }
 }
 
