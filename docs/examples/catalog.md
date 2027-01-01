@@ -4,7 +4,7 @@ members: [examples/coop/src/bin/catalog_viz.rs]
 scene: docs/examples/scenes/catalog.scene.jsonl
 chapter: 5
 themes: [develop, operate, secure]
-features: [signed-catalogue, artifact-library, hosted-components]
+capabilities: [GC5, GC14]
 patterns: [P12]
 ci: "✓"
 ---

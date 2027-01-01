@@ -63,7 +63,7 @@ counterparty runs it on their own hosts and signs the report.
   - durable curated knowledge (org-twin / council) → `mycelium-wiki` ([`wiki_chat`](../../mycelium-wiki/examples/wiki_chat.rs)),
   - autonomic code mobility → `mycelium-wasm-host`, federation edge → `mycelium-agentfacts`.
 - ☐ **Bound the scale** to a node count you have *rehearsed formation at on the real target network*
-  (not Docker-bridge — see the known 100-node CI ceiling in [tuning.md](tuning.md)). Start well inside
+  (not Docker-bridge — see the known 100-node CI ceiling in [tuning and scaling](../operate/tuning-and-scaling.md)). Start well inside
   the envelope; grow after the first success.
 - ☐ **One coordination primitive first.** Don't debut the wiki + consensus + cross-group + WASM in the
   same pilot. Add surfaces once the first is boringly stable.
@@ -84,7 +84,7 @@ counterparty runs it on their own hosts and signs the report.
 - ☐ **Named escalation path** — a substrate engineer reachable during the pilot window, not just docs.
 - ☐ **Diagnosis rehearsed together** — the customer's operator has run `/gateway/diagnose` +
   `/gateway/explain` against a *deliberately perturbed* staging fleet, so the first real incident isn't
-  the first time they read a fleet narrative. → [diagnostics.md](diagnostics.md)
+  the first time they read a fleet narrative. → [diagnosing](../operate/diagnosing.md)
 - ☐ **Feedback loop** — a lightweight channel to file what the pilot surfaces; expect it to feed a
   `/mycelium-analysis` run and possibly a fix, same as Run 32 caught the wiki lifecycle leak.
 

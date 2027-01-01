@@ -89,6 +89,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // ── Phase 1 — both blocs required; each reaches quorum → COMMIT ─────────────
     println!("\n[phase 1] proposing acceptance of a cross-bloc donation (north AND south must agree)");
+    // ANCHOR: two-groups
     let both = vec![
         GroupQuorum { group: "north".into(), quorum: 0.5, veto: false },
         GroupQuorum { group: "south".into(), quorum: 0.5, veto: false },
@@ -97,6 +98,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .cross_group_propose("donation/cross-bloc-42", Bytes::from_static(b"accept:5000kg"),
                              both, robust())
         .await;
+    // ANCHOR_END: two-groups
     println!("[phase 1] result: {}", describe(&r1));
     assert!(matches!(r1, ConsensusResult::Committed { .. }),
         "both blocs reached quorum → the donation is accepted");

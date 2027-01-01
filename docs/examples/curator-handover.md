@@ -3,7 +3,7 @@ source: mycelium-wiki/examples/curator_handover.rs
 scene: docs/examples/scenes/curator-handover.scene.jsonl
 chapter: 6
 themes: [secure, audit]
-features: [mandates, wiki-substrate]
+capabilities: [GA4]
 patterns: [P14, P15]
 ci: "✓"
 ---

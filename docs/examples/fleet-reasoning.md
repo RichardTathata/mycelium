@@ -4,7 +4,7 @@ members: [mycelium-reason/examples/reason_node.rs, mycelium-reason/examples/rehe
 scene: docs/examples/scenes/fleet-reasoning.scene.jsonl
 chapter: 10
 themes: [develop, operate]
-features: [reason-router]
+capabilities: [GC12, GC15, EX3]
 patterns: [P22, P13]
 ci: "✓"
 ---

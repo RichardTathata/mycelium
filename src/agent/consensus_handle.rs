@@ -490,8 +490,8 @@ impl ConsensusHandle {
     /// a proposer asks a quorum what it has accepted before proposing (the prepare phase), so two
     /// concurrent callers do not both return `Ok(())` for different values when their quorums
     /// intersect: the second adopts the first's value, and is told `Superseded`. Across an electorate
-    /// change, or against proposers older than 2.30.0, that is not guaranteed — guide 04
-    /// § *Changing an electorate*. `consistent_get` is a local read and may lag the cluster-wide
+    /// change, or against proposers older than 2.30.0, that is not guaranteed —
+    /// `docs/develop/agreeing.md`, *Fix who may vote*. `consistent_get` is a local read and may lag the cluster-wide
     /// committed value by up to one anti-entropy round.
     ///
     /// **Suitable for:** leader election, distributed locks, single-writer coordinator

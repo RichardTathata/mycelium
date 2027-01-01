@@ -3,7 +3,7 @@ source: examples/langgraph
 scene: docs/examples/scenes/langgraph.scene.jsonl
 chapter: 10
 themes: [develop, operate]
-features: [reason-router, model-serving]
+capabilities: [EX10, EX12]
 patterns: [P1, P12, P13]
 ci: "✓"
 ---

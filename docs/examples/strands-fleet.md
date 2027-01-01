@@ -3,7 +3,7 @@ source: examples/strands_fleet_node.rs
 scene: docs/examples/scenes/strands-fleet.scene.jsonl
 chapter: 10
 themes: [develop, secure]
-features: [a2a, mandates, evidence-journal]
+capabilities: [EX13]
 patterns: [P14, P1, P17]
 ci: "✓"
 ---

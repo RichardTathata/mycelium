@@ -138,7 +138,7 @@ pub enum ConsistencyError {
   help unless nodes rejoin from the missing segments. If availability matters more than the spread
   for a while, an operator can relax the group's gate with `POST /gateway/govern/topology-override
   {"group": "G", "override": true}` (`govern:write`), which does not lapse — release it with
-  `"override": false` ([04 § Hard topology](04-consensus.md)). Over HTTP this refusal is **409**
+  `"override": false` ([agree where only one answer may stand](../develop/agreeing.md)). Over HTTP this refusal is **409**
   `{"error": "topology_unsatisfied"}`.
 
 ---

@@ -12,7 +12,7 @@ enforced: mesh.tls, mesh.signed_writes, id.proofs_required, id.ca_key_off_node, 
   enforced → matrix: Scoped authority over a resource (mandates) (CC6): authz.durable_epochs
   enforced → matrix: Egress control (Confidentiality & Availability): egress.allow_list
   enforced → matrix: Availability (Confidentiality & Availability): persist.configured, persist.sync_mode, persist.unreadable_refused
-  enforced → matrix: no row — an exclusive outcome decided once is processing integrity, a category this matrix does not cover; guide 04 is its record: cons.safety_profile
+  enforced → matrix: no row — an exclusive outcome decided once is processing integrity, a category this matrix does not cover; the page on agreement is its record: cons.safety_profile
   enforced → matrix: Cross-domain access (federated domains) (CC6): fed.domain_enforced
 federation: this node faces no federation partner — no edge and no client attached, so the profile's side-specific `fed.*` guarantees do not apply and it is checked as a member on `fed.domain_enforced`; an edge or clients attached after start() are ignored under this profile
   gw.not_open: not_applicable — no `http_port`: this node runs no gateway → docs/operations/rbac.md → matrix: Gateway access control (CC6)

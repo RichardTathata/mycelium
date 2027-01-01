@@ -1,0 +1,16 @@
+{"format":"mycelium-flow-trace","version":2,"source":"authored","title":"One owner at a time, for a limited time","descr":"Two nodes want the same lock. One gets it for a while, and when it stops, the lock runs out and the other gets it.","patterns":["P9"],"anchors":["src/rules.rs","src/agent/consensus_handle.rs"],"example":"pattern","duration_ms":8900,"components":[{"id":"a","kind":"node","label":"van 1","layer":"III","x":0.15,"y":0.25,"x2":0.2,"y2":0.15},{"id":"b","kind":"node","label":"van 2","layer":"III","x":0.15,"y":0.75,"x2":0.2,"y2":0.8},{"id":"l","kind":"store","label":"lock/{name}","layer":"III","x":0.55,"y":0.5,"x2":0.5,"y2":0.47}],"edges":[{"id":"a-l","from":"a","to":"l"},{"id":"b-l","from":"b","to":"l"}],"steps":[{"n":1,"label":"both ask","t":0,"at":"l","alt":"Two vans want the one loading bay. Both propose themselves for the lock."},{"n":2,"label":"one holds it","t":2400,"at":"a","alt":"Van 1 was first and holds the lock. The arc is the time it has: a lock always ends by itself."},{"n":3,"label":"it stops","t":3750,"at":"a","alt":"Van 1 breaks down and cannot give the lock back."},{"n":4,"label":"it runs out","t":5400,"at":"l","alt":"The time ends, and with it the lock. Nobody has to decide that van 1 is gone."},{"n":5,"label":"the next one","t":6750,"at":"b","alt":"Van 2 asks again and gets the bay, with a higher token, so that an old order of van 1 can be told apart."}]}
+{"t":0,"seq":1,"ev":"step","n":1}
+{"t":150,"seq":2,"ev":"msg","kind":"propose","from":"a","to":"l","scope":"Cluster"}
+{"t":450,"seq":3,"ev":"msg","kind":"propose","from":"b","to":"l","scope":"Cluster","outcome":"superseded"}
+{"t":2400,"seq":4,"ev":"step","n":2}
+{"t":2550,"seq":5,"ev":"state","on":"l","set":{"held":true}}
+{"t":2550,"seq":6,"ev":"state","on":"a","set":{"elected":true,"held":true,"ttl_ms":7000}}
+{"t":3750,"seq":7,"ev":"step","n":3}
+{"t":3900,"seq":8,"ev":"state","on":"a","set":{"dead":true,"elected":false,"held":false}}
+{"t":5400,"seq":9,"ev":"step","n":4}
+{"t":5550,"seq":10,"ev":"state","on":"l","set":{"held":false}}
+{"t":5550,"seq":11,"ev":"state","on":"a","set":{"ttl_ms":null}}
+{"t":6750,"seq":12,"ev":"step","n":5}
+{"t":6900,"seq":13,"ev":"msg","kind":"propose","from":"b","to":"l","scope":"Cluster"}
+{"t":7650,"seq":14,"ev":"state","on":"l","set":{"held":true}}
+{"t":7700,"seq":15,"ev":"state","on":"b","set":{"elected":true,"held":true,"ttl_ms":8000}}

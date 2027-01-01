@@ -15,13 +15,18 @@ flowchart TB
 
 | You want to | Read | See it |
 |---|---|---|
-| Check a node before it starts | [Doctor](../features/doctor.md), [before go-live](../operations/production-readiness.md) | [The first hour](../guide/tutorials/07-the-first-hour.md) |
-| Bring a fleet up | [Deployment](../operations/deployment.md) | [Kubernetes](../../deploy/kubernetes/README.md), [Terraform](../../deploy/terraform/README.md) |
-| Watch it | [Observability](../operations/observability.md), [metrics](../operations/metrics.md) | [The Ops Console](../../examples/ops_console/README.md) |
-| Find out why something is missing | [Diagnostics](../operations/diagnostics.md) | [Ask any node what is wrong](../examples/diagnostics.md) |
-| Keep a capability available | [Capability lifecycle](../operations/capability-lifecycle.md) | [A stem fleet](../examples/first-stem-fleet.md#step-6) |
+| Understand what runs, and what does not | [How a fleet runs](how-a-fleet-runs.md) | [`observed_fleet`](../../examples/observed_fleet.rs) |
+| Check a node before it starts | [Get and start a node](get-and-start-a-node.md#ask-before-you-start), [before go-live](../operations/production-readiness.md) | [The first hour](../guide/tutorials/07-the-first-hour.md) |
+| Bring a fleet up | [Get and start a node](get-and-start-a-node.md), [deployment](../operations/deployment.md) | |
+| Choose first contacts, and grow | [Membership and topology](membership-and-topology.md) | [`hello_mesh`](../../examples/hello_mesh.rs) |
+| Bring it up in the cloud | [On Kubernetes and in the cloud](get-and-start-a-node.md#on-kubernetes-and-in-the-cloud) | [Kubernetes](../../deploy/kubernetes/README.md), [Terraform](../../deploy/terraform/README.md) |
+| Watch it | [Watching the fleet](watching-the-fleet.md), [metrics](../operations/metrics.md) | [The Ops Console](../../examples/ops_console/README.md) |
+| Find out why something is missing | [Diagnosing](diagnosing.md) | [Ask any node what is wrong](../examples/diagnostics.md) |
+| Write down what should exist, and check it | [Declaring a fleet](declaring-a-fleet.md) | [The units of the examples](../../examples/units/README.md) |
+| Bring in a new version, and take out an old one | [Capability lifecycle](capability-lifecycle.md) | [Food-Rescue Co-op, `provisioning`](../../examples/coop/README.md) |
 | Back up and restore | [Backup and restore](../operations/deployment.md#backup--restore) | |
-| Tune and scale | [Tuning](../operations/tuning.md), [scaling](../operations/dynamic-scaling.md) | |
+| Tune and scale | [Tuning and scaling](tuning-and-scaling.md) | [Food-Rescue Co-op, `elastic_intent`](../../examples/coop/README.md) |
+| Keep it from overreacting | [Stability and control](stability-and-control.md) | [`control_envelope_viz`](../../examples/control_envelope_viz.rs) |
 | Upgrade | [Releases](../releases.md) | |
 
 All runbooks are on [the operations page](../operations/README.md).

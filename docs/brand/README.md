@@ -31,11 +31,8 @@ On narrow screens the display face sets at its semi-condensed width (`font-stret
 is `max-width: 34.99em`, which is 560 px at the default 16 px font size and moves with a larger user font size. It is
 the same family and weight, so the wordmark and headings keep their shape.
 
-The three families are on Google Fonts:
-
-```html
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Martian+Mono:wdth,wght@87.5..100,400..600&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;1,400&family=IBM+Plex+Mono:wght@400;500&display=swap">
-```
+The three families are under the SIL Open Font License. The site serves them itself, from `docs/assets/fonts/`, with
+their licences; no page asks another host for a font.
 
 Each stack in `tokens.css` falls back to a system face, so a page without the web fonts still reads.
 

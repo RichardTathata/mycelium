@@ -1,0 +1,10 @@
+# ANCHOR: kitchen
+principal = "kitchen"
+
+# What this unit needs.
+[[requirement]]
+ns        = "garden"
+name      = "weigh"
+schema_id = "garden/harvest/v1"
+attrs     = { max_kg = { gte = 100 } }
+# ANCHOR_END: kitchen

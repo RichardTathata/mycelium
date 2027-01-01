@@ -28,7 +28,7 @@ This feature is turned on in code.
 - [`start_consensus_listener`](../../src/agent/consensus_handle.rs): a `FleetConsensus` seat is decided by a quorum
   of the electorate, or of the cluster when none is declared, and a node votes only while it runs a consensus
   listener. The proposer counts its own vote; the `mycelium` binary starts a listener, an embedding application
-  starts its own ([guide 04 § API](../guide/04-consensus.md#api)).
+  starts its own ([agree where only one answer may stand](../develop/agreeing.md#let-every-node-take-part)).
 - [`control_max_staleness_ms`](../reference/configuration.md#control_max_staleness_ms): how fresh a peer's heartbeat must be for
   the tally's coverage.
 - [`control_min_peers_heard`](../reference/configuration.md#control_min_peers_heard): how many peers this node must have heard

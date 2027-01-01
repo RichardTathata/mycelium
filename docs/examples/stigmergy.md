@@ -4,7 +4,7 @@ members: [examples/coop/src/bin/stigmergy_viz.rs]
 scene: docs/examples/scenes/stigmergy.scene.jsonl
 chapter: 3
 themes: [develop, operate]
-features: [opacity, capability-discovery]
+capabilities: [SG3]
 patterns: [P6, P11]
 ci: "✓"
 ---
@@ -190,7 +190,7 @@ for _ in 0..QUEUE_CAP {
 
 - [Developer](../develop/README.md): choose among several providers of the same work without a load balancer.
 - [Operations](../operate/README.md): a node that is overloaded says so itself.
-- Go deeper: [the guide on signals](../guide/03-signals.md) and [the feature page on opacity](../features/opacity.md).
+- Go deeper: [signals, and who acts on them](../develop/events-and-scopes.md) and [the feature page on opacity](../features/opacity.md).
 - Next: [hand a question to one node, and get the answer back](mailbox-llm.md).
 
 ## Tested by

@@ -274,9 +274,10 @@ check:
 	python3 scripts/test-check-feature-pages.py                  # an unmapped id, a missing section, a dead anchor or setting, an absent test or example must fail
 	python3 scripts/check-no-history.py                          # no history (PR numbers, dates, plan rows, review narrative) in lines added to reader pages since origin/main
 	python3 scripts/test-check-no-history.py                     # …and each planted pattern fails it; allowed forms, exempt paths, code and untouched lines pass
-	python3 scripts/build-docs-site.py --stage-only              # the documentation site's pages: every link and anchor resolves
+	python3 scripts/build-docs-site.py --stage-only --base origin/main              # the documentation site's pages: every link and anchor resolves
 	python3 scripts/sync-snippets.py --check                     # code on a page is the marked region of a program CI runs
 	python3 scripts/check-example-pages.py --base origin/main    # an example or theme page has its template's shape; the baseline only shrinks
+	python3 scripts/check-capabilities.py                        # everything a reader can reach is on a row of docs/examples/capabilities.toml, with the example that shows it
 	python3 scripts/check-coverage-map.py --base origin/main     # every reader page has a row in docs/coverage-map.toml, and a refreshed one is clean
 	python3 scripts/check-scene-names.py && python3 scripts/test-check-scene-names.py   # every name a diagram shows is in the code
 	@if command -v node >/dev/null; then node docs/assets/viz/generic.test.mjs && node docs/assets/flow-player.test.mjs && node scripts/scene-to-mermaid.mjs --check && python3 scripts/test-docs-site-gates.py; else echo "no node: the diagrams' tests are left to CI"; fi

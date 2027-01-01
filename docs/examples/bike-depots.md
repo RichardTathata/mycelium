@@ -1,9 +1,9 @@
 ---
 source: examples/bike_depots.rs
 scene: docs/examples/scenes/bike-depots.scene.jsonl
-chapter: 8
+chapter: 5
 themes: [develop, operate]
-features: [recurring-work, declare, unit-files-and-wire-check]
+capabilities: [GC16, GC17, GC18, GC19]
 patterns: [P1]
 ci: "✓"
 ---

@@ -52,7 +52,7 @@ failover, S13 a shared reasoning log).
   `compact_log` shrinks it. Nothing caps it.
 - **A group consumer** delivers each entry after its persisted `(hlc, key)` position, recording the position as the
   entry is handed on; in process it is best-effort (an LWW claim), at the gateway single-active (a consensus claim)
-  ([guide 04 § consumer groups](../guide/04-consensus.md)). The gateway's stream ends when its
+  ([agree where only one answer may stand](../develop/agreeing.md)). The gateway's stream ends when its
   claim is lost or its lease ends, with a renewal still running or not: reconnect to stand for the claim again. Two consumers
   at one node are two: the second waits. A consumer that goes, or whose node shuts down, releases its claim; when a renewal was cut off,
   nobody may hold it for up to 30 s, and a client that vanished without closing its connection holds it until the gateway's system
@@ -71,7 +71,7 @@ failover, S13 a shared reasoning log).
 
 ## Go deeper
 
-- **Guide:** [04, the ordered durable log](../guide/04-consensus.md) and
+- **Guide:** [agree where only one answer may stand](../develop/agreeing.md) and
   [10, language bridges](../guide/10-language-bridges.md).
 - **Design:** no design record; the [runtime invariants](../wiki/dev/architecture/runtime-invariants.md) hold the
   group consumer's contract, and the module doc of

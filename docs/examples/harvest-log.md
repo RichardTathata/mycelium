@@ -3,7 +3,7 @@ source: examples/harvest_log.rs
 scene: docs/examples/scenes/harvest-log.scene.jsonl
 chapter: 2
 themes: [develop, operate]
-features: [log-overlay]
+capabilities: [KV7, KV8, KV9]
 patterns: [P1]
 ci: "✓"
 ---
@@ -267,7 +267,7 @@ until("two entries left on both nodes", || crops(&pantry).len() == 2 && crops(&n
 
 - [Developer](../develop/README.md): keep a record that many write and many read, without a server for it.
 - [Operations](../operate/README.md): see from any node what should be there and is not.
-- Go deeper: [the log](../features/log-overlay.md) and [the life of a schema](../guide/12-schema-lifecycle.md).
+- Go deeper: [the log](../features/log-overlay.md) and [logs and schemas](../develop/logs-and-schemas.md).
 
 ## Tested by
 

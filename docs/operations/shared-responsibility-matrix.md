@@ -55,7 +55,7 @@ board. Mycelium contributes only as a well-documented **vendor** in your CC9 ven
 | Control | Who | Mycelium provides | You own |
 |---|---|---|---|
 | Security tripwires | **M** | `sys_namespace_violations`, `cap_authz_violations`, `cap_authz_unsigned_policies`, `commit_conflicts`, `schema_mismatch` on `/stats` (feature-free); `commit_conflicts` and `schema_mismatch` also on Prometheus (`mycelium_consensus_commit_conflicts`, `mycelium_schema_mismatch`), the others `/stats` only; `governance_unaudited` on `/stats` (governance changes at the gateway that left no audit record) | Alert on them (esp. namespace-violation > 0, and `governance_unaudited` > 0 where the audit trail is a control) |
-| Metrics / observability | **M** | Prometheus `/metrics` (`metrics`); emergent-pathology + view-health gauges | Scrape; Grafana; alert recipes → [diagnostics](diagnostics.md) |
+| Metrics / observability | **M** | Prometheus `/metrics` (`metrics`); emergent-pathology + view-health gauges | Scrape; Grafana; alert recipes → [diagnosing](../operate/diagnosing.md) |
 | Coordinator-free diagnosis | **M** | `/gateway/{fleet,explain,diagnose}` — plain-English fleet findings | Consume in your ops flow |
 | Audit trail | **M** | Per-node hash-chained, Ed25519-signed records + verification API (`compliance`) | Requires `tls` to seal; **instrument application-level events yourself** |
 | Audit export | **S** | `AuditSink` streams every sealed record to your SIEM/WORM off the write path (WS-C ✅) | Implement the sink → your SIEM/WORM; chain stays authoritative on a slow sink. → [audit](audit.md) |
@@ -122,7 +122,7 @@ and that a line no row covers says so and why.
 | `persist.sync_mode` | Availability (Confidentiality & Availability) |
 | `persist.unreadable_refused` | Availability (Confidentiality & Availability) |
 | `at_rest.cipher` | Encryption at rest (CC6) |
-| `cons.safety_profile` | *no row* — an exclusive outcome decided once is processing integrity, a category this matrix does not cover; [guide 04](../guide/04-consensus.md) is its record |
+| `cons.safety_profile` | *no row* — an exclusive outcome decided once is processing integrity, a category this matrix does not cover; [the page on agreement](../develop/agreeing.md) is its record |
 | `fed.domain_enforced` | Cross-domain access (federated domains) (CC6) |
 | `fed.pinned` | Cross-domain access (federated domains) (CC6) |
 | `fed.body_bound` | Cross-domain access (federated domains) (CC6) |

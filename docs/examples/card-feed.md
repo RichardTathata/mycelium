@@ -3,7 +3,7 @@ source: examples/coop/src/bin/card_feed.rs
 scene: docs/examples/scenes/card-feed.scene.jsonl
 chapter: 8
 themes: [operate, audit]
-features: [agentfacts]
+capabilities: [OP8]
 patterns: [P17]
 ci: "✓"
 ---

@@ -4,7 +4,7 @@ members: [mycelium-guardrails/examples/guardrail_wedge.rs, mycelium-guardrails/e
 scene: docs/examples/scenes/guardrail-fleet.scene.jsonl
 chapter: 6
 themes: [secure, audit]
-features: [guardrails, audit-trail]
+capabilities: [GA12]
 patterns: [P16, P17]
 ci: "✓"
 ---

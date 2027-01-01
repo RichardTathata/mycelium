@@ -18,7 +18,7 @@ node, never that process.
 
 A browser reads another origin's answers only if that origin says it may, so each node lists the origin
 the page is served from — **`gateway_cors_origins`**, off by default, an exact-origin allow-list, answered
-only on the node's read-only routes ([`docs/operations/observability.md` § The Ops Console](../../docs/operations/observability.md#the-ops-console)).
+only on the node's read-only routes ([`docs/operate/watching-the-fleet.md` § The Ops Console](../../docs/operate/watching-the-fleet.md#look-at-all-nodes-at-once)).
 The bearer, if the nodes require one, is entered in the page and still decides what it may read.
 
 The three-node fleet this directory is tested against sets all of that:

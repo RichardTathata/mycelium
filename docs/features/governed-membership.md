@@ -73,7 +73,7 @@ runs on every change.
 - **A thrash is diagnosed per group** (ER31, R9-06): `diagnose_fleet` escalates a conflicting group to
   `governed_group_thrash` only on its own flapping pairs (`GroupStatus.flaps`), not on the fleet's
   (`only_the_flapping_group_is_escalated_to_a_thrash`). The `/stats` and Prometheus gauges stay fleet-wide totals, so an
-  alert joining the two (`docs/operations/diagnostics.md`) can still pair one group's conflict with another's flaps.
+  alert joining the two (`docs/operate/diagnosing.md`) can still pair one group's conflict with another's flaps.
 - **Not built:** the band is a target the governors reach, not an invariant at every instant — a count can sit
   outside it while moves settle; a group is self-joined by filter, so a node that matches and misbehaves is not kept
   out; in-process `join_group` and `leave_group`, and in-process or gossiped `grp/` writes (the HTTP KV routes refuse `grp/`, 403 `protected_key`), are not checked against governance. The
@@ -88,9 +88,9 @@ runs on every change.
 
 ## Go deeper
 
-- **Guide:** [02, capabilities](../guide/02-capabilities.md) for groups;
-  [22, stability and control](../guide/22-stability-and-control.md) for the governor.
-- **Runbook:** [control profiles](../operations/control-profiles.md);
+- **Guide:** [let the fleet provide what is missing](../develop/a-fleet-that-grows.md) for groups;
+  [keep the fleet from overreacting](../operate/stability-and-control.md) for the governor.
+- **Runbook:** [control profiles](../operate/stability-and-control.md);
   [deployment § Rolling upgrades](../operations/deployment.md#rolling-upgrades) on `/gateway/govern/group`.
 - **Design:** [`adaptive-stability.md`](../design/adaptive-stability.md).
 - **Code:** [`src/agent/membership_governor.rs`](../../src/agent/membership_governor.rs).

@@ -4,7 +4,7 @@ members: [mycelium-wiki/examples/wiki_council_viz.rs]
 scene: docs/examples/scenes/wiki-chat.scene.jsonl
 chapter: 10
 themes: [develop]
-features: [wiki-substrate]
+capabilities: [EX6]
 patterns: [P20, P22]
 ci: "✓"
 ---

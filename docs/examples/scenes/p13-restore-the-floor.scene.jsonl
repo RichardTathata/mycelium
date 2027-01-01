@@ -1,0 +1,15 @@
+{"format":"mycelium-flow-trace","version":2,"source":"authored","title":"A provider stops, and another takes its place","descr":"The fleet keeps two providers of a capability. One stops, the count falls below the floor, and a third node fills the gap.","patterns":["P13"],"anchors":["src/rules.rs","mycelium-wasm-host/src/provisioner.rs","mycelium-wasm-host/examples/first_stem_fleet.rs"],"example":"pattern","duration_ms":9250,"components":[{"id":"c","kind":"store","label":"signed catalogue","layer":"IV","x":0.14,"y":0.5,"x2":0.8,"y2":0.5,"sealed":true},{"id":"s1","kind":"node","label":"stem 1","layer":"IV","x":0.56,"y":0.22,"x2":0.28,"y2":0.2,"decorations":[{"deco":"chip","name":"demo/echo","fill":"filled"}]},{"id":"s2","kind":"node","label":"stem 2","layer":"IV","x":0.56,"y":0.52,"x2":0.28,"y2":0.48,"decorations":[{"deco":"chip","name":"demo/echo","fill":"filled"}]},{"id":"s3","kind":"node","label":"stem 3","layer":"IV","x":0.56,"y":0.82,"x2":0.28,"y2":0.76,"decorations":[{"deco":"chip","name":"demo/echo","fill":"none"}]}],"groups":[{"id":"g","label":"stems","layer":"IV","members":["s1","s2","s3"],"decorations":[{"deco":"floor","name":"demo/echo","floor":2,"ceiling":2,"count":2}]}],"edges":[{"id":"c-s1","from":"c","to":"s1"},{"id":"c-s2","from":"c","to":"s2"},{"id":"c-s3","from":"c","to":"s3"}],"steps":[{"n":1,"label":"enough","t":0,"at":"s1","alt":"Two nodes provide demo/echo, and the floor is two: nothing to do (prov.presence_floor: floor_met)."},{"n":2,"label":"one stops","t":2100,"at":"s1","alt":"One of them stops. What it said about itself fades, and the count falls to one."},{"n":3,"label":"below the floor","t":4350,"at":"s3","alt":"The third sees one provider where two are wanted, and takes the job (prov.presence_floor: below_floor)."},{"n":4,"label":"two again","t":6850,"at":"s3","alt":"The component runs there now, and the floor is met. Nobody was called at night."}]}
+{"t":0,"seq":1,"ev":"step","n":1}
+{"t":150,"seq":2,"ev":"msg","kind":"gossip","from":"s1","to":"s2","label":"demo/echo"}
+{"t":2100,"seq":3,"ev":"step","n":2}
+{"t":2250,"seq":4,"ev":"state","on":"s1","set":{"dead":true}}
+{"t":2550,"seq":5,"ev":"state","on":"s1","deco":"chip","set":{"fill":"none"}}
+{"t":3150,"seq":6,"ev":"state","on":"g","deco":"floor","set":{"count":1}}
+{"t":4350,"seq":7,"ev":"step","n":3}
+{"t":4500,"seq":8,"ev":"state","on":"s3","set":{"elected":true},"rule":"prov.presence_floor","reason":"below_floor"}
+{"t":4900,"seq":9,"ev":"msg","kind":"install","from":"c","to":"s3","label":"demo/echo"}
+{"t":5650,"seq":10,"ev":"state","on":"s3","deco":"chip","set":{"fill":"installing"}}
+{"t":6850,"seq":11,"ev":"step","n":4}
+{"t":7000,"seq":12,"ev":"state","on":"s3","deco":"chip","set":{"fill":"filled"}}
+{"t":7100,"seq":13,"ev":"state","on":"g","deco":"floor","set":{"count":2}}
+{"t":7300,"seq":14,"ev":"msg","kind":"gossip","from":"s3","to":"s2","label":"demo/echo"}

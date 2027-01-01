@@ -3,7 +3,7 @@ source: mycelium-wasm-host/examples/repair_manuals.rs
 scene: docs/examples/scenes/repair-manuals.scene.jsonl
 chapter: 5
 themes: [develop, operate, secure]
-features: [confined-activations, activation-egress-proxy, declared-activation, signed-catalogue, artifact-library]
+capabilities: [GC6, GC9, GC10, GC11, GC14]
 patterns: [P12, P14]
 ci: "✓"
 ---

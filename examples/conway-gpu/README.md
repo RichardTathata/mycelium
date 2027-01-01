@@ -2,7 +2,7 @@
 
 ## Objective
 
-The [chapter 01](../../docs/guide/01-gossip-kv.md) convergence visual at scale: **256 agents**,
+The [share state between nodes](../../docs/develop/sharing-state.md) convergence visual at scale: **256 agents**,
 each owning one cell of Conway's Life, share state purely by gossip KV while a wgpu compute
 shader renders the board. Demonstrates that Layer I convergence behaves identically whether 2
 agents share one value ([`hello_mesh`](../hello_mesh.rs)) or 256 agents share a live grid — and
@@ -24,7 +24,7 @@ crate on every PR — the "Conway GPU demo (compile)" job — but the window its
 - **KV as the only coordination medium**: no agent talks to the renderer; the shader samples
   the same gossiped keys the agents write (`examples/conway-gpu/src/main.rs`).
 - **Convergence under churn at 256 nodes in-process** — the same LWW+HLC mechanics as
-  [guide ch. 01](../../docs/guide/01-gossip-kv.md), at a scale where drift would be visible
+  [share state between nodes](../../docs/develop/sharing-state.md), at a scale where drift would be visible
   as flicker.
 
 ## Dev notes

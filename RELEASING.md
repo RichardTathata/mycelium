@@ -215,20 +215,17 @@ the per-PR checks (`make check` and CI).
 2. **The capability-map check:** `scripts/check-capabilities.py` and the example-page gate's coverage check are green,
    and every capability added since the last release (a registry feature, an HTTP route, an SDK verb, a CLI subcommand,
    a Cargo feature) is carried by an example page or a stated fallback. If one is missing, the release waits.
-3. **A full history sweep:** `python3 scripts/check-no-history.py --all` reports zero strict and zero held report-only
-   findings over the coverage map's scope; each allowance it lists is re-read and still justified; and the release's
+3. **A full history sweep:** `python3 scripts/check-no-history.py --all` reports zero strict findings
+   over the coverage map's scope; each allowance it lists is re-read and still justified; and the release's
    upgrade notes are only in its CHANGELOG entry.
 4. **The three-width visual check:** the screenshot pass is green at 360, 768 and 1280 CSS px in light and dark, and a
    person looks at its artifact for the pages the release changed.
 5. **A story check:** the journey still reads in order with the release's new and changed examples in their chapters;
    the chapter pages, Start here and the four hubs name them; nothing new is reachable only from Features A–Z.
 
-**Not built yet, each added by the docs refresh:** the journey chapters, Start here, the four hubs and Features A–Z (items
-1 and 5); release-candidate support for a minor (the run's commit); `scripts/check-capabilities.py` and the example-page
-gate, `scripts/check-example-pages.py` (item 2); the coverage map, `docs/coverage-map.toml` with
-`scripts/check-coverage-map.py` (item 3: until it lands the sweep covers `kind()` in the script, which does not read
-library rustdoc); and the screenshot pass (item 4). Until each lands, its item runs by hand against the current pages,
-and the release notes say which items ran by hand.
+**Not built yet, each added by the docs refresh:** the ten chapter pages of the journey and Features A–Z (items 1 and 5);
+release-candidate support for a minor (the run's commit); library rustdoc in the history sweep (item 3). Until each lands,
+its item runs by hand against the current pages, and the release notes say which items ran by hand.
 
 ## 7. Commit, tag, push
 

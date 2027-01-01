@@ -331,7 +331,7 @@ await unit.drop();
 
 The unit-file sections are described in [the unit-file reference](../reference/unit-file.md); how a
 unit file is checked, deployed and watched is
-[the capability lifecycle](../operations/capability-lifecycle.md).
+[the capability lifecycle](../operate/capability-lifecycle.md).
 
 ## The HTTP surface behind the SDKs — and what it does not return
 

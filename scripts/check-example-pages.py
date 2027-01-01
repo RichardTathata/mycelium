@@ -2,13 +2,16 @@
 """An example page and a theme page have their template's shape (docs/templates/), and say true things about the run.
 
 An example page is every docs/examples/*.md but the ones in NOT_EXAMPLES. It fails when:
-  * the front matter lacks a key, or names a source, scene, theme, feature page or pattern that does not exist, or a
+  * the front matter lacks a key, or names a source, scene, theme or pattern that does not exist, a
+    capability that docs/examples/capabilities.toml does not have or does not give to this page's programs, or a
     `ci` cell other than the one of its source's row in examples/README.md;
   * a section of the template is missing, extra or out of order;
   * between "In brief" and "Run it" there is no player that names the page's scene, followed by a Mermaid figure with
     accTitle and accDescr;
   * "What this run shows" lacks one of its four paragraphs, or a limitation has no link (or says "none beyond");
   * the walkthrough has no heading, in order, for a step of the scene, or no link that shows it;
+  * a printed block (a `text` fence) has no mark before it that names the CI case which prints it, or a rust, python,
+    typescript or javascript fence has no snippet line (scripts/sync-snippets.py);
   * "Run it" has no "You should see", "Where this matters" does not link each theme's hub, or two pages carry one source.
 A theme page is every .md but README.md in docs/develop, operate, secure and audit. It fails when a section is missing
 or out of order, a limitation has no link, it links no example (its page, or examples/README.md while it has none), or an
@@ -18,24 +21,33 @@ scripts/example-pages-baseline.txt lists the failures of pages written before th
 line fails until it is taken out, and with --base REF a line that REF does not have fails.
 
     check-example-pages.py [--root DIR] [--base REF]
+    check-example-pages.py --executed LOGS    every printed block is what its case printed in this CI run
+
+The mark is `<!-- output: examples::redistribution_cn -->`, with the case as the job log prints it after `@@case@@`. In the
+block `…` stands for what varies within a line, and a line that is only `…` for lines left out. Where no log can show the
+block: `<!-- output: not compared: <why> -->`; these are listed at every run.
 """
 import json
 import re
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 BASELINE = 'scripts/example-pages-baseline.txt'
 NOT_EXAMPLES = {'docs/examples/reading-the-diagrams.md': 'how to read the diagrams',
+                'docs/examples/patterns.md': 'the patterns, with no program around them',
                 'docs/examples/README.md': 'an index'}
 THEMES = ('develop', 'operate', 'secure', 'audit')
 EXAMPLE_SECTIONS = ['In brief', 'Run it', 'What this run shows, and what it does not', 'Walkthrough',
                     'What to try next', 'Where this matters', 'Tested by']
 THEME_SECTIONS = ['What it is', 'Why it matters', 'When to use it, and when not', 'How', 'Limitations',
                   'Examples that show this', 'Reference']
-REQUIRED = ['source', 'chapter', 'themes', 'features', 'patterns', 'ci']
+REQUIRED = ['source', 'chapter', 'themes', 'capabilities', 'patterns', 'ci']
 OPTIONAL = ['scene', 'members', 'spine', 'recorded_from']
 NUMERALS = '①②③④⑤⑥⑦⑧⑨'
+CODE = {'rust', 'rs', 'python', 'py', 'typescript', 'ts', 'javascript', 'js'}
+OUTPUT = re.compile(r'<!-- output: (?:not compared: (?P<why>\S.{9,})|(?P<case>\S+::\S+)) -->')
 
 
 def front_matter(text):
@@ -82,7 +94,90 @@ def limits(body, fail):
             fail(f'a limitation links nothing: {" ".join(item.split())[:60]}…')
 
 
-def check_example(root, page, text, cells):
+def fences(text):
+    """[(the line before it, its language, its lines)] of every fenced block."""
+    out, lines, i = [], text.splitlines(), 0
+    while i < len(lines):
+        m = re.match(r'\s*(`{3,}|~{3,})\s*([\w+-]*)', lines[i])
+        i += 1
+        if m:
+            start = i
+            while i < len(lines) and lines[i].strip() != m[1]:
+                i += 1
+            out.append((lines[start - 2].strip() if start > 1 else '', m[2].lower(), lines[start:i]))
+            i += 1
+    return out
+
+
+def printed(text):
+    """[(case, why it is not compared, lines)] of a page's printed blocks that carry a mark."""
+    return [(m['case'], m['why'], body) for before, lang, body in fences(text) if lang == 'text' and (m := OUTPUT.fullmatch(before))]
+
+
+def shows(block, log):
+    """The first line of a block that the log does not have where it should, or None. Lines stand together, as printed,
+    but for a line that is only `…`."""
+    parts, run = [], []
+    for line in block:
+        if line.strip() == '…':
+            parts.append(run)
+            run = []
+        elif line.strip():
+            run.append(line.rstrip())
+    parts = [p for p in [*parts, run] if p]
+    log = [l.rstrip() for l in log if l.strip()]
+    at = 0
+    for part in parts:
+        want = [re.compile('.+?'.join(re.escape(x) for x in l.split('…'))) for l in part]
+        best = 0
+        for k in range(at, len(log) - len(want) + 1):
+            n = next((j for j, w in enumerate(want) if not w.fullmatch(log[k + j])), len(want))
+            best = max(best, n)
+            if n == len(want):
+                at = k + n
+                break
+        else:
+            return part[min(best, len(part) - 1)]
+    return None
+
+
+def case_logs(directory):
+    """{case: the lines printed after its `@@case@@`, in each job that ran it}, without the runner's time stamps and colours."""
+    out = {}
+    for f in sorted(Path(directory).rglob('*')):
+        if not f.is_file():
+            continue
+        now = None
+        for raw in f.read_text(encoding='utf-8', errors='replace').splitlines():
+            line = re.sub(r'\x1b\[[0-9;]*[A-Za-z]', '', re.sub(r'^\ufeff?\d{4}-\d\d-\d\dT[\d:.]+Z ?', '', raw))
+            if m := re.match(r'@@case@@ (\S+)', line):
+                now = []
+                out.setdefault(m[1], []).append(now)
+            elif line.startswith('##[group]'):
+                now = None  # the next step
+            elif now is not None:
+                now.append(line)
+    return out
+
+
+def check_executed(root, directory):
+    logs, problems, compared, left = case_logs(directory), [], 0, []
+    for p in sorted((root / 'docs/examples').glob('*.md')):
+        page = p.relative_to(root).as_posix()
+        for case, why, block in printed(p.read_text(encoding='utf-8')):
+            if why:
+                left.append(f'{page}: not compared: {why}')
+            elif case not in logs:
+                problems.append(f'{page}: no job of this run printed @@case@@ {case}')
+            else:
+                compared += 1
+                missing = [shows(block, log) for log in logs[case]]
+                if all(missing):
+                    problems.append(f'{page}: {case} did not print, where it should stand: {missing[-1]}')
+    return problems, compared, left
+
+
+def check_example(root, page, text, cells, capabilities):
     problems = []
     fail = problems.append
     fm = front_matter(text)
@@ -102,18 +197,29 @@ def check_example(root, page, text, cells):
     for theme in fm.get('themes', []):
         if theme not in THEMES:
             fail(f'theme {theme} is not one of {", ".join(THEMES)}')
-    for feature in fm.get('features', []):
-        if not (root / f'docs/features/{feature}.md').is_file():
-            fail(f'feature {feature} has no page in docs/features/')
+    programs = {Path(p).stem for p in [fm.get('source', ''), *fm.get('members', [])]}
+    for c in fm.get('capabilities', []):
+        if c not in capabilities:
+            fail(f'capability {c} is not in docs/examples/capabilities.toml')
+        elif not programs & set(capabilities[c].get('examples', [])):
+            fail(f'docs/examples/capabilities.toml does not give {c} to {", ".join(sorted(programs))}')
+    for c, row in capabilities.items():
+        if programs & set(row.get('examples', [])) and c not in fm.get('capabilities', []):
+            fail(f'docs/examples/capabilities.toml gives it {c}; the front matter does not name it')
     for p in fm.get('patterns', []):
-        if not re.fullmatch(r'P([1-9]|1\d|2[0-3])', p):
-            fail(f'pattern {p} is not P1 to P23')
+        if not re.fullmatch(r'P[1-9]\d?', p) or not list((root / 'docs/examples/scenes').glob(f'p{int(p[1:]):02d}-*.scene.jsonl')):
+            fail(f'pattern {p} has no scene, docs/examples/scenes/p<nn>-*.scene.jsonl')
     secs = sections(text)
     names = [h for h, _ in secs]
     if names != EXAMPLE_SECTIONS:
         missing = [s for s in EXAMPLE_SECTIONS if s not in names]
         fail(f'the sections are not the template\'s: {"missing " + ", ".join(missing) if missing else "order or extra: " + ", ".join(names)}')
     body = dict(secs)
+    for before, lang, lines in fences(text):
+        if lang in CODE and not re.fullmatch(r'<!-- snippet: \S+#[\w-]+ -->', before):
+            fail(f'a {lang} block has no snippet line before it: {(lines or [""])[0].strip()[:60]}')
+        if lang == 'text' and not OUTPUT.fullmatch(before):
+            fail(f'a printed block has no output mark before it: {(lines or [""])[0].strip()[:60]}')
 
     steps = []
     mount = re.search(r'<div class="flow-player"[^>]*?data-flow-scene="([^"]+)"', body.get('In brief', ''), re.S)
@@ -137,11 +243,11 @@ def check_example(root, page, text, cells):
         fail('the Mermaid figure comes before the player')
     if 'You should see' not in body.get('Run it', '') and 'you should see' not in body.get('Run it', ''):
         fail('"Run it" does not say what you should see')
-    shows = body.get(EXAMPLE_SECTIONS[2], '')
+    section = body.get(EXAMPLE_SECTIONS[2], '')
     for lead in ('What it asserts.', 'What is a stand-in.', 'What was in force.', 'What it does not exercise.'):
-        if f'**{lead}**' not in shows:
+        if f'**{lead}**' not in section:
             fail(f'"{EXAMPLE_SECTIONS[2]}" has no paragraph **{lead}**')
-    limits(shows, fail)
+    limits(section, fail)
     walk = body.get('Walkthrough', '')
     heads = re.findall(r'(?m)^### (\S)', walk)
     if steps and heads != list(NUMERALS[:len(steps)]):
@@ -173,11 +279,12 @@ def check_theme(page, text, examples):
 
 def check(root):
     found, examples, carried, cells = [], {}, {}, ci_cells(root)
+    capabilities = tomllib.loads((root / 'docs/examples/capabilities.toml').read_text(encoding='utf-8'))['capability']
     for p in sorted((root / 'docs/examples').glob('*.md')):
         page = p.relative_to(root).as_posix()
         if page in NOT_EXAMPLES:
             continue
-        problems, fm = check_example(root, page, p.read_text(encoding='utf-8'), cells)
+        problems, fm = check_example(root, page, p.read_text(encoding='utf-8'), cells, capabilities)
         examples[page] = fm
         for src in [fm.get('source', ''), *fm.get('members', [])]:
             if src in carried:
@@ -198,6 +305,12 @@ def listed(text):
 
 def main(argv):
     root = Path(argv[argv.index('--root') + 1]) if '--root' in argv else Path(__file__).resolve().parents[1]
+    if '--executed' in argv:
+        problems, compared, left = check_executed(root, argv[argv.index('--executed') + 1])
+        for x in left + problems:
+            print(x)
+        print(f'check-example-pages: {compared} printed block(s) compared with this run, {len(left)} not compared, {len(problems)} problem(s)')
+        return bool(problems)
     found, n = check(root)
     path = root / BASELINE
     known = listed(path.read_text(encoding='utf-8')) if path.exists() else set()

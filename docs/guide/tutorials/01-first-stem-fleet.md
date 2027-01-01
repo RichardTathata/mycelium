@@ -1,6 +1,6 @@
 # 1 · Your first stem fleet
 
-↑ [Tutorials](README.md) · Next: [Code to declarations](02-code-to-declarations.md)
+↑ [Tutorials](README.md) · Next: [Code to declarations](../../operate/declaring-a-fleet.md)
 
 ## Objective
 
@@ -41,7 +41,7 @@ from top to bottom:
    (`min_providers = 2`, `max_providers = 2`). Each host starts with the same declaration.
    All three self-elect, so the band can overshoot to three; the host ranked beyond the ceiling
    withdraws (`prov.shed`), which is why the example waits for providers to settle —
-   [capability-lifecycle.md § Presence ceilings](../../operations/capability-lifecycle.md).
+   [capability lifecycle](../../operate/capability-lifecycle.md).
 3. Hosts discover the entry and pull, verify and install it. The observer resolves
    `demo/echo`; it does not choose a preconfigured service address.
 4. An RPC checks the actual component result. A

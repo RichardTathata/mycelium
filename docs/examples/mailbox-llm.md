@@ -3,7 +3,7 @@ source: examples/coop/src/bin/mailbox_llm.rs
 scene: docs/examples/scenes/mailbox-llm.scene.jsonl
 chapter: 3
 themes: [develop]
-features: [mailbox, llm-prompt-skills]
+capabilities: [SG5, GC23]
 patterns: [P10, P22]
 ci: "✓"
 ---

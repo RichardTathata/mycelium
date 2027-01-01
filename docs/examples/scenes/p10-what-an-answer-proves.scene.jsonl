@@ -1,0 +1,18 @@
+{"format":"mycelium-flow-trace","version":2,"source":"authored","title":"An answer says how far a write got","descr":"A write is answered in steps: applied here, on this disk, on other nodes, committed at its destination. When no answer comes, the outcome is unknown.","patterns":["P10"],"anchors":["mycelium-core/src/receipt.rs"],"example":"pattern","duration_ms":13670,"components":[{"id":"c","kind":"node","label":"pledge desk","layer":"I","x":0.12,"y":0.5,"x2":0.5,"y2":0.1},{"id":"d","kind":"store","label":"its disk","layer":"I","x":0.38,"y":0.5,"x2":0.5,"y2":0.34,"durable":true},{"id":"r1","kind":"node","label":"copy 1","layer":"I","x":0.64,"y":0.22,"x2":0.2,"y2":0.6},{"id":"r2","kind":"node","label":"copy 2","layer":"I","x":0.64,"y":0.78,"x2":0.8,"y2":0.6},{"id":"x","kind":"store","label":"the ledger","layer":"companion","x":0.9,"y":0.5,"x2":0.5,"y2":0.84,"durable":true}],"edges":[{"id":"c-d","from":"c","to":"d"},{"id":"d-r1","from":"d","to":"r1"},{"id":"d-r2","from":"d","to":"r2"},{"id":"r1-x","from":"r1","to":"x"},{"id":"r2-x","from":"r2","to":"x"}],"steps":[{"n":1,"label":"applied","t":0,"at":"c","alt":"A pledge is written. Rung 1: this node has it, in memory."},{"n":2,"label":"on disk","t":2400,"at":"d","alt":"Rung 2: it is on this node's disk and survives a restart."},{"n":3,"label":"on other nodes","t":5400,"at":"r1","alt":"Rung 3: the nodes that were named have it on their disks too."},{"n":4,"label":"at its destination","t":8570,"at":"x","alt":"Rung 4: the ledger has booked it, once. An answer names its rung and never more."},{"n":5,"label":"no answer","t":11570,"at":"d","alt":"This time no answer comes back. That is not a \"no\": the outcome is unknown (DeliveryUnknown), and the answer says which rungs were reached."}]}
+{"t":0,"seq":1,"ev":"step","n":1}
+{"t":150,"seq":2,"ev":"msg","kind":"kv_write","from":"c","to":"c"}
+{"t":150,"seq":3,"ev":"state","on":"c","set":{"value":"1"}}
+{"t":450,"seq":4,"ev":"msg","kind":"receipt","from":"d","to":"c","rung":1}
+{"t":2400,"seq":5,"ev":"step","n":2}
+{"t":2550,"seq":6,"ev":"msg","kind":"deposit","from":"c","to":"d","layer":"I"}
+{"t":3450,"seq":7,"ev":"msg","kind":"receipt","from":"d","to":"c","rung":2}
+{"t":5400,"seq":8,"ev":"step","n":3}
+{"t":5550,"seq":9,"ev":"msg","kind":"gossip","from":"d","to":"r1"}
+{"t":5670,"seq":10,"ev":"msg","kind":"gossip","from":"d","to":"r2"}
+{"t":6500,"seq":11,"ev":"msg","kind":"receipt","from":"r1","to":"d","rung":3}
+{"t":6620,"seq":12,"ev":"msg","kind":"receipt","from":"r2","to":"d","rung":3}
+{"t":8570,"seq":13,"ev":"step","n":4}
+{"t":8720,"seq":14,"ev":"msg","kind":"deposit","from":"r1","to":"x"}
+{"t":9620,"seq":15,"ev":"msg","kind":"receipt","from":"x","to":"r1","rung":4}
+{"t":11570,"seq":16,"ev":"step","n":5}
+{"t":11720,"seq":17,"ev":"msg","kind":"receipt","from":"r2","to":"d","rung":"unknown","established":[1,2],"outcome":"timeout"}

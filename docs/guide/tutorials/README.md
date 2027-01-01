@@ -14,8 +14,8 @@ tutorial 2's stem comparison needs Docker.
 | Step | Question | Runnable evidence |
 |---|---|---|
 | [1 · Your first stem fleet](01-first-stem-fleet.md) | How do generic hosts acquire a missing capability? | Signed echo component, discovery, invocation, recovery |
-| [2 · From code to declarations](02-code-to-declarations.md) | What moves out of application code? | The same provisioning scenario in Rust and stem units |
-| [3 · A capability earns permission to run](03-shadow-and-acceptance.md) | When may proposed code become live? | Shadow execution and reviewer acceptance |
+| [write down what the fleet should have](../../operate/declaring-a-fleet.md) | What moves out of application code? | The same provisioning scenario in Rust and stem units |
+| [bring a new version in, and take an old one out](../../operate/capability-lifecycle.md) | When may proposed code become live? | Shadow execution and reviewer acceptance |
 | [4 · Authority at every boundary](04-authority-boundaries.md) | Does a gateway permit authorise the final effect? | Provider admission, revocation, destination refusal |
 | [5 · Replay a bundle](05-replay-a-decision.md) | What must be recorded for reproduction? | A replay bundle and a controlled divergence (the decision trace and `mycelium explain` are guide 19 § reading what a node decided) |
 | [6 · Declared versus observed](06-declared-versus-observed.md) | Does a live snapshot match the design? | Schema validation, explicit identity mapping, missing providers |

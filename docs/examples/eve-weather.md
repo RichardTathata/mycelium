@@ -3,7 +3,7 @@ source: examples/eve_fleet_node.rs
 scene: docs/examples/scenes/eve-weather.scene.jsonl
 chapter: 10
 themes: [develop, secure]
-features: [eve-loader, mcp-tools, action-authorisation]
+capabilities: [SE4, EX15]
 patterns: [P11, P14, P17]
 ci: "✓"
 ---

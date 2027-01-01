@@ -918,7 +918,7 @@ provider decides it, and a component a unit declares as a plain `[[capability]]`
 
 An edge with no provider is skipped here; it is already reported as unwired. The overlay is on by
 default and `--no-authority` turns it off. An error makes the check exit 1. The whole
-declare-check-deploy loop is [the capability lifecycle](../operations/capability-lifecycle.md).
+declare-check-deploy loop is [the capability lifecycle](../operate/capability-lifecycle.md).
 
 ## One id and one parent through the records
 
@@ -1018,7 +1018,7 @@ are `src/agent/guarantee.rs`; the plan is `docs/plans/guarantees-and-rule-catalo
 that *refuses* to start on an unmet guarantee is its I3.
 
 **Making the report binding — a profile.** This is the **guarantee profile** — not the control
-profile (guide 22) or the domain profile (guide 17); [operations/control-profiles.md](../operations/control-profiles.md)
+profile (guide 22) or the domain profile (guide 17); [stability and control](../operate/stability-and-control.md)
 has the table of the four. Set it before `start()`:
 
 ```rust

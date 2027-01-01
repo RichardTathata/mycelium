@@ -4,7 +4,7 @@ scene: docs/examples/scenes/procurement-authority.scene.jsonl
 chapter: 6
 spine: 6
 themes: [secure, audit, develop]
-features: [action-authorisation, evidence-journal]
+capabilities: [GA1, GA7]
 patterns: [P14, P17]
 ci: "✓"
 ---

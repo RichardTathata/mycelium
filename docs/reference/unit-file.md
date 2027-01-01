@@ -1,7 +1,7 @@
 # The unit file — reference
 
-↑ [Docs](../README.md) · workflow: [capability-lifecycle.md](../operations/capability-lifecycle.md) ·
-summary: [guide 02](../guide/02-capabilities.md) · code: `src/capability_config.rs`
+↑ [Docs](../README.md) · workflow: [capability lifecycle](../operate/capability-lifecycle.md) ·
+summary: [let the fleet provide what is missing](../develop/a-fleet-that-grows.md) · code: `src/capability_config.rs`
 
 A **unit file** is one TOML file per deployable unit. It says what the unit offers, what it needs,
 the groups it defines, the lanes it touches, the authority it expects, what it can host, and how a
@@ -707,7 +707,7 @@ file.
 
 **Keys.** A keyed endpoint names its variable — `api_key_env = "OPENAI_API_KEY"` — and the stem reads it
 once at start, so the unit file carries no secret and stays safe to commit
-([capability-lifecycle.md](../operations/capability-lifecycle.md) §1). A host where the variable is unset
+([capability lifecycle](../operate/capability-lifecycle.md) §1). A host where the variable is unset
 refuses to start naming the section, rather than serving a skill with no key. `api_key` remains the literal form
 for a file that is not committed (a local Ollama needs neither). The key is never logged, traced or reported.
 With `credential = "openai"` the value never reaches the stem's side at all: the node reads it once, from a
@@ -721,7 +721,7 @@ cargo run --features cli --bin mycelium -- wire-check <units-dir> --library <art
 ```
 
 A file that does not load makes the check exit 2 and names the field. The findings, flags and exit
-codes are in [capability-lifecycle.md](../operations/capability-lifecycle.md) §2.
+codes are in [capability lifecycle](../operate/capability-lifecycle.md) §2.
 
 ## Tool components
 

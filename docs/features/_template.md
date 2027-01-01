@@ -32,13 +32,13 @@ of scripts/test-coverage-exceptions.txt. The registry records `example: none`. -
 
 ## What it guarantees, and what it does not
 
-<!-- Guarantee and rule ids, each linked to where it is catalogued (a companion-registered id, such as stem.*, to
-where its states are described); the plan rows' *not built* items; the ../operations/what-is-proven.md ledger.
-Link one entry by its anchor: guarantee-catalogue.md#<id>, a rule's heading, a ledger row's <a id>,
-configuration.md#<field>. A plan row has none: link its section and name the row. One short clause per headline limit,
-linked to where it is stated in full. Evidence status stays in the ledger. -->
+<!-- Guarantee and rule ids, each linked to where it is catalogued (a companion-registered id, such as stem.*, to where
+its states are described). Link one entry by its anchor: guarantee-catalogue.md#<id>, a rule's heading, a ledger row's
+<a id>, configuration.md#<field>. Then the limits, one item each, in the present tense: "- **Limitation:** <what it does
+not do>", linked to its row of ../operations/what-is-proven.md, where the evidence status stays, or to the page that
+states it in full. Name no plan row, issue, date or release: the plan rows that bear on the feature go in the
+registry's `plans` key. -->
 
 ## Go deeper
 
-<!-- Guide chapter, operations runbook, design record, code. An empty slot says so: "no design record; the plan
-row is the record". -->
+<!-- Guide chapter, operations runbook, design record, code. An empty slot says so: "no design record". -->

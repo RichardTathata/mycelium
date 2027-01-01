@@ -3,7 +3,7 @@ source: examples/strict_eligibility.rs
 scene: docs/examples/scenes/strict-eligibility.scene.jsonl
 chapter: 6
 themes: [secure, audit]
-features: [mandates]
+capabilities: [GA5]
 patterns: [P14, P17]
 ci: "✓"
 ---

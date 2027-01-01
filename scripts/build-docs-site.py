@@ -23,6 +23,7 @@ a blank line before); what GitHub draws is what the site draws. PyYAML is not ne
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
 import os
 import posixpath
@@ -30,11 +31,13 @@ import re
 import shutil
 import subprocess
 import sys
+import urllib.request
 from pathlib import Path
 from urllib.parse import unquote
 
 ROOT = Path(__file__).resolve().parents[1]
 GITHUB = 'https://github.com/RichardTathata/mycelium'
+MERMAID, MERMAID_SHA256 = '12.4.1', '9b5293fd4b93ee841010d1089147c585d2a29a7f9605070d2a0d8d3c32f90820'
 STAGE = '.docs-stage'
 MARKER = '.made-by-build-docs-site'
 BASELINE = 'scripts/docs-site-links-baseline.txt'
@@ -48,9 +51,10 @@ slugs = _front.slugs
 
 NAV_ENTRY = re.compile(r'^(\s*- (?:(?:"[^"]*"|[^:"]+): )?)(\S+\.md)\s*$')
 FENCE = re.compile(r'^(\s*(?:>\s*)*)(`{3,}|~{3,})')
-LINK = re.compile(r'(!?)\[((?:[^\[\]]|\[[^\]]*\])*)\]\((<[^>]*>|[^\s)]+)((?:\s+"[^"]*")?)\)')
+LINK = re.compile(r'''(!?)\[((?:[^\[\]]|\[[^\]]*\])*)\]\(\s*(<[^>]*>|[^\s)]+)((?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?)\s*\)''')
+BY_NAME = re.compile(r'(?<![\]\w\\])\[((?:[^\[\]]|\[[^\]]*\])+)\]\[([^\[\]]*)\]')
 REFERENCE = re.compile(r'^(\s{0,3}\[[^\]]+\]:\s*)(\S+)(.*)$', re.M)
-RAW = re.compile(r'(<(?:a|img)\b[^>]*?\s(?:href|src)=)(["\'])([^"\']*)\2', re.I)
+RAW = re.compile(r'(<(?:a|img)\b[^>]*?\s(?:href|src)\s*=\s*)(?:(["\'])([^"\']*)\2|([^\s"\'>]+))', re.I)
 HTML_ID = re.compile(r'<(?:a|div)\b[^>]*?\sid="([^"]+)"')
 HEADING = re.compile(r'^(#{1,6}\s+.*?)\s*#*\s*$')
 ITEM = re.compile(r'^(\s*)([-*+]|\d{1,9}[.)])(\s+)(?=\S)')
@@ -76,11 +80,11 @@ def staged(path: str) -> str:
     return path[len('docs/'):] if path.startswith('docs/') else f'repo/{path}'
 
 
-SPAN = re.compile(r'(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)', re.S)
+SPAN = re.compile(r'(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)|<!--.*?-->', re.S)
 
 
 def outside_code(block: str, fn) -> str:
-    """Apply fn to a paragraph with its code spans masked (a link's text may hold one, so they are not cut out)."""
+    """Apply fn to a paragraph with its code spans and comments masked (a link's text may hold one, so they are not cut out)."""
     spans: list[str] = []
 
     def mask(m):
@@ -108,7 +112,10 @@ class Stage:
         at_main = f'{GITHUB}/blob/main/'
         raw_main = GITHUB.replace('github.com', 'raw.githubusercontent.com') + '/main/'
         absolute = next((p for p in (at_main, f'{GITHUB}/tree/main/', raw_main) if href.startswith(p)), None)
-        if not absolute and (re.match(r'^[a-z][a-z0-9+.-]*:|^//', href, re.I) or href.startswith('/') or not href):
+        if not absolute and (re.match(r'^[a-z][a-z0-9+.-]*:|^//', href, re.I) or not href):
+            return href
+        if href.startswith('/'):
+            self.problems.append(f'{page}: {href}: a link from the root; write it from the page')
             return href
         path, _, anchor = (href[len(absolute):] if absolute else href).partition('#')
         path, _, query = path.partition('?')
@@ -134,24 +141,32 @@ class Stage:
         if repo.startswith('docs/') and repo.endswith('.html') and not repo.startswith('docs/wiki/'):
             self.html.add(repo)
             return posixpath.relpath(staged(repo), posixpath.dirname(staged(page)) or '.') + (f'#{anchor}' if anchor else '')
+        if anchor and repo.endswith('.md') and unquote(anchor).lower() not in self.anchors(repo):
+            self.problems.append(f'{page}: {href}: no such anchor')
+        elif (at := re.fullmatch(r'L(\d+)(?:-L(\d+))?', anchor)) and full.is_file():
+            if int(at[2] or at[1]) > len(full.read_text(encoding='utf-8', errors='replace').splitlines()):
+                self.problems.append(f'{page}: {href}: the file has no such line')
         kind = 'tree' if full.is_dir() else 'blob'
         return f'{GITHUB}/{kind}/{self.ref}/{repo}' + (f'?{query}' if query else '') + (f'#{anchor}' if anchor else '')
 
-    def links(self, page: str, block: str) -> str:
-        """Every link of a paragraph, its text over several lines or not."""
+    def links(self, page: str, block: str, names: frozenset[str] = frozenset()) -> str:
+        """Every link of a paragraph, its text over several lines or not. `names`: what the page's `[name]: target` lines define."""
         def one(m):
             text = LINK.sub(one, m[2]) if '](' in m[2] else m[2]  # a picture inside a link
             return f'{m[1]}[{text}]({self.target(page, m[3].strip("<>"), bool(m[1]))}{m[4]})'
 
         def fn(s):
             s = LINK.sub(one, s)
+            for m in BY_NAME.finditer(s):
+                if (m[2] or m[1]).strip().lower() not in names:
+                    self.problems.append(f'{page}: [{m[1]}][{m[2]}]: no line defines that name')
             s = REFERENCE.sub(lambda m: m[1] + self.target(page, m[2], False) + m[3], s)
-            return RAW.sub(lambda m: m[1] + m[2] + self.html_target(page, m) + m[2], s)
+            return RAW.sub(lambda m: f'{m[1]}"{self.html_target(page, m)}"', s)
         return outside_code(block, fn)
 
     def html_target(self, page: str, m) -> str:
         """Raw HTML is not adjusted to the built page's address by a generator, so a page link is written as built."""
-        new = self.target(page, m[3], m[1].lower().startswith('<img'))
+        new = self.target(page, m[4] or m[3] or '', m[1].lower().startswith('<img'))
         if re.match(r'^[a-z]+:|^#|^/', new, re.I) or not new:
             return new
         built = lambda p: re.sub(r'(^|/)(README|index)$', r'\1', p[:-3]) if p.endswith('.md') else p
@@ -167,9 +182,10 @@ class Stage:
         out: list[str] = []
         seen: dict[str, int] = {}
         block: list[str] = []  # the paragraph being read
+        names = frozenset(m[1].strip().lower() for l in lines if (m := re.match(r'\s{0,3}\[([^\]]+)\]:\s*\S', l)))
 
         def close():
-            for line in self.links(page, '\n'.join(block)).split('\n') if block else []:
+            for line in self.links(page, '\n'.join(block), names).split('\n') if block else []:
                 if (h := HEADING.match(line)) and not re.search(r'\{[^}]*#[^}]*\}$', line):
                     one = next(iter(slugs(re.sub(r'<a\s+(?:id|name)="[^"]*"', '<a', line))), '')
                     k = seen.get(one, 0)
@@ -193,10 +209,13 @@ class Stage:
                 close()
                 out.append(line)
                 fence = m[2]
-            elif comment or line.lstrip().startswith('<!--'):
+            elif comment or line.lstrip().startswith('<!--') and '-->' not in line:
                 close()
                 out.append(line)
                 comment = '-->' not in line
+            elif re.fullmatch(r'\s*<!--.*-->\s*', line):
+                close()  # a comment alone on its line; one with text after it is read with its paragraph
+                out.append(line)
             elif not line.strip():
                 close()
                 out.append(line)
@@ -262,6 +281,33 @@ def provenance(page: str, ref: str, tag: str) -> str:
             f'<a href="{GITHUB}/tree/{ref}">{short}</a>{f" · newest release {tag}" if tag else ""}</p>\n')
 
 
+def own_mermaid(site: Path) -> None:
+    """Serve Mermaid from the site. The theme's script fetches a floating version from another host, from every reader's
+    browser; the build fetches one version, checks it, and points the script at it."""
+    cache = Path(os.environ.get('XDG_CACHE_HOME', Path.home() / '.cache')) / 'mycelium-docs' / f'mermaid-{MERMAID}.min.js'
+    if not cache.is_file():
+        with urllib.request.urlopen(f'https://unpkg.com/mermaid@{MERMAID}/dist/mermaid.min.js', timeout=120) as r:
+            data = r.read()
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        part = cache.with_suffix(f'.{os.getpid()}')
+        part.write_bytes(data)
+        part.replace(cache)
+    data = cache.read_bytes()
+    if hashlib.sha256(data).hexdigest() != MERMAID_SHA256:
+        cache.unlink()
+        raise SystemExit(f'mermaid {MERMAID} is not the file this build expects (sha256)')
+    (site / 'assets/vendor').mkdir(parents=True, exist_ok=True)
+    (site / 'assets/vendor/mermaid.min.js').write_bytes(data)
+    found = 0
+    for js in site.glob('assets/javascripts/bundle*.js'):
+        # `__md_scope` is the site's root, which the theme sets on every page.
+        text, n = re.subn(r'"https://unpkg\.com/mermaid@[^"]*"', 'new URL("assets/vendor/mermaid.min.js",__md_scope).href', js.read_text(encoding='utf-8'))
+        js.write_text(text, encoding='utf-8')
+        found += n
+    if not found:
+        raise SystemExit('the theme no longer names Mermaid where this build looks for it')
+
+
 def git(root: Path, *args: str) -> str:
     r = subprocess.run(['git', *args], cwd=root, capture_output=True, text=True)
     return r.stdout.strip() if r.returncode == 0 else ''
@@ -302,7 +348,7 @@ def build_stage(root: Path, out: Path, ref: str, tag: str) -> tuple[list[str], i
             done.add(f)
             (docs / staged(f)).parent.mkdir(parents=True, exist_ok=True)
             text = (root / f).read_text(encoding='utf-8')
-            (docs / staged(f)).write_text(RAW.sub(lambda m: m[1] + m[2] + (m[3] if '${' in m[3] else stage.html_target(f, m)) + m[2], text), encoding='utf-8')
+            (docs / staged(f)).write_text(RAW.sub(lambda m: m[0] if '${' in m[0] or m[4] else f'{m[1]}"{stage.html_target(f, m)}"', text), encoding='utf-8')
     for d in ASSET_DIRS:
         if (root / d).is_dir():
             shutil.copytree(root / d, docs / staged(d), dirs_exist_ok=True, ignore=shutil.ignore_patterns('*.test.mjs', '*.md', '.*'))
@@ -328,6 +374,7 @@ def main(argv=None) -> int:
     ap.add_argument('--serve', action='store_true')
     ap.add_argument('--generator', choices=('zensical', 'mkdocs'), default='zensical')
     ap.add_argument('--out', default='site', help='the built site, relative to the repository root')
+    ap.add_argument('--base', help='a git ref: a line of the baseline that it does not have fails')
     ap.add_argument('--root', type=Path, default=ROOT, help=argparse.SUPPRESS)
     a = ap.parse_args(argv)
     root = a.root.resolve()
@@ -338,6 +385,9 @@ def main(argv=None) -> int:
     listed = root / BASELINE
     baseline = {l for l in listed.read_text(encoding='utf-8').splitlines() if l and not l.startswith('#')} if listed.exists() else set()
     bad = against_baseline(problems, baseline)
+    if a.base:
+        before = set(git(root, 'show', f'{a.base}:{BASELINE}').splitlines())
+        bad += [f'{b}  <- new in {BASELINE}: mend the link instead' for b in sorted(baseline - before)]
     for p in bad:
         print(p)
     print(f'build-docs-site: {n} pages staged, {len(bad)} problem(s), {len(baseline)} known')
@@ -353,6 +403,7 @@ def main(argv=None) -> int:
     site = root / a.out
     fresh(site)
     shutil.copytree(out / 'site', site, dirs_exist_ok=True)
+    own_mermaid(site)
     print(f'built {site}')
     if not a.serve:
         return 0

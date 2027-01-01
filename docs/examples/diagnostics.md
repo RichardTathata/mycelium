@@ -3,7 +3,7 @@ source: examples/coop/src/bin/diagnostics.rs
 scene: docs/examples/scenes/diagnostics.scene.jsonl
 chapter: 8
 themes: [operate]
-features: [governed-membership, ops-console]
+capabilities: [OP3]
 patterns: [P1, P13]
 ci: "✓"
 ---
@@ -87,7 +87,7 @@ back to its size: that part of a node is not started here.
   ([keep two or three depots on the morning rush](elastic-intent.md) shows nodes that act).
 - **Limitation:** a node that is cut off. It answers from what it holds, which may be old. The answer may say that it sees
   only part of the fleet, and after a while it may no longer say so. Ask a second node and compare
-  ([diagnostics](../operations/diagnostics.md)).
+  ([diagnosing](../operate/diagnosing.md)).
 - **Limitation:** entries that are wrong. Any member can write that a node is in a pool, and the answer counts what is
   written ([groups and governed
   membership](../features/governed-membership.md#what-it-guarantees-and-what-it-does-not)).
@@ -166,7 +166,7 @@ assert!(f.cause.contains(&format!("[{CAP_MIN}, {CAP_MAX}]")) && f.cause.contains
 ## Where this matters
 
 - [Operations](../operate/README.md): ask the nearest node, and get a cause and a remedy.
-- Go deeper: [diagnostics](../operations/diagnostics.md) lists what a node looks for and what to do about each finding.
+- Go deeper: [diagnosing](../operate/diagnosing.md) lists what a node looks for and what to do about each finding.
 - Before: [keep two or three depots on the morning rush](elastic-intent.md), where the wish is carried out.
 
 ## Tested by

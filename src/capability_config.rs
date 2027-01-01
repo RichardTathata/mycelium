@@ -753,7 +753,7 @@ pub struct CapabilityProbeEntry {
     /// Static capability attributes announced to the mesh on probe success.
     #[serde(default)]
     pub attrs: BTreeMap<String, TomlCapValue>,
-    /// The schema this capability advertises (guide 12), if any — the exact id a requirement's
+    /// The schema this capability advertises (docs/develop/logs-and-schemas.md), if any — the exact id a requirement's
     /// `schema_id` must match. Absent means *no schema*, which a requirement with a `schema_id`
     /// never matches.
     #[serde(default)]

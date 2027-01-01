@@ -2279,7 +2279,7 @@ keeps working once the page is served on that port.
 that origin: `gateway_cors_origins = ["http://127.0.0.1:8099"]` (or `GOSSIP_GATEWAY_CORS_ORIGINS`). The setting is
 **off by default** and changes nothing for a node that does not set it — no response carries
 `Access-Control-Allow-Origin`. Set, it answers only `GET`/`HEAD` on the read-only routes
-([observability § Cross-origin reads](../operations/observability.md#cross-origin-reads-gateway_cors_origins)), and the
+([observability § Cross-origin reads](../operate/watching-the-fleet.md#look-at-all-nodes-at-once)), and the
 bearer still decides every read. `validate()` refuses `*`, `null`, an entry with a path, query, fragment, credentials,
 uppercase, a default port or any form a browser would not send, and a non-empty list on a node with no `http_port`,
 naming `gateway_cors_origins`; `start()` refuses a non-loopback origin on a gateway with no credential model.
@@ -9820,7 +9820,7 @@ the gate (not built); `sys/topology-override/{group}` still lifts it; the status
 
 **What you do.** Treat **409** `topology_unsatisfied` as the library's `TopologyUnsatisfied`: restore nodes in the
 missing domains, or relax the group with `POST /gateway/govern/topology-override {"group": "G", "override": true}`
-([diagnostics § Consensus refused](../operations/diagnostics.md#consensus-refused--topology_unsatisfied)).
+([diagnostics § Consensus refused](../operate/diagnosing.md#consensus-refused--topology_unsatisfied)).
 
 - ***Check:*** `cargo test --lib --features tls,metrics -- the_gateway_applies_the_nodes_topology_gate_as_the_library_does
   the_elect_route_answers_topology_unsatisfied_under_a_hard_policy the_gateway_self_vote_carries_this_nodes_locality_into_the_gate`.
@@ -12150,7 +12150,7 @@ form existed for proposers that predate the bound vote. A 3.0 fleet has neither.
 **Who is affected.** The table's row above. An operator who opted out because an electorate's voters cannot dial its
 proposer loses that remedy: such votes flood, at about 1.7× the group scope's sends as measured (§229's degraded
 cases). Fix the path or the proposer's connection caps, or propose from a member the others can dial
-([tuning § electorate routes](../operations/tuning.md#electorate-routes)).
+([tuning § electorate routes](../features/consensus-electorates.md#electorate-routes)).
 
 **What you do.** Delete the key and the variable from every node's configuration before starting 3.0.0. Lower what you
 expect of `gossip_signals_delivered_total{kind="consensus.vote"}` by one signal for each vote admitted. The kind also
@@ -12700,7 +12700,7 @@ unknown never carries.
 write. On a healthy disk that passes the default bound at about 600 MB of store for a disk that writes 125 MB a second, and
 each such snapshot then answers `unknown` to the writes behind it. The log line, the receipt's detail and `/stats`
 `local_write_wait_timeouts_behind_snapshot` say so. **Set `wal_ack_timeout_ms` above the size of the store divided by the
-rate of the disk** ([sizing](../operations/tuning.md#wal-ack-timeout-sizing)), and the clients' timeouts above that.
+rate of the disk** ([sizing](../operate/tuning-and-scaling.md#wal-ack-timeout-sizing)), and the clients' timeouts above that.
 
 **How long a verb can take.** A verb that writes more than one record waits for each; one wait that runs out ends it. So a log
 that does not answer at all costs one bound, and the longest is a log that answers each record just inside its bound. That
@@ -13045,7 +13045,7 @@ An alert on `mycelium_consensus_timeouts_total{reason="contended"}` or on `504` 
 the general default of 30 s. A `timeout` you gave the client stands for all of them, 30 s included: raise it above 38 s, or leave it out.
 
 Code that took `AlreadyDecided` as "my value stands" was wrong in the fourth case and is right now; give `Superseded` the branch it
-needs. Do not remove a retry on `Timeout`: it is still right ([guide 04](04-consensus.md#when-several-propose-at-once)).
+needs. Do not remove a retry on `Timeout`: it is still right ([guide 04](../develop/agreeing.md#decide-a-value)).
 
 **Will the compiler tell me?** No.
 

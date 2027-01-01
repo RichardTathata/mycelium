@@ -137,6 +137,7 @@ The fields of one message kind:
 | `reply` | `command` | `true` on the way back |
 | `rung` | `receipt` | `1` to `4`, or `"unknown"` |
 
+[`docs/templates/scene.py`](../../templates/scene.py) writes a scene without counting milliseconds.
 [How to read the diagrams](../reading-the-diagrams.md) shows every glyph, motion, outcome and mark. Its scenes are the
 closed lists' own test: `generic.test.mjs` fails when the renderer accepts a mark that no legend scene shows.
 

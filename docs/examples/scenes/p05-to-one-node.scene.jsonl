@@ -1,0 +1,11 @@
+{"format":"mycelium-flow-trace","version":2,"source":"authored","title":"A signal for one node, with and without a direct way","descr":"A signal for one node takes the direct way. Where there is none, it goes through every node, and only the one it names acts.","patterns":["P5"],"anchors":["src/rules.rs"],"example":"pattern","duration_ms":8550,"components":[{"id":"e","kind":"node","label":"hub","layer":"II","x":0.12,"y":0.5,"x2":0.5,"y2":0.1},{"id":"r1","kind":"node","label":"depot 1","layer":"II","x":0.45,"y":0.2,"x2":0.2,"y2":0.45},{"id":"r2","kind":"node","label":"depot 2","layer":"II","x":0.45,"y":0.8,"x2":0.8,"y2":0.45},{"id":"t","kind":"node","label":"depot 3","layer":"II","x":0.82,"y":0.5,"x2":0.5,"y2":0.82}],"edges":[{"id":"e-t","from":"e","to":"t"},{"id":"e-r1","from":"e","to":"r1"},{"id":"e-r2","from":"e","to":"r2"},{"id":"r1-t","from":"r1","to":"t"},{"id":"r2-t","from":"r2","to":"t"}],"steps":[{"n":1,"label":"the direct way","t":0,"at":"t","alt":"The hub sends to depot 3 alone. There is a direct way, and the signal takes it."},{"n":2,"label":"no direct way","t":2100,"at":"e","alt":"The direct link is gone. The hub does not give up, and does not wait."},{"n":3,"label":"through the others","t":3450,"at":"r1","alt":"The signal goes out through every node, drawn hollow. The others pass it on and do not act."},{"n":4,"label":"it ends there","t":6450,"at":"t","alt":"Depot 3 sees its own name, acts, and sends the signal no further (signal.forwarding: terminates_here). A second copy is ignored (signal.forwarding: seen)."}]}
+{"t":0,"seq":1,"ev":"step","n":1}
+{"t":150,"seq":2,"ev":"msg","kind":"signal","from":"e","to":"t","scope":"Individual:t","route":"direct"}
+{"t":2100,"seq":3,"ev":"step","n":2}
+{"t":2250,"seq":4,"ev":"partition","edges":["e-t"]}
+{"t":3450,"seq":5,"ev":"step","n":3}
+{"t":3600,"seq":6,"ev":"msg","kind":"signal","from":"e","to":"r1","scope":"Individual:t","route":"flood","relay":true}
+{"t":3720,"seq":7,"ev":"msg","kind":"signal","from":"e","to":"r2","scope":"Individual:t","route":"flood","relay":true}
+{"t":4500,"seq":8,"ev":"msg","kind":"signal","from":"r1","to":"t","scope":"Individual:t","route":"flood"}
+{"t":6450,"seq":9,"ev":"step","n":4}
+{"t":6600,"seq":10,"ev":"msg","kind":"signal","from":"r2","to":"t","scope":"Individual:t","route":"flood","outcome":"superseded"}

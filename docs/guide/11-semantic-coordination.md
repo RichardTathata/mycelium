@@ -153,7 +153,7 @@ lookup is needed.
 
 **Use `publish_schema` for shared canonical schemas.** If multiple teams need to
 agree on a schema and track conflicts, use `agent.schemas().publish_schema(id, json)`
-(see [Chapter 12](12-schema-lifecycle.md)) and store only the schema identifier
+(see [keep a log, and change its format later](../develop/logs-and-schemas.md)) and store only the schema identifier
 in `with_schema_id`. Embedding the full JSON Schema in every capability
 advertisement is convenient for small schemas but adds payload size to every
 gossip heartbeat.
