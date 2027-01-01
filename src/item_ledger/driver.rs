@@ -90,7 +90,7 @@ pub fn who_serves(agent: &GossipAgent, namespace: &str, name: &str) -> Option<No
     choose(&ring_of(namespace, name), serving.iter().map(|(n, c)| (n, c))).cloned()
 }
 
-/// The name whose policy (`set_capability_authz`) says who may serve: `{name}.store`. What a store advertises has its life in the name.
+/// The name whose policy (`mycelium authority capability-policy`) says who may serve: `{name}.store`. What a store advertises has its life in the name.
 fn policy_name(name: &str) -> String {
     format!("{name}{}", advert::SUFFIX)
 }
