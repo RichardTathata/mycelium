@@ -197,7 +197,7 @@ up to ten minutes of its last records read `not_linked`. They are kept, and the 
 **A look costs what is new.** The first look at a stream checks each signature; a later one checks those of new and changed records, and one at a stream in which
 nothing changed judges nothing. With 100 streams of 10,000 records each (226 MB), measured once on a desktop, optimised
 build: the first look 62 s, one with ten new records in each stream 5.8 s, one with nothing new 1.0 s; `GET /gateway/audit` over all of them judges for 3.9 s. It runs off
-the node's runtime. A checked record costs 32 bytes of memory.
+the node's runtime, one stream at a time, and what it checked the next look does not check again. A checked record costs 32 bytes of memory.
 
 ### Two branches
 
@@ -213,8 +213,16 @@ Treat it as an incident until you know the cause, and compare with the sink's co
 | somebody has its key | none of these | — |
 
 **A node without `[persistence]`** asks its peers at its start how far its log goes, and until it has that, for ten seconds at most, what it is to record waits: up to 1,024
-records. `audit()` answers `AuditSealed::Waiting` for such a record, and it is sealed in its turn. What is refused past the bound, or waits when the node stops, is in no
-log, and is counted: `audit_waiting_dropped` on `/stats`, with an `error` that names the first of them. If no peer answers in that time, the node goes on from what it has.
+records. `audit()` answers `AuditSealed::Waiting` for such a record, and it is sealed in its turn. **Only a peer that has the log ends the wait**; one that has none of it may have
+started a moment ago itself. So each start at which no peer knows the node, its first one ever too, takes the full ten seconds until the first record is in the
+log. Until then `audit_waiting` on `/stats` counts what waits, and the start ends with a `warn`: `audit: no peer sent a log of this node in 10 s`. `[persistence]` spares the node the wait.
+
+What is refused past the bound, or waits when the node stops, is in no log, and is counted: `audit_waiting_dropped` on `/stats`, with an `error` that names the first of them.
+**A crash in those ten seconds loses what waits, and nothing counts it.** A member that claims to hold more of the node's log than there is makes each such start take the ten
+seconds, and can do no more.
+
+If nobody sent the log in that time, the node goes on from what it has. Where its earlier records come after all, it writes over none of them that it holds, and says that they have
+come: `audit: earlier records of this node have come after it began its log again without them`. Peers then read two histories, or a break.
 
 **Ending a conflict you can explain.** On the node itself, name the point of the other history that the reader remembers, and say why there are two:
 
@@ -231,7 +239,7 @@ curl -s -X POST -H 'Authorization: Bearer <identity-token>' -H 'Content-Type: ap
 `mycelium audit branch --seq 4 --hash 9f86… --reason "…"` does the same. A witness's note that does not agree is such a point too.
 
 That seals a record, target `audit/branch`, with the points, the reason and who asked. It ends the conflict at every reader that remembers a point it names, or an
-earlier one that reader saw in the same history. Readers can remember different points: collect them from each, up to sixteen go in one record. **It hides nothing**:
+earlier one that reader saw in the same history. **Readers can remember different points, and no node knows them all: ask each reader for its `conflict_points`.** Up to sixteen go in one record. **It hides nothing**:
 `explained_branches` lists it from then on, and `audit_verify` answers with `explained_branch`, never with a plain yes; an evidence file's report says *explained branch at seq n*. A second history that nobody explained is a
 conflict again.
 
@@ -477,7 +485,7 @@ by design (the chain is meant to notice).
 | `doctor` or the start warns: `this node keeps an audit log and has neither [persistence] nor a peer to dial` | after a restart it would begin the log again at 0 | `[persistence]`, or a bootstrap peer |
 | an `error`: `audit: records signed with THIS NODE'S CURRENT KEY are in its log that it did not seal` | somebody has the node's key | [replace it](cert-rotation.md#2-what-happens-to-a-replaced-key) and call the old one stolen |
 | after a crash and a new key, the last records read `not_linked` | the node had not written down how far it had sealed when it crashed | keep them; compare with the sink's copy. Stop a node cleanly before giving it a new key |
-| "record N, at byte M, is not what was written", at a start or a read of a journal | the file was changed, the disk is failing, or the file has an older format | keep the file; put a good copy in its place, or move it away knowing what the node then forgets. The records before N are good |
+| "record N, at byte M, is not what was written", at a start or a read of a journal | the file was changed, the disk is failing, or the file has an older or a later format | keep the file; put a good copy in its place, or move it away knowing what the node then forgets. The records before N are good |
 | `start()` refused: "the audit history journal cannot be read" | `{base_path}/{node}/audit/history.journal` holds an entry that does not decode | keep a copy; restore the file from a backup, or remove it knowing that this node forgets what it saw, and that history under an ended key may then read `not_linked` |
 | `audit_prune_to_checkpoint()` returns 0 | no checkpoint of its own that this node remembers, under its current key | make one with `audit_checkpoint()` and prune again |
 | trail not shrinking | by design — no time-eviction of live keys | export + size the store; see §4 |

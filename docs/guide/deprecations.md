@@ -12452,6 +12452,9 @@ application's own data back through your application. **Today nothing refuses an
 the old entries and gossips them to the new fleet. What the old fleet's nodes signed is another matter: no 2.x certificate or key revocation
 counts under the new CA, and the node's audit chain does not verify any more, the old records or the new ones after them.
 
+**There is no way back on the same directory.** 2.46 and earlier, started once on a directory that 3.0 has used, cut the node's journals to nothing and run on
+([why, and how to go back](../operations/deployment.md#rolling-upgrades)). Back up before the first start of 3.0.
+
 **What you do.** Stop the whole fleet: a 2.x node and a 3.0 node do not peer. On the host that keeps the CA's key, with the
 3.0 binary:
 
@@ -13439,10 +13442,12 @@ found nothing, and was not woken again. It fires on a decision, a renewal and a 
 - **A rotation seals a record**, target `audit/key`, that puts the history under the new key.
 - **A node prunes only to a checkpoint it made and remembers**, under its current key.
 - **A start takes on nothing an older key signed for where it stands**, only what the current key links or the node wrote down that it sealed.
-- **A node without `[persistence]` waits for its log**: for up to ten seconds after a start what it is to record waits until its peers have sent it. `audit()` says so.
+- **A node without `[persistence]` waits for its log**: for up to ten seconds after a start what it is to record waits until its peers have sent it. `audit()` says so. Where no peer knows the node, as at its
+  first start, it is the full ten seconds ([the wait](../operations/audit.md#two-branches)).
 - **A second history can be explained** by the node, in its log: `POST /gateway/audit/branch`, `explain_audit_branch` ([how](../operations/audit.md#two-branches)).
 - **A node's journals carry checksums** (audit, evidence, identity, grants, rights): a byte that was changed is refused by its place, at the open or the read. A journal a 2.x node wrote
-  is refused too. A tail that a power loss left torn, or as zeros, is cut away, and a `warn` says from which byte and how much.
+  is refused too, and **a 2.x node started on 3.0's directory empties them**: back up before the upgrade
+  ([why](../operations/deployment.md#rolling-upgrades)). A tail that a power loss left torn, or as zeros, is cut away, and a `warn` says from which byte and how much.
 - **A sink is given the node's certificate records**, `AuditSink::certificate`.
 
 **Why.** A signature shows which key signed and not when. Whoever took a key could write any past with it, and the log called it verified.
