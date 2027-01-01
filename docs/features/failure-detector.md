@@ -58,7 +58,8 @@ in [`mycelium-core/src/swim.rs`](../../mycelium-core/src/swim.rs).
   holds a suspicion back from `Dead`; only the suspect clears it, by refuting it at a higher incarnation, which wins on
   every node.
 - **Only accepted frames count.** A frame the node refuses (a bad signer or signature, a removed member's), a
-  duplicate, and an anti-entropy reply are no evidence of life.
+  duplicate, and an anti-entropy reply are no evidence of life. Nor, under `[tls]`, is an unsigned certificate or identity
+  record that proves itself: anybody who holds it can send it.
 - **Another member's `Dead`** about a member this node accepted a frame from within its own stretched suspicion
   timeout is held as this node's own suspicion — its links kept, no `Dead` re-gossiped on its account — and decided
   under the same bound; without such a frame it is applied, and a removed member's is never held.

@@ -1530,14 +1530,14 @@ pub async fn handle_connection(
                 let said_by = Some(update.sender);
                 if !admitted(&task_ctx, &hlc, crate::bounds::StampDoor::Data, update.timestamp, said_by) {
                     // Passed on as any other: another node's clock may say otherwise, and this one may be the slow one.
-                    stamp_alive(&task_ctx, update.sender);
+                    if let Some(sender) = said_by { stamp_alive(&task_ctx, sender); }
                     forward_data(&mut recv_buf, &update, max_ttl, n_shards, &gossip_txs, &kv_state.dropped_frames, &peer_addr);
                     continue;
                 }
                 if intern_keys { update.key = intern_key(update.key, intern_max_keys); }
                 // Apply (running the `sys/` tripwire), then persist (persistence.rs durability
                 // invariant 1). A gossip frame carries its originator's hash.
-                stamp_alive(&task_ctx, update.sender);
+                if let Some(sender) = said_by { stamp_alive(&task_ctx, sender); }
                 #[cfg(feature = "tls")]
                 let record = if identity_frame == IdentityFrame::Exempt { certificate_path(&update.key) } else { None };
                 // Said before the record is applied, for a frame its node signed that another connection reads meanwhile.

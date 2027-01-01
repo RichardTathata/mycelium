@@ -2386,7 +2386,10 @@ async fn only_a_self_authenticating_sealed_identity_is_exempt_from_the_refusal()
     let known_sk = SigningKey::from_bytes(&[78u8; 32]);
     let other_sk = SigningKey::from_bytes(&[79u8; 32]);
     let (tls, dir) = test_tls_identity("identity-exempt", &me);
-    let opts = HandlerOpts { tls: Some(tls), peer_keys: vec![(known.clone(), vec![known_sk.verifying_key().to_bytes()])], ..Default::default() };
+    let health = Arc::new(mycelium_core::swim_health::SwimHealth::new());
+    let far_senders = [7480, 7481].map(|port| NodeId::new("127.0.0.1", port).unwrap());
+    health.sync_watch(&[fresh.id_hash(), known.id_hash(), far_senders[0].id_hash(), far_senders[1].id_hash()]);
+    let opts = HandlerOpts { tls: Some(tls), swim_health: Arc::clone(&health), peer_keys: vec![(known.clone(), vec![known_sk.verifying_key().to_bytes()])], ..Default::default() };
     let bounds = Arc::clone(&opts.bounds);
     let _ = spawn_handler_with(reader, Arc::clone(&store), Arc::new(papaya::HashMap::new()), tx,
                                Arc::new(ShardedSeen::new(N_GOSSIP_SHARDS)), GossipConfig::default().default_ttl, opts);
@@ -2432,7 +2435,7 @@ async fn only_a_self_authenticating_sealed_identity_is_exempt_from_the_refusal()
     // Such a record says nothing of who sent the frame, or when: two of them from two made-up senders, stamped a year ahead, are refused and are no sign that
     // this node's clock is behind. Seen failing first: it said so.
     for (i, seed) in [80u8, 81].into_iter().enumerate() {
-        let (sk, node) = (SigningKey::from_bytes(&[seed; 32]), NodeId::new("127.0.0.1", 7480 + i as u16).unwrap());
+        let (sk, node) = (SigningKey::from_bytes(&[seed; 32]), far_senders[i].clone());
         let mut far = send(format!("sys/identity-signed/{node}"), sealed_record(&[sk.verifying_key().to_bytes()], &sk), false, &node);
         let WireMessage::Data(u) = &mut far else { unreachable!() };
         u.timestamp = crate::hlc::pack(mycelium_core::sim_seam::wall_now_ms() + 365 * 86_400_000, 0);
@@ -2440,6 +2443,9 @@ async fn only_a_self_authenticating_sealed_identity_is_exempt_from_the_refusal()
     }
     poll_until(|| bounds.kv_stamps_refused() == 2, 1000).await;
     assert_eq!((bounds.kv_stamps_refused(), bounds.clock_behind()), (2, false), "made-up senders say nothing about this node's clock");
+    // Nor that the node it names is alive: whoever keeps the record of a dead node can send it. Seen failing first: all four were heard.
+    let heard: Vec<_> = [&fresh, &known, &far_senders[0], &far_senders[1]].into_iter().filter(|n| health.last_heard(n.id_hash()).is_some()).collect();
+    assert!(heard.is_empty(), "taken for alive by a record that anybody can send: {heard:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
