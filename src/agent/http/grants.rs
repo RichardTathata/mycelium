@@ -1771,6 +1771,8 @@ mod refusal_bound_tests {
         let relay = ResolvedPrincipal { principal: "token:fleet/relay".into(), scopes: vec!["grant:relay".into()], subject_token: None };
         let seen = Arc::new(Mutex::new(Vec::new()));
         let answer = {
+            // Never the default: with one subscriber alone another test's thread can switch a log line off for all (test_util's `Warnings`).
+            let _second = tracing::Dispatch::new(Capture(Arc::default()));
             let _guard = tracing::subscriber::set_default(Capture(Arc::clone(&seen)));
             decision_actor(&a.task_ctx, Some(&relay), "token:fleet/forecaster", "r1", "issue", None, None, Some(&signed), None).await
         };
