@@ -12,7 +12,7 @@
 //! - A write that was under way when the doors shut is reported when it is done, whatever the role is by then.
 //! - [`StoreDriver::stop`] shuts the doors, waits for the writes under way, sends the mirrors what they do not have yet, all of
 //!   that for [`STOP_MS`] at most, and withdraws the advertisement. The companion is told of the shut doors first, so that no caller waits at a
-//!   store that stops; and the node goes on answering for [`STILL_MS`], since callers that have not heard of it yet still ask here.
+//!   store that stops; and the node goes on answering for `STILL_MS`, since callers that have not heard of it yet still ask here.
 //!
 //! # What it does not
 //!
@@ -76,7 +76,7 @@ async fn ask_who_is_there(agent: Arc<GossipAgent>, mut shutdown: watch::Receiver
 }
 
 /// The node that serves the store `name` of `namespace`, as far as this node sees: for a caller that holds no store of it. By
-/// advertisements that are fresh by the clocks of both, as every capability is resolved, and of nodes that the [policy](policy_name) admits.
+/// advertisements that are fresh by the clocks of both, as every capability is resolved, and of nodes that the policy admits.
 pub fn who_serves(agent: &GossipAgent, namespace: &str, name: &str) -> Option<NodeId> {
     let fresh = |node: &NodeId, cap: &Capability| agent.capabilities().resolve(&crate::CapFilter::new(namespace, &*cap.name)).iter().any(|(n, _)| n == node);
     let serving: Vec<(NodeId, Claim)> = entries_of(&agent.task_ctx.kv_state, namespace, |n| advert::is_of(name, n))

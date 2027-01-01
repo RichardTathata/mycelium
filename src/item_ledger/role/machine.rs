@@ -151,11 +151,11 @@ pub enum Input<B> {
 pub struct Look {
     /// Every other node whose advertisement counts now, and how often it has been seen to be written.
     pub others: Vec<(NodeId, Claim, u64)>,
-    /// Another node was heard in this run, or there is none to hear ([`election::has_peers`](crate::election::has_peers)).
+    /// Another node was heard in this run, or there is none to hear (`election::has_peers`).
     pub heard: bool,
     /// There is none to hear.
     pub alone: bool,
-    /// How long a first view has to settle, as things are now ([`election::settle`](crate::election::settle)).
+    /// How long a first view has to settle, as things are now (`election::settle`).
     pub settle_ms: u64,
     /// This node finds its own advertisement, of its present life. If not, that it sees nobody says nothing.
     pub sees_itself: bool,
