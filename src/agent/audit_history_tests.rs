@@ -188,7 +188,7 @@ fn a_record_in_between_detaches_nothing() {
     let mut link = chain(end(&r), &[(&new, T + 5)]).remove(0).record;
     link.seq = 3;
     let link = SignedAuditRecord::sign(link, fleet(), &new.0).unwrap();
-    let j = judge_with(&node(), [r, between, vec![link]].concat(), &[], &keys, &[]);
+    let j = judge_with(&node(), [r, between, vec![link]].concat(), &[], &keys, &[], &[]);
     assert_eq!(names(&j), ["linked_by_current_key", "linked_by_current_key", "not_linked", "current_key"]);
     assert_eq!(j.tips.iter().map(|t| t.seq).collect::<Vec<_>>(), [3]);
 }

@@ -74,7 +74,7 @@ async fn a_stream_three_have_noted_is_owed_no_more() {
     let now = T + 10_000;
     let r = chain(None, &[(&k, T), (&k, T + 1_000)]);
     let keys = || signers(vec![k.signer(1, AuditKeyState::Current, None)]);
-    let of = |r: &[SignedAuditRecord], notes: &[WitnessNote]| owed(&a.task_ctx, &node(), &judge_with(&node(), r.to_vec(), &[], &keys(), &[], &[]), notes, now).map(|o| (o.tip.0, o.age_ms));
+    let of = |r: &[SignedAuditRecord], notes: &[WitnessNote]| unnoted(&a.task_ctx, &node(), &judge_with(&node(), r.to_vec(), &[], &keys(), &[], &[]), notes).and_then(|u| owed(&a.task_ctx, &node(), u, now)).map(|o| (o.tip.0, o.age_ms));
     let by = |n: u16, i: usize| says(n, &r[i], T);
     let none = of(&r, &[]);
     let two_and_a_half = of(&r, &[by(1, 1), by(2, 1), by(3, 0)]);
