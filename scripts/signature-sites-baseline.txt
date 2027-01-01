@@ -94,6 +94,7 @@
 1 src/federation/pinning.rs rustls::crypto::verify_tls13_signature  # the TLS handshake's signature, in rustls's format
 12 src/lib_tests.rs ed25519_dalek::Signer::sign
 2 src/lib_tests.rs mycelium_core::sig::forge::raw  # records of other kinds and an unframed message, signed by hand to see them refused
+1 src/lib_tests.rs mycelium_core::unenveloped::sign_kv_update  # one write of a peer's under a stranger's signature, to show that a record which proves itself is taken, and once
 1 src/mandate/grant.rs mycelium_core::sig::forge::raw  # a grant signed bare, without the envelope, is refused
 3 tests/fixtures/sig-v3/generate.py .sign  # makes the vectors, with OpenSSL: the envelope's, and AgentFacts records in this form and in the refused 2.x one
 1 tests/fixtures/sig-v3/generate.py openssl  # makes the envelope's vectors, with OpenSSL
