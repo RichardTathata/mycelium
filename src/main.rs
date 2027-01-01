@@ -152,7 +152,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 }
 
 async fn run(config: GossipConfig, trace: Option<Arc<mycelium::decision::DecisionSink>>) -> Result<(), Box<dyn Error>> {
-    let node_id = NodeId::new(&config.bind_address, config.bind_port)?;
+    let node_id = config.node_id()?;
 
     let agent = Arc::new(GossipAgent::new(node_id, config));
     // A recording carries the decision trace (plan I6): attached before start(), written into the

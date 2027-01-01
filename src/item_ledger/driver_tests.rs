@@ -1173,6 +1173,15 @@ fn a_policy_on_the_stores_name_says_who_may_serve() {
         assert_eq!((a.stand(), b.stand(), asked(&b)), (Stand::Serving, Stand::Mirror, Some(a.id.clone())), "no member shuts a store out");
     }
     assert!([&a, &b].iter().all(|n| n.shop.warned.lock().unwrap().iter().all(|w| !matches!(w, Warning::MayNotServe | Warning::OldPolicy { .. }))));
+    // A listed authority signed this one, and dated it ahead: until then, or until it signs another, nobody may serve, and each serves its own callers
+    let early = policy_by(7, b.agent.fleet_id().unwrap(), ("shop", "orders.store"), &[], mycelium_core::sim_seam::wall_now_ms() + 3_600_000);
+    {
+        let _in = b.runtime.as_ref().unwrap().enter();
+        assert!(b.agent.kv().set(early.path(), early.encode()));
+    }
+    wait("each takes the role for itself", || asked(&a).is_none() && asked(&b).is_none() && a.stand() == Stand::Serving && b.stand() == Stand::Serving);
+    policy("orders.store", &[], 500);
+    wait("one again, by a policy in force", one_again);
     policy("orders.store", &["operator"], 1_000);
     wait("one that may not serve is not asked", || asked(&b).is_none());
     wait("nor followed", || b.stand() == Stand::Serving);

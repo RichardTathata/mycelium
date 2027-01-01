@@ -88,10 +88,12 @@ To spread deliberately, add a `topologySpreadConstraint` or pod anti-affinity to
 Deliberately minimal — [`docs/operations/production-readiness.md`](../../docs/operations/production-readiness.md)
 is the gate. Notably:
 
-- **No TLS.** Nodes gossip unauthenticated (as the scale harness does). Production needs the `tls`
-  feature with a mounted `auto_cert_dir` — see [`cert-rotation.md`](../../docs/operations/cert-rotation.md).
-  The node image would need a build with `--features tls` and a code/config path setting `cfg.tls`
-  (there is no `GOSSIP_*` env var for the cert dir).
+- **No TLS.** Nodes gossip unauthenticated, and the manifests say so: a node refuses to run a plaintext mesh beyond one
+  machine, and `GOSSIP_ALLOW_PLAINTEXT_MESH` in each of them waives that. In production remove it and mount a certificate
+  for each node: make the CA with `mycelium tls ca`, issue each node's with `mycelium tls issue`, and name them with
+  `GOSSIP_TLS_CA_CERT_PEM`, `GOSSIP_TLS_CERT_PEM` and `GOSSIP_TLS_KEY_PEM`
+  ([`cert-rotation.md`](../../docs/operations/cert-rotation.md)). A certificate names the node by its address and port, so
+  a pod needs an address that stays.
 - **No persistence.** No `volumeClaimTemplates` — WAL and node identity are ephemeral, so a
   restarted pod rejoins as a fresh node. For durable identity/state, add a PVC per the deployment
   guide's "persistent identity + WAL volume" note.

@@ -531,6 +531,13 @@ pub trait ActionEvaluator: Send + Sync + 'static {
         None
     }
 
+    /// The widest [`HistoryScope`] at which this policy counts, or `None` if it limits nothing. A node whose policy counts
+    /// across the fleet needs `[persistence]`, and `start()` refuses it without: what it told the fleet must outlive its
+    /// restart. An evaluator that wraps another forwards this too.
+    fn counts_at(&self) -> Option<HistoryScope> {
+        None
+    }
+
     /// Decide with the actor's history beside the envelope. **What the seam calls.**
     ///
     /// The default ignores it and calls [`evaluate`](Self::evaluate), so an evaluator that decides on the
@@ -2207,6 +2214,11 @@ impl ActionEvaluator for ReferenceEvaluator {
             // still applies, and a view it had to cut says it is incomplete.
             max_entries: usize::MAX,
         })
+    }
+
+    fn counts_at(&self) -> Option<HistoryScope> {
+        let scopes = || self.allowances.iter().filter_map(|r| r.limit).map(|l| l.scope);
+        scopes().find(|s| *s != HistoryScope::EnforcementPoint).or_else(|| scopes().next())
     }
 
     fn evaluate(&self, env: &ActionEnvelope) -> Decision {

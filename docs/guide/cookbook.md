@@ -33,7 +33,8 @@ Pick the crate ([repo README](../../README.md#which-crate--mycelium-vs-mycelium-
 `mycelium-core` (Layers I+II only). Then:
 
 ```rust
-let agent = Arc::new(GossipAgent::new(NodeId::new("0.0.0.0", 7946)?, cfg));
+// Beyond one machine: cfg.bind_address and this id are the machine's own address, and cfg.tls is set.
+let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", 7946)?, cfg));
 agent.start().await?;
 // … use agent.kv(), agent.mesh(), agent.capabilities(), agent.consensus(), agent.service() …
 agent.shutdown().await;

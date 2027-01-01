@@ -146,6 +146,9 @@ against the generated CA completes a real handshake and gets `/health` 200; a pl
 
 ## Shared-responsibility note
 
+**A gateway on loopback behind a proxy is as open as the proxy makes it, and the node does not see that.** It reads `http_addr`, so it starts on loopback with no credential, and with `/a2a` and no action evaluator, which it
+refuses elsewhere. Configure both before you put a proxy in front.
+
 Encryption-in-transit for the gateway is **Shared**: Mycelium provides native TLS *or* you terminate
 with a proxy — pick one; do not leave the gateway plaintext on a routable interface. See the
 [shared-responsibility matrix](shared-responsibility-matrix.md).

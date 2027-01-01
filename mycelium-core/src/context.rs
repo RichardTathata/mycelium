@@ -361,6 +361,23 @@ impl CoreCtx {
         self.key_standing.is_revoked(node, key) || self.removed.is_key_removed(key)
     }
 
+    /// **Whether `node` is of this fleet, by what this node holds**: by its certificate record; or, before that has come, by the certificate it shows on the
+    /// connection that this node has dialled to it, for as long as it stands. That one is asked each time for what a record would be: it names `node`, this node's roots
+    /// hold it valid at `now_ms`, and its key is neither ended nor a removed member's.
+    #[cfg(feature = "tls")]
+    pub fn standing_of(&self, node: &NodeId, now_ms: u64) -> crate::swim::Standing {
+        use crate::swim::Standing;
+        if !self.trusted_keys(node).is_empty() { return Standing::Known; }
+        let (Some(tls), Some(der)) = (self.tls.get(), crate::writer::certificate_shown(self.control_lane.data_writers(), node)) else { return Standing::Stranger };
+        let holds = crate::tls::cert_identity(&der).is_some_and(|id| {
+            id.node_uris.contains(&crate::tls::node_uri(node))
+                && !self.removed.is_node_removed(node)
+                && !self.is_key_revoked(node, &id.key)
+                && self.key_standing.end_of(node, &id.key).is_none()
+        }) && tls.verify_member_cert_at(&der, now_ms).1;
+        if holds { Standing::Linked } else { Standing::Refused }
+    }
+
     /// Has `node` retired `key`, and never called it stolen? A frame under it is refused as one under any revoked key is, and
     /// is no sign of a theft: the last writes before a rotation can arrive after the record that ends their key.
     pub fn is_key_retired(&self, node: &NodeId, key: &[u8; 32]) -> bool {

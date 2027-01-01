@@ -112,6 +112,8 @@ pub struct SwimHealth {
     suspicion_ms: AtomicU64,
     held_by_traffic: AtomicU64,
     gossiped_dead_held: AtomicU64,
+    /// The table whose health this is, for [`Self::certified`].
+    table: std::sync::OnceLock<std::sync::Weak<crate::swim::SwimState>>,
 }
 
 impl Default for SwimHealth {
@@ -128,6 +130,7 @@ impl Default for SwimHealth {
             suspicion_ms: AtomicU64::new(0),
             held_by_traffic: AtomicU64::new(0),
             gossiped_dead_held: AtomicU64::new(0),
+            table: std::sync::OnceLock::new(),
         }
     }
 }
@@ -135,6 +138,19 @@ impl Default for SwimHealth {
 impl SwimHealth {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The table to tell when a certificate record has been judged. Call once; a second call is ignored.
+    pub fn set_table(&self, table: &std::sync::Arc<crate::swim::SwimState>) {
+        let _ = self.table.set(std::sync::Arc::downgrade(table));
+    }
+
+    /// **This node trusts `node` by its certificate record from now on.** If SWIM holds it alive it is listed at once, not at the next period: what came with the record is passed on next, and
+    /// whoever reads that may call `node` by way of this node, which then has to know a way there.
+    pub fn certified(&self, node: &crate::node_id::NodeId) {
+        if let Some(table) = self.table.get().and_then(std::sync::Weak::upgrade) {
+            table.admit_if_alive(node);
+        }
     }
 
     /// Record the configured suspicion timeout (the prober does, at start).

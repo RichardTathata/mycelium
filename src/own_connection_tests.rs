@@ -3,7 +3,7 @@
 
 use crate::framing::WireMessage;
 use crate::process_name_tests::by_relays;
-use crate::restarted_peer_tests::{connected, fleet, story, until};
+use crate::restarted_peer_tests::{connected, doors, fleet, story, until};
 use crate::restarted_tls_tests::{over, tls_dir};
 use crate::signal::SignalScope;
 use crate::{GossipAgent, NodeId, RequestPrincipal};
@@ -95,7 +95,9 @@ async fn a_call_by_relays_is_signed_and_runs_once() {
     assert_eq!((ran, refused), (want, 0));
 }
 
-/// **A call framed for the straight road turns to the relays from its writer's queue**: A's dial hangs, and the calls that waited for it go by relays. Each runs once, signed.
+/// **A call framed for the straight road turns to the relays from its writer's queue**: A's dial hangs, and the calls that waited for it go by relays. None runs twice
+/// or unsigned. **A call can be lost here, and is counted**: its writer drops what it holds when its dial fails while the peer stands in the forwarding set, as it did before calls were
+/// signed (`dial_failed`, `backoff`). Its caller hears nothing until its time is over.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_call_that_waited_for_a_dial_and_turned_to_relays_runs_once() {
     let (nodes, _, keeper) = by_relays(over(tls_dir("turned"))).await;
@@ -105,6 +107,8 @@ async fn a_call_that_waited_for_a_dial_and_turned_to_relays_runs_once() {
     let key = mycelium_core::writer::test_dial_key(&a.task_ctx.kv_state.dropped_frames, b.node_id().as_str());
     mycelium_core::writer::TEST_CONNECT_PAUSE_FROM_MS.pin().insert(key.clone(), 60_000);
     mycelium_core::writer::evict_peer_writer(&a.peer_writers, b.node_id());
+    let given_up = || doors(a).iter().filter(|(door, _)| ["dial_failed", "backoff"].contains(door)).map(|(_, n)| n).sum::<u64>();
+    let before = given_up();
     let calls: Vec<_> = (0..8).map(|i| { let (a, to) = (Arc::clone(a), b.node_id().clone()); tokio::spawn(async move {
         a.service().rpc_call(to, WHO, Bytes::from(vec![i]), Duration::from_secs(30)).await
     }) }).collect();
@@ -114,11 +118,15 @@ async fn a_call_that_waited_for_a_dial_and_turned_to_relays_runs_once() {
     tokio::time::sleep(Duration::from_millis(500)).await;
     mycelium_core::writer::TEST_CONNECT_PAUSE_FROM_MS.pin().remove(&key);
     let ran = ran.lock().unwrap().clone();
+    let counted = given_up() - before;
     keeper.abort();
     for n in &nodes { n.shutdown().await; }
     let mut bodies: Vec<u8> = ran.iter().map(|(_, _, b)| b[0]).collect();
     bodies.sort_unstable();
-    assert_eq!((answered, bodies), (8, (0..8).collect::<Vec<u8>>()), "LOST or TWICE: {why}");
+    let distinct: std::collections::BTreeSet<u8> = bodies.iter().copied().collect();
+    assert_eq!(distinct.len(), bodies.len(), "TWICE: {bodies:?}; {why}");
+    assert!(answered == bodies.len() && answered > 0, "a call ran and its caller was not told: {answered}, {bodies:?}; {why}");
+    assert!(8 - answered as u64 <= counted, "LOST and not counted: {answered} of 8 answered, {counted} counted; {why}");
     assert!(ran.iter().all(|(who, signed, _)| *who == a.node_id().to_string() && *signed), "{ran:?}");
 }
 

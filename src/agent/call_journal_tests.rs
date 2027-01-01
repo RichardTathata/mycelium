@@ -367,6 +367,38 @@ fn handle(principal: &str, id: &str) -> CallHandle {
     CallHandle { door: "mcp", principal: principal.into(), names: ["s".into(), id.into()] }
 }
 
+/// **A file that drops calls says by when**, for a start whose clock was set back since: that time outlives every call, and the newest alone is kept. While a leap
+/// of the clock is not believed it is two: until when calls from before went, and until when those that came after. A start takes the one it can
+/// believe. Seen failing without the line.
+#[tokio::test]
+async fn a_file_that_drops_calls_says_by_when() {
+    use crate::mandate::Moment;
+    let dir = test_dir(&format!("journal-{}", crate::test_util::alloc_port()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = dir.join("issued.journal");
+    let target = NodeId::new("127.0.0.1", 4_000).unwrap();
+    let j = CallJournal::default();
+    j.open(&path, 1_000, 10);
+    let many = |from: usize, at_ms: u64, until_ms: u64| { let (j, target) = (&j, &target); async move {
+        for n in from..from + 1_100 { j.issued(&format!("c{n}"), target, tag(), at_ms, until_ms, None).await.unwrap(); }
+    } };
+    let says = || super::grant_journals::readings(&path);
+    many(0, 1_000, 2_000).await;
+    j.trim(0, 5_000, 10).await;
+    let once = says();
+    many(1_100, 5_001, 6_000).await;
+    j.trim(0, 7_000, 10).await;
+    let again = says();
+    many(2_200, 90_000, 91_000).await;
+    j.issued("before", &target, tag(), 7_500, 80_000, None).await.unwrap();
+    j.trim(0, Moment { forget_ms: 8_000, leapt_ms: 90_000, ..95_000.into() }, 10).await;
+    let mut leapt = says();
+    leapt.sort_unstable();
+    drop(j.close());
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!((once, again, leapt), (vec![5_000], vec![7_000], vec![7_500, 8_000, 95_000]), "the last with the call from before, which is kept");
+}
+
 /// **What the file gives back, and what it does not**: a call whose window has not ended, with its provider, its cancel and its name;
 /// not one that ended, not an entry of a later form, which is counted and named by the doctor; and a name joined or split
 /// another way is another name. A rewrite keeps the same and the salt.

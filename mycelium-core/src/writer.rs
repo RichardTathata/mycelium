@@ -319,6 +319,9 @@ pub struct PeerLink {
     /// says something only while the writer backs off: every failure sets it before `backing_off`, and a connection leaves
     /// it. Cleared there, a frame routed between the two stores met a writer backing off from a peer that is not gone.
     gone:    AtomicBool,
+    /// The certificate the peer showed on the connection that stands, or on the last one.
+    #[cfg(feature = "tls")]
+    shown:   arc_swap::ArcSwapOption<Vec<u8>>,
     /// Whether the link was opened to call a peer outside the forwarding set: it closes after [`CALLED_IDLE`].
     called:  AtomicBool,
     /// The gap the last failed dial set, for the tests.
@@ -970,7 +973,8 @@ pub async fn run_peer_writer(
                 tls_connect(s, &peer, &tls).await.map_err(|e| {
                     cut.store(cut_off(e.kind()), std::sync::atomic::Ordering::Relaxed);
                     nobody.store(cut_off(e.kind()) && !was_cut, std::sync::atomic::Ordering::Relaxed);
-                    format!("TLS handshake to {peer} failed: {e}")
+                    let hint = if cut_off(e.kind()) { ". It closed the connection without an answer, as a node that is stopping does, or one without [tls]" } else { "" };
+                    format!("TLS handshake to {peer} failed: {e}{hint}")
                 })
             };
             // `None`: shutdown or eviction interrupted the connect, with the frame in hand never sent (row 7).
@@ -1016,6 +1020,8 @@ pub async fn run_peer_writer(
                     #[cfg(feature = "tls")]
                     {
                         session = gs.peer_cert_der().map(|der| (judged_at, der));
+                        // Before `connected`, by which a reader knows that it is this connection's.
+                        link.shown.store(session.as_ref().map(|(_, der)| Arc::new(der.clone())));
                     }
                     // This node's certificate record goes first: the peer trusts this node's key by it alone, and refuses
                     // every signed frame, vote and call that comes before it. On a control lane too: a call can leave on one
@@ -1332,6 +1338,15 @@ impl Stop {
     fn fate_unknown(held: crate::outbound::Held, unknown: usize) -> Self {
         Self { unknown, _held: Some(held), ..Self::default() }
     }
+}
+
+/// The certificate `peer` shows on the connection that this node has dialled to it, while that stands. The handshake has verified that the fleet's CA issued
+/// it, as of then; not whom it names.
+#[cfg(feature = "tls")]
+pub fn certificate_shown(writers: &papaya::HashMap<NodeId, WriterEntry>, peer: &NodeId) -> Option<Arc<Vec<u8>>> {
+    let writers = writers.pin();
+    let e = writers.get(peer).filter(|e| e.is_live() && e.connected.load(Ordering::Acquire))?;
+    e.link.shown.load_full()
 }
 
 /// Peer writer map entry. Keeps writer lifecycle co-located with peer state, bounding the

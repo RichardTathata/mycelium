@@ -40,6 +40,9 @@ program starts again.
 Requires Python ≥ 3.10 and a running Mycelium node whose gateway mounts the
 `mycelium-reason` routes (see the `reason_node` example in that crate).
 
+On your own machine the node needs nothing more. Beyond it, and in a container, a node starts only with a certificate and an address of
+its own ([where the node runs](../mycelium-py/README.md#where-the-node-runs)).
+
 ## Reaching the gateway
 
 `MyceliumCheckpointSaver(host, port, *, timeout=30.0, serde=None, token=None, scheme="http", ca_file=None,

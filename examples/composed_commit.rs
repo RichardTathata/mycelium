@@ -140,6 +140,8 @@ async fn main() {
         tls.auto_cert_dir = cert_dir.clone();
         tls
     });
+    // What this node decides must outlive its restart: without a directory it does not start.
+    cfg.persistence = Some(mycelium::PersistenceConfig::new(cert_dir.join("kv")));
     let agent = Arc::new(GossipAgent::new(me.clone(), cfg));
     let resource = format!("tool:ledger.record@{me}");
 

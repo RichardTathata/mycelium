@@ -32,6 +32,8 @@ services:
     container_name: afn-coordinator
     hostname: coordinator
     environment:
+      # gossip without TLS, which a node refuses beyond one machine unless this says it is meant: this network is private
+      GOSSIP_ALLOW_PLAINTEXT_MESH: "1"
       MYCELIUM_PEERS:      ""         # this node is the gossip seed — no upstream peers
       MYCELIUM_HTTP_PORT:  "8300"
       MYCELIUM_TUPLE_ROLE: "primary"  # hosts the pipeline tuple space (pull mode)
@@ -53,6 +55,7 @@ services:
       context: ../..
       dockerfile: examples/fluid_pipeline/worker/Dockerfile
     environment:
+      GOSSIP_ALLOW_PLAINTEXT_MESH: "1"
       MYCELIUM_PEERS:      "coordinator:57000"
       MYCELIUM_HTTP_PORT:  "8300"
       MYCELIUM_TUPLE_ROLE: "client"   # tuple ops route via RPC to the primary

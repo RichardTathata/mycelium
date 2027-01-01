@@ -19,8 +19,8 @@ queues each one and goes on to its next frame instead of waiting for that record
 
 ## When to use it, and when not
 
-- **Use it when** a node's data or its votes must survive a restart: an electorate member needs it, and the secure
-  profile requires `Flush`.
+- **Use it when** a node's data or its votes must survive a restart: a node that votes in an electorate, decides
+  grants or counts for the fleet does not start without it, and the secure profile requires `Flush`.
 - **Not when** you need replication to survive the loss of the node's disk: persistence is local, and other nodes
   hold copies only as gossip and anti-entropy deliver them ([durability receipts](durability-receipts.md)).
 
@@ -40,7 +40,14 @@ CI's two-domains job starts, sets `[persistence]` with `sync_mode = "Flush"`.
   log to answer, five seconds by default. Raise it for a large store, whose snapshots
   hold every write behind them ([sizing](../operations/tuning.md#wal-ack-timeout-sizing)), and on a disk known to be slow; raise the
   clients' own timeouts with it.
-- A directory that cannot be created, or one another process owns, refuses the start by name.
+- **A node whose word others act on after it has restarted does not start without the table**: one that `consensus_electorate`
+  tells which electorate it votes in, one that issues call mandates (`gateway_mint_call_mandates`), one with an execution
+  authority, one whose gateway issues grants (`gateway_consent_principals`, or a token with the scope `grant:issue` beside an evaluator), and one whose policy counts across the fleet (`HistoryScope::FleetConsensus`, `FleetTally`). The refusal says
+  which (`a_node_that_decides_for_others_does_not_start_without_persistence`). Not seen, and so not refused: that an OIDC role may issue grants. A token that may do everything, beside an evaluator, is warned
+  about, at the start and by `mycelium doctor`. Attached after the start, it is a warning. An
+  electorate that the node learns of later is refused at each door ([electorates](consensus-electorates.md)).
+- A directory that cannot be created, or one another process owns, refuses the start by name. So does a
+  `<base_path>/<node>/` that holds files and nothing a node writes: it is somebody else's, and nothing in it is touched.
 - **Never start 2.x on a directory that 3.0 has used**: it empties the journals in it. Back the directory up before the upgrade
   ([upgrades](../operations/deployment.md#rolling-upgrades)).
 - `a_torn_wal_tail_is_repaired_at_start_before_the_first_acknowledged_append`, in
@@ -80,6 +87,11 @@ what the store applied, `quorum_evidence_the_store_refuses_at_its_cap_is_not_app
   the sync is refused, an acceptor does not vote. The records keep their place in the log and are written when the disk
   answers ([durability receipts](durability-receipts.md)). Not bounded: the snapshot `start()` waits for, whose length is the
   store's, and the connection readers' wait at the lead below, which is backpressure on peers.
+- **A node without the table that is asked to vote forgets its votes at a restart**, and then a second value can be decided where the first stood. A proposal to the whole cluster asks every node that runs a
+  consensus listener, which none can know at its start, so it is not refused: the node says so at its first vote and counts each, `consensus_votes_without_persistence` on `/stats`. Give each node that
+  votes the table, or name an electorate with fixed members, in which a node without it does not vote.
+- **`base_path` is the node's user's alone to write.** The node follows links there, a link to a data volume for one, so whoever else can write in it decides what the node reads and overwrites.
+- **A node's directory bears its name**, its address and port. One whose address changes, as a container's may, begins with an empty directory: give it an address that stays (`advertise_address`).
 - **Not built:** directory fsync is assumed honoured (ext4, XFS, btrfs); on macOS `fsync` does not force the drive's
   write cache, so a laptop is development only; a plain `set` under `Flush` logs a writer failure rather than
   returning it, and a receipt is the way to ask ([deployment § Persistence modes](../operations/deployment.md#persistence-modes));

@@ -560,6 +560,16 @@ impl<'a> Replies<'a> {
         copy.0
     }
 
+    /// Hear a further reply to a copy sent before under `nonce`, whose first reply has been read. Nothing, where another call has drawn the number since.
+    pub(crate) fn hear_again(&mut self, nonce: u64) {
+        let registration = REGISTRATIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut pending = self.ctx.rpc_pending.lock().unwrap_or_else(|e| e.into_inner());
+        pending.entry(nonce).or_insert_with(|| (self.target.clone(), super::ReplyTo::Every(self.tx.clone()), registration, mycelium_core::sim_seam::mono_now_ns(), 0));
+        drop(pending);
+        // Another's entry has another registration, and is left alone when this is dropped.
+        self.copies.push((nonce, registration));
+    }
+
     /// The next reply, and which copy it answers. Waits for ever where none comes. Cancel-safe.
     pub(crate) async fn next(&mut self) -> (usize, Result<Bytes, RpcError>) {
         loop {

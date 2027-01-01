@@ -743,43 +743,46 @@ async fn call_for_alice(g: &GossipAgent, to: &NodeId, kind: &'static str, within
     }
 }
 
-/// **A gateway's first call to a provider that has just joined is served** (#753). The provider joins through a third node,
+/// **A gateway's first call to a provider that has just joined is served** (#753), with SWIM and without. The provider joins through a third node,
 /// and the gateway calls the moment it knows it for one it may send to: the call can cross the third node before the
-/// provider has pulled the gateway's certificate record.
+/// provider has pulled the gateway's certificate record, and the third node has to have listed the provider by then, or nobody knows a way to it.
 ///
-/// Seen failing first: refused `unknown_signer` in about half the rounds.
+/// Seen failing first: refused `unknown_signer` in about half the rounds; and lost, where the third node listed the provider at SWIM's next period only.
 #[cfg(feature = "gateway")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_gateways_first_call_to_a_provider_that_has_just_joined_is_served() {
-    let dir = fresh("first-call");
-    let mk = |boot: Vec<NodeId>| {
-        let (id, mut cfg) = over(&dir.join("tls"));
-        cfg.bootstrap_peers = boot;
-        cfg.reconnect_backoff_secs = 1;
-        (id.clone(), GossipAgent::new(id, cfg))
-    };
-    let (ir, r) = mk(vec![]);
-    let (_, g) = mk(vec![ir.clone()]);
-    r.start().await.unwrap();
-    g.start().await.unwrap();
-    let met = within(20, || r.connected_peers().contains(g.node_id()) && g.connected_peers().contains(&ir)).await;
-    let mut answers = Vec::new();
-    let mut joined = Vec::new();
-    for _ in 0..6 {
-        let (ip, p) = mk(vec![ir.clone()]);
-        let ran = serve_counted(&p, "first.call", b"served");
-        p.start().await.unwrap();
-        let known = within(20, || super::gateway_caller::gateway_sends_to(&g.task_ctx, &ip)).await;
-        let answer = call_for_alice(&g, &ip, "first.call", Duration::from_secs(20)).await;
-        answers.push((known, answer, ran.load(std::sync::atomic::Ordering::SeqCst)));
-        joined.push(p);
+    for swim in [true, false] {
+        let dir = fresh("first-call");
+        let mk = |boot: Vec<NodeId>| {
+            let (id, mut cfg) = over(&dir.join("tls"));
+            cfg.bootstrap_peers = boot;
+            cfg.reconnect_backoff_secs = 1;
+            cfg.swim_failure_detector = swim;
+            (id.clone(), GossipAgent::new(id, cfg))
+        };
+        let (ir, r) = mk(vec![]);
+        let (_, g) = mk(vec![ir.clone()]);
+        r.start().await.unwrap();
+        g.start().await.unwrap();
+        let met = within(20, || r.connected_peers().contains(g.node_id()) && g.connected_peers().contains(&ir)).await;
+        let mut answers = Vec::new();
+        let mut joined = Vec::new();
+        for _ in 0..6 {
+            let (ip, p) = mk(vec![ir.clone()]);
+            let ran = serve_counted(&p, "first.call", b"served");
+            p.start().await.unwrap();
+            let known = within(20, || super::gateway_caller::gateway_sends_to(&g.task_ctx, &ip)).await;
+            let answer = call_for_alice(&g, &ip, "first.call", Duration::from_secs(20)).await;
+            answers.push((known, answer, ran.load(std::sync::atomic::Ordering::SeqCst)));
+            joined.push(p);
+        }
+        for n in joined.into_iter().chain([g, r]) {
+            n.shutdown().await;
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(met, "setup");
+        assert_eq!(answers, vec![(true, "served".to_string(), 1); 6], "SWIM {swim}");
     }
-    for n in joined.into_iter().chain([g, r]) {
-        n.shutdown().await;
-    }
-    let _ = std::fs::remove_dir_all(&dir);
-    assert!(met, "setup");
-    assert_eq!(answers, vec![(true, "served".to_string(), 1); 6]);
 }
 
 /// **What sending a call again may do, and what it may not** (#753). A provider that comes to trust the gateway's key a

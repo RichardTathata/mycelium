@@ -3,11 +3,14 @@
 ## What it is
 
 Every `v*` tag publishes the [published node](../guide/00-concepts.md#published-node): the `mycelium`,
-`mycelium-stem` and `mycelium-artifact` binaries for Linux x86_64, Linux aarch64 and macOS aarch64, a `SHA256SUMS`,
-and a multi-arch image at `ghcr.io/richardtathata/mycelium`. A Python or TypeScript developer starts a node without a
+`mycelium-stem` and `mycelium-artifact` binaries for Linux x86_64, Linux aarch64 and macOS aarch64, the sample component
+`seeds-lookup.wasm`, a `SHA256SUMS`, and a multi-arch image at `ghcr.io/richardtathata/mycelium`. A Python or TypeScript developer starts a node without a
 Rust toolchain. The Linux tarballs are smoked in a clean container before anything is attached, and the GitHub Release
 is created from the annotated tag's message if the runbook's step 8 has not run, so the Releases page cannot fall
-behind the tags again. **Every tarball, `SHA256SUMS`, the image index and both per-architecture images carry build
+behind the tags again. The component is
+unsigned on purpose: whoever installs it signs it with a key of their own, after reading its
+[source](../../mycelium-wasm-host/tests/fixtures/seeds-lookup-component/src/lib.rs), from which the release builds it
+again and compares the bytes. **Every tarball, the component, `SHA256SUMS`, the image index and both per-architecture images carry build
 provenance** — a GitHub artifact attestation (SLSA v1, signed keyless through Sigstore, logged in Rekor) naming the
 repository, `release.yml`, the tag and the commit that built it — and the workflow verifies each attestation before
 it attaches the file or moves `latest` ([plan row SO3](../plans/security-operations.md#so3)). `latest` — the Release's
@@ -33,7 +36,7 @@ This feature is turned on in code.
 - The workflow itself is [`.github/workflows/release.yml`](../../.github/workflows/release.yml) and the image is
   [`docker/Dockerfile.node`](../../docker/Dockerfile.node). Only a push of a `v*` tag publishes, and only one on a
   commit of `main` or a `release-*` branch; a `workflow_dispatch` (on any ref, a tag included) and a pull request that
-  touches the publishing path are dry runs — both attest and verify the tarballs and `SHA256SUMS`, except a dispatch on
+  touches the publishing path are dry runs — both attest and verify the tarballs, the component and `SHA256SUMS`, except a dispatch on
   a tag, which would sign as the tag and so attests nothing.
 - [`scripts/verify-release-attestation.sh`](../../scripts/verify-release-attestation.sh) — the workflow's verification,
   run after every attestation and before every upload or image tag; [`scripts/check-release-workflow.py`](../../scripts/check-release-workflow.py)

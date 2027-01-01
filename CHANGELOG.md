@@ -11,6 +11,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Removed
 
+- **Breaking: a node that is open or forgets does not start** (2027-01-01, `deprecations.md` §306). Without `[tls]` a mesh beyond one machine is
+  refused unless `allow_plaintext_mesh` names it; so is `/a2a` beyond loopback without an evaluator, a node without `[persistence]`
+  that decides for others, and a data directory that is somebody else's. `tls` is a default feature, and `[tls]` can come from the
+  environment. Under `[tls]` SWIM takes only nodes of the fleet among the peers. New: `mycelium init --template lan-fleet`. ***Check:***
+  `mycelium doctor` on each node before the upgrade.
 - **Breaking: `mandate::LifecycleEvent`** (`deprecations.md` §315). Nothing wrote one.
 - **The plain items 2.x deprecated** (`deprecations.md` §260): `system_propose` and the `"system"` scope, `KvQuorumExt` /
   `set_with_min_acks`, `kv_require_signed_frames`, `publish_field`, `signed_agent_facts`, `provision_for`,
@@ -132,6 +137,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   call with `IncompatibleNodeError`: it is never read as *no checkpoint* or as an absent session.
 - **A2A says why a provider did not take a call's own mandate**: `data.cause` (`revoked`, `barred` …) beside `data.reason`, as `/mcp` does.
 - **A2A `tasks/cancel` says by a reason that a cancel does not stand**: `-32603` with `data.reason` `cancel_not_standing`.
+- **Each release publishes `seeds-lookup.wasm`**, the sample component that the first example installs. It is unsigned on
+  purpose: its reader compares it with its line in `SHA256SUMS`, reads its source and the
+  dependencies in its lock file, and signs it with a key of their own. It is attested as the tarballs are. CI builds it
+  from its source on every change, and the release does so again on its tag, and both compare the bytes.
 - **`mycelium dev consent revoke`** (#1167): a person with a consent key ends a grant at the terminal, in the steps of `approve`; what is
   revoked is shown before it is signed. New: `GET /gateway/grants/issued/{request}` (`grant:read`), which serves the grant.
   `dev_consent::serve` takes `Asked::Requests { ttl_secs }` where it took `ttl_secs`.
@@ -531,6 +540,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   allocator had given to somebody else instead. The ledger now refuses every further change of rights as `LedgerRefusal::Unsettled`
   until it is opened again and has read what is on the disk. A full queue wrote nothing and stops nothing. `LedgerRefusal` has one
   variant more.
+- **A node decides by its own clock** (`deprecations.md` §312): whether a grant, a mandate or a call has ended, whether it has begun, and what time it
+  writes into what it signs. What other nodes stamp their writes with has no part in it. A clock that is set back by up to two hours brings nothing back
+  that had ended. ***Check:*** keep every node's clock in step, and watch `clock_set_back` in `/stats`, which is new.
 - **A member that writes without a pause does not keep revoked or cancelled work going** (#1167, #1225). A provider read a revocation from the store, where
   the member had written over it by then; it reads each as it arrives now (`mycelium_core::arrivals`). New in `/stats`: `kv_arrivals_missed`.
 - **A grant's revocation stands against what a member writes** (#1167, `docs/guide/deprecations.md` §295). A member could prevent one by writing an

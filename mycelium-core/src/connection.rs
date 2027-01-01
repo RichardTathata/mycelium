@@ -546,6 +546,9 @@ fn refuse_for_another_process(ctx: &crate::CoreCtx, sender: &NodeId, from: u64, 
 /// How long a connection asked to make room is read on.
 const LEAVES_WITHIN: Duration = Duration::from_secs(1);
 
+/// The type of the record a TLS connection begins with.
+pub const TLS_HANDSHAKE: u8 = 22;
+
 pub async fn handle_connection(
     socket: GossipStream,
     peer_addr: SocketAddr,
@@ -753,6 +756,11 @@ pub async fn handle_connection(
                 }
                 Err(GossipError::UnsupportedWireVersion { received, current, .. }) => {
                     task_ctx.transport_bounds.refuse_wire_version(crate::bounds::WireDoor::Frame, peer_addr, received, current);
+                    break;
+                }
+                // A TLS handshake record read as a frame's length: its type, and the 3 that every version of TLS begins with.
+                Err(GossipError::FrameTooLarge { size, .. }) if tls.is_none() && size >> 16 == usize::from(TLS_HANDSHAKE) << 8 | 3 => {
+                    task_ctx.transport_bounds.note_other_mode(peer_addr, true);
                     break;
                 }
                 Err(e) if is_connection_closed(&e) => break,

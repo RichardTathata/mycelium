@@ -480,8 +480,8 @@ exact fleet limit.
 meet again. If it lasts, the electorate has no quorum, and waiting does not help.
 
 *A seat admits once a window.* A seat's lease is fixed when the claim is proposed, and the call is admitted after the
-round. So the lease is the window **plus a margin, the longest a claim is allowed to take**: 21 225 ms. That covers
-four ballots that each wait out both 2 s phases, 2 s of standing back for other calls that claim the same seat, the
+round. So the lease is the window **plus a margin, the longest a claim is allowed to take**: 25 025 ms. That covers
+four ballots that each wait out both 2 s phases and a pause of up to a second, 2 s of standing back for other calls that claim the same seat, the
 convergence poll, and a 2 s allowance for the claim's local work.
 That allowance is not a timeout; nothing stops local work that runs past it. A seat whose remaining lease is less than
 a whole window at admission is refused (`Indeterminate`, the seat held until its lease ends). The same is checked on
@@ -596,7 +596,7 @@ limit or a shorter window.
 scope and state — seats held, or the sum and its publishers — and an admitted call's seat (`slot`, seat number,
 fencing token, lease expiry).
 
-**An evaluator that wraps another** forwards `history_request`, `evaluate_with_history` and `fleet_counters` as well as
+**An evaluator that wraps another** forwards `history_request`, `evaluate_with_history`, `counts_at` and `fleet_counters` as well as
 `evaluate`; one that does not hides the inner request, and its limited rules decide `Indeterminate`.
 
 ## Deciding where data may go: inference routing as policy

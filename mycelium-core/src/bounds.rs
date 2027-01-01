@@ -151,6 +151,10 @@ pub struct TransportBounds {
     wire_unreadable: [AtomicU64; 2],
     /// The one warning a minute this node gives for those.
     wire_unreadable_warned: SharedWarnGate,
+    /// Connections closed since one end speaks TLS and the other does not ([`Self::note_other_mode`]).
+    other_mode: AtomicU64,
+    /// The one warning a minute this node gives for those.
+    other_mode_warned: SharedWarnGate,
 }
 
 /// How often this node names a peer it refused for its wire version, and one whose message it could not read.
@@ -730,6 +734,31 @@ impl TransportBounds {
              build; compare wire_digest on both nodes' /stats ({suppressed} more since the last warning)"
         );
         true
+    }
+
+    /// Counts one connection from `peer` that this node closes because one of the two speaks TLS and the other does not
+    /// (`peer_has_tls`: the peer does), and says so at most once a minute for the whole node.
+    pub fn note_other_mode(&self, peer: std::net::SocketAddr, peer_has_tls: bool) {
+        self.other_mode.fetch_add(1, Ordering::Relaxed);
+        let Some(suppressed) = self.other_mode_warned.admit(crate::sim_seam::mono_now_ns(), WIRE_WARN_EVERY_NS) else { return };
+        if peer_has_tls {
+            tracing::warn!(
+                from = %peer,
+                "closed a connection: the peer has [tls] and this node runs without it, so neither is a member to the other. Give this \
+                 node a certificate of the peer's CA and configure [tls] ({suppressed} more since the last warning)"
+            );
+        } else {
+            tracing::warn!(
+                from = %peer,
+                "closed a connection: this node has [tls] and the peer spoke without it, as a node with allow_plaintext_mesh does, so \
+                 neither is a member to the other. Give the peer a certificate of this node's CA ({suppressed} more since the last warning)"
+            );
+        }
+    }
+
+    /// Connections closed since one end speaks TLS and the other does not.
+    pub fn other_mode(&self) -> u64 {
+        self.other_mode.load(Ordering::Relaxed)
     }
 
     /// Unreadable messages at `door` ([`Self::note_unreadable`]).

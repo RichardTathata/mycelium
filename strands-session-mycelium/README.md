@@ -34,6 +34,9 @@ pinned to **`strands-agents` 1.65.0**, the release whose `SessionRepository` it 
 when the pin moves. Strands' own range admits an `mcp` with GHSA-qx49-fqc8-xw99 and four other advisories, so the package also requires `mcp>=2.2.0`, so an
 install upgrades an older one it finds.
 
+On your own machine the node needs nothing more. Beyond it, and in a container, a node starts only with a certificate and an address of
+its own ([where the node runs](../mycelium-py/README.md#where-the-node-runs)).
+
 ## Reaching the gateway
 
 `MyceliumSessionManager(session_id, *, agent=None, host="127.0.0.1", port=7946, token=None,

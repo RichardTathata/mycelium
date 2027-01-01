@@ -17,6 +17,7 @@
 //!
 //! **Trimming** ([`CallJournal::trim`]): at the start and with each collection, once the file holds twice the entries it needs.
 
+use crate::mandate::Moment;
 use super::gateway_authority::CallTag;
 use super::grant_journals::{decode, encode};
 use super::journal::{Journal, JournalError, KeepRecord, RewriteOutcome};
@@ -81,6 +82,8 @@ enum Entry {
     },
     /// The checkpoint `seq` of `term`, which revokes it.
     Revoked { term: String, seq: u64, at_ms: u64, until_ms: u64 },
+    /// Calls were dropped from this file by this time; the newest is kept, for the start (`grant_journals::readings`).
+    Dropped { at_ms: u64 },
 }
 
 /// One call as the file held it at the start.
@@ -133,7 +136,7 @@ pub(crate) struct CallJournal {
 /// entries. `past` is how long after its window's end a call is still held.
 type Read = (Option<Vec<u8>>, Vec<(Kept, Option<[u8; 32]>)>, u64, u64);
 
-fn read(path: &Path, now_ms: u64, past: u64) -> std::io::Result<Read> {
+fn read(path: &Path, now: Moment, past: u64) -> std::io::Result<Read> {
     let (mut salt, mut undecoded) = (None, 0);
     let mut calls: std::collections::HashMap<String, (Kept, Option<[u8; 32]>)> = Default::default();
     let records = if path.try_exists()? { super::journal::read_journal(path)? } else { Vec::new() };
@@ -153,10 +156,11 @@ fn read(path: &Path, now_ms: u64, past: u64) -> std::io::Result<Read> {
                     call.revoked = Some((seq, at_ms));
                 }
             }
+            Some(Entry::Dropped { .. }) => {}
             None => undecoded += 1,
         }
     }
-    let mut calls: Vec<_> = calls.into_values().filter(|(c, _)| now_ms <= c.until_ms.saturating_add(past)).collect();
+    let mut calls: Vec<_> = calls.into_values().filter(|(c, _)| !now.back(1).may_forget(c.until_ms.saturating_add(past))).collect();
     calls.sort_by_key(|(c, _)| c.at_ms);
     Ok((salt, calls, undecoded, all))
 }
@@ -164,7 +168,7 @@ fn read(path: &Path, now_ms: u64, past: u64) -> std::io::Result<Read> {
 /// **Why `mycelium doctor` names the file at `path`**, if it does: it cannot be read, or holds entries this version passes over.
 pub(crate) fn finding(path: &Path) -> Option<String> {
     let lost = "calls from before the restart cannot be cancelled at this gateway";
-    match read(path, 0, 0) {
+    match read(path, 0.into(), 0) {
         Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => Some(format!("{} cannot be seen from this user: run `mycelium doctor` as the node's. Whether the \
                                 node can read the calls it has issued is not said here", path.display())),
         Err(e) => Some(format!("{} names the calls this gateway has issued and cannot be read: {e}. The node starts, {lost}, and each new call \
@@ -177,8 +181,8 @@ pub(crate) fn finding(path: &Path) -> Option<String> {
 impl CallJournal {
     /// Read the file at `path`, open it for appends, and answer the calls it holds that ended no longer than `past` ago. Run once at start, before
     /// any door serves. A failure is counted and logged, and leaves the gateway without the journal.
-    pub(crate) fn open(&self, path: &Path, now_ms: u64, past: u64) -> Vec<Kept> {
-        let opened = read(path, now_ms, past).and_then(|read| Ok((read, Journal::open(path, STREAM)?)));
+    pub(crate) fn open(&self, path: &Path, now: impl Into<Moment>, past: u64) -> Vec<Kept> {
+        let opened = read(path, now.into(), past).and_then(|read| Ok((read, Journal::open(path, STREAM)?)));
         let ((salt, calls, undecoded, all), journal) = match opened {
             Ok(opened) => opened,
             Err(e) => {
@@ -307,13 +311,24 @@ impl CallJournal {
     /// **Rewrite the file to the calls that have not ended**, once it holds twice the entries they need. A call that waits for the disk
     /// meanwhile waits for the rewrite too. A failure after the new file took the old one's place refuses every later call
     /// (`call_mandate_not_durable`) until a restart, as with every journal of the node.
-    pub(crate) async fn trim(&self, held: usize, now_ms: u64, past: u64) {
+    pub(crate) async fn trim(&self, held: usize, now: impl Into<Moment>, past: u64) {
+        let now = now.into();
         let Some(open) = self.open.load_full() else { return };
         // A call has at most two entries.
         if self.entries.load(Ordering::Relaxed) < TRIM_FLOOR.max(4 * held as u64) {
             return;
         }
-        let live = move |until_ms: u64| now_ms <= until_ms.saturating_add(past);
+        // On disk before anything goes, as in `SpentDecisions::compact`. After a leap two times count, and a start takes the one it can believe.
+        let mut said = Self::in_time(&open, self.append(&open, &Entry::Dropped { at_ms: now.forget_ms })).await;
+        if said.is_ok() && !now.is_believed() {
+            said = Self::in_time(&open, self.append(&open, &Entry::Dropped { at_ms: now.ended_ms })).await;
+        }
+        if let Err(e) = said {
+            self.trims_failed.fetch_add(1, Ordering::Relaxed);
+            tracing::warn!(error = %e, "the journal of issued calls was not trimmed: it did not take the time by which calls would be dropped");
+            return;
+        }
+        let live = move |until_ms: u64| !now.back(1).may_forget(until_ms.saturating_add(past));
         let kept = Arc::new(AtomicU64::new(0));
         let keep: KeepRecord = {
             let kept = Arc::clone(&kept);
@@ -321,6 +336,7 @@ impl CallJournal {
                 let keep = match decode::<Entry>(bytes) {
                     Some(Entry::Salt { .. }) => true,
                     Some(Entry::Issued { until_ms, .. } | Entry::Revoked { until_ms, .. }) => live(until_ms),
+                    Some(Entry::Dropped { at_ms }) => at_ms == now.forget_ms || at_ms == now.ended_ms,
                     None => false,
                 };
                 kept.fetch_add(u64::from(keep), Ordering::Relaxed);

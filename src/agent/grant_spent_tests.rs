@@ -630,8 +630,11 @@ async fn an_earlier_processs_request_under_an_id_minted_again_is_not_lifted() {
     };
     let p1 = start().await;
     let treasurer = client_key_in(&p1, &dir.join("tls"), &dir.join("client-treasurer"), "treasurer");
-    p1.task_ctx.hlc.force_state_for_tests(mycelium_core::hlc::pack(mycelium_core::sim_seam::wall_now_ms() + 30_000, 5));
+    // Both ask at one instant, ahead of both starts. The nodes and this test are on one thread, and share its clock.
+    let at = mycelium_core::sim_seam::wall_now_ms() + 30_000;
+    mycelium_core::sim_seam::pin_wall_clock_for_test(Some(at));
     let (request_1, record_1) = ask(Arc::clone(&p1)).await;
+    mycelium_core::sim_seam::pin_wall_clock_for_test(None);
     let node = p1.node_id().to_string();
     let issue = issue_naming(&treasurer, &node, &request_1, &crate::Shown::from_record(&record_1).unwrap(), mycelium_core::sim_seam::wall_now_ms());
     let first = post_decision(http_port, "relay-secret", &request_1, issue.clone()).await;
@@ -640,12 +643,13 @@ async fn an_earlier_processs_request_under_an_id_minted_again_is_not_lifted() {
     let deleted = std::fs::remove_file(&journal_path).is_ok();
 
     let p2 = start().await;
-    // The clock at P1's physical millisecond, so the same expiry; the door's tick is P1's. P1's request is answered (its
+    // The clock at P1's millisecond, so the same expiry; the door's tick is P1's. P1's request is answered (its
     // `…/issued` is back from the WAL), so the door mints rather than reuse it.
     let tick_1 = u64::from_str_radix(&request_1[..16], 16).unwrap();
-    p2.task_ctx.hlc.force_state_for_tests(tick_1);
     p2.task_ctx.grant_decisions_spent.next_mint_for_test.store(tick_1, std::sync::atomic::Ordering::Release);
+    mycelium_core::sim_seam::pin_wall_clock_for_test(Some(at));
     let (request_2, record_2) = ask(Arc::clone(&p2)).await;
+    mycelium_core::sim_seam::pin_wall_clock_for_test(None);
     // Past P1's writes, so the tombstone is the later one.
     p2.task_ctx.hlc.force_state_for_tests(mycelium_core::hlc::pack(mycelium_core::sim_seam::wall_now_ms() + 60_000, 0));
     let issued = format!("{}/issued", key_of(&request_1));

@@ -55,7 +55,7 @@ test.each([
   [NODE, { status: 403, body: {} }, null],
   [{ ...NODE, api: 4 }, { status: 200, body: { version: "4.0.0" } }, "API 4"],
   [{ ...NODE, api: 2 }, { status: 200, body: { version: "3.0.0" } }, "API 2"],
-])("another generation is refused and nothing is sent: %j", async (body, report, named) => {
+])("another generation is refused and nothing is sent: health %j, guarantees %j", async (body, report, named) => {
   health = { status: 200, body };
   guarantees = report;
   const agent = new MyceliumAgent("127.0.0.1", port);

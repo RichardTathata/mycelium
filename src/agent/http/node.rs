@@ -283,6 +283,8 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
         "view_confidence": ctx.agent_ctx.config.emergent_detectors_enabled
             .then(|| super::emergent::compute_view_confidence(&ctx.agent_ctx)),
     });
+    // How often this node's clock went back by so much that what has ended is judged by it again from there.
+    body["clock_set_back"] = json!(ctx.agent_ctx.hlc.decides().set_back());
     for (name, value) in feature_gated_counters() {
         body[name] = json!(value);
     }
@@ -713,13 +715,14 @@ pub(super) fn feature_gated_counters() -> Vec<(&'static str, u64)> {
         { None }
     };
     // The acceptor's memory guard (`acceptor_guard`): persistence refusals, an empty store, forgotten promises.
-    let acceptor_guard: [Option<(&'static str, u64)>; 3] = {
+    let acceptor_guard: [Option<(&'static str, u64)>; 4] = {
         #[cfg(feature = "consensus")]
         { [Some(("electorate_persistence_refused", crate::electorate_persistence_refused())),
            Some(("acceptor_memory_empty_for_electorate", crate::acceptor_memory_empty_for_electorate())),
-           Some(("acceptor_promises_forgotten", crate::acceptor_promises_forgotten()))] }
+           Some(("acceptor_promises_forgotten", crate::acceptor_promises_forgotten())),
+           Some(("consensus_votes_without_persistence", crate::consensus_votes_without_persistence()))] }
         #[cfg(not(feature = "consensus"))]
-        { [None, None, None] }
+        { [None, None, None, None] }
     };
     [acceptor_unrecorded].into_iter().chain(acceptor_guard).flatten().collect()
 }

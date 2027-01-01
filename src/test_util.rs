@@ -6,6 +6,18 @@ use std::net::TcpListener;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::OnceLock;
 
+/// A `[persistence]` of its own, for a test's node that `start()` asks for one and whose test is not about the disk: a fresh
+/// directory under the system's temporary one, written and not synced.
+pub fn memory() -> crate::config::PersistenceConfig {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("mycelium-memory-{}-{n}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut memory = crate::config::PersistenceConfig::new(dir);
+    memory.sync_mode = crate::config::SyncMode::Async;
+    memory
+}
+
 /// Allocate a loopback port that **no other test in this process will target**.
 ///
 /// The per-module helpers this replaces bound `127.0.0.1:0`, took the OS-assigned port, and dropped

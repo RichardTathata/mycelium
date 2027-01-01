@@ -16,6 +16,10 @@ to `apply_and_notify` — that teaches Layer I a Layer III law and inverts the d
 The same posture governs the `sys/` namespace tripwire (`sys_namespace_violations`, see
 [security](../security.md)) and the RBAC design generally.
 
+**The HLC orders writes and decides nothing** (2027-01-01). It follows other nodes' stamps, which their writers choose. What has ended, begun or may be
+forgotten, and the time in what this node signs, come from `Hlc::moment` (`mycelium-core/src/decision_clock.rs`), which reads this node's wall clock
+alone. A new check takes the field that fits the question, and not `current()`.
+
 **The future-stamp tripwire** (2026-11-13; critique plan CR13, step 1) is the same posture at Layer I's own
 bound: an inbound KV entry whose stamp is beyond this node's wall clock plus `max_clock_drift_ms` is counted at
 the door it came through — the anti-entropy `StateResponse`, `Data` and `SignedData` arms of

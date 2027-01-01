@@ -140,9 +140,10 @@ const CLAIM_PHASE_TIMEOUT: std::time::Duration = std::time::Duration::from_milli
 /// A claim's ballots for one seat, at most.
 #[cfg(feature = "consensus")]
 const CLAIM_MAX_BALLOTS: u32 = 4;
-/// The most a claim sleeps before a ballot retry (the consensus jitter, set here so the bound below holds).
+/// The most a claim sleeps before a ballot retry, at random (set here so the bound below holds). Several times what a ballot takes whose promises and votes go to disk before they are
+/// answered: a node that decides across the fleet has `[persistence]`. With a pause shorter than that the rivals stay in step until each has spent its ballots, and nobody gets a seat.
 #[cfg(feature = "consensus")]
-const CLAIM_RETRY_JITTER_MS: u64 = 50;
+const CLAIM_RETRY_JITTER_MS: u64 = 1_000;
 /// How long a claim of one seat stands back, in all, for the other callers that claim it: one stand-back a ballot. Without it
 /// calls made at once take each other's ballots until none has one left, and every one is refused with each seat free.
 #[cfg(feature = "consensus")]
@@ -656,7 +657,7 @@ pub(crate) fn publish_permit(ctx: &Arc<TaskCtx>, c: &FleetCounter, point: &str, 
 }
 
 fn write_heartbeat(ctx: &Arc<TaskCtx>) {
-    let hb = Heartbeat { as_of: ctx.hlc.decision_now_ms(), enforces: ctx.action_evaluator.get().is_some(), departed: false };
+    let hb = Heartbeat { as_of: ctx.hlc.moment().wall_ms, enforces: ctx.action_evaluator.get().is_some(), departed: false };
     if let Ok(bytes) = serde_json::to_vec(&hb) {
         ctx.soft_state_gate.write(|| {
             let _ = mycelium_core::ops::kv_set(ctx, Arc::from(heartbeat_key(&ctx.node_id.to_string()).as_str()), Bytes::from(bytes));
@@ -693,7 +694,13 @@ fn stored_window(w: u64) -> u64 {
 /// Withdraw this node's tally entries whose every time has aged out of the window they were kept for (review
 /// finding 4): a tally holds only actors active within a window. Under the tally lock, so a permit published
 /// concurrently is either seen by the read or lands after the delete (N7).
+#[cfg(test)]
 pub(crate) fn withdraw_aged_entries(ctx: &Arc<TaskCtx>, now_ms: u64) -> usize {
+    tidy_own_entries(ctx, now_ms, true)
+}
+
+/// [`withdraw_aged_entries`], and only where time is believed; a forged time is scrubbed in any case.
+fn tidy_own_entries(ctx: &Arc<TaskCtx>, now_ms: u64, may_forget: bool) -> usize {
     let prefix = format!("{TALLY_PREFIX}{}/c/", ctx.node_id);
     let drift = ctx.config.max_clock_drift_ms;
     let _tally = ctx.ae_tally_lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -715,7 +722,7 @@ pub(crate) fn withdraw_aged_entries(ctx: &Arc<TaskCtx>, now_ms: u64) -> usize {
                 continue;
             }
         }
-        if aged(&value, now_ms, drift) {
+        if may_forget && aged(&value, now_ms, drift) {
             #[cfg(test)]
             {
                 let pause = TEST_WITHDRAW_PAUSE_MS.pin().get(&ctx.node_id.to_string()).copied();
@@ -848,14 +855,15 @@ pub(crate) fn collect_residue(ctx: &Arc<TaskCtx>, now_ms: u64) -> usize {
 /// wrote at the stamp of its old records while it was away, so those tombstones are not applied here and its `sys/`
 /// tripwire does not count them (#642's review, round 4, finding 1).
 pub(crate) fn reassert_own(ctx: &TaskCtx) {
-    let now = ctx.hlc.decision_now_ms();
+    let moment = ctx.hlc.moment();
+    let now = moment.wall_ms;
     let hb = Heartbeat { as_of: now, enforces: ctx.action_evaluator.get().is_some(), departed: false };
     if let Ok(bytes) = serde_json::to_vec(&hb) {
         mycelium_core::ops::kv_write_local(ctx, Arc::from(heartbeat_key(&ctx.node_id.to_string()).as_str()), Some(Bytes::from(bytes)));
     }
     let prefix = format!("{TALLY_PREFIX}{}/c/", ctx.node_id);
     for (key, value) in mycelium_core::ops::kv_scan_prefix(ctx, &prefix) {
-        if aged(&value, now, ctx.config.max_clock_drift_ms) {
+        if moment.is_believed() && aged(&value, now, ctx.config.max_clock_drift_ms) {
             mycelium_core::ops::kv_write_local(ctx, key, None);
         }
     }
@@ -879,7 +887,7 @@ pub(crate) fn reassert_own(ctx: &TaskCtx) {
 /// is no more than a forged `enforces: false` does, which stops peers counting the node at all. Both are detection
 /// only — the `sys/` tripwire counts the foreign write at the owner — as every unsigned tally key is.
 pub(crate) fn depart(ctx: &TaskCtx) {
-    let hb = Heartbeat { as_of: ctx.hlc.decision_now_ms(), enforces: ctx.action_evaluator.get().is_some(), departed: true };
+    let hb = Heartbeat { as_of: ctx.hlc.moment().wall_ms, enforces: ctx.action_evaluator.get().is_some(), departed: true };
     if let Ok(bytes) = serde_json::to_vec(&hb) {
         let _ = mycelium_core::ops::kv_set(ctx, Arc::from(heartbeat_key(&ctx.node_id.to_string()).as_str()), Bytes::from(bytes));
     }
@@ -925,12 +933,16 @@ pub(crate) fn start_heartbeat(ctx: &Arc<TaskCtx>) {
                 _ = ticker.tick() => {}
             }
             write_heartbeat(&task_ctx);
-            let now = task_ctx.hlc.decision_now_ms();
+            let moment = task_ctx.hlc.moment();
+            let now = moment.wall_ms;
             // Adopter-surface Y5: the exposure summary rides the same tick and the same staleness bound.
             crate::agent::exposure::publish_summary(&task_ctx, now);
-            crate::agent::exposure::collect_summaries(&task_ctx, now);
-            withdraw_aged_entries(&task_ctx, now);
-            collect_residue(&task_ctx, now);
+            // Nothing is taken for aged by a clock that may be wrong for a moment.
+            tidy_own_entries(&task_ctx, now, moment.is_believed());
+            if moment.is_believed() {
+                crate::agent::exposure::collect_summaries(&task_ctx, now);
+                collect_residue(&task_ctx, now);
+            }
         }
     });
 }

@@ -252,11 +252,13 @@ the notice.
 | 303 | **a node started on the data directory of a 2.x node**; a `DataAtRestCipher` that counts its calls; Rust code that calls `persistence::replay` or names `KvSnapshot`; a tool that reads `wal.bin` or `snapshot.bin` | 3.0.0 | start on an empty directory ([§303](#303-the-kvs-log-and-snapshot-carry-checksums-and-2x-files-are-refused-300)) | **Yes** for the two Rust names; **no** for the files |
 | 304 | every fleet with `[tls]`, a year after its certificates were made | 3.0.0 | renew the certificates once a year ([§304](#304-a-certificate-lasts-a-year-300)) | **No** |
 | 305 | **every application with a `Reconciler` or a `SqliteDestination`**, new or from 2.x; a 2.x fleet with schedules, commitments or a tuple space whose work acts outside | 3.0.0 | the checklist before the last 2.x node stops, then import; a new one declares its history once ([§305](#305-an-external-effect-needs-its-history-and-2xs-is-imported-300)) | **Yes** for the error type of `SqliteDestination::open`; **no** for the rest: an open is refused |
+| 306 | **a fleet without `[tls]` on more than one machine**; a node in a container with no certificate; `/a2a` served beyond loopback without an evaluator; a node without `[persistence]` that decides grants, issues call mandates, names `consensus_electorate` or limits across the fleet; a build that wants no TLS | 3.0.0 | give each node a certificate, or name the open mode; attach an evaluator; add `[persistence]`; build with `default-features = false` ([§306](#306-a-node-that-is-open-or-forgets-does-not-start-300)) | **No** — the start refuses, and says which line mends it |
 | 307 | who reads `is_node_opaque` or `peer_load`, or sets `count_opaque_as_absent`; who relied on a node's stop to retract a group definition | 3.0.0 | give `max_age` ten seconds or more; drop the group's handle to retract it ([§307](#307-a-full-node-stays-full-at-its-peers-and-a-group-definition-outlives-its-definer-300)) | no |
 | 309 | an application that signs or checks data of its own with `GossipAgent::sign_with_identity`, `verify_signed_by`, `tls::sign_bytes` or `tls::verify_bytes` | 3.0.0 | sign with `GossipAgent::sign_app`, check with `sig::verify_app`, and sign stored data again | the compiler, for the first two; search for the `tls` ones |
 | 310 | **a node with `on_unreadable = "quarantine"` that takes part in decisions** | 3.0.0 (#1246) | leave `refuse` on a node that votes; after a quarantine retire the node and take in a new one under a new name ([§310](#310-a-node-that-set-its-files-aside-votes-no-more-300)) | no |
-| 315 | an exporter that refuses a field it does not know in an evidence record; code that names `mandate::LifecycleEvent` | 3.0.0 | let the exporter read `errors`; drop the type, nothing wrote one ([§315](#315-an-evidence-record-says-what-could-not-be-established-300)) | **Yes** for the type; **no** for the field |
+| 312 | **every node whose clock is not kept in step**; Rust code that reads `Hlc::decision_now_ms`, or calls a check of a mandate with a number it does not name the type of; a program that gives `valid_from_ms` a time ahead of its own clock | 3.0.0 | run NTP on each node and watch `clock_set_back` in `/stats`; pass `GossipAgent`'s own moment or a `u64` ([§312](#312-a-node-decides-by-its-own-clock-300)) | **No** |
 | 313 | **an application under `[tls]` that builds a request itself as a signal** instead of calling `rpc_call`; code that builds a `Signal` | 3.0.0 | call `rpc_call` ([§313](#313-under-tls-a-call-counts-only-where-its-sender-is-shown-300)) | the literal only |
+| 315 | an exporter that refuses a field it does not know in an evidence record; code that names `mandate::LifecycleEvent` | 3.0.0 | let the exporter read `errors`; drop the type, nothing wrote one ([§315](#315-an-evidence-record-says-what-could-not-be-established-300)) | **Yes** for the type; **no** for the field |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -14219,6 +14221,44 @@ import_2_x orders.sqlite --write
 - ***Check:*** the first open after the upgrade succeeds, and an operation of the past is answered `Replayed`.
 - **Code:** `src/effects/history.rs`, `mycelium-effects/src/sqlite.rs`, `mycelium-effects/examples/import_2_x.rs`.
 
+## 306. A node that is open or forgets does not start (3.0.0)
+
+What used to run with a warning, or with none, is refused at the start. Each refusal names its setting and what mends it, and
+`mycelium doctor` says the same before the start.
+
+| A node is refused where | Mend it with | Or say that it is meant |
+|---|---|---|
+| it has no `[tls]`, and `bind_address`, `advertise_address` or a bootstrap peer is not a loopback address (`0.0.0.0` and `::` are not) | `mycelium tls ca`, `mycelium tls issue` and `[tls]`, or `GOSSIP_TLS_CA_CERT_PEM`, `GOSSIP_TLS_CERT_PEM`, `GOSSIP_TLS_KEY_PEM` | `allow_plaintext_mesh = true` (`GOSSIP_ALLOW_PLAINTEXT_MESH=1`) |
+| it serves `/a2a` on an address that is not loopback, with no action evaluator attached before the start | `[authority]`, or `with_action_evaluator` | `gateway_allow_unauthenticated = true`. A token does not close this route |
+| it has no `[persistence]`, and names `consensus_electorate`, sets `gateway_mint_call_mandates`, has an execution authority or a gateway that issues grants, or has a policy that counts across the fleet | `[persistence]` with a `base_path` of its own | — |
+| it binds `0.0.0.0` or `::` and is not told its own address: every such node was called `0.0.0.0:<port>` | `advertise_address` (`GOSSIP_ADVERTISE_ADDRESS`), the address the others reach it at, not a loopback one. **In a container of our image always** | — |
+| `<base_path>/<node>/` holds files and nothing that a node writes | another `base_path` | — |
+| it sets `gateway_mint_call_mandates` without `[tls]`, or that or `protected_rpc_kinds` in a build without `gateway` and `tls` | `[tls]`; a build with both | — |
+| it sets `consensus_require_electorate` or `consensus_electorate` in a build without `consensus`, or a token table in one without `gateway` | a build with it | — |
+| `skillrunner`: the file lists `authorized_callers`, and the runner is built without `compliance`; or it has a key that the runner does not know | a build with `compliance`; the right key | — |
+
+**Also changed.**
+
+- A node's id is `GossipConfig::node_id()`; a program that builds its own gets `NodeIdMismatch` where that is another.
+- `tls` is a default feature. A build that names its features with `default-features = false` is as it was.
+- A node with `[tls]` and one without close each other's connections, and the one that is dialled says so in its log.
+- Under `[tls]` a node that SWIM hears of is listed among the peers once its certificate by the fleet's CA is here. A node of another fleet is
+  never listed, nor counted for a quorum.
+- The start warns where the gateway answers in plaintext beyond loopback, and where credentials are bound and `egress.allow_hosts` is empty.
+- `ActionEvaluator` has a new method, `counts_at`, with a default. An evaluator that wraps another forwards it.
+
+**Not refused, and to be known.** A node without `[persistence]` that a proposal without a fixed electorate asks for its vote forgets it at a restart, and then a second value can be decided. It warns at its first vote, and
+`/stats` counts them (`consensus_votes_without_persistence`). Give each node that votes `[persistence]`.
+
+**What you do.** Before you upgrade, run 3.0's `mycelium doctor` on each node's file, in the node's environment. For a fleet on your own machines
+`mycelium init <dir> --template lan-fleet` shows the whole of it: a CA, a certificate for each node, one configuration.
+
+**Will the compiler tell me?** No. The start does.
+
+- ***Check:*** `mycelium doctor node.toml` ends without `WOULD REFUSE`.
+- **Code:** `src/agent/guarantee.rs` (`mesh_exposure`, `needs_memory`), `src/agent/lifecycle.rs` (`preflight`), `mycelium-core/src/owner_only.rs`
+  (`anothers`), `mycelium-core/src/swim.rs` (`set_member`).
+
 ## 307. A full node stays full at its peers, and a group definition outlives its definer (3.0.0)
 
 **What changes.**
@@ -14303,6 +14343,47 @@ They are not part of `DecisionSink::dropped`.
 - ***Check:*** with a sink attached, a signal to a group this node is not in leaves one `signal.admission` record, `scope_not_admitted`.
 - **Code:** `mycelium-core/src/decision.rs` (`record_repeating`), `mycelium-core/src/ops.rs` (`note_not_delivered`).
 
+## 312. A node decides by its own clock (3.0.0)
+
+Whether a grant, a mandate or a call has ended was read from the later of the node's wall clock and the newest stamp it had seen, whoever wrote
+that. Stamps of other nodes have no part in it now. They order writes, as before.
+
+| It asks | It reads |
+|---|---|
+| has this ended, is it too old? | the highest time this node's wall clock has shown it. A clock that is set back by up to two hours brings nothing back that had ended |
+| has this begun, is it dated ahead? | the wall clock. A mandate may begin `[authority].skew_ms` early (1 s by default), so that a grant is honoured at once by a node that is a little behind |
+| what time do I write into what I sign? | the wall clock |
+| may I forget this? | as for an end; but after a leap forward of more than two hours, what was there before it is kept until the clock has gone on for two hours. So also after a node was away, or wrote nothing to its journals, for longer. What comes after the leap goes as it ends, so no table of calls or tokens fills up meanwhile |
+
+**When the clock goes back by more than two hours**, the node takes it for right from then on, says so in the log and counts it in `/stats`
+`clock_set_back`. Otherwise one wrong reading, hours ahead, would end everything until time had caught up.
+**That is so for what the node decides, and not for what it wrote while it was ahead**: those records are stamped with that time, and stand at every node
+over its later ones until then, its capabilities among them. A restart does not change that.
+
+A clock that jumps ahead in steps of less than two hours is believed at each step. If it then goes back by more than two hours in all, what the node
+forgot meanwhile, as that a grant was used, is gone.
+
+**Over a restart** a node with `[persistence]` goes on from the newest time its grant and call journals hold. Each keeps, when it drops what has
+ended, by which time that was.
+
+**What this rests on, and you provide:** each node's clock, kept in step ([clocks](../operations/confined-fleet.md)).
+
+- A clock that is slow lets things end late by as much, and refuses what other nodes have just issued once it is more than the skew behind. The
+  node says in its log when other nodes' stamps are ahead of it by more than the skew.
+- A clock that is fast by less than two hours and is then set right: until time has caught up, the node goes on ending things early, and may refuse
+  the envelopes of other nodes as too old. Only time ends that, and a restart does not where the node keeps journals. Do not move them away: they say
+  which grants were used.
+- A node without `[persistence]`, or one that wrote nothing to those journals since, does not know after a restart that its clock was set back. A grant
+  that had run out meanwhile counts again there, as at a slow node.
+
+**What you do.** Run NTP, or its like, on every node. Nothing else for a fleet whose clocks agree to within a second. **Two settings have an upper bound
+now, and a start past it is refused by name:** `max_drain_secs`, 3,600 s less twice `[authority].skew_ms`, and `max_clock_drift_ms`, half an hour.
+
+**Will the compiler tell me?** No. The checks of `mycelium::mandate` and `ExecutionAuthority` take `impl Into<Moment>` where they took a `u64`, and
+a `u64` still fits.
+
+- ***Check:*** `curl -s http://NODE:HTTP_PORT/stats | jq .clock_set_back`: `0`. A node where it rises has a clock that jumps.
+- **Code:** `mycelium-core/src/decision_clock.rs`, `Hlc::moment`.
 ## 313. Under `[tls]` a call counts only where its sender is shown (3.0.0)
 
 A provider took a call with no envelope for the act of the node it names, where that node serves no HTTP: what said otherwise was an entry of the shared store, which any member can

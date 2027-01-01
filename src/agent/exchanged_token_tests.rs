@@ -290,6 +290,44 @@ async fn a_provider_without_an_exchange_audience_reads_no_exchanged_token() {
     assert_eq!((with_junk, without), (None, None));
 }
 
+/// **The window makes room as tokens end, also while a leap of the clock is not believed**, and a token from before the leap is still held. Seen failing with
+/// the window pruned by the time that is believed alone: `ot_principal_window_full` for the rest of two hours.
+#[test]
+fn the_exchanged_token_window_makes_room_while_a_leap_is_not_believed() {
+    const MIN: u64 = 60_000;
+    for (clock, from) in mycelium_core::decision_clock::after_a_silent_day_and_after_a_leap() {
+        let w = OtReplayWindows::with_bounds(100, 3, 3);
+        let gw = NodeId::new("127.0.0.1", 9001).unwrap();
+        let t = |jti: &str, exp_ms: u64| ExchangedToken { iss: ISSUER.into(), jti: jti.into(), exp_ms };
+        let day_before = from - 24 * 60 * MIN;
+        assert_eq!(w.admit(&gw, "alice", &t("before", day_before + 5 * MIN), day_before, 0), Ok(()));
+        for step in 0..23 {
+            let now = clock.at(from + step * 5 * MIN);
+            for i in 0..2 {
+                assert_eq!(w.admit(&gw, "alice", &t(&format!("{step}-{i}"), now.ended_ms + 5 * MIN), now, 0), Ok(()), "{step}-{i}");
+            }
+            assert_eq!(w.admit(&gw, "alice", &t("before", day_before + 5 * MIN), now, 0), Err(OtAdmit::Replayed));
+        }
+    }
+}
+
+/// **A used token is refused also where the clock was wrong for a moment after a silent day**, an ordinary restart and then a fault: the start's leap is right, the second one wrong, and what was let in between the two still runs when the
+/// clock is back. A token that was over before the second makes room. Seen failing with what ends after the first leap let go at the second.
+#[test]
+fn a_used_token_is_refused_after_a_silent_day_and_a_moment_of_a_wrong_clock() {
+    const MIN: u64 = 60_000;
+    let [(clock, from), _] = mycelium_core::decision_clock::after_a_silent_day_and_after_a_leap();
+    let w = OtReplayWindows::with_bounds(100, 3, 3);
+    let gw = NodeId::new("127.0.0.1", 9001).unwrap();
+    let t = |jti: &str, exp_ms: u64| ExchangedToken { iss: ISSUER.into(), jti: jti.into(), exp_ms };
+    assert_eq!(w.admit(&gw, "alice", &t("over", from + 5 * MIN), clock.at(from), 0), Ok(()));
+    assert_eq!(w.admit(&gw, "alice", &t("runs", from + 60 * MIN), clock.at(from + 10 * MIN), 0), Ok(()));
+    let wrong = clock.at(from + 3 * 24 * 60 * MIN);
+    assert_eq!(w.admit(&gw, "bob", &t("bobs", wrong.ended_ms + 5 * MIN), wrong, 0), Ok(()));
+    assert_eq!(w.held().0, 2, "the one that was over has made room, and the one that runs has not");
+    assert_eq!(w.admit(&gw, "alice", &t("runs", from + 60 * MIN), clock.at(from + 11 * MIN), 0), Err(OtAdmit::Replayed));
+}
+
 /// **The replay window's bounds** (#757's confirm round, N1). It refuses rather than evicts: past a principal's share
 /// a token of that principal is refused `ot_principal_window_full` while another principal's is admitted; past the
 /// gateway's, every token from it is refused `ot_window_full`; an expired entry frees its place. Seen failing first
@@ -383,10 +421,10 @@ async fn an_envelope_too_large_with_its_exchanged_token_is_refused_by_the_produc
 }
 
 /// **One instant decides a token and its window** (#759's review, M1). The token's clocks were read against the system
-/// clock inside `jsonwebtoken` and its window pruned against the HLC, which a peer can push up to the drift bound ahead:
+/// clock inside `jsonwebtoken` and its window pruned against another that was ahead of it:
 /// a token in the last moments of its accepted life was verified, admitted with an entry already past its end, pruned at
-/// the next admission, and admitted again. With the HLC 250 s ahead of wall time (the drift bound is 300 s), a token
-/// whose `exp + leeway` lies between the two is refused `ot_expired` both times, and one unexpired at the HLC's instant is
+/// the next admission, and admitted again. At a node whose clock was 250 s ahead and went back, a token
+/// whose `exp + leeway` lies between the two is refused `ot_expired` both times, and one unexpired by the later reading is
 /// admitted once. Seen failing first: before the fix the first token was admitted twice.
 #[tokio::test]
 async fn a_token_is_read_against_the_instant_its_window_prunes_at() {
@@ -395,7 +433,7 @@ async fn a_token_is_read_against_the_instant_its_window_prunes_at() {
     keys_held(&a).await;
     let key = node_key(&a);
     let wall = now_s();
-    a.task_ctx.hlc.observe(crate::hlc::pack((wall + 250) * 1_000, 0));
+    a.task_ctx.hlc.decides().at((wall + 250) * 1_000);
     let mut last_moments = claims(&key);
     last_moments["iat"] = (wall - 250).into();
     last_moments["exp"] = (wall - 200).into();
