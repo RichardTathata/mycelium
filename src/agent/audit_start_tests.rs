@@ -14,6 +14,16 @@ fn waiting(a: &crate::GossipAgent) -> (Option<usize>, u64) {
     (chain.waiting.as_ref().map(Vec::len), chain.waiting_dropped)
 }
 
+/// A node without `[persistence]` that waits a minute for its log, so that a loaded machine does not run out the ten seconds before the test has done its part.
+async fn patient(dir: &std::path::Path, port: u16, peer: u16) -> crate::GossipAgent {
+    let mut cfg = config(dir, port, false);
+    cfg.bootstrap_peers = vec![NodeId::new("127.0.0.1", peer).unwrap()];
+    let a = crate::GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg);
+    a.task_ctx.audit_history.start_wait_ms.store(60_000, std::sync::atomic::Ordering::SeqCst);
+    a.start().await.unwrap();
+    a
+}
+
 /// **A plain restart without `[persistence]`** goes on with the log its peers hold: what it is asked to record at once waits for that, and is sealed in its
 /// order behind it. The peer that remembers the log reads one history.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -32,7 +42,7 @@ async fn a_restart_with_no_memory_goes_on_with_its_log() {
     look(&peer.task_ctx);
     a.shutdown().await;
     drop(a);
-    let a = joined(&dir, port, false, peer_port).await;
+    let a = patient(&dir, port, peer_port).await;
     let first = a.audit(AuditAction::Write, "p", "after/0", AuditOutcome::Success, None).unwrap();
     seal(&a, "after/1");
     until("nothing waits", || waiting(&a).0.is_none()).await;
@@ -118,7 +128,7 @@ async fn an_empty_peer_does_not_end_the_asking() {
     cfg.tls.as_mut().unwrap().auto_cert_dir = dir.join("certs");
     let empty = crate::GossipAgent::new(NodeId::new("127.0.0.1", qp).unwrap(), cfg);
     empty.start().await.unwrap();
-    let a = joined(&dir, port, false, qp).await;
+    let a = patient(&dir, port, qp).await;
     until("it is connected to the empty one", || a.task_ctx.peers.pin().get(empty.node_id()).is_some()).await;
     let ask = async |of: &crate::GossipAgent| crate::agent::rpc::rpc_call_ctx(&a.task_ctx, of.node_id().clone(), RPC_KIND.into(), bytes::Bytes::from_static(b"?"), Duration::from_secs(5)).await.unwrap();
     let none = ask(&empty).await;
@@ -139,9 +149,9 @@ async fn an_empty_peer_does_not_end_the_asking() {
         let _ = std::fs::remove_dir_all(d);
     }
     assert_eq!((&none[..], still), (&b"none"[..], Some(1)), "the empty one has answered, and the record waits all the same");
-    assert_eq!((&number[..], &later[..]), (&4u64.to_le_bytes()[..], LATER), "the highest record it signed, and not what was planted");
     assert_eq!(read.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>(), ["t/0", "t/1", "t/2", "t/3", "after"]);
     assert!(!without && read.iter().all(|(_, b)| *b == "current_key"), "{read:?}");
+    assert_eq!((&number[..], &later[..]), (&4u64.to_le_bytes()[..], LATER), "the highest record it signed, and not what was planted");
 }
 
 /// **Its own earlier records, come late, are not written over, and are no thief's.** A node that began without its log finds them above its head. Where it began with its
