@@ -223,28 +223,32 @@ async fn a_removal_reaches_the_others_whatever_was_written_at_its_place() {
     assert_eq!(left, [removal], "one copy is left");
 }
 
-/// **A removal counts after some passes, whatever else is written, and so does a policy**: where the other values are new at every pass,
-/// and where the pile only grows.
+/// **A removal counts within a few passes, whatever else is written, and so does a policy**: with 100, 250 and 2,000 others of each that are
+/// new at every pass and sort just before it, and with junk and long values beside them.
+///
+/// **The limit.** At every pass the record has one chance in four at least, whichever came before: a pass checks 64 of those that wait, or
+/// a quarter of the pile where that is more. So one of the two is not counted after 60 passes with a chance below 2 * (3/4)^60, 7 in 10^8.
 #[test]
 fn a_stream_of_new_values_holds_up_no_removal_and_no_policy() {
     let f = mycelium_core::sig::FleetId::from_bytes([3; 32]).unwrap();
     let id = *crate::test_util::authority(OPERATOR).secret().public().id();
     let gone: NodeId = "99.0.0.9:7000".parse().unwrap();
     let (removal, policy) = (removal_by(OPERATOR, f, &gone, vec![]), policy_by(OPERATOR, f, ("zzz", "zzz"), &["a"], 1_000));
-    // In the right form, by the listed key as they say, and with a signature over something else.
+    // In the right form, by the listed key as they say, and with a signature over something else. Each sorts after the one before.
     let forged = |n: u32| {
         let (mut r, mut p) = (removal.clone(), policy.clone());
         if let crate::Statement::Removal(s) = &mut r.statement {
-            (s.node, s.issued_at_ms) = (NodeId::new("10.0.0.1", 1).unwrap(), n as u64);
+            s.node = NodeId::new(&format!("98.{}.{}.{}", 100 + n / 22_500, 100 + n / 150 % 150, 100 + n % 150), 7000).unwrap();
         }
         if let crate::Statement::Policy(s) = &mut p.statement {
-            (s.namespace, s.issued_at_ms) = ("aaa".into(), n as u64);
+            s.namespace = format!("zzy{n:08}");
         }
         [r, p]
     };
+    let (first, second) = (forged(149), forged(150));
+    assert!(first[0].path() < second[0].path() && second[0].path() < removal.path() && first[1].path() < second[1].path() && second[1].path() < policy.path(), "setup");
     let long = vec![7u8; 200_000];
-    let mut found = Vec::new();
-    for (each_pass, grows) in [(150u32, false), (600, true)] {
+    for each_pass in [100u32, 250, 2_000] {
         let ctx = crate::agent::bare_task_ctx_for_tests();
         ctx.identity_ledger.standing.lists_for_test(f, &[id], &[id]);
         let put = |key: &str, value: Vec<u8>| {
@@ -253,24 +257,27 @@ fn a_stream_of_new_values_holds_up_no_removal_and_no_policy() {
         for r in [&removal, &policy] {
             put(&r.path(), r.encode());
         }
+        let checked = || ctx.identity_ledger.standing.checked.load(Relaxed);
         let mut last: Vec<String> = Vec::new();
-        let passes = (1..=7u32).find(|pass| {
+        let passes = (1..=60u32).find(|pass| {
             for path in std::mem::take(&mut last) {
                 let _ = mycelium_core::ops::kv_delete(&ctx, path.into());
             }
             for i in 0..each_pass {
-                let n = pass * 10_000 + i;
-                put(&format!("sys/membership/removed/!{i:03}"), n.to_le_bytes().to_vec());
-                put(&format!("sys/capauthz/!{i:03}/x"), n.to_le_bytes().to_vec());
+                let n = pass * each_pass + i;
+                if i < 50 {
+                    put(&format!("sys/membership/removed/!{i:03}"), n.to_le_bytes().to_vec());
+                    put(&format!("sys/capauthz/!{i:03}/x"), n.to_le_bytes().to_vec());
+                }
                 for r in forged(n) {
                     put(&r.path(), r.encode());
-                    if !grows {
-                        last.push(r.path());
-                    }
+                    last.push(r.path());
                 }
             }
             put("sys/membership/removed/!long", [&pass.to_le_bytes()[..], &long].concat());
+            let before = checked();
             standing::ingest(&ctx);
+            assert!(checked() - before >= 2 * u64::from((each_pass / 4).max(64)), "FEWER than a quarter of each pile in one pass");
             // Policies are read only in a build that enforces them.
             #[cfg(feature = "compliance")]
             let policy_counts = standing::policy(&ctx, "zzz", "zzz") == standing::Policy::Roles(vec!["a".into()]);
@@ -278,9 +285,8 @@ fn a_stream_of_new_values_holds_up_no_removal_and_no_policy() {
             let policy_counts = true;
             ctx.removed.is_node_removed(&gone) && policy_counts
         });
-        found.push((grows, passes));
+        assert!(passes.is_some(), "HELD UP: after 60 passes with {each_pass} others of each new at every one");
     }
-    assert!(found.iter().all(|(_, passes)| passes.is_some()), "HELD UP: (the pile grows, counted after passes) {found:?}");
 }
 
 /// **Copies that a member wrote at the last stamp there is are cleared once, and stay away.**

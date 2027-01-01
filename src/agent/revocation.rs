@@ -70,7 +70,7 @@ use mycelium_core::tls::ca_revocation::CA_REVOCATION_PREFIX;
 use mycelium_core::removal::{KeyEnd, NodeStanding};
 use mycelium_core::tls::{sha256, CertSpan, EndorsementVerdict, NodeRecord};
 use mycelium_core::CoreCtx;
-use super::record_memory::{Pass, RecordMemory};
+use super::record_memory::{turns, Pass, RecordMemory};
 use super::revocation_record::{Ending, RevocationKind, SignedRevocation, MAX_REVOCATION};
 use super::TaskCtx;
 
@@ -1828,7 +1828,7 @@ fn checked_records(
 type Looked = (Vec<(Candidate, Checked)>, Verdicts, usize);
 
 /// Go through `rows`, the store's revocations of `node`, and then the ones this node remembers and the store no longer holds. At most `most` are
-/// checked for the first time: half of them beginning where the last pass stopped, the others those that name a key among `anchors` first. One that is no record of this node, or lies at
+/// checked for the first time: half of them as drawn ([`turns`]), the others those that name a key among `anchors` first. One that is no record of this node, or lies at
 /// another path than its own, is passed over and takes the place of none.
 fn look(
     ctx: &TaskCtx, tls: &mycelium_core::tls::NodeTls, node: &NodeId, rows: &Rows, anchors: &HashMap<[u8; 32], u64>,
@@ -1862,14 +1862,10 @@ fn look(
         }
     }
     fresh.sort_by(|(_, a, _), (_, b, _)| a.path.cmp(&b.path));
-    let at = pass.begins_at(&fresh, |(_, c, _)| &c.path);
-    fresh.rotate_left(at);
+    turns(&mut fresh, most);
     let waiting = fresh.len().saturating_sub(most);
-    // Half the turns in order; the others for those that name an anchored key.
+    // Half the turns as drawn; the others for those that name an anchored key.
     let mut rest = fresh.split_off(fresh.len().min(most.div_ceil(2)));
-    if let Some((_, c, _)) = fresh.last() {
-        pass.checked(&c.path);
-    }
     rest.sort_by_key(|(_, c, _)| !anchors.contains_key(&c.signed.revoker()));
     rest.truncate(most - fresh.len());
     for (digest, c, known_signed) in fresh.into_iter().chain(rest) {

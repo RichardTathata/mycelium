@@ -824,65 +824,77 @@ async fn the_records_that_wait_are_checked_without_another_event() {
     assert_eq!(found, [(false, true, true), (true, true, true)], "WAITS: for an event that does not come (the CA's, found, all checked)");
 }
 
-/// **A revocation is counted within a few passes, whatever else members write**: one of the node's own, and one of the CA's.
+/// `key` made a little smaller, and larger with every `n`: what sorts just before a record about `key`.
+fn just_before(key: [u8; 32], n: u64) -> [u8; 32] {
+    let mut k = key;
+    k[..8].copy_from_slice(&(u64::from_be_bytes(key[..8].try_into().unwrap()) - 1).to_be_bytes());
+    k[8..16].copy_from_slice(&n.to_be_bytes());
+    k
+}
+
+/// **A revocation is counted within a few passes, whatever else members write**: one of the node's own, and one of the CA's, with 100, 250
+/// and 2,000 others that are new at every pass and sort just before it.
+///
+/// **The limit.** At every pass the record has one chance in four at least, whichever records came before: a pass checks 64 of those that
+/// wait, or a quarter of the pile where that is more. Of a node's own, half the turns go first to those that name a key with a
+/// certificate here, which the others do and the genuine one does not: one in eight is left. So it is not counted after 60 passes with a
+/// chance of (3/4)^60, 3 in 10^8, and after 130 with one of (7/8)^130, 3 in 10^8.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_revocation_counts_within_a_few_passes_whatever_else_is_written() {
-    let dir = fresh("busy");
+    type Others = Box<dyn Fn(u64) -> (String, Vec<u8>)>;
+    let dir = fresh("turns");
+    // Its first start makes the CA.
+    started(config(alloc_port(), &dir, vec![])).await.1.shutdown().await;
     let node: NodeId = "127.0.0.1:9100".parse().unwrap();
-    // Stopped again: each pass below is this test's own.
-    let (_, a) = started(config(alloc_port(), &dir, vec![])).await;
-    a.shutdown().await;
-    let ctx = &a.task_ctx;
-    let mut found = Vec::new();
-    for (by_the_ca, seed) in [(false, 1u8), (true, 3)] {
-        let old = record_of(&dir, &node, &key(seed), T, 2099);
-        type Others = Box<dyn Fn(u32) -> (String, Vec<u8>)>;
-        let (path, value, junk): (String, Vec<u8>, Others) = if by_the_ca {
-            let word = crate::SignedCaRevocation::from_pem(&by_ca(&dir, &node, &old, RevocationKind::Stolen, T)).unwrap();
-            (word.path(), word.encode(), Box::new(move |i| {
-                let mut r = word.clone();
-                (r.revocation.revoked_key, r.revocation.reason) = ([0; 32], Some(format!("junk {i}")));
-                (r.path(), r.encode())
-            }))
-        } else {
-            let next = record_of(&dir, &node, &key(2), T + 1_000, 2099);
-            put(&a, certificate(&node, &key(2), &next));
-            let own = ended_by(&dir, &node, (&key(2), &next), &old, 1, 2);
-            let signed = SignedRevocation::decode(&own.1).unwrap();
-            let elsewhere = fresh("busy-other");
-            let other = elsewhere.join("ca");
-            crate::mint_ca(&other).unwrap();
-            let theirs: Vec<([u8; 32], Vec<u8>)> = (0u32..).map(|i| SigningKey::from_bytes(&[&i.to_le_bytes()[..], &[5; 28]].concat().try_into().unwrap()))
-                .filter(|k| public(k) < public(&key(seed))).take(150)
-                .map(|k| (public(&k), record_of(&other, &node, &k, T, 2099))).collect();
-            let _ = std::fs::remove_dir_all(&elsewhere);
-            (own.0, own.1.to_vec(), Box::new(move |i| {
-                let (key, record) = &theirs[i as usize % theirs.len()];
-                let mut r = signed.clone();
-                (r.revocation.revoked_key, r.revocation.revoked_certificate) = (*key, mycelium_core::tls::sha256(record));
-                (r.revoked_record, r.revocation.reason) = (record.clone(), Some(format!("junk {i}")));
-                (r.path(), r.encode().to_vec())
-            }))
-        };
-        let _ = mycelium_core::ops::kv_set(ctx, path.into(), value.into());
-        let mut before: Vec<String> = Vec::new();
-        let counted = || end_of(&a, &node, &key(seed)).is_some();
-        let passes = (1..=40u32).find(|pass| {
-            for path in std::mem::take(&mut before) {
-                let _ = mycelium_core::ops::kv_delete(ctx, path.into());
-            }
-            for i in 0..150 {
-                let (path, value) = junk(pass * 1_000 + i);
-                before.push(path.clone());
-                let _ = mycelium_core::ops::kv_set(ctx, path.into(), value.into());
-            }
-            revocation::refresh_through_for_test(ctx);
-            counted()
-        });
-        found.push((by_the_ca, passes));
+    let (old, next, known) = (record_of(&dir, &node, &key(1), T, 2099), record_of(&dir, &node, &key(2), T + 1_000, 2099), record_of(&dir, &node, &key(5), T + 500, 2099));
+    let word = crate::SignedCaRevocation::from_pem(&by_ca(&dir, &node, &old, RevocationKind::Stolen, T)).unwrap();
+    let own = ended_by(&dir, &node, (&key(2), &next), &old, 1, 2);
+    let signed = SignedRevocation::decode(&own.1).unwrap();
+    let of_the_ca: Others = Box::new({ let word = word.clone(); move |n| {
+        let mut r = word.clone();
+        r.revocation.revoked_key = just_before(public(&key(1)), n);
+        (r.path(), r.encode())
+    }});
+    let of_the_node: Others = Box::new({ let (old, known) = (old.clone(), known.clone()); move |n| {
+        let (was, k) = (public(&key(1)), just_before(public(&key(1)), n));
+        let mut record = old.clone();
+        for at in (0..record.len() - 31).filter(|at| old[*at..at + 32] == was).collect::<Vec<_>>() {
+            record[at..at + 32].copy_from_slice(&k);
+        }
+        let mut r = signed.clone();
+        (r.revocation.revoked_key, r.revocation.revoked_certificate) = (k, mycelium_core::tls::sha256(&record));
+        (r.revocation.revoker_certificate, r.revoker_record, r.revoked_record) = (mycelium_core::tls::sha256(&known), known.clone(), record);
+        (r.path(), r.encode().to_vec())
+    }});
+    for (whose, genuine, others, limit) in [("the CA's", (word.path(), word.encode()), of_the_ca, 60), ("its own", own, of_the_node, 130)] {
+        let first = others(0);
+        assert!(first.0 < genuine.0 && others(1).0 > first.0, "setup: just before it, and nearer each time");
+        for each_pass in [100u64, 250, 2_000] {
+            // Stopped again: each pass below is this test's own.
+            let (_, a) = started(config(alloc_port(), &dir, vec![])).await;
+            a.shutdown().await;
+            let ctx = &a.task_ctx;
+            put(&a, certificate(&node, &key(5), &known));
+            let write = |(path, value): (String, Vec<u8>)| { let _ = mycelium_core::ops::kv_set(ctx, path.into(), value.into()); };
+            write(genuine.clone());
+            let mut last: Vec<String> = Vec::new();
+            let passes = (1..=limit).find(|pass| {
+                for path in std::mem::take(&mut last) {
+                    let _ = mycelium_core::ops::kv_delete(ctx, path.into());
+                }
+                for i in 0..each_pass {
+                    let other = others(pass * each_pass + i);
+                    last.push(other.0.clone());
+                    write(other);
+                }
+                revocation::refresh_through_for_test(ctx);
+                end_of(&a, &node, &key(1)).is_some()
+            });
+            assert!(passes.is_some(), "NOT COUNTED: {whose}, after {limit} passes with {each_pass} others new at each");
+            println!("{whose}, {each_pass} others new at every pass: counted at pass {passes:?}");
+        }
     }
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(found.iter().all(|(_, passes)| passes.is_some_and(|p| p <= 12)), "NOT COUNTED: (the CA's, after passes) {found:?}");
 }
 
 /// **A judging walks over the store as often for a hundred names as for one**: each kind of record is read once and shared out by

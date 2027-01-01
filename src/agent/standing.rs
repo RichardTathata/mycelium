@@ -18,6 +18,7 @@
 //! The list is read at the start and this node's fleet never changes, so what was found of a value stands for as long as the value
 //! is the same, unless it was dated ahead. Each is checked once.
 
+use super::record_memory::turns;
 use super::TaskCtx;
 use crate::node_id::NodeId;
 use crate::signal::kv_ns::MEMBERSHIP_REMOVED;
@@ -67,8 +68,6 @@ pub(crate) struct Standing {
     refused: papaya::HashMap<String, ([u8; 32], u64)>,
     /// Places of capabilities for which the store holds something that does not count, or is not looked at yet.
     unproven: arc_swap::ArcSwap<HashSet<String>>,
-    /// The last value whose signature a pass checked, for removals and for policies: the next pass begins after it.
-    last: [arc_swap::ArcSwapOption<String>; 2],
     /// When refused values were last named in the log (monotonic ns, 0 for never), and how many were not since.
     named_at: std::sync::atomic::AtomicU64,
     unnamed: std::sync::atomic::AtomicU64,
@@ -235,56 +234,52 @@ fn capability_place(path: &str) -> Option<String> {
 /// Go through the store once. Whether more waits. Only [`start`] and its one task run it.
 ///
 /// **Nobody keeps it from a record for long.** A value whose signature need not be looked at is refused at once and takes no one's turn;
-/// one that is too long is not even hashed. Of the others a pass checks a quarter of the pile, beginning after the last one it checked,
-/// and removals and policies each have their own: so a member that writes new ones all the time, wherever they sort, delays a record by
-/// some passes.
+/// one that is too long is not even hashed. Of the others a pass checks a quarter of the pile, and which ones is drawn at each
+/// ([`turns`]); removals and policies each have their own. So a record has one chance in four at every pass, whatever a member
+/// writes and wherever it sorts.
 pub(super) fn ingest(ctx: &TaskCtx) -> bool {
     let (s, lists, now) = (ledger(ctx), lists(ctx), mycelium_core::sim_seam::wall_now_ms());
-    let (mut waiting, mut seen, mut unproven) = (false, HashSet::new(), HashSet::new());
+    let (mut more, mut seen, mut unproven) = (false, HashSet::new(), HashSet::new());
     let mut named: Option<(String, StandingRefused, usize)> = None;
-    for (prefix, authorities, last) in [(MEMBERSHIP_REMOVED, &lists.membership, &s.last[0]), (CAPABILITY_POLICY_PREFIX, &lists.capability, &s.last[1])] {
-        let mut values = if authorities.is_empty() && prefix == MEMBERSHIP_REMOVED { Vec::new() } else { crate::store::scan_kv_prefix(&ctx.kv_state, prefix) };
-        if let Some(last) = last.load().as_deref() {
-            let from = values.partition_point(|(path, _)| **path <= **last);
-            values.rotate_left(from);
-        }
-        // A quarter of the pile, so that some passes are once round, whatever is added meanwhile and wherever it sorts.
-        let (mut fresh, most) = (0usize, (values.len() / 4).max(FRESH_PER_PASS));
+    let mut refuse = |path: &str, digest: [u8; 32], why: StandingRefused| {
+        let until = if let StandingRefused::Ahead(made) = why { made.saturating_sub(skew_ms(ctx)) } else { u64::MAX };
+        s.refused.pin().insert(path.to_string(), (digest, until));
+        named.get_or_insert_with(|| (path.to_string(), why, 0)).2 += 1;
+    };
+    for (prefix, authorities) in [(MEMBERSHIP_REMOVED, &lists.membership), (CAPABILITY_POLICY_PREFIX, &lists.capability)] {
+        let values = if authorities.is_empty() && prefix == MEMBERSHIP_REMOVED { Vec::new() } else { crate::store::scan_kv_prefix(&ctx.kv_state, prefix) };
+        let most = (values.len() / 4).max(FRESH_PER_PASS);
+        // What the store holds that does not count: refused, not looked at yet, or this node lists nobody who could vouch for it.
+        let mut here: HashSet<Arc<str>> = HashSet::new();
+        let mut waiting = Vec::new();
         for (path, bytes) in values {
             if !authorities.is_empty() {
                 let digest = if bytes.len() > MAX_STANDING_RECORD { TOO_LONG } else { sha256(&bytes) };
                 if lies_well(ctx, &path, &digest) {
                     continue;
                 }
-                let refused = s.refused.pin().get(&*path).is_some_and(|(d, until)| *d == digest && now < *until);
-                if !refused {
-                    let found = match screened(ctx, &path, &bytes) {
-                        Ok(_) if fresh == most => None,
-                        Ok(record) => {
-                            fresh += 1;
-                            last.store(Some(Arc::new(path.to_string())));
-                            Some(check_new(ctx, &record).map(|()| record))
-                        }
-                        Err(why) => Some(Err(why)),
-                    };
-                    match found {
-                        None => waiting = true,
-                        Some(Ok(record)) => {
-                            count(ctx, record, false);
-                            continue;
-                        }
-                        Some(Err(why)) => {
-                            let until = if let StandingRefused::Ahead(made) = why { made.saturating_sub(skew_ms(ctx)) } else { u64::MAX };
-                            s.refused.pin().insert(path.to_string(), (digest, until));
-                            named.get_or_insert_with(|| (path.to_string(), why, 0)).2 += 1;
-                        }
+                if !s.refused.pin().get(&*path).is_some_and(|(d, until)| *d == digest && now < *until) {
+                    match screened(ctx, &path, &bytes) {
+                        Ok(record) => waiting.push((Arc::clone(&path), digest, record)),
+                        Err(why) => refuse(&path, digest, why),
                     }
                 }
             }
-            // Refused, not looked at yet, or this node lists nobody who could vouch for it.
-            unproven.extend(capability_place(&path));
-            seen.insert(path);
+            here.insert(path);
         }
+        turns(&mut waiting, most);
+        more |= waiting.len() > most;
+        for (path, digest, record) in waiting.into_iter().take(most) {
+            match check_new(ctx, &record) {
+                Ok(()) => {
+                    count(ctx, record, false);
+                    here.remove(&path);
+                }
+                Err(why) => refuse(&path, digest, why),
+            }
+        }
+        unproven.extend(here.iter().filter_map(|path| capability_place(path)));
+        seen.extend(here);
     }
     let refused = s.refused.pin();
     let gone: Vec<String> = refused.keys().filter(|p| !seen.contains(p.as_str())).cloned().collect();
@@ -295,7 +290,7 @@ pub(super) fn ingest(ctx: &TaskCtx) -> bool {
     if let Some((path, why, n)) = named {
         name_refused(ctx, &path, &why, n);
     }
-    waiting
+    more
 }
 
 /// Say that `n` values do not count, and of one why: at most once in [`NAMED_EVERY_NS`], since a member can write them without end.
