@@ -22,11 +22,16 @@ case "${1:-}" in
     # The lists that setup wrote itself: a node's line that is none of them is yours, and stays.
     mkdir -p fleet; ours() { [ "$1" = "$list" ] || { [ -f fleet/.gateways ] && grep -Fxq -- "$1" fleet/.gateways; }; }
     line() { sed -n "s/^$2 = \[\(.*\)\].*/\1/p" "$1"; }   # what a list in a node's file holds
+    twice=$(echo "$all" | awk '{print $1; print $2}' | sort | uniq -d | tr '\n' ' ')
+    if [ -n "$twice" ]; then echo "twice in nodes.conf: $twice- nothing is changed"; exit 1; fi
     first=""
-    while read -r name _; do
+    while read -r name at; do
       f="fleet/$name/node.toml"
       if [ ! -e "fleet/$name" ]; then continue; fi
       if [ ! -f "$f" ]; then echo "fleet/$name/ has no node.toml: take the directory away and run setup again"; exit 1; fi
+      if [ ! -e "fleet/$name/tls/$(echo "$at" | tr ':.' '__').cert.pem" ]; then
+        echo "$name: nodes.conf says $at, and its certificate in fleet/$name/tls/ is for another address. Mend the line; or, for a new address, take fleet/$name/ away. Nothing is changed"; exit 1
+      fi
       for k in gateways membership_authorities capability_authorities; do
         if grep -q "^$k *=" "$f" && ! grep -q "^$k = \[.*\]" "$f"; then echo "$f: write \`$k = [ ... ]\` on one line, since setup reads it, and run setup again. Nothing is changed"; exit 1; fi
       done
