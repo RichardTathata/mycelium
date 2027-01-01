@@ -61,7 +61,7 @@ ports 7960 to 7962 and 8360. Use one terminal from start to end: later commands 
 This works with the release 3.0.0 and later ones: earlier ones do not carry the sample component.
 
 Download the three programs and the sample component, and check them. On a Mac, set `P=macos-aarch64`; on a Linux machine
-with an ARM processor, `P=linux-aarch64`.
+with an ARM processor, `P=linux-aarch64`. An older Mac has no `sha256sum`: write `shasum -a 256` in its place, here and further down.
 
 ```bash
 R=https://github.com/RichardTathata/mycelium/releases/latest/download
@@ -104,13 +104,13 @@ verified 1 manifest line(s): 2 problem(s)
 ```
 
 Your signature says that you vouch for this component. So look before you sign: the sum of the file must be the one the
-release published, and [its source](../../mycelium-wasm-host/tests/fixtures/seeds-lookup-component/src/lib.rs) is under
-fifty lines. The same folder has the lock file with the libraries it is built from. The component asks for nothing of
+release published, and [its source](../../mycelium-wasm-host/tests/fixtures/seeds-lookup-component/src/lib.rs) is less
+than a hundred lines, with the reading of its argument. The same folder has the lock file with the libraries it is built from. The component asks for nothing of
 Mycelium's: it reads no state and sends no signal. Then sign it, and ask again:
 
 ```bash
 cp ../seeds-lookup.wasm .
-grep seeds-lookup.wasm ../SHA256SUMS | sha256sum -c
+grep seeds-lookup.wasm ../SHA256SUMS | sha256sum -c -
 mycelium-artifact publish seeds-lookup.toml --library library --key publisher.key
 mycelium-artifact verify library --unit units/stem.toml
 ```
