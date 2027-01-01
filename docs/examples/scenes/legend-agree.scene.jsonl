@@ -1,0 +1,18 @@
+{"format":"mycelium-flow-trace","version":2,"source":"authored","title":"Agreeing: consensus","descr":"A proposal goes out as a diamond, votes come back as triangles, and the decision fills each node's slot.","patterns":["P8"],"anchors":["src/rules.rs"],"example":"legend","crate":"docs","duration_ms":8940,"components":[{"id":"p","kind":"node","label":"proposer","layer":"III","x":0.16,"y":0.5,"x2":0.3,"y2":0.12,"decorations":[{"deco":"slot","slot":"lead","value":null},{"deco":"quorum","of":3,"filled":1}]},{"id":"v0","kind":"node","label":"voter 1","layer":"III","x":0.68,"y":0.2,"x2":0.16,"y2":0.5,"decorations":[{"deco":"slot","slot":"lead","value":null}]},{"id":"v1","kind":"node","label":"voter 2","layer":"III","x":0.68,"y":0.8,"x2":0.56,"y2":0.78,"decorations":[{"deco":"slot","slot":"lead","value":null}]},{"id":"q","kind":"node","label":"rival","layer":"III","x":0.45,"y":0.84,"x2":0.8,"y2":0.3}],"edges":[{"id":"p-v0","from":"p","to":"v0"},{"id":"p-v1","from":"p","to":"v1"},{"id":"q-v1","from":"q","to":"v1"}],"steps":[{"n":1,"label":"propose","t":0,"at":"p","alt":"Green is consensus. It does not mean \"good\". A diamond is a proposal for a slot, the small box beside each node."},{"n":2,"label":"vote","t":2220,"at":"p","alt":"A triangle is a vote. The bar beside the proposer fills by one segment for each vote."},{"n":3,"label":"decide","t":4620,"at":"v0","alt":"With a majority the value is decided: a diamond with a bar under it. Each slot fills, and the chevron marks the node the decision chose."},{"n":4,"label":"too late","t":6840,"at":"v1","alt":"A rival proposal for a decided slot is struck through: superseded."}]}
+{"t":0,"seq":1,"ev":"step","n":1}
+{"t":150,"seq":2,"ev":"msg","kind":"propose","from":"p","to":"v0","scope":"Cluster"}
+{"t":270,"seq":3,"ev":"msg","kind":"propose","from":"p","to":"v1","scope":"Cluster"}
+{"t":2220,"seq":4,"ev":"step","n":2}
+{"t":2370,"seq":5,"ev":"msg","kind":"vote","from":"v0","to":"p"}
+{"t":2670,"seq":6,"ev":"msg","kind":"vote","from":"v1","to":"p"}
+{"t":3120,"seq":7,"ev":"state","on":"p","deco":"quorum","set":{"filled":2}}
+{"t":3420,"seq":8,"ev":"state","on":"p","deco":"quorum","set":{"filled":3}}
+{"t":4620,"seq":9,"ev":"step","n":3}
+{"t":4770,"seq":10,"ev":"msg","kind":"decide","from":"p","to":"v0"}
+{"t":4770,"seq":11,"ev":"state","on":"p","deco":"slot","set":{"value":"p"}}
+{"t":4770,"seq":12,"ev":"state","on":"p","set":{"elected":true}}
+{"t":4890,"seq":13,"ev":"msg","kind":"decide","from":"p","to":"v1"}
+{"t":5520,"seq":14,"ev":"state","on":"v0","deco":"slot","set":{"value":"p"}}
+{"t":5640,"seq":15,"ev":"state","on":"v1","deco":"slot","set":{"value":"p"}}
+{"t":6840,"seq":16,"ev":"step","n":4}
+{"t":6990,"seq":17,"ev":"msg","kind":"propose","from":"q","to":"v1","scope":"Cluster","outcome":"superseded"}

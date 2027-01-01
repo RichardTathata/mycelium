@@ -328,7 +328,7 @@
   // UI-example contract: render the injected concept list as colour-coded chips (shared snippet).
   (function(){
     const C = __CONCEPTS__;
-    const COL = {I:"#58a6ff",II:"#d29922",III:"#3fb950",IV:"#a78bfa",companion:"#39c5bb",gateway:"#8b949e",audit:"#f85149",security:"#f85149"};
+    const COL = {I:"#58a6ff",II:"#d29922",III:"#3fb950",IV:"#a78bfa",companion:"#39c5bb",gateway:"#8b949e",audit:"#db61a2",security:"#db61a2"};
     const box = document.getElementById("concepts");
     if(box && Array.isArray(C)) box.innerHTML = C.map(function(c){
       const col = COL[c.tag] || "#8b949e";

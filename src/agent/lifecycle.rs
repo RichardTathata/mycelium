@@ -2317,7 +2317,8 @@ impl GossipAgent {
         }
         // The SWIM port is free when this returns, so an application may start the node again in this process: a probe made for
         // another member runs in a task of its own, told to end above, and holds the socket until it has.
-        if let Some(socket) = self.swim_socket.get() {
+        if let Some(socket) = self.swim_socket.get().filter(|s| s.strong_count() > 0) {
+            // Read only when there is something to wait for: a recorded run that held no probe has no such reading.
             let since = mycelium_core::sim_seam::mono_now_ns();
             while socket.strong_count() > 0 && mycelium_core::sim_seam::mono_since(since) < timeout.min(Duration::from_secs(1)) {
                 mycelium_core::sim_seam::sleep_ms("shutdown/swim-port", 1).await;
