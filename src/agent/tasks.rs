@@ -1545,11 +1545,11 @@ pub(super) async fn run_health_monitor(ctx: HealthMonitorContext) {
                 } else if swim_enabled {
                     reconcile_active_targets(&mut cached_ping_targets, &current_peer_set, &bootstrap_keeps, k, true)
                 } else {
-                    // Who asked has its place, three at most; for it somebody else goes, a configured peer last. While this node still
+                    // Who asked has its place, three at most; for it somebody else goes, a configured peer that is heard last. While this node still
                     // discovers, it keeps the configured peers whether it has heard them or not.
                     let mut kept = bootstrap_keeps.clone();
                     for b in bootstrap_peers.iter() {
-                        if kept.len() < k && cached_ping_targets.contains(b) { kept.insert(b.clone()); }
+                        if kept.len() < k && cached_ping_targets.contains(b) && current_peer_set.contains(b) { kept.insert(b.clone()); }
                     }
                     if retain_bootstrap { kept.extend(bootstrap_no_self.iter().cloned()); }
                     reconcile_active_targets(&mut cached_ping_targets, &current_peer_set, &kept, k, true)

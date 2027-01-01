@@ -13645,7 +13645,10 @@ that the members asked do not reach the node. `inbound_signal_silent_rounds` lea
 the node itself, so an alert on it can fire on a node that is called and that nobody forwards to.
 
 **What it costs.** Three links for a node that nobody keeps, in an idle fleet too. A member keeps three such peers at most. One that never stops asking gives its place up after 48 ticks if
-another asks, and a configured peer is the last to go for one.
+another asks, and a configured peer that
+lives is the last to go for one. In plaintext one host can name as many nodes as it likes and so hold the three places of each member it reaches: use `[tls]` where
+members are not trusted. Behind a translated address, in plaintext, a node's request is not taken, since it does not come from the host it names; the member logs
+that once.
 
 **Who is affected.** Rust code that builds a `SystemStats` literal (three new fields).
 

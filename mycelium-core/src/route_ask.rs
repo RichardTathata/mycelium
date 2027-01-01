@@ -157,6 +157,8 @@ pub struct RouteAsks {
     /// Requests sent, a request to several members counted once; and those after which a forwarded frame came while the request held.
     pub asked:  AtomicU64,
     pub helped: AtomicU64,
+    /// Requests to this node that came on another's connection, and so were not taken. Logged once.
+    pub astray: AtomicU64,
     /// Whether one holds now.
     pub holds:  std::sync::atomic::AtomicBool,
 }

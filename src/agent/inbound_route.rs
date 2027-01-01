@@ -24,6 +24,8 @@ pub(super) struct InboundRoute {
     /// `RouteAsks::frames` at the last tick, and for how many ticks it has not risen.
     frames: u64,
     silent: u64,
+    /// Whether the log has said that it asks.
+    said:   bool,
     /// Whether it has asked as one that has just come.
     came:   bool,
     /// `RouteAsks::pings` at the last tick.
@@ -86,7 +88,12 @@ impl InboundRoute {
         if self.asked.is_empty() { return Vec::new(); }
         asks.asked.fetch_add(1, Ordering::Relaxed);
         self.waits |= matches!(ask, Ask::Anew(_));
-        tracing::info!(members = ?self.asked, ticks, silent, "nobody forwards to this node: asked members for a route");
+        // Once for a person to read: a node that is alone with configured peers that are down asks for as long as it is.
+        if !std::mem::replace(&mut self.said, true) {
+            tracing::info!(members = ?self.asked, ticks, silent, "nobody forwards to this node: asked members for a route (`inbound_route` on /stats; said once)");
+        } else {
+            tracing::debug!(members = ?self.asked, ticks, silent, "nobody forwards to this node: asked members for a route");
+        }
         self.asked.iter().map(|to| {
             let frame = WireMessage::Signal {
                 ttl, nonce: mycelium_core::sim_seam::rng_u64_from("nonce", 1), from: process, to: 0, sender: me.clone(), scope: SignalScope::Individual(to.clone()),

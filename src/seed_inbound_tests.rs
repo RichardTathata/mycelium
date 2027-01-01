@@ -280,7 +280,9 @@ async fn a_route_is_kept_for_a_member_that_asks_itself() {
     let (own, elsewhere, stranger) = (NodeId::new("127.0.0.1", alloc_port()).unwrap(), NodeId::new("127.0.0.2", 4000).unwrap(), NodeId::new("127.0.0.1", alloc_port()).unwrap());
     for p in [&own, &elsewhere] { a.peers.pin().insert(p.clone(), std::time::Instant::now()); }
     let mut s = tokio::net::TcpStream::connect(me.to_socket_addr()).await.unwrap();
-    for (n, who) in [&elsewhere, &stranger, &own].into_iter().enumerate() {
+    // The node itself among them: in plaintext anybody on its host can name it.
+    a.peers.pin().insert(me.clone(), std::time::Instant::now());
+    for (n, who) in [&elsewhere, &stranger, &me, &own].into_iter().enumerate() {
         let ask = WireMessage::Signal {
             ttl: 5, nonce: 922_000 + n as u64, from: 1, to: 0, sender: who.clone(), scope: SignalScope::Individual(me.clone()),
             kind: Arc::from(mycelium_core::route_ask::ROUTE_ASK), payload: Bytes::copy_from_slice(&6u32.to_le_bytes()), hlc_seq: None,
@@ -419,4 +421,53 @@ async fn ten_nodes_that_join_at_once_without_swim_all_hear_the_fleet() {
     assert!(late.unwrap() < 30_000, "LATE: {late:?} ms");
     assert!(largest <= 8, "GROWN: a set of {largest}");
     assert_eq!(without, 0, "PUSHED OUT: a configured peer");
+}
+
+/// **Configured peers that are gone take no place from those that live** (#922's review), without SWIM: a node whose file names ten dead peers and one that
+/// lives forwards to eight live ones. And a configured peer that was away is forwarded to again when it is back. Seen failing first: the dead kept their places,
+/// and that node forwarded to one live peer or none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn configured_peers_that_are_gone_keep_no_place_without_swim() {
+    const N: usize = 14;
+    let ids: Vec<NodeId> = (0..N).map(|_| NodeId::new("127.0.0.1", alloc_port()).unwrap()).collect();
+    let dead: Vec<NodeId> = (0..10).map(|_| NodeId::new("127.0.0.1", alloc_port()).unwrap()).collect();
+    let make = |i: usize| {
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = ids[i].to_socket_addr().port();
+        // Two seeds; the last node's file names the dead as well.
+        cfg.bootstrap_peers = ids[..2].iter().filter(|p| **p != ids[i]).cloned().collect();
+        if i == N - 1 { cfg.bootstrap_peers = dead.iter().chain([&ids[0]]).cloned().collect(); }
+        cfg.health_check_interval_secs = 1;
+        cfg.health_check_max_jitter_ms = 50;
+        cfg.reconnect_backoff_secs = 1;
+        cfg.swim_failure_detector = false;
+        Arc::new(GossipAgent::new(ids[i].clone(), cfg))
+    };
+    let mut agents: Vec<_> = (0..N).map(make).collect();
+    for a in &agents { a.start().await.unwrap(); }
+    let live = |a: &GossipAgent| a.peer_list_tx.borrow().iter().filter(|p| !dead.contains(p)).count();
+    let all_known = until(Duration::from_secs(60), || agents.iter().all(|a| a.peers().len() >= N - 1)).await;
+    let mends = until(Duration::from_secs(15), || live(&agents[N - 1]) >= 8).await;
+    let set = agents[N - 1].peer_list_tx.borrow().len();
+    let living = live(&agents[N - 1]);
+
+    // The second seed goes for longer than a peer may be silent, and comes back. That the others drop it meanwhile is not asked here: they tell each other of it.
+    agents[1].shutdown().await;
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    agents[1] = make(1);
+    let mut tap = agents[1].task_ctx.signal_handlers.register_tap(Arc::from("back922"), 4096);
+    agents[1].start().await.unwrap();
+    let back = std::time::Instant::now();
+    let mut heard = None;
+    while heard.is_none() && back.elapsed() < Duration::from_secs(20) {
+        let _ = agents[3].mesh().emit("back922", SignalScope::Cluster, Bytes::new());
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        if tap.try_recv().is_ok() { heard = Some(back.elapsed()); }
+    }
+    let stands = agents.iter().enumerate().filter(|(i, a)| *i != 1 && a.peer_list_tx.borrow().contains(&ids[1])).count();
+    println!("MEASURED ten dead peers in the file: {living} live of a set of {set}; a seed that came back heard the fleet after {heard:?} and stands in {stands} sets");
+    for a in agents { a.shutdown().await; }
+    assert!(all_known, "precondition: the fleet forms");
+    assert!(mends && set <= 8, "DEAD: {living} live ones in a set of {set}");
+    assert!(heard.is_some() && stands >= 1, "LOST: a seed that came back");
 }

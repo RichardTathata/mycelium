@@ -1208,7 +1208,11 @@ pub async fn handle_connection(
                 // #922: a member nobody forwards to asks for itself, on its own connection. It ends here, for no handler and no relay. Without SWIM it
                 // may have left this node's list, for the same reason: it is taken at its word, as by a Ping.
                 if &*kind == crate::route_ask::ROUTE_ASK {
-                    if addressed_here && its_own() && (!task_ctx.config.swim_failure_detector || peers.pin().contains_key(&sender))
+                    let own_conn = its_own();
+                    if addressed_here && !own_conn && task_ctx.transport_bounds.route_asks.astray.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0 {
+                        tracing::info!(%sender, from = %peer_addr, "a request for a route that does not come from the node it names is not taken: in plaintext, as from behind a translated address (said once)");
+                    }
+                    if addressed_here && own_conn && sender != node_id && (!task_ctx.config.swim_failure_detector || peers.pin().contains_key(&sender))
                         && let Some(ticks) = payload.first_chunk::<4>()
                     {
                         task_ctx.transport_bounds.route_asks.askers.ask(&sender, u32::from_le_bytes(*ticks));
