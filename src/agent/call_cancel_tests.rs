@@ -1454,35 +1454,47 @@ async fn running_and_believed(since: u64) -> (Arc<super::call_mint_tests::N>, su
     (g, p, answered, term, cert_dir)
 }
 
-/// **A cancel that was signed for the provider's last process is signed again for the one that is there**, as soon as that says who it is. Seen failing first: the same bytes went out
-/// four times, each refused, and the receipt was `DeliveryUnknown` after five seconds while the call ran on.
+/// **A cancel that was signed for the provider's last process is signed again for the one that is there**, as soon as that says who it is; also where its clock was put right
+/// meanwhile, so that it seems to have started before the last one. Seen failing first: the same bytes went out four times, each refused, and the receipt was `DeliveryUnknown` after five seconds while
+/// the call ran on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_cancel_signed_for_the_providers_last_process_is_signed_again_for_the_one_there() {
-    let (g, p, answered, term, cert_dir) = running_and_believed(1).await;
-    let asked = std::time::Instant::now();
+    for believed in [1, u64::MAX] {
+        let (g, p, answered, term, cert_dir) = running_and_believed(believed).await;
+        let asked = std::time::Instant::now();
+        let receipt = g.a.cancel_call(&term).await.expect("on disk");
+        let (took, f) = (asked.elapsed(), g.ctx().call_issuer.cancel_forwards.to_json());
+        assert_eq!(receipt.class, CancelClass::Stopped, "{believed}: after {took:?}: {f}");
+        assert!(took < Duration::from_millis(super::call_cancel::CANCEL_FORWARD_TIMEOUT_MS), "{took:?}");
+        assert_eq!((&f["attempts"], &f["resigned"]), (&2.into(), &1.into()), "one that was refused, and one signed for the process there: {f}");
+        let reply = tokio::time::timeout(Duration::from_secs(10), answered).await.expect("the call stopped").unwrap();
+        assert!(reply.to_string().contains("cancelled"), "{reply}");
+        g.a.shutdown().await;
+        p.a.shutdown().await;
+        let _ = std::fs::remove_dir_all(&cert_dir);
+    }
+}
+
+/// **A call that only the provider's last process ran**: the one there now does not know it, and the cancel's answer says so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cancel_of_a_call_that_only_the_last_process_ran_is_answered_not_registered() {
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, persist: true, ..Opts::default() }).await;
+    let (_never_sent, term) = g.framed(&p.a.node_id().clone(), "quick").await;
+    g.ctx().names.answered(p.a.node_id(), GONE, 1);
     let receipt = g.a.cancel_call(&term).await.expect("on disk");
-    let (took, f) = (asked.elapsed(), g.ctx().call_issuer.cancel_forwards.to_json());
-    assert_eq!(receipt.class, CancelClass::Stopped, "after {took:?}: {f}");
-    assert!(took < Duration::from_millis(super::call_cancel::CANCEL_FORWARD_TIMEOUT_MS), "{took:?}");
-    assert_eq!((&f["attempts"], &f["resigned"]), (&2.into(), &1.into()), "one that was refused, and one signed for the process there: {f}");
-    let reply = tokio::time::timeout(Duration::from_secs(10), answered).await.expect("the call stopped").unwrap();
-    assert!(reply.to_string().contains("cancelled"), "{reply}");
+    let f = g.ctx().call_issuer.cancel_forwards.to_json();
     g.a.shutdown().await;
     p.a.shutdown().await;
     let _ = std::fs::remove_dir_all(&cert_dir);
+    assert_eq!((receipt.class, &f["attempts"]), (CancelClass::NotRegistered, &2.into()), "{f}");
 }
 
-/// **Nothing is signed for a process that started before the one believed**: an answer that came late. Nor for a name that another than the provider gives under a call's
-/// own number: that changes neither the belief nor the forward.
+/// **Nothing is signed anew for a name that another than the provider gives** under a call's own number: that changes neither the belief nor the forward.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_cancel_is_not_signed_for_an_older_process_nor_on_anothers_word() {
-    let (g, p, answered, term, cert_dir) = running_and_believed(u64::MAX).await;
+async fn a_cancel_is_not_signed_anew_on_anothers_word() {
+    let (g, p, answered, term, cert_dir) = running_and_believed(1).await;
     let pid = p.a.node_id().clone();
-    let receipt = g.a.cancel_call(&term).await.expect("on disk");
-    let f = g.ctx().call_issuer.cancel_forwards.to_json();
-    assert_eq!((receipt.class, &f["resigned"]), (CancelClass::DeliveryUnknown, &0.into()), "{f}");
-    let _ = tokio::time::timeout(Duration::from_secs(60), answered).await;
-    // The provider is gone: the next forward waits for its answer, and somebody else gives one.
+    // The provider is gone: the forward waits for its answer, and somebody else gives one.
     p.a.shutdown().await;
     g.ctx().names.answered(&pid, GONE, 1);
     let g2 = Arc::clone(&g);
@@ -1506,6 +1518,7 @@ async fn a_cancel_is_not_signed_for_an_older_process_nor_on_anothers_word() {
     assert!(told > 0);
     assert_eq!(g.ctx().names.of(&pid), Some(GONE), "nobody else names its process");
     assert_eq!(g.ctx().call_issuer.cancel_forwards.to_json()["resigned"], 0);
+    answered.abort();
     g.a.shutdown().await;
     let _ = std::fs::remove_dir_all(&cert_dir);
 }

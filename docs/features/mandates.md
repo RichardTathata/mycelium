@@ -134,7 +134,7 @@ work.
   *F* = 2 s**, four while the receipt waits), at most 16 attempts (`MAX_CANCEL_FORWARD_ATTEMPTS`; §9 O14, the decision
   of 2026-11-30, [deprecations §180](../guide/deprecations.md#180-a-cancel-forward-is-signed-once-and-re-sent-on-a-back-off-a-provider-answers-an-exact-repeat-from-its-own-answer-2410-identity-and-lifecycle-9-o14)).
   **A re-send is the same signed bytes:** the envelope is signed once per forward and signed again only at 270 s
-  (`CANCEL_FORWARD_RESIGN_AFTER_MS`, one cap gap inside the provider's 300 s freshness bound). **The provider answers an
+  (`CANCEL_FORWARD_RESIGN_AFTER_MS`, one cap gap inside the provider's 300 s freshness bound), or for a provider that has restarted (at the end of this point). **The provider answers an
   exact repeat of a frame it verified from its own answer** — given, or still in progress — before its receive
   boundary: no signature check, no new work, the answer by the shared path to the envelope's own `via` only. The match
   is the SHA-256 of the whole frame, and only a frame that verified enters the set, so a forged copy sent first enters
@@ -166,7 +166,9 @@ work.
   evidence on which a lane of its own for control signals is to be decided
   ([ledger](../operations/what-is-proven.md#call-cancel-forward-resent)).
   One that the provider answers as another process than it was signed for, because it has restarted, is signed anew for the process that is there and sent at once
-  (`a_cancel_signed_for_the_providers_last_process_is_signed_again_for_the_one_there`, `src/agent/call_cancel_tests.rs`): only on the provider's own answer, and only for a process that started later.
+  (`a_cancel_signed_for_the_providers_last_process_is_signed_again_for_the_one_there`, `src/agent/call_cancel_tests.rs`): that takes an answer to this attempt
+  in the provider's name, which is not signed, so a false one can cost a few more signatures and no more attempts. A call that only the provider's last process ran is unknown to the one there now: the receipt
+  says `not_registered`, or `forgotten`, and not that the call ended (`a_cancel_of_a_call_that_only_the_last_process_ran_is_answered_not_registered`).
 - **The cancel-forward rides the [control lane](../guide/00-concepts.md#control-lane)** (B1, `docs/design/control-lane.md`,
   [deprecations §169](../guide/deprecations.md#169-the-cancel-forward-and-its-reply-ride-the-control-lane-a-gateways-cancel-opens-a-second-connection-to-the-provider-2410-b1-pr-2)): each attempt is sent by the shared path and, as the same encoded frame,
   on the gateway's second connection to the provider, so it waits behind none of the gateway's gossip in its writer nor

@@ -109,11 +109,6 @@ impl Names {
         self.known.pin().get(peer).map(|k| k.name)
     }
 
-    /// The name of `peer`'s process as far as this node knows, and when that process started by its own clock: 0 where only the name was heard.
-    pub fn of_since(&self, peer: &NodeId) -> Option<(u64, u64)> {
-        self.known.pin().get(peer).map(|k| (k.name, k.started_ms))
-    }
-
     fn set(&self, peer: &NodeId, new: Known, replaces: impl Fn(Known) -> bool) {
         let known = self.known.pin();
         if new.name == 0 || known.get(peer).is_some_and(|old| *old == new || !replaces(*old)) { return; }
