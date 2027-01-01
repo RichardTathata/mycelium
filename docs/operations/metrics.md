@@ -13,7 +13,7 @@ companion crates (`mycelium-wasm-host`, `mycelium-guardrails`, `mycelium-reason`
 `mycelium-blackboard`) whose
 metric calls are always compiled but stay silent until *the node* has that recorder; a
 couple additionally need another feature or an env toggle, called out per family. A
-second primary of a tuple-space or blackboard namespace is not among them: it shows in the companions' own counters
+second primary of a tuple-space or blackboard namespace is not among them: the two become one, and `status()` counts it
 ([companions](companions.md#two-primaries-of-one-namespace)). Every
 series carries a `cluster="<name>"` label when `GOSSIP_CLUSTER_NAME` is set
 ([observability.md](observability.md#naming-environments--monitoring-many-clusters)), and
@@ -33,7 +33,7 @@ The families:
 | [Artifact library](#artifact-library) | `mycelium_artifact_*` | `mycelium-wasm-host` | — |
 | [Guardrails](#guardrails) | `mycelium_guardrails_*` | `mycelium-guardrails` | `compliance` (the Tier-C gate) |
 | [Reason routing](#reason-routing) | `mycelium_reason_route_*` | `mycelium-reason` | — |
-| [Companion syncs](#companion-syncs) | `mycelium_tuple_conflicts_total`, `mycelium_tuple_may_lack_items_total`, `mycelium_blackboard_sync_*` | `mycelium-tuple-space`, `mycelium-blackboard` | — |
+| [Companion stores](#companion-stores) | `mycelium_tuple_conflicts_total`, `mycelium_tuple_may_lack_items_total`, `mycelium_blackboard_conflicts_total`, `mycelium_blackboard_may_lack_facts_total` | `mycelium-tuple-space`, `mycelium-blackboard` | — |
 
 ---
 
@@ -320,18 +320,17 @@ model provider and fails over. Counters, plus one gauge (0.6.0).
 | `mycelium_reason_route_exhausted_total` | counter | routes that tried every provider and still failed | rising = *all* providers for a request are failing — an inference outage, not a single dead node |
 | `mycelium_reason_route_inflight` | gauge | calls this node's router currently has open (its local reservations, summed over providers) | a value that stays high while `attempts_total` stalls = providers holding calls open (parked or slow); per-provider detail is `InferenceRouter::inflight(node)` |
 
-## Companion syncs
+## Companion stores
 
-The stores of a companion's namespace, from `mycelium-tuple-space`
-([how they fail over](companions.md#mycelium-tuple-space--staged-pull-pipelines)) and `mycelium-blackboard`
-([what a sync can carry](companions.md#what-a-mirrors-sync-can-carry)). A series appears with its first event.
+The stores of a companion's namespace, from `mycelium-tuple-space` and `mycelium-blackboard`
+([how they work](companions.md#the-stores-of-a-tuple-space-and-a-blackboard)). A series appears with its first event.
 
 | Metric | Type | Labels | Meaning | Watch for / alert |
 |---|---|---|---|---|
 | `mycelium_tuple_conflicts_total` | counter | `ns` | accepted results that were dropped at this node, as another stood at the same item and hop | above 0 = **a worker was told that its result is accepted, and it is not there**: two primaries served for a while. The log names each item |
-| `mycelium_blackboard_sync_failures_total` | counter | `ns` | on a mirror: attempts to sync from the board's primary that failed | **rising = the mirror holds only part of the board**, and a promotion would serve only that; its log names the primary and the reason |
+| `mycelium_blackboard_conflicts_total` | counter | `ns` | facts that were dropped at this node, as another stood under the same id | above 0 = a machine with a board was copied while it ran; the log names each fact |
 | `mycelium_tuple_may_lack_items_total` | counter | `ns` | times this node served though it may lack something: a mirror it knew of did not answer up to the limit, or a node came back with a damaged log | above 0 = look at `status()` and the log, which name the node |
-| `mycelium_blackboard_sync_oversized_total` | counter | `ns` | on a primary: times a fact too large for a frame was left out of a sync | above 0 = a fact only this node holds; its log names it |
+| `mycelium_blackboard_may_lack_facts_total` | counter | `ns` | as for the tuple space | as above |
 
 ---
 

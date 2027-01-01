@@ -10,6 +10,7 @@
 
 use bytes::Bytes;
 use mycelium::NodeId;
+use mycelium::item_ledger::caller::REACH;
 use mycelium::item_ledger::{ItemId, ItemRef};
 use std::sync::Arc;
 use std::time::Duration;
@@ -264,7 +265,7 @@ const MAX_TAKE_PARK: Duration = Duration::from_secs(600);
 pub(crate) fn spawn_handlers(ts: &Arc<TupleSpace>) -> Vec<tokio::task::JoinHandle<()>> {
     let ns = ts.namespace();
     // Each name is written out in its call, where the raw-route test reads it.
-    let changes = [(rpc_kind(ns, "put"), "put"), (rpc_kind(ns, "put_keyed"), "put_keyed"), (rpc_kind(ns, "complete"), "complete"), (rpc_kind(ns, "complete_keyed"), "complete_keyed"), (rpc_kind(ns, "ack"), "ack"), (rpc_kind(ns, "depth"), "depth"), (rpc_kind(ns, "reach"), "reach")];
+    let changes = [(rpc_kind(ns, "put"), "put"), (rpc_kind(ns, "put_keyed"), "put_keyed"), (rpc_kind(ns, "complete"), "complete"), (rpc_kind(ns, "complete_keyed"), "complete_keyed"), (rpc_kind(ns, "ack"), "ack"), (rpc_kind(ns, "depth"), "depth"), (rpc_kind(ns, "reach"), REACH)];
     let takes = [(rpc_kind(ns, "take"), false), (rpc_kind(ns, "take_by_key"), true)];
     let mut handles = Vec::new();
     for (kind, op) in changes {
@@ -319,7 +320,7 @@ fn answer(ts: &TupleSpace, op: &str, mut p: Bytes) -> Vec<u8> {
                 let at = take_at(&mut p).filter(|_| p.is_empty())?;
                 ts.serve_ack(&local, at).map_or_else(miss_resp, |()| vec![ST_OK])
             }
-            "reach" => vec![ST_OK],
+            REACH => vec![ST_OK],
             _ => {
                 let stage = take_name(&mut p)?;
                 match ts.open_depth(&local, Some(&*stage).filter(|s| !s.is_empty())) {

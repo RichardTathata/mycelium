@@ -24094,9 +24094,7 @@ fn a_companion_kind_maps_to_its_familys_scope_and_an_unknown_verb_to_write() {
         ("blackboard.board.post", Some("board:write")), ("blackboard.board.claim", Some("board:write")),
         ("blackboard.board.replicate", Some("board:write")), ("blackboard.board.read", Some("board:read")),
         ("blackboard.board.depth", Some("board:read")), ("blackboard.board.new_verb", Some("board:write")),
-        // The replica-sync reads (#714's review, round 2): a snapshot is every fact on the board — a read,
-        // whatever the companion uses it for.
-        ("blackboard.board.snapshot", Some("board:read")), ("tuple.work.reach", Some("tuple:read")),
+        ("blackboard.board.reach", Some("board:read")), ("tuple.work.reach", Some("tuple:read")),
         ("blackboard.board", Some("board:write")), ("blackboard.a.b.read", Some("board:read")),
         ("tuple.work.put", Some("tuple:write")), ("tuple.work.take_by_key", Some("tuple:write")),
         ("tuple.work.new_verb", Some("tuple:write")), ("tuple.work.depth", Some("tuple:read")),

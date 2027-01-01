@@ -93,12 +93,13 @@ use bytes::Bytes;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::time::Instant;
 
 use mycelium::item_ledger::LogConfig;
-use mycelium::item_ledger::driver::{DriverConfig, StartError, StoreDriver, who_serves};
+use mycelium::item_ledger::caller::{At, Caller, GaveUp};
+use mycelium::item_ledger::driver::{DriverConfig, StartError, StoreDriver};
 use mycelium::item_ledger::role::{Doors, Part, Stand};
 use mycelium::{GossipAgent, NodeId, RpcError};
 
@@ -305,26 +306,7 @@ pub struct StageAdmission {
 
 // ─── TupleSpace ──────────────────────────────────────────────────────────────
 
-/// Why a request was not answered at the node it went to.
-pub(crate) enum Miss {
-    /// This node does not serve, and perhaps knows who does.
-    Moved(Option<NodeId>),
-    /// Another change of the item is being written, and may be refused yet.
-    Busy,
-    Error(TupleError),
-}
-
-impl From<TupleError> for Miss {
-    fn from(e: TupleError) -> Miss {
-        Miss::Error(e)
-    }
-}
-
-/// Where a request goes.
-enum Server {
-    Here(Arc<Local>),
-    There(NodeId),
-}
+pub(crate) type Miss = mycelium::item_ledger::caller::Miss<TupleError>;
 
 /// This node's store.
 pub(crate) struct Local {
@@ -342,82 +324,25 @@ impl Local {
     }
 }
 
-/// The search for a node that serves. While none does, or the one that did has given the role away, it looks again until `until`:
-/// nothing was done there, so asking again is safe. An answer that did not come is not asked for again.
-///
-/// **So a node that has not answered yet, or that did not the last time, is first asked something that changes nothing.** One that died
-/// is still advertised for a while, and one that has just begun to serve may have no way back to this node: a take whose
-/// answer is lost keeps its item until the lease ends.
-struct Search {
-    until: Instant,
-    backoff: Duration,
-    /// The last node asked named this one.
-    told: Option<NodeId>,
-    follows: bool,
-}
-
-impl Search {
-    fn new(until: Instant) -> Search {
-        Search { until, backoff: Duration::from_millis(20), told: None, follows: false }
-    }
-
-    async fn next(&mut self, ts: &TupleSpace) -> Option<Server> {
-        self.follows = self.told.is_some();
-        let node = self.told.take().or_else(|| ts.server())?;
-        if node == *ts.agent.node_id() {
-            return ts.local().map(Server::Here);
-        }
-        // a direct route: without it a request to a node that is no active peer is relayed through the fleet
-        ts.agent.connect_peer(node.clone());
-        if ts.reached.lock().as_ref() != Some(&node) {
-            ts.call(node.clone(), "reach", Bytes::new(), REACH).await.ok()?;
-        }
-        Some(Server::There(node))
-    }
-
-    /// Go on, or not.
-    async fn missed(&mut self, ts: &TupleSpace, miss: Miss) -> Result<(), TupleError> {
-        let over = match miss {
-            Miss::Error(e) => return Err(e),
-            Miss::Moved(Some(node)) if !self.follows => {
-                self.told = Some(node);
-                return Ok(());
-            }
-            Miss::Moved(_) => TupleError::NoProvider,
-            Miss::Busy => TupleError::Timeout,
-        };
-        if Instant::now() + self.backoff >= self.until || ts.closed.load(Ordering::Acquire) {
-            return Err(over);
-        }
-        tokio::time::sleep(self.backoff).await;
-        self.backoff = (self.backoff * 2).min(Duration::from_millis(500));
-        Ok(())
+fn gave_up(why: GaveUp) -> TupleError {
+    match why {
+        GaveUp::NoneServes => TupleError::NoProvider,
+        GaveUp::Busy => TupleError::Timeout,
     }
 }
 
-/// Do `$op` at the node that serves, `$at`. (A macro: a closure that is async and borrows is not known to be `Send`.)
+/// At the node that serves: `$here` with this node's store in `$local`, or `$there` with the node's id in `$node`.
 macro_rules! ask {
-    ($ts:expr, $until:expr, |$at:ident| $op:expr) => {{
-        let mut search = Search::new($until);
-        loop {
-            let done: Result<_, Miss> = match search.next($ts).await {
-                Some($at) => async { $op }.await,
+    ($ts:expr, $wait:expr, |$local:ident| $here:expr, |$node:ident| $there:expr) => {
+        mycelium::ask_who_serves!($ts.caller.search($ts.local().map(|l| l.driver.doors()), $wait), gave_up, |at| match at {
+            At::Here => match $ts.local() {
+                Some($local) => $here,
                 None => Err(Miss::Moved(None)),
-            };
-            match done {
-                Ok(done) => break Ok(done),
-                Err(miss) => {
-                    if let Err(e) = search.missed($ts, miss).await {
-                        break Err(e);
-                    }
-                }
-            }
-        }
-    }};
+            },
+            At::There($node) => $there,
+        })
+    };
 }
-
-/// A node that is asked whether it can be reached has this long.
-const REACH: Duration = Duration::from_secs(2);
 
 /// How often what was taken and not finished in time is queued again.
 const LAPSE_TICK: Duration = Duration::from_millis(500);
@@ -435,9 +360,7 @@ pub struct TupleSpace {
     local: parking_lot::RwLock<Option<Arc<Local>>>,
     /// Changes since the log was last synced for [`TupleConfig::checkpoint_every`].
     unsynced: AtomicU64,
-    closed: AtomicBool,
-    /// The node on another address that answered last. A request to any other begins with a question that may be lost ([`Search`]).
-    reached: parking_lot::Mutex<Option<NodeId>>,
+    caller: Caller,
     tasks: parking_lot::Mutex<Vec<tokio::task::JoinHandle<()>>>,
 }
 
@@ -459,12 +382,11 @@ impl TupleSpace {
             None => None,
         };
         let ts = Arc::new(Self {
+            caller: Caller::new(Arc::clone(&agent), "tuple", &*cfg.namespace),
             agent,
             cfg,
             local: parking_lot::RwLock::new(local.clone()),
             unsynced: AtomicU64::new(0),
-            closed: AtomicBool::new(false),
-            reached: parking_lot::Mutex::new(None),
             tasks: parking_lot::Mutex::new(Vec::new()),
         });
         let mut tasks = vec![tokio::spawn(tell(Arc::downgrade(&ts)))];
@@ -643,27 +565,13 @@ impl TupleSpace {
 
     // ── Whom to ask ──────────────────────────────────────────────────────────
 
-    /// The node that serves, as far as this one knows.
-    fn server(&self) -> Option<NodeId> {
-        if let Some(local) = self.local() {
-            match local.doors() {
-                Doors::Open => return Some(self.agent.node_id().clone()),
-                Doors::Shut { ask_instead: Some(node), .. } => return Some(node),
-                _ => {}
-            }
-        }
-        who_serves(&self.agent, "tuple", &self.cfg.namespace).filter(|n| n != self.agent.node_id())
-    }
-
     /// How long a change waits for a primary.
-    fn patience(&self) -> Instant {
-        Instant::now() + self.cfg.cap_refresh * WAIT_LOOKS
+    fn patience(&self) -> Duration {
+        self.cfg.cap_refresh * WAIT_LOOKS
     }
 
     async fn call(&self, to: NodeId, op: &str, request: Bytes, within: Duration) -> Result<Bytes, Miss> {
-        let answer = self.agent.service().rpc_call(to.clone(), rpc::rpc_kind(&self.cfg.namespace, op), request, within).await;
-        *self.reached.lock() = answer.is_ok().then_some(to);
-        Ok(answer.map_err(rpc_err)?)
+        Ok(self.caller.call(&to, op, request, within).await.map_err(rpc_err)?)
     }
 
     // ── Producer API ─────────────────────────────────────────────────────────
@@ -696,18 +604,15 @@ impl TupleSpace {
 
     async fn put_once(&self, stage: &str, key: Option<&str>, payload: &Bytes) -> Result<ItemRef, TupleError> {
         Self::check_size(stage, key, payload)?;
-        ask!(self, self.patience(), |at| match at {
-            Server::Here(local) => self.serve_put(&local, Item::new(stage, key, payload.clone())),
-            Server::There(node) => {
-                // The pressure pheromone lets producers back off without spending an RPC on a saturated primary; its own check of
-                // the watermark decides.
-                if self.pressure_fresh(&node, stage) {
-                    return Err(TupleError::Backpressure { retry_after_ms: 500 }.into());
-                }
-                let op = if key.is_some() { "put_keyed" } else { "put" };
-                let answer = self.call(node, op, rpc::enc_put_req(stage, key, payload), Duration::from_secs(10)).await?;
-                rpc::dec_id_resp(&answer)
+        ask!(self, self.patience(), |local| self.serve_put(&local, Item::new(stage, key, payload.clone())), |node| {
+            // The pressure pheromone lets producers back off without spending an RPC on a saturated primary; its own check of
+            // the watermark decides.
+            if self.pressure_fresh(&node, stage) {
+                return Err(TupleError::Backpressure { retry_after_ms: 500 }.into());
             }
+            let op = if key.is_some() { "put_keyed" } else { "put" };
+            let answer = self.call(node, op, rpc::enc_put_req(stage, key, payload), Duration::from_secs(10)).await?;
+            rpc::dec_id_resp(&answer)
         })
     }
 
@@ -727,18 +632,14 @@ impl TupleSpace {
         check_names(stage, key)?;
         let end = Instant::now() + timeout;
         // A short take still waits for the first word of a primary, as every other call does.
-        let until = end.max(Instant::now() + self.cfg.cap_refresh * 3);
-        ask!(self, until, |at| {
-            let left = end.saturating_duration_since(Instant::now());
-            match at {
-                Server::Here(local) => self.serve_take(&local, stage, key, left, self.agent.node_id()).await,
-                Server::There(node) => {
-                    let op = if key.is_some() { "take_by_key" } else { "take" };
-                    // the primary parks up to `left`; some more, so that it decides and not the transport
-                    let answer = self.call(node, op, rpc::enc_take_req(stage, key, left), left + Duration::from_secs(5)).await?;
-                    rpc::dec_take_resp(&answer)
-                }
-            }
+        let wait = timeout.max(self.cfg.cap_refresh * 3);
+        let left = || end.saturating_duration_since(Instant::now());
+        ask!(self, wait, |local| self.serve_take(&local, stage, key, left(), self.agent.node_id()).await, |node| {
+            let op = if key.is_some() { "take_by_key" } else { "take" };
+            let park = left();
+            // the primary parks up to that; some more, so that it decides and not the transport
+            let answer = self.call(node, op, rpc::enc_take_req(stage, key, park), park + Duration::from_secs(5)).await?;
+            rpc::dec_take_resp(&answer)
         })
     }
 
@@ -780,13 +681,10 @@ impl TupleSpace {
 
     async fn complete_to(&self, id: ItemRef, next_stage: &str, key: Option<&str>, payload: Bytes) -> Result<ItemRef, TupleError> {
         Self::check_size(next_stage, key, &payload)?;
-        ask!(self, self.patience(), |at| match at {
-            Server::Here(local) => self.serve_complete(&local, id, Item::new(next_stage, key, payload.clone())),
-            Server::There(node) => {
-                let op = if key.is_some() { "complete_keyed" } else { "complete" };
-                let answer = self.call(node, op, rpc::enc_complete_req(id, next_stage, key, &payload), Duration::from_secs(10)).await?;
-                rpc::dec_id_resp(&answer)
-            }
+        ask!(self, self.patience(), |local| self.serve_complete(&local, id, Item::new(next_stage, key, payload.clone())), |node| {
+            let op = if key.is_some() { "complete_keyed" } else { "complete" };
+            let answer = self.call(node, op, rpc::enc_complete_req(id, next_stage, key, &payload), Duration::from_secs(10)).await?;
+            rpc::dec_id_resp(&answer)
         })
     }
 
@@ -849,9 +747,8 @@ impl TupleSpace {
 
     /// Terminal ack: last stage of a pipeline or explicit abandonment.
     pub async fn ack(&self, id: ItemRef) -> Result<(), TupleError> {
-        ask!(self, self.patience(), |at| match at {
-            Server::Here(local) => self.serve_ack(&local, id),
-            Server::There(node) => rpc::dec_unit_resp(&self.call(node, "ack", rpc::enc_ack_req(id), Duration::from_secs(10)).await?),
+        ask!(self, self.patience(), |local| self.serve_ack(&local, id), |node| {
+            rpc::dec_unit_resp(&self.call(node, "ack", rpc::enc_ack_req(id), Duration::from_secs(10)).await?)
         })
     }
 
@@ -875,9 +772,8 @@ impl TupleSpace {
         stage: Option<&str>,
     ) -> Result<Vec<TupleDepth>, TupleError> {
         check_names(stage.unwrap_or_default(), None)?;
-        ask!(self, Instant::now(), |at| match at {
-            Server::Here(local) => self.open_depth(&local, stage),
-            Server::There(node) => rpc::dec_depth_resp(&self.call(node, "depth", rpc::enc_depth_req(stage), Duration::from_secs(10)).await?),
+        ask!(self, Duration::ZERO, |local| self.open_depth(&local, stage), |node| {
+            rpc::dec_depth_resp(&self.call(node, "depth", rpc::enc_depth_req(stage), Duration::from_secs(10)).await?)
         })
     }
 
@@ -913,7 +809,7 @@ impl TupleSpace {
         if let Some(local) = &local {
             local.driver.stop().await; // meanwhile callers are told whom to ask instead
         }
-        self.closed.store(true, Ordering::Release);
+        self.caller.close();
         let tasks = std::mem::take(&mut *self.tasks.lock());
         for task in tasks {
             task.abort();

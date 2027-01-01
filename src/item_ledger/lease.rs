@@ -51,6 +51,10 @@ impl LeaseTable {
         out
     }
 
+    pub fn running(&self, now_ms: u64) -> impl Iterator<Item = ItemRef> + '_ {
+        self.by_end.iter().filter(move |(end, _)| *end > now_ms).map(|(_, at)| *at)
+    }
+
     pub fn next_end(&self) -> Option<u64> {
         self.by_end.first().map(|e| e.0)
     }

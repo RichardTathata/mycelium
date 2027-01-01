@@ -407,9 +407,36 @@ impl<B: Stored> Store<B> {
 
     /// Every item that nobody has, in id order: for the lanes of a store that begins to serve.
     pub fn waiting(&self) -> Vec<(Ticket, B)> {
+        self.waiting_where(|_| true)
+    }
+
+    /// Those of them that `pick` chooses. It runs under the store's lock, for every item: it must not call the store or take a lock.
+    pub fn waiting_where(&self, pick: impl Fn(&B) -> bool) -> Vec<(Ticket, B)> {
         let now_ms = now_ms();
         let inner = self.inner.lock();
-        inner.ledger.live().filter(|(t, _)| !inner.leases.runs(t.at, now_ms)).map(|(t, b)| (t, b.clone())).collect()
+        inner.ledger.live().filter(|(t, b)| pick(b) && !inner.leases.runs(t.at, now_ms)).map(|(t, b)| (t, b.clone())).collect()
+    }
+
+    /// Hand out the first item, in id order, that `pick` chooses and nobody has: for a companion without lanes. Two that ask at once
+    /// never get the same one. `pick` as in [`waiting_where`](Self::waiting_where).
+    pub fn lease_first(&self, pick: impl Fn(&B) -> bool, for_ms: u64) -> Result<Option<(Ticket, B)>, StoreError> {
+        let now_ms = now_ms();
+        let mut inner = self.inner.lock();
+        inner.open_to_callers()?;
+        let free = |t: &Ticket| !inner.leases.runs(t.at, now_ms) && !inner.marked.contains(&t.at.id);
+        let first = inner.ledger.live().find(|(t, b)| free(t) && pick(b)).map(|(t, b)| (t, b.clone()));
+        if let Some((ticket, _)) = &first {
+            inner.leases.hold(ticket.at, now_ms.saturating_add(for_ms));
+        }
+        Ok(first)
+    }
+
+    /// How many live items nobody has, and how many somebody has.
+    pub fn counts(&self) -> (usize, usize) {
+        let now_ms = now_ms();
+        let inner = self.inner.lock();
+        let out = inner.leases.running(now_ms).filter(|at| inner.ticket_at(*at).is_some()).count();
+        (inner.ledger.live_len() - out, out)
     }
 
     /// Every item that somebody has: for a store that begins to serve, to which a former primary's leases came.

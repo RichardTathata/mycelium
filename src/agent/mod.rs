@@ -481,18 +481,17 @@ pub fn hosted_capability_of(kind: &str) -> Option<(&str, &str)> {
 /// refuses the request `403 insufficient scope` naming the family scope the caller lacks.
 ///
 /// The mapping is by family prefix and the kind's last segment: the read operations — `read`, `depth` and
-/// `snapshot` for a board, `depth` and `reach` for a tuple space, `access` for a wiki — need the `:read` scope;
+/// `reach` for a board, `depth` and `reach` for a tuple space, `access` for a wiki — need the `:read` scope;
 /// **every other kind under the prefix needs the `:write` scope**, an unknown or malformed one included, so a new
-/// write verb is covered before anyone lists it. `snapshot` is the board's replica-sync read
-/// (#714's review, round 2): it answers every fact on the board, payloads included, so under `:write` a write-only token read the whole board; `replicate` applies what it carries at
-/// the receiver and stays a write. Each companion's own tests diff the operations it serves against this table. `None` for a
+/// write verb is covered before anyone lists it. What two stores say to each other (`.store`) reads items and ends them, so no
+/// scope covers it: [`is_substrate_kind`] refuses it. Each companion's own tests diff the operations it serves against this table. `None` for a
 /// kind outside the three families. Ungated, as [`is_protected_kind`] is, so a companion's test can call it in any
 /// build.
 pub fn companion_kind_scope(kind: &str) -> Option<&'static str> {
     let family = companion_kind_family(kind)?;
     let op = kind.rsplit_once('.').map(|(_, op)| op).unwrap_or("");
     let read = match family {
-        "board" => matches!(op, "read" | "depth" | "snapshot"),
+        "board" => matches!(op, "read" | "depth" | "reach"),
         "tuple" => matches!(op, "depth" | "reach"),
         _       => op == "access",
     };

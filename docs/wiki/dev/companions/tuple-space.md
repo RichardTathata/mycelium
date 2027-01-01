@@ -19,7 +19,7 @@ Design: `docs/plans/mycelium-tuple-space.md`. Key facts:
   counts are kept beside (`Place`), exact at rest: an item that ended at another store is told by `Companion::arrived`'s `ended`.
 - **A take that ends takes its item back itself** (`Wait`'s drop, under the queues' lock), so none sits in a lease whose worker has gone. That holds
   inside one node. Between nodes a lost answer still keeps the item until its lease ends.
-- **So a caller asks a node that it has not heard from something harmless first** (`Search`, the kind `reach`). A new primary may have no way back to a
+- **So a caller asks a node that it has not heard from something harmless first** (`item_ledger::caller`, the kind `reach`). A new primary may have no way back to a
   client whose only peer was the old one: the first take after a failover got its item and lost the answer, and the item was away for
   300 s. And a request to a primary that just died is then known not to have been done, so it can be made again.
 - **A space is made before its node is started** where a gateway serves its routes. Until then a node has no identity, no peers and nobody to ask: the

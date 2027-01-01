@@ -38,7 +38,7 @@ impl Space {
         self.queues.take(&self.store, stage, key, timeout).await
     }
     async fn got(&self, stage: &str, key: Option<&str>) -> ItemRef {
-        self.take(stage, key, SOON).await.ok().expect("an item").0
+        self.take(stage, key, SOON).await.expect("an item").0
     }
     fn ack(&self, at: ItemRef) {
         self.queues.ack(&self.store, at).ok().unwrap();

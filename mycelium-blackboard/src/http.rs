@@ -18,7 +18,7 @@ use bytes::Bytes;
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::{Blackboard, BlackboardError, Fact, Predicate};
+use crate::{Blackboard, BlackboardError, Fact, ItemId, Predicate};
 use mycelium::ResolvedPrincipal;
 
 const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STANDARD;
@@ -71,12 +71,24 @@ fn bad_request(msg: &str) -> Response {
     (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response()
 }
 
+/// A fact's id as a body carries it. A number is what a 2.x client sends, or one that still has a 2.x id: it is told so, and not that
+/// the fact is unknown.
+fn fact_id(id: &serde_json::Value) -> Result<ItemId, String> {
+    const FORM: &str = "the id of a fact is the string that post, read and claim give, 32 hexadecimal digits";
+    let text = match id {
+        serde_json::Value::String(text) => text,
+        serde_json::Value::Number(_) => return Err(format!("{FORM}. A number is an id of Mycelium 2.x, which 3.0 does not know: update the client")),
+        _ => return Err(FORM.into()),
+    };
+    text.parse().map_err(|_| FORM.into())
+}
+
 fn ns_mismatch(bb: &Blackboard, ns: &Option<String>) -> bool {
     ns.as_ref().is_some_and(|n| n.as_str() != bb.namespace().as_ref())
 }
 
 fn fact_json(f: &Fact) -> serde_json::Value {
-    json!({ "id": f.id, "attributes": f.attributes, "payload_b64": B64.encode(&f.payload) })
+    json!({ "id": f.id.to_string(), "attributes": f.attributes, "payload_b64": B64.encode(&f.payload) })
 }
 
 /// Build a [`Predicate`] from the JSON `eq` map + `present` list.
@@ -107,7 +119,7 @@ async fn gw_post(State(bb): State<Arc<Blackboard>>, Json(b): Json<PostBody>) -> 
         return bad_request("payload_b64 is not valid base64");
     };
     match bb.post(b.attributes, Bytes::from(payload)).await {
-        Ok(id) => Json(json!({ "id": id })).into_response(),
+        Ok(id) => Json(json!({ "id": id.to_string() })).into_response(),
         Err(e) => err_response(&e),
     }
 }
@@ -178,14 +190,19 @@ async fn gw_claim(
 #[derive(Deserialize)]
 struct IdBody {
     ns: Option<String>,
-    id: u64,
+    /// As `post` and `claim` gave it. Read by [`fact_id`].
+    id: serde_json::Value,
 }
 
 async fn gw_ack(State(bb): State<Arc<Blackboard>>, Json(b): Json<IdBody>) -> Response {
     if ns_mismatch(&bb, &b.ns) {
         return bad_request("unknown namespace");
     }
-    match bb.ack(b.id).await {
+    let id = match fact_id(&b.id) {
+        Ok(id) => id,
+        Err(form) => return bad_request(&form),
+    };
+    match bb.ack(id).await {
         Ok(()) => Json(json!({ "ok": true })).into_response(),
         Err(e) => err_response(&e),
     }
@@ -195,7 +212,11 @@ async fn gw_release(State(bb): State<Arc<Blackboard>>, Json(b): Json<IdBody>) ->
     if ns_mismatch(&bb, &b.ns) {
         return bad_request("unknown namespace");
     }
-    match bb.release(b.id).await {
+    let id = match fact_id(&b.id) {
+        Ok(id) => id,
+        Err(form) => return bad_request(&form),
+    };
+    match bb.release(id).await {
         Ok(()) => Json(json!({ "ok": true })).into_response(),
         Err(e) => err_response(&e),
     }

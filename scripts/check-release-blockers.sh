@@ -437,7 +437,7 @@ core-hooks = { package = \"mycelium-core\", path = \"mycelium-core\", optional =
 }
 
 # What 3.0.0 still lacks of the companions' one store. Empty: nothing.
-COMPANIONS_LEFT="the blackboard on the item ledger's store; the acceptance tests and the upgrade order of both"
+COMPANIONS_LEFT="the acceptance tests and the upgrade order of the tuple space and the blackboard"
 
 release=0
 root=""

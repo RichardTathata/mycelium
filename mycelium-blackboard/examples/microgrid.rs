@@ -69,7 +69,7 @@ async fn main() {
 
     // --8<-- [start:claim]
     // ── Two storage executors compete (in): each surplus claimed by exactly one. ──
-    let claimed_ids: Arc<Mutex<Vec<u64>>> = Arc::new(Mutex::new(Vec::new()));
+    let claimed_ids: Arc<Mutex<Vec<mycelium_blackboard::ItemId>>> = Arc::new(Mutex::new(Vec::new()));
     let mut handles = Vec::new();
     for name in ["community-battery", "ev-charger"] {
         let (bb2, ids, pred) = (Arc::clone(&bb), Arc::clone(&claimed_ids), surplus.clone());

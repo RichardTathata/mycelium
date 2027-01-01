@@ -1258,8 +1258,8 @@ substrate prevents (the guest is foreign code in the node's process — `myceliu
   needs the companion's family scope as well as the door's own, decided in the auth layer
   (`authz::companion_kind_gate`, with the credential's whole scope set; `companion_kind_scope` and
   `companion_kind_family` in `src/agent/mod.rs`, ungated): in a raw route's body, the kind's own verb's scope
-  (`read`/`depth`/`snapshot`, `depth`/`reach`, `access` → `:read` — the replica-sync reads included, which
-  #714's second round found under `:write`; every other verb → `:write`); in a signal stream's or the mailbox
+  (`read`/`depth`/`reach`, `depth`/`reach`, `access` → `:read`; every other verb → `:write`; what one replica says to another, `.store`, is refused as the
+  substrate's own, since #714's second round found a write-only token reading a board through it); in a signal stream's or the mailbox
   stream's path, the family's `:read` (a tap receives every frame; a mailbox hands on what a `:write`-gated delivery
   put there); in the serve stream's path, the family's `:write` (serving is answering). A new
   door that carries a kind, in the body or the path, must ask this gate too — `RAW_KIND_ROUTES` and

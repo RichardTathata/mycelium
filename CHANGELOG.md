@@ -201,6 +201,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   not hide what its mirror has; a mirror takes over in about 13 s after a death and at once after a stop, and calls wait for it. A 2.x log is
   refused by name. Both SDK clients, `mycelium-effects` and the gateway's routes change with it.
 
+- **Breaking: the blackboard stands on the item ledger** (`deprecations.md` §302, #1176, #1181). **Empty every board with 2.x before the upgrade, or post its facts
+  again.** What the tuple space gets, it gets: one id for life, a string; two primaries that become one; a primary that is back and does not hide what its mirror
+  has; calls that wait for the next primary. `BoardStore` is no longer public, and neither are `election::FirstLook` and `RivalWatch`.
+
 - **Breaking: a capability name that ends in `.store` is reserved** (`deprecations.md` §293, #1176) for the state of a companion's
   store: every door that advertises for a client refuses it, and no catalogue line may provide it.
 - **Breaking: knowledge records, stream heads, cohort declarations and rights heads are signed in the signing envelope**

@@ -242,6 +242,7 @@ the notice.
 | 298 | **a backup job, a sidecar, a log shipper or a person that reads a node's files as another user**; a node that is not always run as the same user | 3.0.0 | run the reader as the node's user ([§298](#298-what-a-node-keeps-on-disk-is-its-own-users-alone-to-read-300)) | **No** — the reader is refused by the file system |
 | 299 | code that calls `ExecutionAuthority::assess_call`, or matches `CancelRefusal`; whoever matches the cause of a refused `call:` mandate | 3.0.0 (#1225) | return what the store holds, a deletion included; treat `barred` as `revoked`; cancel again on `NotStanding` ([§299](#299-a-cancel-stands-against-what-a-member-writes-300-1225)) | **Yes** for `assess_call`; **no** for the two names |
 | 301 | **every user of the tuple space**: its items' ids, its log, its SDK clients; an effect destination keyed on tuple items; whoever resolves `{ns}.primary`; four settings and four counters | 3.0.0 | **finish the work of every space with 2.x before you upgrade**; give `wal_path` a folder; upgrade every node of a space at once, and the clients with them; treat an id as a string ([§301](#301-the-tuple-space-stands-on-the-item-ledger-300-1176-1181)) | **Yes** for Rust and TypeScript; **no** for Python, for JSON clients, which get a 400 that names the new form, and for a 2.x log, which is refused by name |
+| 302 | **every user of the blackboard**: its facts' ids, its log, its SDK clients; whoever uses `BoardStore` or resolves `{ns}.primary`; the counters; code that uses `election::FirstLook` or `election::RivalWatch` | 3.0.0 | **finish the work of every board with 2.x before you upgrade**, or post the facts again; give `wal_path` a folder; upgrade every node of a board at once, and the clients with them; treat an id as a string ([§302](#302-the-blackboard-stands-on-the-item-ledger-300-1176-1181)) | **Yes** for Rust and TypeScript; **no** for Python, for JSON clients, which get a 400 that names the new form, and for a 2.x log, which is refused by name |
 | 303 | **a node started on the data directory of a 2.x node**; a `DataAtRestCipher` that counts its calls; Rust code that calls `persistence::replay` or names `KvSnapshot`; a tool that reads `wal.bin` or `snapshot.bin` | 3.0.0 | start on an empty directory ([§303](#303-the-kvs-log-and-snapshot-carry-checksums-and-2x-files-are-refused-300)) | **Yes** for the two Rust names; **no** for the files |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
@@ -13860,6 +13861,51 @@ tool that reads `{ns}.primary` or the metrics, nor for work left in a 2.x queue.
   overview has `store.stand` `serving`, and the others `mirror`.
 - **Code:** `mycelium-tuple-space/src/` (`lib.rs`, `queues.rs`, `rpc.rs`, `http.rs`), `src/item_ledger/`, `mycelium-effects/src/tuple_consumer.rs`. Tests:
   `mycelium-tuple-space/tests/stores.rs`, `an_id_of_another_form_is_refused_by_name`.
+
+## 302. The blackboard stands on the item ledger (3.0.0, #1176, #1181)
+
+**The board must be empty before the upgrade, or its facts posted again after it.** No log of 2.x is read: 3.0 refuses it by name and leaves it as it is. Facts get
+new ids, so what you keep elsewhere under a 2.x id names nothing any more.
+
+**What you do, for each board:** as for a [tuple space](#301-the-tuple-space-stands-on-the-item-ledger-300-1176-1181). Stop those who post, claim and ack until
+`depth()` shows `available` 0 and `inflight` 0, stop all nodes, move each log file and its `.lock` aside, and start the 3.0 nodes and clients. Facts that are
+only read, and that nobody will ack: `read` them with 2.x, and `post` them again with 3.0.
+
+**What changes in code:**
+
+- **An id is an `ItemId`**, in text and JSON a string of 32 hexadecimal digits; before, it was a number. Python gets `str`, TypeScript `string`. A client that sends a number gets `400` with
+  the new form in the error.
+- **Gone:** the type `BoardStore`, which was the store without a node. From `Blackboard`: `mirror_retired`, `mirror_unvouched`, `mirror_digest_resyncs`, `mirror_sync_failures`,
+  `mirror_refused_acked`, `mirror_refused_ids`, `sync_oversized_facts` and `rivals`. `status()` says how the store stands, with its rivals in `Status::rivals`. From
+  `BlackboardError`: `IdSpaceExhausted`.
+- **New:** `status()`, `stats()`, `local_depth()`, `facts_dropped()`; the settings `start_empty` and `accept_incomplete`; `BlackboardError::Start`.
+- **`Blackboard::new` opens the log for `Auto` too**, and returns its refusal; before, the node became a client and logged it.
+- **`mycelium::election::FirstLook` and `RivalWatch` are no longer public.** They were for the two companions, and the role machine uses them now. `winner` and the rest stay.
+
+**What changes in running:** as in §301 for `cap_refresh`, the takeover, two primaries that become one, the start of a primary, and the advertisement, which is
+`blackboard/{ns}.{life}.store`. And for the board:
+
+- **Calls wait for a primary**, for ten `cap_refresh`; before, they failed at once with `NoProvider`. `depth` still does.
+- A claim goes with the role when the primary is stopped; before, the fact could be claimed again at once.
+- An ack after the claim's time was up is taken, if nobody else has acked the fact; before, it was refused. Where another holds the fact at that moment both did the
+  work: the first ack counts, and the second is answered `NotFound` (HTTP 404).
+- A `read` whose answer does not fit one message is refused with that reason; before, it timed out.
+- `shutdown()` syncs the log; before, up to about a second could be lost.
+
+| In 2.x | In 3.0 |
+|---|---|
+| `mycelium_blackboard_sync_failures_total` | gone: a mirror that is behind is in `status()` and in the log |
+| `mycelium_blackboard_sync_oversized_total` | gone: no store holds such a fact |
+| — | `mycelium_blackboard_conflicts_total`: two facts under one id, of which one was dropped |
+| — | `mycelium_blackboard_may_lack_facts_total`: it served though it may lack something |
+
+**Will the compiler tell me?** **Yes** for the types and the methods, in Rust and TypeScript. **No** for Python, for a stored number, for a tool that reads
+`{ns}.primary` or the metrics, nor for facts left on a 2.x board.
+
+- ***Check:*** before you stop 2.x, `GET /gateway/bb/depth` shows `available` 0 and `inflight` 0. After the start `is_primary()` is true on one node, and
+  `is_secondary()` on the others.
+- **Code:** `mycelium-blackboard/src/` (`lib.rs`, `facts.rs`, `rpc.rs`, `http.rs`), `src/item_ledger/`. Tests: `mycelium-blackboard/tests/stores.rs`,
+  `an_id_of_another_form_is_refused_by_name`.
 
 ## 303. The KV's log and snapshot carry checksums, and 2.x files are refused (3.0.0)
 

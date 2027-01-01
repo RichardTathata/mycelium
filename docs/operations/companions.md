@@ -18,7 +18,7 @@ left blank. The obligations every companion owes are the
 **The shared shape** (true of the four stateful ones):
 
 - **Failover is the capability ring, not consensus.** Each serving role advertises a capability
-  (`{ns}.primary` / `.curator`; each store of a tuple space `{ns}.{life}.store`, which says whether it serves); a watcher promotes when that capability *evaporates*. The ring's
+  (`.curator`; each store of a tuple space or a board `{ns}.{life}.store`, which says whether it serves); a watcher promotes when that capability *evaporates*. The ring's
   **negotiated election rule** picks the holder, reconciled continuously — there is no
   leader-election consensus and no distributed lock. Since 2026-09-24 that rule is **rendezvous**
   (`hash(ring, node)`), so two rings do not hand the same node both jobs; a fleet whose candidates
@@ -34,111 +34,16 @@ left blank. The obligations every companion owes are the
   **loses un-mirrored state**. Provision durability before you depend on it.
 - **`shutdown()` is required.** The background loops hold `Arc<Self>`; dropping a companion without
   `shutdown()` leaks it (the wiki makes this a hard invariant, with a canary test).
-- **Four Prometheus counters, and no more:** two of the tuple space's stores and two of the blackboard's
-  [syncs](metrics.md#companion-syncs). Observe the rest via their API
+- **Four Prometheus counters, and no more:** two for [the stores](metrics.md#companion-stores) of each of the tuple space and the blackboard. Observe the rest via their API
   (`status()` / `depth()` / `is_primary()` / `is_curator()` / `last_lint()`), tuple-space's `sys/tuple/…` KV
   soft-state (`GET /gateway/tuple/overview`, `tuple:read`), and `tracing` logs.
 
-### What a mirror's sync can carry
+## The stores of a tuple space and a blackboard
 
-**This is the blackboard's.** A tuple space's mirror compares its store with the primary's and is sent every change, whatever its size; an
-item that no message could carry is refused wherever it is put ([below](#mycelium-tuple-space--staged-pull-pipelines)).
+Both keep their items the same way: one node serves, others mirror it, and every node with a store keeps a log of its own if it is configured to. This section holds for both;
+what is each one's own is below.
 
-A mirror copies its primary when it joins, in answers of at most half a frame (5 MiB of the 10 MiB one frame carries) or
-one whole item, and is then sent each write as it is made. How many items there are is not bounded.
-
-- **Every fact is replicated**, whatever its size.
-- **One item has a limit:** a frame less 64 KiB (10 420 224 bytes), for the payload with its encoding: a few tens of
-  bytes, and the attributes, which can pass it by themselves. The error gives the whole fact's size and the limit.
-- **Over it, the write is refused** when the board has a mirror, or when the writer is on another node:
-  `BlackboardError::FactTooLarge`. The gateway answers 413 with that error; a request body over
-  15 029 588 bytes, a frame in base64 and 1 MiB, gets the web server's 413, which names no limit. With no mirror, a writer on
-  the primary's own node may still store a larger one, and so may a gateway there.
-- **An attribute's name or value takes at most 65 535 bytes, and a fact at most 65 535 attributes**, mirror
-  or not: `BlackboardError::AttributesTooLong`, HTTP 400. A `read` or `claim` that names a
-  longer one is refused too.
-- **An item too large for a frame, stored before the mirror joined, does not hold the sync up.** The primary leaves it out,
-  logs `no frame can carry` with its id and size, and counts it. Only that node holds it: take it there, and keep large
-  payloads elsewhere, with a reference in the item.
-- **A failed sync is retried, counted and said once.** The mirror logs a WARN, `this mirror's sync from the primary
-  failed`, naming the board, the primary and the reason, then stays quiet until a sync succeeds. **Until the first
-  sync succeeds the mirror holds only what was replicated since it joined, and a promotion would serve only that.** Success is
-  the INFO line `initial mirror sync drained`. A sync that is
-  `still running` after three minutes is said once too.
-- **A promotion does not wait for all of an old primary that still answers.** It reads for at most 30 s, then promotes with what
-  is mirrored and logs a WARN that says so; a promotion cut off that way can serve completed facts again. It reads the old primary's board
-  only when this mirror's own log had refused a fact.
-
-**Watch both counts, on each node since it started.** `mycelium_blackboard_sync_failures_total` on the mirror and
-`mycelium_blackboard_sync_oversized_total` on the primary ([metrics](metrics.md#companion-syncs)). In code they are
-`mirror_sync_failures()` and `sync_oversized_facts()`.
-
-## Two primaries of one namespace
-
-**Two primaries of one blackboard namespace do not become one yet. An operator has to act.** (Two of a
-[tuple space](#mycelium-tuple-space--staged-pull-pipelines) become one by themselves, and so do the wiki's
-curators, by their own sentinel, below.)
-
-**How it happens.** Two `Auto` nodes elect before they have seen each other — a slow start, a cold cluster, a partition —
-or a secondary promotes because it cannot *see* a primary that is alive. Each then serves its own items. A caller on
-either node uses that node's. Every other caller uses the primary whose node id comes first **as text**:
-`10.0.0.10:7100` before `10.0.0.9:7100`. Nothing is lost while both live, but work given to one is invisible at the other.
-
-**What makes it rarer.** A candidate elects only after its settle: 2 × `cap_refresh`, at least 2 s, and at least
-2 × `reconnect_backoff_secs` (the live value, where the timing governor changes it) if it was given bootstrap peers or a
-peer has found it: a seed that a peer has found settles like the others. By then the candidates it sees must have held
-still for a `cap_refresh` and, for a node with peers of either kind, another node's advertisement must have reached it. These two waits end at twice the settle: 20 s and 40 s at the defaults,
-for each node from its own start. A node whose peers answer but advertise nothing waits the whole time, like one whose
-peers do not answer.
-
-Two primaries still arise where a node cannot see another for longer than that: a partition; a slower start; or **a peer
-whose reconnect backoff is longer than this node's**, since a node waits by its own. And hearing any one node is enough:
-two candidates that both reach a third, but not yet each other, can both elect, which nodes started a second or two apart
-have shown. So can a node with no bootstrap peers, a seed, that no peer has found when its settle ends. Keep
-`reconnect_backoff_secs` the same on every node; a longer `cap_refresh` lengthens every settle. Where one node must be the
-primary, say so: one `Primary`, the others `Secondary`.
-
-**When a clock is wrong, a namespace may have no primary.** Advertisements carry the time of the furthest clock in the
-cluster, and one stamped too far ahead of a node's own clock does not count there. So while a clock is more than 2 ×
-`cap_refresh` ahead (20 s by default), a node can see neither the other candidates nor a living primary. An `Auto` node then
-does not elect itself, and a mirror does not promote, even if its primary has died. A primary that is already serving goes
-on, but other nodes may not find it. The log says at ERROR, once a minute, `the cluster's clock runs ahead of this node's`,
-with `ahead_secs`. **Correct the clock**, which may be this node's (behind) or any peer's (ahead). The namespace has a
-primary again once real time has caught up with the wrong stamps: after a clock was 5 minutes ahead, about 5 minutes. **The exception:** a node whose own clock is more than 5 minutes ahead (`max_clock_drift_ms`) sees no other node's
-advertisement and its own looks right to it: it may lead beside a living primary, and neither counts the other.
-
-**How you see it.** Each primary looks for another every `cap_refresh`. One counts when its advertisement is refreshed after
-it was first seen, so the last advertisement of a node that died does not. The primary then logs an error that names both
-nodes and the one to keep, and another if a different primary appears. `Blackboard::rivals()`
-gives `rivals`, the other primaries it sees now, and `detected`, how often it began to see any; a link that comes and goes
-makes one split several. **Alert on `rivals` above 0.**
-
-**What to do.** Steps 2 and 3 move the work; an item that is only acked is gone.
-
-1. Keep the primary the log names, the first by text: remote callers already use it.
-2. Stop giving new work to the other node.
-3. Through the **other** node (its handle, or its gateway), where calls are served from its own store, claim each
-   fact. Then either do its work, or put it again **through the kept primary's node**, with the
-   same attributes. **Only then ack it on the other node.** If the kept one refuses it (`Backpressure`), do not ack: retry.
-   Go on until `depth()` on the other node shows nothing queued **and nothing in flight**. An item a remote worker took
-   stays in flight until the worker finishes it or its deadline passes (`claim_timeout_secs`: 300 s
-   by default), and is then queued again.
-4. Restart the other node. An `Auto` node finds the primary and becomes its mirror. If both were configured `Primary`, make
-   it `Secondary` first.
-5. Another mirror, one that followed the other node, finds by itself what it lacks, within about two and a half minutes at the
-   defaults, and logs `the mirror's digest differs from the primary's — re-syncing`.
-
-- **An item put again has a new id.** An effect recorded under the old one
-  ([destination commit](../features/destination-commit.md)) does not recognise it, so move only items whose work has not
-  begun. If you stop between the put and the ack, both nodes hold the item.
-- **Facts that are only read** have to be moved too: claim each on the other node, post it on the kept one, ack it. Nobody
-  finds them on the kept primary otherwise.
-- **Restarting before step 3 is done strands work.** With `persist: false` it is gone. With a log it is held by a mirror,
-  which serves it only if it is promoted later.
-
-## mycelium-tuple-space — staged pull pipelines
-
-- **Durability.** The log is off by default — set `persist: true` and a `wal_path`, **a folder of its own** for each space on each node. It is made if it
+- **Durability.** The log is off by default — set `persist: true` and a `wal_path`, **a folder of its own** for each store on each node. It is made if it
   is missing, and the folder and all in it are closed to other users (`0700`, `0600`), so keep nothing else there. The log is synced about every second,
   after `checkpoint_every` changes (default **500**) and on shutdown. No log **and** no mirror ⇒ a primary
   crash is total loss.
@@ -149,67 +54,62 @@ makes one split several. **Alert on `rivals` above 0.**
   role. One process at a time has the folder (`log.lock`); a second is refused.
 - **A primary with an empty or lost log can simply be started.** It takes in what its mirrors hold before it opens. Nothing has to
   be moved or renamed.
-- **The first start of a space.** An empty primary that was given peers looks for a store that holds something: until one is heard, or up to
-  20 s at the defaults where nobody answers (twice the settle, which is the longer of 2 × `cap_refresh` and 2 × `reconnect_backoff_secs`). Set `start_empty` for a space that you know to be
+- **The first start of a space or a board.** An empty primary that was given peers looks for a store that holds something: until one is heard, or up to
+  20 s at the defaults where nobody answers (twice the settle, which is the longer of 2 × `cap_refresh` and 2 × `reconnect_backoff_secs`). Set `start_empty` for one that you know to be
   new, and take it away afterwards: with it, a node that lost its log hides what its mirrors have until the two have compared.
+- **Failover.** `cap_refresh` (default **3 s**) is how often a store looks. After a primary died a mirror serves in about 13 s, on a busy machine up to some
+  20 s; after `shutdown()` well under a second, as the primary asks a mirror to serve and the mirror has everything. Each store costs every node of the
+  fleet about 1.4 KB/s at 3 s, idle, so a fleet with hundreds of stores takes a longer `cap_refresh`. A mirror that never saw a primary serves after
+  100 s. Calls wait meanwhile: a change for ten `cap_refresh`, a `take` for its own timeout, and a `depth` not at all.
+- **A node that was stalled** longer than three `cap_refresh` (a paused machine, a starved runtime) asks its mirrors before it hands anything out again. What
+  the mirror had not heard of when it took over can be handed out twice.
+- **When a clock is wrong** the stores still find each other: they judge an advertisement by their own clock, and by whether it is written again.
+  A client without a store reads advertisements by the cluster's clock, and may not find the primary while a clock is more than three `cap_refresh` ahead.
+- **What a mirror has:** every change, whatever its size, a moment after the primary accepted it. An item that no message could carry, about 10.4 MB with its stage and key or its
+  attributes, is refused wherever it is put, with the limit and HTTP 413. A name or value over 65 535 bytes is refused too (HTTP 400).
+
+## Two primaries of one namespace
+
+**They become one by themselves**, after a partition or a slow start, without an operator. (The wiki's curators do so by their own sentinel, below.) A partition longer
+than a few `cap_refresh` always makes two. Until they meet, an item or a fact can be handed out at both. No accepted item is lost, and what one of them finished stays
+finished.
+
+- **Of two results for one tuple one is dropped**, though both workers were told that theirs is accepted: the node logs
+  `two contents of an item met, and one was dropped` with the item, and counts it in `results_dropped`. **Alert on it where a result is money.** A blackboard has
+  no results, so nothing is dropped there.
+- **To keep one node the primary**, configure it as `Primary` and the others as `Secondary`. **To move the role, stop the node that has it**: a configured primary that comes back
+  beside another that serves becomes its mirror, and says so (`configured_as_mirror`).
+
+## mycelium-tuple-space — staged pull pipelines
+
+- **Its store** works as [every store](#the-stores-of-a-tuple-space-and-a-blackboard).
 - **Un-acked work re-queues.** `worker_timeout_secs` (default **300**): an item taken but not
   `complete`d within the window is re-queued (at-least-once). Set it above
   your longest task — too low duplicates work, too high slows recovery of a dead worker's item. A worker that is late can still
   finish its item, if nobody else has.
 - **Backpressure.** `high_watermark` (default **500**) — `put` signals backpressure above it
   (hysteresis clears at 0.7×).
-- **Failover.** `cap_refresh` (default **3 s**) is how often a store looks. After a primary died a mirror serves in about 13 s, on a busy machine up to some
-  20 s; after `shutdown()` well under a second, as the primary asks a mirror to serve and the mirror has everything. Each store costs every node of the
-  fleet about 1.4 KB/s at 3 s, idle, so a fleet with hundreds of spaces takes a longer `cap_refresh`. A mirror that never saw a primary serves after
-  100 s. Calls wait meanwhile: a change for ten `cap_refresh`, a `take` for its own timeout.
-- **Two primaries become one**, after a partition or a slow start, without an operator. Until they meet, an item can be handed out at both, and a
-  partition longer than a few `cap_refresh` always makes two. **Of two results for one item one is dropped**, though both workers were
-  told that theirs is accepted: the node logs `two contents of an item met, and one was dropped` with the item, and counts it in `results_dropped`.
-  **Alert on it where a result is money.** To keep one node the primary, configure it as `Primary` and the others as `Secondary`. **To move the
-  role, stop the node that has it**: a configured primary that comes back beside another that serves becomes its mirror, and says so
-  (`configured_as_mirror`).
-- **A node that was stalled** longer than three `cap_refresh` (a paused machine, a starved runtime) asks its mirrors before it hands anything out again. What
-  the mirror had not heard of when it took over can be handed out twice.
 - **Observe.** `status()` on a node with a store: `stand` (`opening`, `candidate`, `filling`, `serving`, `mirror`), whom it waits for or follows, `held`, and `lost_at`, the
   nodes that may have lost their last changes. `is_primary()` / `is_secondary()`, `depth()` (does not wait — safe as a probe). Per node
   `sys/tuple/{node}/{ns}/…` KV keys (role, wal_bytes, `stand`, `held`, `waiting_for`, `lost_at`, `results_dropped`, per-stage depth/waiters/inflight/…),
-  exposed over HTTP at `GET /gateway/tuple/overview` (`tuple:read`), and two [counters](metrics.md#companion-syncs).
+  exposed over HTTP at `GET /gateway/tuple/overview` (`tuple:read`), and two [counters](metrics.md#companion-stores).
   **Alert on** `lost_at` above 0, on `results_dropped`, and on a space where no node says `serving` for a minute.
-- **When a clock is wrong** the stores still find each other: they judge an advertisement by their own clock, and by whether it is written again.
-  A client without a store reads advertisements by the cluster's clock, and may not find the primary while a clock is more than three `cap_refresh` ahead.
 - **Teardown.** `shutdown()` hands the role over, withdraws the advertisement and syncs the log before it returns. Call it: a dropped space
   is a crash for everybody else.
 
 ## mycelium-blackboard — shared fact pool
 
-- **Durability.** WAL off by default (`persist: true` + `wal_path`); fsync every `checkpoint_every`
-  (**500**) plus a 1 s periodic task. Same rule: no WAL + no secondary = total loss on crash.
-- **No TTL, no eviction.** A posted fact lives until it is **claimed _and_ acked** — ack is the only
-  terminal. An un-drained board grows **unbounded**; size it against consumer throughput and alert on
-  `depth().available`. `claim_timeout_secs` (default **300**) re-queues an *in-flight* claim whose
-  claimer missed the deadline — that is **not** eviction.
-- **Failover.** `cap_refresh` **10 s**; promotion as for the tuple space, with the same 10× orphan grace: a cold secondary
-  that never saw a primary can take ~100 s to promote itself. Two boards that both became primary stay so
-  ([two primaries of one namespace](#two-primaries-of-one-namespace)).
-- **A returning or lost-ack mirror is reconciled** (ER6). The snapshot carries the primary's acked ids (100 000 in
-  memory, 16 384 kept through compaction) and its next id; a mirror discards what the primary names acked, never what
-  the snapshot merely lacks, and fences its ids. A running mirror probes a digest every 3 × `cap_refresh` and re-syncs
-  after four consecutive mismatches (within about two minutes at the default `cap_refresh`); a re-sync that repaired
-  nothing doubles that, up to 32 probes (about 16 minutes), so an always-behind mirror costs one copy of the
-  whole board, in pages, per 16 minutes. Watch `Blackboard::mirror_retired()`, `mirror_unvouched()` (facts kept that the primary
-  could not vouch for — nonzero after a mirror returns from a long absence or a primary restarted empty),
-  `mirror_refused_acked()` (a replicated post under an id this node remembers acked: counted at each full sync —
-  most often a fact the primary still holds whose `Ack` was lost before an old primary died, kept out of the digest's
-  mismatch; growing on every replicated post, two primaries' ids met) and
-  `mirror_digest_resyncs()` (lost replication). A tombstone costs 13 bytes in the WAL; 16 384 of them about 213 kB.
-- **Observe.** `is_primary()` / `is_secondary()`, `depth()` → `{available, inflight}`, also
-  `GET /gateway/bb/depth`. (`BoardStats` counters exist in-process but are **not** wired to a route or
-  KV key — don't rely on them operationally.)
-- **Teardown.** `shutdown()` aborts tasks and retracts caps but **does not fsync the WAL** — the
-  periodic 1 s sync is the last durability point, so a clean shutdown can lose up to ~1 s (plus up to
-  `checkpoint_every` un-synced appends) of tail. Reopen truncates a torn tail cleanly — bounded
-  freshness loss, not corruption; a corrupt record with data after it refuses the open instead (the WAL
-  integrity rules above apply to the blackboard as written). For hard-durability teardown, quiesce writers ~2 s before shutdown.
+- **Its store** works as [every store](#the-stores-of-a-tuple-space-and-a-blackboard).
+- **No TTL, no eviction.** A posted fact lives until it is **acked**. An un-drained board grows **unbounded** unless `high_watermark` is set; size it against
+  consumer throughput and alert on `depth().available`. `claim_timeout_secs` (default **300**) re-queues an *in-flight* claim whose
+  claimer missed the deadline — that is **not** eviction. A claimer that is late can still ack its fact, if nobody else has.
+- **A claim goes with the role** when the primary is stopped: its claimer acks at the new one. When the primary dies who had claimed what is lost, and the facts can be claimed again.
+- **A `read` has to fit one answer**, about 10 MB, when it is asked from another node. A larger one is refused by name: narrow the predicate.
+- **Observe.** `status()` as for the tuple space. `is_primary()` / `is_secondary()`, `depth()` → `{available, inflight}`, also
+  `GET /gateway/bb/depth`; `stats()` at the node that serves. There is no overview route: ask each node with a store. Two
+  [counters](metrics.md#companion-stores).
+- **Teardown.** `shutdown()` hands the role over, withdraws the advertisement and syncs the log before it returns. Call it: a dropped board is a crash for everybody
+  else.
 
 ## mycelium-wiki — durable curated canon
 

@@ -213,7 +213,7 @@ pub fn settle(agent: &crate::GossipAgent, refresh: std::time::Duration) -> std::
 /// end at twice the settle: it then acts on what it sees, so neither an unreachable peer nor candidates that keep
 /// arriving can leave the ring without a holder.
 #[derive(Debug, Default)]
-pub struct FirstLook {
+pub(crate) struct FirstLook {
     last: Option<(bool, Vec<NodeId>)>,
 }
 
@@ -283,7 +283,7 @@ pub struct RivalStats {
 /// A holder's watch for other holders. An advertisement outlives its node by up to three refreshes, so a holder counts
 /// once its advertisement was written again after the first look that saw it.
 #[derive(Debug, Default)]
-pub struct RivalWatch {
+pub(crate) struct RivalWatch {
     /// Each other holder at the last look: how often its advertisement had been written at the first, and whether it counts.
     seen: Vec<(NodeId, u64, bool)>,
     detected: u64,

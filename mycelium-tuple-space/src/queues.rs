@@ -349,14 +349,14 @@ impl Queues {
                 return Err(TupleError::Backpressure { retry_after_ms: 500 }.into());
             }
         }
-        let placed = store.put(item.clone())?;
+        let placed = store.put(item.clone()).map_err(missed)?;
         self.placed(store, None, &placed, &item);
         Ok(placed.at)
     }
 
     pub fn complete(&self, store: &Store<Item>, at: ItemRef, next: Item) -> Result<ItemRef, Miss> {
         self.was_handed_out(store, at)?;
-        let placed = store.advance(at, next.clone()).inspect_err(|_| self.not_finished(store, at))?;
+        let placed = store.advance(at, next.clone()).inspect_err(|_| self.not_finished(store, at)).map_err(missed)?;
         self.placed(store, Some(at), &placed, &next);
         Ok(placed.at)
     }
@@ -370,7 +370,7 @@ impl Queues {
 
     pub fn ack(&self, store: &Store<Item>, at: ItemRef) -> Result<(), Miss> {
         self.was_handed_out(store, at)?;
-        store.finish(at).inspect_err(|_| self.not_finished(store, at))?;
+        store.finish(at).inspect_err(|_| self.not_finished(store, at)).map_err(missed)?;
         let mut inner = self.inner.lock();
         if inner.places.get(&at.id).is_some_and(|p| p.hop == at.hop) {
             inner.forget(at.id);
@@ -502,14 +502,13 @@ impl Companion<Item> for Queues {
     }
 }
 
-impl From<StoreError> for Miss {
-    fn from(e: StoreError) -> Miss {
-        match e {
-            StoreError::Shut { ask_instead, .. } => Miss::Moved(ask_instead),
-            StoreError::Busy => Miss::Busy,
-            StoreError::NotFound | StoreError::NotHere => TupleError::NotFound.into(),
-            StoreError::TooLong(e) => TupleError::ItemTooLarge { size: e.bytes, limit: e.most }.into(),
-            other => TupleError::Io(std::io::Error::other(other)).into(),
-        }
+/// What the store's refusal is to a caller.
+fn missed(e: StoreError) -> Miss {
+    match e {
+        StoreError::Shut { ask_instead, .. } => Miss::Moved(ask_instead),
+        StoreError::Busy => Miss::Busy,
+        StoreError::NotFound | StoreError::NotHere => TupleError::NotFound.into(),
+        StoreError::TooLong(e) => TupleError::ItemTooLarge { size: e.bytes, limit: e.most }.into(),
+        other => TupleError::Io(std::io::Error::other(other)).into(),
     }
 }

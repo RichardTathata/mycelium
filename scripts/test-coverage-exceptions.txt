@@ -35,15 +35,6 @@ rust src/lib.rs::mycelium::agent::audit_history::tests::what_a_look_costs — a 
 rust src/lib.rs::mycelium_core::tls::node_record::tests::what_a_record_costs — a measurement (#[ignore]): the size of a node's certificate record and the time to check one; its figures are in the certificate runbook
 rust src/lib.rs::mycelium_core::persistence::durability_tests::regenerate_golden_fixture_fixint_v1 — writes the checked-in fixture; running it in CI would rewrite what the replay test checks
 
-# A blackboard's primary back empty before its mirror promotes hides what the mirror holds (#1181): these assert the wanted behaviour and fail
-# until the board stands on the item ledger. The two under `Auto` pass, and are too slow for CI.
-rust tests/board_mirror_sync_faults.rs::board_mirror_sync_faults::a_crashed_primary_without_a_log_leaves_its_facts_served — #1181, #[ignore]: fails until its fix
-rust tests/board_mirror_sync_faults.rs::board_mirror_sync_faults::a_stopped_primary_without_a_log_leaves_its_facts_served — #1181, #[ignore]: fails until its fix
-rust tests/board_mirror_sync_faults.rs::board_mirror_sync_faults::a_primary_whose_log_was_lost_leaves_its_facts_served — #1181, #[ignore]: fails until its fix
-rust tests/board_mirror_sync_faults.rs::board_mirror_sync_faults::a_crashed_auto_primary_without_a_log_leaves_its_facts_served — #1181, #[ignore]: passes, 50 to 70 s at the default interval
-rust tests/board_mirror_sync_faults.rs::board_mirror_sync_faults::a_stopped_auto_primary_without_a_log_leaves_its_facts_served — #1181, #[ignore]: passes, 50 to 70 s at the default interval
-rust tests/board_mirror_sync_faults.rs::board_mirror_sync_faults::a_configured_primary_back_after_the_promotion_does_not_hide_the_facts — #1181, #[ignore]: fails until its fix
-
 # Illustrative fragments in module docs (`rust,ignore`): they show registration order against an agent
 # the snippet does not construct.
 rust doc:mycelium_agentfacts::mycelium-agentfacts/src/http.rs - http (line *) — illustrative fragment, not a program

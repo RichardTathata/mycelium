@@ -54,7 +54,7 @@ async fn gateway_claim_lifecycle_and_race() {
         .post(format!("{url}/gateway/bb/post"))
         .json(&serde_json::json!({ "ns": "gw", "attributes": { "kind": "surplus", "feeder": "4" }, "payload_b64": b64(b"3.2 kWh") }))
         .send().await.unwrap().json().await.unwrap();
-    let id = resp["id"].as_u64().expect("id");
+    let id = resp["id"].as_str().expect("the id is a string").to_string();
 
     // read → the fact is visible (non-destructive).
     let resp: serde_json::Value = http
@@ -69,7 +69,7 @@ async fn gateway_claim_lifecycle_and_race() {
         .json(&serde_json::json!({ "ns": "gw", "eq": { "kind": "surplus" } }))
         .send().await.unwrap().json().await.unwrap();
     assert_eq!(c1["claimed"], serde_json::json!(true));
-    assert_eq!(c1["fact"]["id"].as_u64(), Some(id));
+    assert_eq!(c1["fact"]["id"], id.as_str());
     assert_eq!(c1["fact"]["payload_b64"].as_str(), Some(b64(b"3.2 kWh").as_str()));
 
     let c2: serde_json::Value = http
@@ -155,5 +155,22 @@ async fn a_fact_is_refused_at_the_frames_limit_and_not_before() {
     assert_eq!(status, 503, "{told}");
     let (status, told) = post(serde_json::json!({ "kind": "n".repeat(65_536) }), 0).await;
     assert_eq!(status, 400, "{told}");
+    agent.shutdown().await;
+}
+
+/// A client of Mycelium 2.x sends a number. It is told what an id is now, and not that the fact is unknown.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_id_of_another_form_is_refused_by_name() {
+    let (agent, url, http) = client_gateway("forms").await;
+    let long = format!("{:033x}", 1);
+    for id in [serde_json::json!(17), serde_json::json!("17"), serde_json::json!(long), serde_json::json!(null)] {
+        for route in ["ack", "release"] {
+            let (status, told) = answer(http.post(format!("{url}/gateway/bb/{route}")).json(&serde_json::json!({ "id": id }))).await;
+            let error = told["error"].as_str().unwrap_or_default();
+            assert_eq!(status, 400, "{route} {id}: {told}");
+            assert!(error.contains("32 hexadecimal digits"), "{told}");
+            assert_eq!(error.contains("2.x"), id.is_number(), "{told}");
+        }
+    }
     agent.shutdown().await;
 }

@@ -3,7 +3,7 @@
 ↑ [companions](companions.md) · siblings: [item-ledger](item-ledger.md) · [item-ledger-roles](item-ledger-roles.md)
 
 Code: `src/item_ledger/driver.rs` (`StoreDriver`), `wire.rs` (the messages as bytes), `role/advert.rs` (what is advertised),
-`lease.rs`. Tests: `driver_tests.rs`, on real nodes over loopback. The [tuple space](tuple-space.md) runs on it, the blackboard not yet.
+`lease.rs`. Tests: `driver_tests.rs`, on real nodes over loopback. The [tuple space](tuple-space.md) and the [blackboard](blackboard.md) run on it.
 
 ## The idea
 
