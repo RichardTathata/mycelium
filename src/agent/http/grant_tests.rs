@@ -1270,7 +1270,7 @@ async fn an_agent_writes_its_request_again_over_what_a_member_put_there() {
     a.shutdown().await;
     assert!(matches!(granted, Ok(Some(_))) && key.ends_with(&request), "{granted:?}");
     let told = told.unwrap_err().to_string();
-    assert!(told.contains("another member wrote over the request, and this node wrote it again 2 times"), "{told}");
+    assert!(told.contains("the request was no longer there as this node asked it, and it was written again 2 times"), "{told}");
 }
 
 /// **A restarted agent re-waits on its pending request; an expired one asks again** (the row's rev 0.4 exit). The

@@ -1268,8 +1268,9 @@ pub(super) async fn gw_grant_request(
         now_ms,
         expires_at_ms: now_ms + window_ms,
     });
-    let Some(signed) = grant_requests::signed(tc, record.clone()) else {
-        return refused(StatusCode::FORBIDDEN, "no_identity", "a node signs what it asks for, and this one has no identity ([tls])");
+    let signed = match grant_requests::signed(tc, record.clone()) {
+        Ok(signed) => signed,
+        Err(why) => return refused(StatusCode::FORBIDDEN, why.split(':').next().unwrap_or(why), why),
     };
     // Remembered before the write (#1068, PR 1), so a decision racing the write's answer finds it; forgotten if the
     // write fails.

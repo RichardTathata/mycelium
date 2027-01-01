@@ -17,11 +17,12 @@ async fn listed(http_port: u16) -> (Vec<(String, String, String)>, serde_json::V
     (pending.as_array().unwrap().iter().map(|r| (text(r, "agent"), text(r, "asked_by"), text(r, "request"))).collect(), pending)
 }
 
-/// **Another member asks in nobody's name but its own.** A is a gateway with two requests of the forecaster; B, a member, writes:
+/// **Another member asks in nobody's name but its own.** A is a gateway with three requests of the forecaster; B, a member, writes:
 /// one for A's agent, and one for the forecaster, each signed with B's key; A's first request again under B's own name, which would leave
-/// a person's tool with two requests of one id; one without a signature; and it changes A's second request. A's list holds the first
+/// a person's tool with two requests of one id; one without a signature; it changes A's second request, and in the third it writes the
+/// end as a float, which the signature does not see. A's list holds the first
 /// request and the one B makes for its own agent, each with the node that asked; the others are counted, answered `404`, and not issued.
-/// The forecaster is told of the changed one at its next read, and asks again. With B named as a gateway, its request for the forecaster
+/// The forecaster is told of the changed ones at its next read, and asks again. With B named as a gateway, its request for the forecaster
 /// stands too. Seen failing first: every one was listed.
 #[tokio::test]
 async fn a_request_counts_only_as_the_node_that_asked_signed_it() {
@@ -37,6 +38,7 @@ async fn a_request_counts_only_as_the_node_that_asked_signed_it() {
         let (b, _) = started_as(&dir_b, alloc_port(), &Node { certs: certs.clone(), bootstrap: vec![a.node_id().clone()], authority: false, port: Some(b_port) }, false).await;
         let _ = forecaster_key_in(&a, &certs, &dir_a.join("client"));
         let ask = async |n: u64| http(http_a, "fc-secret", reqwest::Method::POST, "/gateway/grants/request", Some(serde_json::json!({"tool": TOOL, "arguments": {"city": "Lyon", "n": n}}))).await.1;
+        let floated = ask(2).await["request"].as_str().unwrap().to_string();
         let (kept, changed) = (ask(0).await["request"].as_str().unwrap().to_string(), ask(1).await["request"].as_str().unwrap().to_string());
         let (node_a, node_b) = (crate::agent::gateway_caller::node_principal(a.node_id()), crate::agent::gateway_caller::node_principal(b.node_id()));
         let genuine = |r: &str| -> serde_json::Value { serde_json::from_slice(&mycelium_core::ops::kv_get(&a.task_ctx, &base_of(FORECASTER, r)).unwrap()).unwrap() };
@@ -52,6 +54,9 @@ async fn a_request_counts_only_as_the_node_that_asked_signed_it() {
         unsigned.as_object_mut().unwrap().remove("sig");
         let mut altered = genuine(&changed);
         altered["arguments"]["city"] = "another".into();
+        let (third, until_ms) = (genuine(&floated), genuine(&floated)["expires_at_ms"].to_string());
+        let with_float = third.to_string().replace(&until_ms, &format!("{until_ms}.0"));
+        assert_ne!(with_float, third.to_string());
         let mut writes: Vec<(String, Vec<u8>)> = vec![
             (base_of(&node_a, &of_b(1)), as_b(&node_a, &of_b(1))),
             (base_of(FORECASTER, &of_b(2)), as_b(FORECASTER, &of_b(2))),
@@ -59,6 +64,7 @@ async fn a_request_counts_only_as_the_node_that_asked_signed_it() {
             (base_of(FORECASTER, "r-unsigned"), serde_json::to_vec(&unsigned).unwrap()),
             (base_of(FORECASTER, &changed), serde_json::to_vec(&altered).unwrap()),
             (base_of(&node_b, &of_b(3)), as_b(&node_b, &of_b(3))),
+            (base_of(FORECASTER, &floated), with_float.into_bytes()),
         ];
         writes.sort();
         for (key, value) in &writes {
@@ -75,7 +81,8 @@ async fn a_request_counts_only_as_the_node_that_asked_signed_it() {
             let (status, body) = http(http_a, "treasurer-secret", reqwest::Method::POST, &path, Some(serde_json::json!({"decision": "issue", "ttl_secs": 60, "shown": shown}))).await;
             answers.push((status, body["error"].as_str().unwrap_or("issued").to_string()));
         }
-        let told = http(http_a, "fc-secret", reqwest::Method::GET, &format!("/gateway/grants/request/{}", segment(&changed)), None).await;
+        let status = async |r: &str| http(http_a, "fc-secret", reqwest::Method::GET, &format!("/gateway/grants/request/{}", segment(r)), None).await;
+        let (told, told_of_the_float) = (status(&changed).await, status(&floated).await);
         let again = ask(1).await;
         b.shutdown().await;
         a.shutdown().await;
@@ -93,12 +100,13 @@ async fn a_request_counts_only_as_the_node_that_asked_signed_it() {
         want.sort();
         assert_eq!(rows, want, "b_is_named={b_is_named}");
         assert!(pending.as_array().unwrap().iter().all(|r| r.get("sig").is_none()));
-        assert!(counted.is_some_and(|n| n >= if b_is_named { 4 } else { 5 }), "{counted:?}");
+        assert!(counted.is_some_and(|n| n >= if b_is_named { 5 } else { 6 }), "{counted:?}");
         #[cfg(unix)]
         assert_eq!(crate::dev_consent::PromptRecord::find(&pending, &kept).map(|r| r.asked_by), Ok(Some(node_a.clone())), "one request of this id, and who asked");
         let unknown = (404, "unknown_request".to_string());
         let for_the_client = if b_is_named { (200, "issued".to_string()) } else { unknown.clone() };
         assert_eq!(answers, [unknown.clone(), for_the_client, unknown]);
+        assert_eq!(code(&told_of_the_float), (404, Some("unknown_request".into())), "{}", told_of_the_float.1);
         assert_eq!(code(&told), (404, Some("unknown_request".into())), "{}", told.1);
         assert!(again["reused"] == false && again["request"] != changed.as_str(), "{again}");
     }

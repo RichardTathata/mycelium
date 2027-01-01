@@ -29,17 +29,23 @@ fn payload(record: &Value) -> Option<Vec<u8>> {
     super::client_sig::canonical_json_exact(record).ok().map(String::into_bytes)
 }
 
-/// `record` as this node asks it: with `asked_by`, and its signature as `grant/request`; `None` without an identity.
-pub(crate) fn signed(ctx: &TaskCtx, mut record: Value) -> Option<Vec<u8>> {
+/// `record` as this node asks it: with `asked_by`, and its signature as `grant/request`; or why it cannot be signed.
+pub(crate) fn signed(ctx: &TaskCtx, mut record: Value) -> Result<Vec<u8>, &'static str> {
     record["asked_by"] = gateway_caller::node_principal(&ctx.node_id).into();
-    record.as_object_mut()?.remove("sig");
-    record["sig"] = gateway_caller::sign_as(ctx, &sig::domain::GRANT_REQUEST, &payload(&record)?)?.into();
-    serde_json::to_vec(&record).ok()
+    if let Some(fields) = record.as_object_mut() {
+        fields.remove("sig");
+    }
+    let payload = payload(&record).ok_or("unsafe_integer: a number in it is past 2^53 - 1, which a signature does not hold exactly")?;
+    let signed = gateway_caller::sign_as(ctx, &sig::domain::GRANT_REQUEST, &payload);
+    record["sig"] = signed.ok_or("no_identity: a node signs what it asks for, and this one has no identity ([tls])")?.into();
+    Ok(record.to_string().into_bytes())
 }
 
 /// The request in `bytes` at `base`, without its signature, if the node it names may ask it and signed it.
 fn verified(ctx: &TaskCtx, base: &str, bytes: &[u8], mut record: Value) -> Option<Value> {
     let Value::String(carried) = record.as_object_mut()?.remove("sig")? else { return None };
+    // The signed form writes `5` and `5.0` alike, so the signature does not tell them apart.
+    record["expires_at_ms"].as_u64()?;
     let node: NodeId = record["asked_by"].as_str()?.strip_prefix("node:")?.parse().ok()?;
     let (holder, request) = (record["agent"].as_str()?, record["request"].as_str()?);
     let (segment, last) = base.strip_prefix("grant/")?.split_once('/')?;
@@ -77,7 +83,7 @@ pub(crate) fn open(ctx: &TaskCtx, prefix: &str, now_ms: u64) -> Vec<(std::sync::
         .filter(|(k, _)| k.matches('/').count() == 2 && !issued.contains(k.as_ref()))
         .filter_map(|(k, bytes)| {
             let record: Option<Value> = serde_json::from_slice(bytes).ok();
-            if record.as_ref().is_some_and(|r| r["expires_at_ms"].as_u64().is_none_or(|e| e <= now_ms)) {
+            if record.as_ref().is_some_and(|r| r["expires_at_ms"].as_u64().is_some_and(|e| e <= now_ms)) {
                 return None;
             }
             let record = read(ctx, k, bytes, record)?;
@@ -86,7 +92,8 @@ pub(crate) fn open(ctx: &TaskCtx, prefix: &str, now_ms: u64) -> Vec<(std::sync::
         .collect()
 }
 
-/// **An agent's own request, kept in the store while the agent waits**: another member can write over it or remove it.
+/// **An agent's own request, kept in the store while the agent waits**: another member can write over it or remove it, and the key that signed it
+/// can be replaced.
 pub(crate) struct Kept {
     base: String,
     record: Value,
@@ -106,12 +113,12 @@ impl Kept {
         if at(ctx, &self.base).as_ref() == Some(&self.record) {
             self.pace.found_right(now_ms);
         } else if self.pace.wait(now_ms) == 0
-            && let Some(ours) = signed(ctx, self.record.clone())
+            && let Ok(ours) = signed(ctx, self.record.clone())
         {
             let _ = mycelium_core::ops::kv_set_over(ctx, self.base.as_str().into(), ours.into());
             self.pace.written(now_ms);
             self.times += 1;
-            tracing::warn!(key = %self.base, times = self.times, "another member wrote over this agent's grant request: written again");
+            tracing::warn!(key = %self.base, times = self.times, "this agent's grant request was no longer there as this node asked it: written again");
         }
     }
 }
@@ -128,7 +135,7 @@ pub(crate) fn write_for_test(ctx: &std::sync::Arc<TaskCtx>, tick: u64, mut recor
     let (agent, request) = (gateway_caller::node_principal(&ctx.node_id), id(tick, &ctx.node_id, "test"));
     let base = format!("grant/{agent}/{request}");
     (record["agent"], record["request"]) = (agent.into(), request.into());
-    super::state_machine::write_owned_kv(ctx, &base, signed(ctx, record)?);
+    super::state_machine::write_owned_kv(ctx, &base, signed(ctx, record).ok()?);
     Some(base)
 }
 

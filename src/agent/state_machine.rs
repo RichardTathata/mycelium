@@ -656,9 +656,8 @@ impl AgentStateMachine {
                     now_ms,
                     expires_at_ms,
                 });
-                let Some(signed) = super::grant_requests::signed(&self.ctx, record.clone()) else {
-                    return Err(PolicyViolation::GrantNotPresented(format!("{tool}: the grant request was not written: no_identity — a node signs what it asks for, and this one has no identity ([tls])")));
-                };
+                let signed = super::grant_requests::signed(&self.ctx, record.clone())
+                    .map_err(|why| PolicyViolation::GrantNotPresented(format!("{tool}: the grant request was not written: {why}")))?;
                 // #1068, PR 1: remembered as this process's before the write, so the start fence is lifted for a
                 // decision naming it; forgotten if the store refuses it.
                 let key = self.grant_key(&request);
@@ -743,7 +742,7 @@ impl AgentStateMachine {
                 return Err(PolicyViolation::GrantNotPresented(format!(
                     "{tool}: no established grant within {window_ms} ms (request {request}){}{}",
                     last_unknown.map(|w| format!("; the grant seen was not established — {w}")).unwrap_or_default(),
-                    if kept.times > 0 { format!("; another member wrote over the request, and this node wrote it again {} times", kept.times) } else { String::new() }
+                    if kept.times > 0 { format!("; the request was no longer there as this node asked it, and it was written again {} times", kept.times) } else { String::new() }
                 )));
             }
             kept.look(&self.ctx, now);
