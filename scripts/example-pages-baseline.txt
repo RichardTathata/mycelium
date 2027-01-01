@@ -1,0 +1,2 @@
+# Failures of example and theme pages written before scripts/check-example-pages.py. This list only shrinks.
+docs/examples/microgrid.md: "In brief" has no player that names a scene

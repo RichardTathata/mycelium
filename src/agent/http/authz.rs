@@ -2097,7 +2097,9 @@ pub(super) fn dispatch_refused(e: GatewayDispatchError) -> Response {
         // #864: this gateway's own queue to the provider stayed full until the call's timeout — the node's state, not
         // the request's; nothing was sent, so a retry is safe.
         GatewayDispatchError::NotSent => StatusCode::SERVICE_UNAVAILABLE,
-        _ => StatusCode::PRECONDITION_FAILED,
+        // No answer to a call that was sent: unknown, never a refusal.
+        GatewayDispatchError::Rpc(_) => StatusCode::GATEWAY_TIMEOUT,
+        GatewayDispatchError::MissingContext | GatewayDispatchError::ProviderWithoutContext(_) => StatusCode::PRECONDITION_FAILED,
     };
     (status, Json(json!({ "ok": false, "error": e.reason(), "detail": e.to_string(), "provider": provider })))
         .into_response()

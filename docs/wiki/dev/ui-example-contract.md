@@ -53,7 +53,9 @@ let html = include_str!("X.html")
 
 **`tag` vocabulary** (the shared render colour-codes these): `I` gossip-KV · `II` signal-mesh ·
 `III` consensus · `IV` capability/agent · `companion` (tuple-space/blackboard/wiki) · `gateway`
-(the operational edge) · `audit`/`security` (compliance / guardrails). Pick 3–6 that this demo really
+(the operational edge) · `audit`/`security` (compliance / guardrails), both the diagrams' audit colour (`#db61a2` on
+the dashboards' dark ground, [brand kit](../../brand/README.md#the-diagram-colours-stay-out-of-the-chrome)): **red is for
+a refusal or a failure only**. Pick 3–6 that this demo really
 uses; the gloss is one honest line each.
 
 **In the `.html`** — the panel + the shared render snippet (copy verbatim from

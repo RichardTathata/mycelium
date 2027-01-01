@@ -1189,6 +1189,8 @@ impl GossipAgent {
             #[cfg(feature = "compliance")]
             audit_sink,
         } = prepared;
+        // Before any listener runs, and at each start: a call for the last process is not this one's.
+        self.task_ctx.names.draw(self.task_ctx.hlc.decision_now_ms());
         if let Some(handle) = wal {
             let _ = self.task_ctx.wal.set(handle);
         }
@@ -1558,6 +1560,8 @@ impl GossipAgent {
                 if *srx.borrow() { return; }
                 // Already written by an advertisement, if one came first (#794's review, K2).
                 let _ = key;
+                // The name first: whoever chooses this node by its marker then knows which process a call is for.
+                super::gateway_caller::publish_process_name(&ctx);
                 super::gateway_caller::publish_caller_context_marker(&ctx);
                 // #802's review, M1: the marker now decides whether a gateway chooses this node at all, and any member
                 // can tombstone it. This node keeps its own promise visible: each tick re-asserts it (a no-op while the
@@ -1572,6 +1576,7 @@ impl GossipAgent {
                         _ = srx.wait_for(|v| *v) => return,
                         _ = ticker.tick() => {
                             super::gateway_caller::publish_caller_context_marker(&ctx);
+                            super::gateway_caller::publish_process_name(&ctx);
                         }
                     }
                 }
@@ -1681,6 +1686,8 @@ impl GossipAgent {
     fn start_gossip_loop(&self) {
         let ctx = super::tasks::GossipShardContext {
             self_id:         self.node_id.clone(),
+            names:           Arc::clone(&self.task_ctx.names),
+            seek_name:       { let ctx = Arc::clone(&self.task_ctx); Arc::new(move |peer: &crate::node_id::NodeId| mycelium_core::ops::seek_process(&ctx, peer)) },
             bootstrap_peers: Arc::clone(&self.bootstrap_peers),
             peer_writers:    Arc::clone(&self.peer_writers),
             pinned_peers:    Arc::clone(&self.pinned_peers),

@@ -1,0 +1,9 @@
+{#- The repository link. The theme's own asks api.github.com for the repository's release and stars, from every reader's
+    browser; without its component name the script leaves the link alone. -#}
+<a href="{{ config.repo_url }}" title="{{ lang.t('source') }}" class="md-source">
+  <div class="md-source__icon md-icon">
+    {% set icon = config.theme.icon.repo or "fontawesome/brands/git-alt" %}
+    {% include ".icons/" ~ icon ~ ".svg" %}
+  </div>
+  <div class="md-source__repository">{{ config.repo_name }}</div>
+</a>

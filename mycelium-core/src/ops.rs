@@ -9,6 +9,7 @@
 
 use crate::context::CoreCtx;
 use crate::framing::{
+    CallName,
     dispatch_gossip_send, dispatch_gossip_try_send, make_gossip_update, make_gossip_update_stamped, make_kv_wire_msg,
     sync_entry_from, ForwardHint, WireMessage,
 };
@@ -164,25 +165,143 @@ pub fn emit_signal(
     scope:   SignalScope,
     payload: Bytes,
 ) -> bool {
-    let hint = forward_hint(&scope);
-    emit_signal_hinted(ctx, kind, scope, payload, hint)
+    let hint = own_hint(ctx, &scope);
+    emit_signal_hinted(ctx, kind, scope, payload, hint, 0)
+}
+
+/// The hint of a signal this node emits: one to a single node names a process if it leaves by relays, and if none is known the node asks now.
+fn own_hint(ctx: &CoreCtx, scope: &SignalScope) -> ForwardHint {
+    match scope {
+        SignalScope::Individual(peer) if *peer != ctx.node_id => {
+            if known_process(ctx, peer).is_none() && !link_stands(ctx, peer) { ask_process(ctx, peer, false); }
+            ForwardHint::Own(peer.clone(), CallName::AsKnown, None)
+        }
+        _ => forward_hint(scope),
+    }
 }
 
 /// [`emit_signal`] for a request to `target` whose caller waits `wait_ms`: with no route for it, it is held no longer
-/// than that ([`ForwardHint::Request`]). A best-effort send otherwise; [`emit_request`] is the one that waits for room.
-pub fn emit_signal_while_awaited(ctx: &CoreCtx, kind: Arc<str>, target: crate::node_id::NodeId, payload: Bytes, wait_ms: u64) -> bool {
+/// than that ([`ForwardHint::Own`]). `name` as for [`emit_request`]. A best-effort send otherwise; [`emit_request`] is the one that waits for room.
+pub fn emit_signal_while_awaited(ctx: &CoreCtx, kind: Arc<str>, target: crate::node_id::NodeId, payload: Bytes, wait_ms: u64, name: CallName) -> bool {
     let until = crate::sim_seam::mono_now_ns().saturating_add(wait_ms.saturating_mul(1_000_000));
-    let hint = ForwardHint::Request(target.clone(), until);
-    emit_signal_hinted(ctx, kind, SignalScope::Individual(target), payload, hint)
+    let hint = ForwardHint::Own(target.clone(), name, Some(until));
+    emit_signal_hinted(ctx, kind, SignalScope::Individual(target), payload, hint, 0)
 }
 
-fn emit_signal_hinted(ctx: &CoreCtx, kind: Arc<str>, scope: SignalScope, payload: Bytes, hint: ForwardHint) -> bool {
+/// [`emit_signal`] to one node, **for the process that sent what this answers**: a reply, a vote, a promise. Its next process, which
+/// asked for nothing, refuses it. `process` is the [`Signal::process`] of what is answered.
+pub fn emit_answer(ctx: &CoreCtx, kind: Arc<str>, target: crate::node_id::NodeId, process: u64, payload: Bytes) -> bool {
+    let scope = SignalScope::Individual(target.clone());
+    if target == ctx.node_id { return emit_signal(ctx, kind, scope, payload); }
+    // It named no process, as no node of this version does: answered only if its name is known. No question goes out for it and nothing is held, or made-up
+    // senders would flood the fleet and take the room of this node's own signals.
+    let process = if process != 0 { process } else {
+        match known_process(ctx, &target) {
+            Some(known) => known,
+            None => {
+                ctx.transport_bounds.individual_drops.note(crate::bounds::IndividualDoor::Unnamed, 1, &target);
+                return false;
+            }
+        }
+    };
+    emit_signal_hinted(ctx, kind, scope, payload, ForwardHint::Individual(target), process)
+}
+
+/// The name of `peer`'s process as far as this node knows: what it was told, or the peer's record. Under `[tls]` a record the peer did not sign is
+/// absent, and counted.
+pub fn known_process(ctx: &CoreCtx, peer: &crate::node_id::NodeId) -> Option<u64> {
+    let key = format!("{}{peer}", crate::signal::kv_ns::PROCESS);
+    let value = ctx.kv_state.store.pin().get(key.as_str()).and_then(|e| e.data.clone());
+    if let Some(value) = value
+        && let Some((name, started, signature)) = crate::process::parse_record(&value)
+        && ctx.names.would_record(peer, name, started)
+        && process_record_holds(ctx, peer, &value, name, started, signature)
+    {
+        ctx.names.recorded(peer, name, started);
+    }
+    ctx.names.of(peer)
+}
+
+#[cfg(feature = "tls")]
+fn process_record_holds(ctx: &CoreCtx, peer: &crate::node_id::NodeId, value: &Bytes, name: u64, started: u64, signature: Option<&str>) -> bool {
+    use crate::sig;
+    let Some(tls) = ctx.tls.get() else { return true };
+    if ctx.names.is_unread(peer, value) { return false; }
+    // Its key may be a moment behind its record: absent until then, and nothing is wrong with the record.
+    let keys = ctx.trusted_public_keys(peer);
+    if keys.is_empty() { return false; }
+    let payload = crate::process::record_payload(peer.as_str(), name, started);
+    let holds = signature.and_then(|s| sig::Signature::from_base64(s).ok())
+        .is_some_and(|s| sig::verify(&sig::domain::IDENTITY_PROCESS, tls.fleet(), &keys, &payload, &s).is_ok());
+    if !holds { ctx.names.note_unread(peer, value.clone()); }
+    holds
+}
+
+#[cfg(not(feature = "tls"))]
+fn process_record_holds(_: &CoreCtx, _: &crate::node_id::NodeId, _: &Bytes, _: u64, _: u64, _: Option<&str>) -> bool { true }
+
+/// The value of this node's own record `sys/process/{node}`; signed under `[tls]`, so that no other member can write it.
+pub fn process_record(ctx: &CoreCtx) -> Bytes {
+    let record = ctx.names.record();
+    #[cfg(feature = "tls")]
+    if let Some(tls) = ctx.tls.get()
+        && let Some((name, started, _)) = crate::process::parse_record(record.as_bytes())
+        && let Ok(s) = crate::sig::sign(&crate::sig::domain::IDENTITY_PROCESS, tls.fleet(), &crate::sig::SecretKey::ed25519(&tls.signing_key()),
+            &crate::process::record_payload(ctx.node_id.as_str(), name, started))
+    {
+        return Bytes::from(format!("{record} {}", s.to_base64()));
+    }
+    Bytes::from(record)
+}
+
+/// Looks for the name of `peer`'s process once more, for a frame that is held until it is known: in its record, and by another question.
+pub fn seek_process(ctx: &CoreCtx, peer: &crate::node_id::NodeId) {
+    if known_process(ctx, peer).is_none() { ask_process(ctx, peer, false); }
+}
+
+/// Asks `peer` which process it is, unless a question to it is open.
+pub(crate) fn ask_process(ctx: &CoreCtx, peer: &crate::node_id::NodeId, waits: bool) {
+    if !ctx.names.may_ask(peer, waits) { return; }
+    ctx.names.asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    emit_signal_hinted(ctx, Arc::from(crate::process::PROCESS_ASK), SignalScope::Individual(peer.clone()), Bytes::new(), ForwardHint::Individual(peer.clone()), 0);
+}
+
+/// Whether a call to `peer` can go straight at once: its data writer holds a connection.
+fn link_stands(ctx: &CoreCtx, peer: &crate::node_id::NodeId) -> bool {
+    ctx.control_lane.data_writers().pin().get(peer)
+        .is_some_and(|e| e.is_live() && e.connected.load(std::sync::atomic::Ordering::Acquire) && !e.backing_off.load(std::sync::atomic::Ordering::Acquire))
+}
+
+/// **The process a call to `peer` names**, chosen before the call is signed: the one this node knows; or, where no direct link stands and the
+/// call may need relays, the peer's answer to a question, awaited `wait_ms` at most. Without either the call goes straight or not at all.
+pub async fn name_for_call(ctx: &CoreCtx, peer: &crate::node_id::NodeId, wait_ms: u64) -> CallName {
+    // What can be said at once, before any clock is read: most calls end here, whether or not the name is known, and a recording holds the same
+    // for them either way.
+    let at_once = || match known_process(ctx, peer) {
+        _ if *peer == ctx.node_id => Some(CallName::StraightOnly),
+        Some(name) => Some(CallName::Process(name)),
+        None => link_stands(ctx, peer).then_some(CallName::StraightOnly),
+    };
+    if let Some(name) = at_once() { return name; }
+    let started = crate::sim_seam::mono_now_ns();
+    loop {
+        let waited = u64::try_from(crate::sim_seam::mono_since(started).as_millis()).unwrap_or(u64::MAX);
+        if waited >= wait_ms { return CallName::StraightOnly; }
+        ask_process(ctx, peer, true);
+        // The answer, the record or a link: whichever is there first is seen at the next look.
+        crate::sim_seam::sleep_ms("process/name", (wait_ms - waited).clamp(1, 10)).await;
+        if let Some(name) = at_once() { return name; }
+    }
+}
+
+/// `to`: the process it is for, on every road; 0 for a call, which the shard names if it leaves by relays (`hint`).
+fn emit_signal_hinted(ctx: &CoreCtx, kind: Arc<str>, scope: SignalScope, payload: Bytes, hint: ForwardHint, to: u64) -> bool {
     let nonce = crate::sim_seam::rng_u64_from(NONCE_STREAM, 1);
     let ts = crate::hlc::physical_ms(ctx.hlc.current()); // C11: dedup TTL, fails closed
     ctx.seen.mark_and_check(nonce, ts);
     let sig = Signal {
         kind: Arc::clone(&kind), scope: scope.clone(),
-        payload, sender: ctx.node_id.clone(), nonce,
+        payload, sender: ctx.node_id.clone(), nonce, process: ctx.names.mine(), named: 0,
     };
     // Co-located rpc.result / bulk.result: the upper-registered interceptor claims the
     // reply (fires the waiting oneshot) and we skip the signal_handlers fan-out.
@@ -198,7 +317,7 @@ fn emit_signal_hinted(ctx: &CoreCtx, kind: Arc<str>, scope: SignalScope, payload
     }
     let queued = dispatch_gossip_try_send(
         &ctx.gossip_txs,
-        WireMessage::Signal { ttl: ctx.default_ttl, nonce, sender: ctx.node_id.clone(), scope: sig.scope.clone(), kind: sig.kind.clone(), payload: sig.payload.clone(), hlc_seq: None },
+        WireMessage::Signal { ttl: ctx.default_ttl, nonce, from: sig.process, to, sender: ctx.node_id.clone(), scope: sig.scope.clone(), kind: sig.kind.clone(), payload: sig.payload.clone(), hlc_seq: None },
         ctx.node_id.id_hash(), hint, &ctx.kv_state.dropped_frames,
     );
     if !queued {
@@ -232,7 +351,7 @@ pub fn emit_signal_control(
     let scope = SignalScope::Individual(target.clone());
     let sig = Signal {
         kind: Arc::clone(&kind), scope: scope.clone(),
-        payload, sender: ctx.node_id.clone(), nonce,
+        payload, sender: ctx.node_id.clone(), nonce, process: ctx.names.mine(), named: 0,
     };
     let nonce_claimed = match ctx.reply_interceptor.as_ref() {
         Some(claim) => claim(&sig),
@@ -241,18 +360,20 @@ pub fn emit_signal_control(
     deliver_here(ctx, &sig, nonce_claimed);
     #[cfg(feature = "metrics")]
     metrics::counter!("gossip_signals_emitted_total", "scope" => scope_label(&scope)).increment(1);
+    // In two copies both name the process. With no name known the frame goes in one: by the lane if it takes it, else by the shared path. The
+    // question goes out beside it, so that the next one has a name.
+    let to = match frame_of {
+        crate::control_lane::ControlFrame::ReplyTo(request) if request.process != 0 => request.process,
+        crate::control_lane::ControlFrame::RequestFor(name) => name,
+        _ => known_process(ctx, &target).unwrap_or(0),
+    };
+    let named = to != 0 || target == ctx.node_id;
+    if !named { ask_process(ctx, &target, true); }
     let frame = crate::codec::wire_to_bytes(&WireMessage::Signal {
-        ttl: ctx.default_ttl, nonce, sender: ctx.node_id.clone(), scope: scope.clone(),
+        ttl: ctx.default_ttl, nonce, from: sig.process, to, sender: ctx.node_id.clone(), scope: scope.clone(),
         kind: Arc::clone(&sig.kind), payload: sig.payload, hlc_seq: None,
     });
-    let shared = crate::framing::dispatch_encoded_try_send(
-        &ctx.gossip_txs, &kind, frame.clone(), ctx.node_id.id_hash(), forward_hint(&scope), &ctx.kv_state.dropped_frames,
-    );
-    // The shared copy not queued: counted whatever the lane does with its own (the lane counts its own losses).
-    if !shared {
-        note_unqueued(ctx, &kind, &scope);
-    }
-    let lane = if target == ctx.node_id {
+    let by_lane = |frame: Bytes| if target == ctx.node_id {
         // Addressed to this node: delivered above, nothing to carry.
         LaneVerdict::Unavailable
     } else if !crate::control_lane::may_carry(&kind, frame_of, &target) || frame.len() > CONTROL_LANE_MAX_FRAME_BYTES {
@@ -264,6 +385,17 @@ pub fn emit_signal_control(
     } else {
         ctx.control_lane.send(ctx, &target, frame, matches!(frame_of, crate::control_lane::ControlFrame::ReplyTo(_)))
     };
+    let first = (!named).then(|| by_lane(frame.clone()));
+    let shared = if first == Some(LaneVerdict::Sent) { false } else {
+        let hint = if named { forward_hint(&scope) } else { ForwardHint::Own(target.clone(), CallName::StraightOnly, None) };
+        let shared = crate::framing::dispatch_encoded_try_send(
+            &ctx.gossip_txs, &kind, frame.clone(), ctx.node_id.id_hash(), hint, &ctx.kv_state.dropped_frames,
+        );
+        // The shared copy not queued: counted whatever the lane does with its own (the lane counts its own losses).
+        if !shared { note_unqueued(ctx, &kind, &scope); }
+        shared
+    };
+    let lane = first.unwrap_or_else(|| by_lane(frame));
     crate::control_lane::ControlSend { shared, lane }
 }
 
@@ -328,12 +460,15 @@ pub enum RequestSend {
 /// the first offer to each queue goes through the channel seam, an awaited one does not (as `send_counted`).
 ///
 /// A removed member is no data-path target (closure plan C5): its frame goes to the shard, which does not send it.
+///
+/// `name`: the process it names if it leaves by relays, from [`name_for_call`], and the one its envelope is signed for.
 pub async fn emit_request(
     ctx:     &CoreCtx,
     kind:    Arc<str>,
     target:  crate::node_id::NodeId,
     payload: Bytes,
     wait_ms: u64,
+    name:    CallName,
 ) -> RequestSend {
     let scope = SignalScope::Individual(target.clone());
     if target == ctx.node_id {
@@ -346,17 +481,18 @@ pub async fn emit_request(
     ctx.seen.mark_and_check(nonce, ts);
     // What `emit_signal` does before its dispatch, unchanged: the interceptor, then local delivery (which, for a frame
     // addressed elsewhere, only records the boundary's refusal).
-    let sig = Signal { kind: Arc::clone(&kind), scope: scope.clone(), payload, sender: ctx.node_id.clone(), nonce };
+    let sig = Signal { kind: Arc::clone(&kind), scope: scope.clone(), payload, sender: ctx.node_id.clone(), nonce, process: ctx.names.mine(), named: 0 };
     let nonce_claimed = match ctx.reply_interceptor.as_ref() {
         Some(claim) => claim(&sig),
         None => false,
     };
     deliver_here(ctx, &sig, nonce_claimed);
+    let to = match name { CallName::Again(process) => process, _ => 0 };
     let frame = crate::codec::wire_to_bytes(&WireMessage::Signal {
-        ttl: ctx.default_ttl, nonce, sender: ctx.node_id.clone(), scope: scope.clone(),
+        ttl: ctx.default_ttl, nonce, from: sig.process, to, sender: ctx.node_id.clone(), scope: scope.clone(),
         kind: Arc::clone(&kind), payload: sig.payload, hlc_seq: None,
     });
-    let sent = offer_request(ctx, &kind, &target, frame, wait_ms).await;
+    let sent = offer_request(ctx, &kind, &target, frame, wait_ms, name).await;
     if sent == RequestSend::NotSent {
         ctx.signal_handlers.count_drop(&kind, crate::signal::SignalDropDoor::OutboundUnqueued);
     }
@@ -377,6 +513,7 @@ async fn offer_request(
     target:  &crate::node_id::NodeId,
     frame:   Bytes,
     wait_ms: u64,
+    name:    CallName,
 ) -> RequestSend {
     use crate::outbound::RoomVerdict;
     use crate::sim_seam::ChanVerdict;
@@ -409,7 +546,7 @@ async fn offer_request(
     };
     let shard = crate::framing::shard_for_key(kind, ctx.gossip_txs.len());
     let until = started.saturating_add(wait_ms.saturating_mul(1_000_000));
-    let item = (frame, ctx.node_id.id_hash(), ForwardHint::Request(target.clone(), until));
+    let item = (frame, ctx.node_id.id_hash(), ForwardHint::Own(target.clone(), name, Some(until)));
     match ctx.gossip_txs.try_send_counted(shard, &crate::framing::gossip_stream(shard), item.clone()) {
         ChanVerdict::Sent => RequestSend::ViaShard { unconnected },
         ChanVerdict::Closed => RequestSend::NotSent,
@@ -433,18 +570,18 @@ pub fn emit_signal_ordered(
     ctx.seen.mark_and_check(nonce, ts);
     let sig = Signal {
         kind: Arc::clone(&kind), scope: scope.clone(),
-        payload, sender: ctx.node_id.clone(), nonce,
+        payload, sender: ctx.node_id.clone(), nonce, process: ctx.names.mine(), named: 0,
     };
     let nonce_claimed = match ctx.reply_interceptor.as_ref() {
         Some(claim) => claim(&sig),
         None => false,
     };
     deliver_here(ctx, &sig, nonce_claimed);
-    let hint = forward_hint(&sig.scope);
+    let hint = own_hint(ctx, &sig.scope);
     let queued = dispatch_gossip_try_send(
         &ctx.gossip_txs,
         WireMessage::Signal {
-            ttl: ctx.default_ttl, nonce, sender: ctx.node_id.clone(),
+            ttl: ctx.default_ttl, nonce, from: sig.process, to: 0, sender: ctx.node_id.clone(),
             scope: sig.scope.clone(), kind: sig.kind.clone(), payload: sig.payload.clone(), hlc_seq: Some(hlc_seq),
         },
         ctx.node_id.id_hash(), hint, &ctx.kv_state.dropped_frames,
@@ -472,17 +609,17 @@ pub async fn emit_signal_async(
     ctx.seen.mark_and_check(nonce, ts);
     let sig = Signal {
         kind: Arc::clone(&kind), scope: scope.clone(),
-        payload: payload.clone(), sender: ctx.node_id.clone(), nonce,
+        payload: payload.clone(), sender: ctx.node_id.clone(), nonce, process: ctx.names.mine(), named: 0,
     };
     let nonce_claimed = match ctx.reply_interceptor.as_ref() {
         Some(claim) => claim(&sig),
         None => false,
     };
     deliver_here(ctx, &sig, nonce_claimed);
-    let hint = forward_hint(&scope);
+    let hint = own_hint(ctx, &scope);
     let queued = dispatch_gossip_send(
         &ctx.gossip_txs,
-        WireMessage::Signal { ttl: ctx.default_ttl, nonce, sender: ctx.node_id.clone(), scope, kind: Arc::clone(&kind), payload, hlc_seq: None },
+        WireMessage::Signal { ttl: ctx.default_ttl, nonce, from: sig.process, to: 0, sender: ctx.node_id.clone(), scope, kind: Arc::clone(&kind), payload, hlc_seq: None },
         ctx.node_id.id_hash(), hint, &ctx.kv_state.dropped_frames,
     ).await;
     if !queued {
@@ -499,7 +636,7 @@ fn note_unqueued(ctx: &CoreCtx, kind: &str, scope: &SignalScope) {
         && *target != ctx.node_id
         && !ctx.gossip_txs.is_stopping()
     {
-        ctx.transport_bounds.individual_drops.note(crate::bounds::IndividualDoor::ShardFull, 1, target);
+        ctx.transport_bounds.individual_drops.note(crate::bounds::IndividualDoor::ShardFull.of(crate::process::about_names(kind.as_bytes())), 1, target);
     }
 }
 
@@ -1042,7 +1179,7 @@ mod delivery_shed_tests {
     use std::time::Duration;
 
     fn sig(kind: &str, scope: SignalScope, sender: NodeId) -> Signal {
-        Signal { kind: Arc::from(kind), scope, payload: Bytes::new(), sender, nonce: 1 }
+        Signal { kind: Arc::from(kind), scope, payload: Bytes::new(), sender, nonce: 1, process: 0, named: 0 }
     }
 
     /// Regression for the opacity-governor flake (`test_manage_opacity_gate_vetoes_then_library_overrides`,

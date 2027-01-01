@@ -197,6 +197,14 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   reads the state in a `{name}.store` advertisement, and counts no mirror.
 
 - **`cross_group_propose_receipt`** (2026-12-25): `cross_group_propose`, answering with a `CommitReceipt`.
+- **The documentation site, from `main`.** `scripts/build-docs-site.py` builds it from the repository's own Markdown:
+  Home, Start here, the journey, four theme hubs, and every reader page in one navigation, in the brand's light and dark,
+  with each link and anchor checked. `docs-site.yml` records, builds and opens every page in a browser at 360 px, and the
+  leading pages at three widths in both schemes; it publishes to GitHub Pages once that is switched on. Example pages and
+  theme pages have templates and a gate, code on a page is copied from a program CI runs (`scripts/sync-snippets.py`), and
+  `docs/coverage-map.toml` holds one row for each reader page. The diagrams' renderer draws its whole vocabulary, with a
+  page that explains it, and writes the static figure from the same scene. First page in this form: `redistribution_cn`,
+  six food pickups shared out with no dispatcher.
 
 ### Changed
 
@@ -365,6 +373,13 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   That is how a message in the signing envelope begins, and raw signing never makes one (`deprecations.md` §267).
 - **Certificates are issued with rcgen 0.14** (0.13.2 → 0.14.12, 2026-12-26). The upgrade moved no byte of a certificate; what
   3.0 changes in one is §268's.
+- **Diagrams draw audit and evidence in pink; red is for a refusal or a failure only** (#1153): the live dashboards'
+  concept tags, and the examples' layer matrix.
+
+- **Breaking: a call to one node runs in one process of it, also over a restart** (2026-12-27, `deprecations.md` §297). A call that
+  leaves by relays names the process it is for, and another refuses it; the caller hears `CalleeRestarted`, unknown as a timeout is (`504
+  callee_restarted`; `CalleeRestartedError` in both SDKs). Before, about one relayed call in ten around a restart ran twice on `main`. Signals to a
+  group or to all name nobody and can still reach a restarted member twice. **Source breaks:** `Signal` literals, a full match on `BulkError`.
 
 ### Fixed
 
