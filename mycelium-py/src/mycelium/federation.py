@@ -33,14 +33,15 @@ fields that matter are not the message:
     A byte *may have reached* the partner; ``False`` only when none can have — the
     refusal happened at your own gateway before any request could cross (a link that is
     down, an export not in a fresh catalogue, no free slot, a TLS pin that did not match
-    or an egress refusal on an at-most-once call), so nothing ran and a retry is safe.
+    or an egress refusal at the first gateway tried), so nothing ran and a retry is safe.
     ``delivery`` names the rung.
 
 ``delivery``
     ``none`` · ``refused`` · ``completed`` · ``unknown``.
 
 :class:`DeliveryUnknown` is raised for the last of those and is **not** a failure.
-It means a gateway went silent and nobody can say whether the call ran. Retrying it
+It means a gateway went silent, or the partner answered that it does not know: nobody can say
+whether the call ran. Retrying it
 is retrying an effect that may already have happened; that is the caller's decision
 to make, not this SDK's, and ``repeatable=True`` is how you tell the substrate you
 have already made it.
@@ -97,6 +98,10 @@ class DeliveryUnknown(FederationError):
         return list(self.body.get("attempted_via") or [])
 
 
+#: What ``delivery`` can say.
+_DELIVERIES = ("none", "refused", "completed", "unknown")
+
+
 def _raise(resp: httpx.Response) -> None:
     """Turn a refusal body into the typed error that says what it means."""
     try:
@@ -107,8 +112,11 @@ def _raise(resp: httpx.Response) -> None:
         body = {}
     kind = str(body.get("error", f"http-{resp.status_code}"))
     detail = str(body.get("detail", body.get("error", resp.text)))
-    sent = bool(body.get("sent", True))
-    delivery = str(body.get("delivery", "unknown"))
+    # Only a plain ``false`` says that nothing was sent, and only a rung this SDK knows is one: anything else is unknown.
+    sent = body.get("sent") is not False
+    delivery = body.get("delivery")
+    if delivery not in _DELIVERIES:
+        delivery = "unknown"
     cls = DeliveryUnknown if delivery == "unknown" else FederationError
     raise cls(kind, detail, sent=sent, delivery=delivery, status=resp.status_code, body=body)
 

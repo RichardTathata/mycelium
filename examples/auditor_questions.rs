@@ -142,8 +142,11 @@ async fn main() {
     }
     note("three events sealed into the hash chain");
 
-    agent.audit_verify(&id).expect("a fresh chain verifies");
-    note("✓ chain verifies — each record commits to its predecessor's hash");
+    let tally = agent.audit_verify(&id).expect("a fresh chain verifies");
+    note(format!("✓ chain verifies — each record commits to its predecessor's hash; {} under the node's current key", tally.current_key));
+    for j in agent.audit_history(&id) {
+        note(format!("  {} rests on: {}", j.signed.record.target, j.standing.explain()));
+    }
 
     // The sink is called on a task of its own, so that a slow exporter holds nobody's seal up.
     let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -171,7 +174,7 @@ async fn main() {
 
     match agent.audit_verify(&id) {
         Err(e) => note(format!("✓ verification now FAILS: {e:?}")),
-        Ok(()) => panic!("BREACH: an edited chain still verified"),
+        Ok(_) => panic!("BREACH: an edited chain still verified"),
     }
     note("Note *how* it failed: a corrupted record no longer decodes, so it drops out of the");
     note("stream — and the hole it leaves is a SequenceGap. You cannot corrupt a record into");

@@ -122,5 +122,10 @@ pub(crate) fn take_renewed(ctx: &TaskCtx) -> Result<Option<u64>, GossipError> {
     let ends = record_ends_ms(&record);
     tls.activate(tls.renewal_material(record)?)?;
     revocation::publish_own_certificate(ctx, tls);
+    #[cfg(feature = "compliance")]
+    {
+        ctx.audit_history.note_sealed(ctx);
+        ctx.audit_history.wake.notify_one();
+    }
     Ok(ends)
 }

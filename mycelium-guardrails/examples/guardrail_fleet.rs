@@ -287,7 +287,7 @@ async fn main() {
         poll_until(
             || {
                 let p = prove_denials(&planner, settlement.node_id(), Some(&rogue_id));
-                p.chain_verified && !p.denials.is_empty()
+                p.chain.is_some() && !p.denials.is_empty()
             },
             Duration::from_secs(30),
         )
@@ -295,7 +295,7 @@ async fn main() {
         "the observer sees the provider's verified chain with the sealed rogue denial"
     );
     let proof = prove_denials(&planner, settlement.node_id(), Some(&rogue_id));
-    assert!(proof.chain_verified, "the provider's chain verifies");
+    assert!(proof.chain.is_some(), "the provider's chain verifies");
     assert_eq!(proof.denials.len(), 1, "exactly one sealed rogue denial");
     assert_eq!(proof.denials[0].caller, rogue_id, "the sealed principal is the rogue caller");
     assert_eq!(proof.denials[0].target, SETTLE, "the sealed target is the guarded settlement kind");

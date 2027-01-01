@@ -94,7 +94,7 @@ impl CapabilitiesHandle {
         capability: Capability,
         interval:   Duration,
     ) -> CapabilityReg {
-        if let Some(problem) = crate::capability::reserved_capability_namespace(&capability.namespace) {
+        if let Some(problem) = crate::capability::reserved_capability(&capability.namespace, &capability.name) {
             warn!(ns = %capability.namespace, name = %capability.name, problem, "advertise_capability: refused; nothing is advertised");
             let (cancel_tx, _) = tokio::sync::oneshot::channel::<()>();
             return CapabilityReg { _retract: cancel_tx };
@@ -102,7 +102,7 @@ impl CapabilitiesHandle {
         self.advertise_unchecked(capability, interval)
     }
 
-    /// [`advertise_capability`](Self::advertise_capability) without the reserved-namespace refusal — the path the
+    /// [`advertise_capability`](Self::advertise_capability) without the refusal of a reserved name — the path the
     /// substrate's own advertisements in a reserved namespace take (`mycelium::schedule`).
     pub(crate) fn advertise_unchecked(&self, capability: Capability, interval: Duration) -> CapabilityReg {
         let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel::<()>();

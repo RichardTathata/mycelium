@@ -410,6 +410,7 @@ pub(super) fn required_scope(method: &axum::http::Method, matched_path: &str) ->
         // Adopter-surface X3: the supervisor's door.
         "/gateway/grants/pending"         => "grant:read",
         "/gateway/grants/stream"          => "grant:read",
+        "/gateway/grants/issued/{request}" => "grant:read",
         "/gateway/grants/{agent}/{request}" => "grant:issue",
         // Identity-and-lifecycle I1: a client principal asks for a grant, and reads its answer, as a caller of tools.
         "/gateway/grants/request"         => "mcp:invoke",
@@ -464,6 +465,7 @@ pub(super) fn required_scope(method: &axum::http::Method, matched_path: &str) ->
         "/gateway/llm/stream"          => "llm:invoke",
         // Audit trail (WS2)
         "/gateway/audit"               => "audit:read",
+        "/gateway/audit/branch"        => "identity:write",
         "/gateway/records/decision/{sha256}" => "audit:read",
         "/gateway/records/evidence/{sha256}" => "audit:read",
         "/gateway/transparency"        => "transparency:read",
@@ -979,7 +981,6 @@ impl crate::GossipAgent {
     ) {
         #[cfg(feature = "tls")]
         {
-            use super::action_evaluator::Execution;
             // The gateway's own refusal before it sent anything gives back a grant's use the preflight claimed, as at
             // `/a2a` (deprecations §181): a reply is the companion's provider's bytes, which the node did not author,
             // so only an `Err` releases.
@@ -988,11 +989,7 @@ impl crate::GossipAgent {
             {
                 tracing::debug!(reason, "refused before sending: the grant's use at this companion door is released");
             }
-            let mut observed = observed_execution(dispatched);
-            if observed == Execution::Completed && dispatched.as_ref().is_ok_and(|b| reply_reports_failure(b)) {
-                observed = Execution::Failed;
-            }
-            ae_record_execution(&self.task_ctx, &preflight.inner, observed).await;
+            ae_record_execution(&self.task_ctx, &preflight.inner, observed_of_reply(dispatched)).await;
         }
         #[cfg(not(feature = "tls"))]
         {
@@ -1286,7 +1283,7 @@ async fn ae_decide_verified(
                 super::gateway_authority::Presented::Mandate(p) => {
                     // A presented grant's checkpoint, from the KV, before it is assessed (adopter-surface X3, second PR).
                     super::gateway_authority::feed_grant_checkpoint(ctx, authority, &p.grant.mandate, now_ms);
-                    assess(Some(&p))
+                    super::gateway_authority::unless_barred(ctx, &p.grant.mandate, assess(Some(&p)))
                 }
             }
         }
@@ -1803,6 +1800,18 @@ pub(crate) fn observed_execution(
         | Err(GatewayDispatchError::NotSent) => Execution::None,
         Err(_) => Execution::Unknown,
     }
+}
+
+/// [`observed_execution`], with the reply read at a door whose providers answer in a form of the node's (`/mcp`, the LLM
+/// doors): an error is `Failed`, and `Unknown` where the call lost its authority while it ran (`cancelled`), as some or all of
+/// its work may have been done.
+#[cfg(all(feature = "gateway", feature = "tls"))]
+pub(crate) fn observed_of_reply(dispatched: &Result<Bytes, GatewayDispatchError>) -> super::action_evaluator::Execution {
+    use super::action_evaluator::Execution;
+    let observed = observed_execution(dispatched);
+    let Some(reply) = dispatched.as_ref().ok().filter(|reply| reply_reports_failure(reply)) else { return observed };
+    let v: serde_json::Value = serde_json::from_slice(reply).unwrap_or_default();
+    if v["error"]["data"]["reason"] == "cancelled" || v["data"]["reason"] == "cancelled" { Execution::Unknown } else { Execution::Failed }
 }
 
 /// Did the provider's JSON-RPC reply carry an error?

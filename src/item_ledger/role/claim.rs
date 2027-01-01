@@ -118,6 +118,9 @@ pub enum Request<B> {
     /// that sends them. A primary that lost its log may have sent some before it did, and its mirror must not take those for
     /// something that the primary holds.
     Values { to: Term, of: Term, changes: Vec<Change<B>>, leases: Vec<Lease> },
+    /// The sender's store, in its life `of`, stops. `you`: it asks the receiver to serve from now on. The answer is what the
+    /// receiver is, or no.
+    Leaves { of: Term, you: bool },
 }
 
 #[derive(Clone, Debug)]
@@ -159,7 +162,7 @@ pub enum Refusal {
 /// - say that its pass has ended when it has not: that node then serves without what the member holds;
 /// - read every item with its content ([`Act::Compare`]);
 /// - send false completions, which delete items at every node, items that nobody put, another content for an item, which may
-///   stand in the place of the first, and leases, which hold items back until they run out ([`Act::Values`]).
+///   stand in the place of the first, or a content under a fingerprint that is not its own, which two stores do not notice, and leases, which hold items back until they run out ([`Act::Values`]).
 ///
 /// It cannot use up a store's ids, win against a working store while it says that it is empty, or make a store take back an
 /// item that it knows completed.
@@ -183,7 +186,7 @@ impl<B: Body> Request<B> {
     pub fn size(&self) -> usize {
         let of = |changes: &[Change<B>]| changes.iter().map(|c| crate::item_ledger::ENTRY_BYTES + if let Change::Live { body, .. } = c { body.size() } else { 0 }).sum::<usize>();
         match self {
-            Request::State { .. } => 512,
+            Request::State { .. } | Request::Leaves { .. } => 512,
             Request::Compare { ask, leases } => ask.size() + LEASE_BYTES * leases.len(),
             Request::Values { changes, leases, .. } => of(changes) + LEASE_BYTES * leases.len(),
         }

@@ -68,6 +68,14 @@ pub(crate) mod provider_enforcement;
 pub(crate) mod grant_use;
 #[cfg(all(feature = "gateway", feature = "tls"))]
 pub(crate) mod grant_journals;
+/// A grant's revocation, written where a member cannot undo it and kept there (#1167).
+#[cfg(all(feature = "gateway", feature = "tls"))]
+pub(crate) mod grant_revocations;
+/// A grant request's refusal, signed by the node that answered (#1222).
+#[cfg(all(feature = "gateway", feature = "tls"))]
+pub(crate) mod grant_refusals;
+#[cfg(all(feature = "gateway", feature = "tls"))]
+pub(crate) mod call_journal;
 /// Identity-and-lifecycle I7-S, PR 2: the addressed node's own record of the answers it gave to grant requests — the
 /// spent-decision memory, and the start fence where it cannot remember.
 #[cfg(all(feature = "gateway", feature = "tls"))]
@@ -142,7 +150,7 @@ mod mcp;
 #[cfg(feature = "gateway")]
 mod mcp_declared;
 pub(crate) mod opacity;
-mod capability_ops;
+pub(crate) mod capability_ops;
 mod demand;
 mod emergent_groups;
 mod wiring;
@@ -211,6 +219,10 @@ mod mcp_handle;
 mod rbac;
 #[cfg(feature = "compliance")]
 pub(crate) mod audit;
+#[cfg(feature = "compliance")]
+pub(crate) mod audit_history;
+#[cfg(feature = "compliance")]
+pub(crate) mod audit_start;
 /// Key revocation: validated under `tls` (every verifier of a node's key consults it — post-360 plan
 /// row Q); issued under `compliance`.
 #[cfg(feature = "tls")]
@@ -292,6 +304,12 @@ mod call_mint_tests;
 /// Identity-and-lifecycle I4, PR 3: the cancel doors — the cancel-forward, the receipt, MCP and A2A.
 #[cfg(all(test, feature = "compliance"))]
 mod call_cancel_tests;
+/// The gateway's journal of the calls it issued, over restarts and through the doors.
+#[cfg(all(test, feature = "compliance"))]
+mod call_journal_tests;
+/// A cancel against a member that hides it, before and after the gateway's restart (#1225).
+#[cfg(all(test, feature = "compliance"))]
+mod call_cancel_kept_tests;
 /// B1, PR 2: the cancel-forward and its reply on the control lane.
 #[cfg(all(test, feature = "compliance"))]
 mod call_cancel_lane_tests;
@@ -390,6 +408,7 @@ pub const SUBSTRATE_KINDS: &[&str] = &[
     "sys.explain",
     "sys.replica-sync.v1",
     "sys.call-cancel.v1",
+    "sys.audit-head.v1",
     "invoke.bulk",
 ];
 
@@ -554,9 +573,13 @@ pub use rbac::{role_key, RoleClaim, SignedRoleClaim, ROLE_PREFIX};
 #[cfg(feature = "compliance")]
 pub use audit::{
     audit_key, audit_stream_prefix, verify_chain, verify_chain_keys, verify_linked, verify_stream_from_genesis,
-    AuditAction, AuditOutcome, AuditRecord, AuditSegments, AuditSink, AuditVerifyError, SignedAuditRecord,
-    AUDIT_PREFIX,
+    AuditAction, AuditOutcome, AuditRecord, AuditSegments, AuditSigners, AuditSink, AuditTally, AuditVerifyError, SignedAuditRecord,
+    AUDIT_PREFIX, KEY_LINK_TARGET, JOURNAL_CUT_TARGET,
 };
+#[cfg(feature = "compliance")]
+pub use audit_start::{AuditSealed, ExplainedBranch, BRANCH_TARGET};
+#[cfg(feature = "compliance")]
+pub use audit_history::{AuditBasis, AuditDoubt, AuditKeyState, AuditStanding, JudgedRecord};
 #[cfg(feature = "tls")]
 pub use revocation::REVOCATION_PREFIX;
 #[cfg(feature = "tls")]
@@ -1393,6 +1416,9 @@ pub(crate) struct TaskCtx {
     /// it before writing to KV. Lock #8 in the lock-order table (leaf).
     #[cfg(feature = "compliance")]
     pub(crate) audit_chain: Arc<std::sync::Mutex<audit::AuditChainState>>,
+    /// What this node keeps to judge audit history by.
+    #[cfg(feature = "compliance")]
+    pub(crate) audit_history: Arc<audit_history::AuditHistory>,
     /// Optional runtime action evaluator (AE slice), set via `with_action_evaluator`. Absent =
     /// the gateway preflight is inert and dispatch behaves exactly as before.
     #[cfg(all(feature = "gateway", feature = "tls"))]
@@ -1533,6 +1559,12 @@ pub(crate) struct TaskCtx {
     /// `…/issued` records a reader treated as absent: another request's grant, or (revoke) one that does not verify.
     #[cfg(all(feature = "gateway", feature = "tls"))]
     pub(crate) grant_issued_refused: gateway_authority::IssuedRefused,
+    /// Reads of `…/refused` that found something else than a refusal its node signed for the request (#1222).
+    #[cfg(all(feature = "gateway", feature = "tls"))]
+    pub(crate) grant_refusals_unverified: std::sync::atomic::AtomicU64,
+    /// Which refusals were verified, by request, and on what ([`grant_refusals::at`]). Lock-free, no lock row.
+    #[cfg(all(feature = "gateway", feature = "tls"))]
+    pub(crate) grant_refusal_verdicts: papaya::HashMap<String, grant_refusals::Verdict>,
     /// Grant decisions refused on authority grounds before the evaluator ran, by code (#911): each also recorded.
     #[cfg(all(feature = "gateway", feature = "tls"))]
     pub(crate) grant_decision_refusals: grant_decision::DecisionRefusals,
@@ -1750,6 +1782,8 @@ pub struct GossipAgent {
     /// which degrades RPC-heavy Individual-scoped traffic to flood-relay; a pinned peer keeps a
     /// direct route so those RPCs (e.g. tuple-space secondary → primary) don't time out (#150).
     pub(super) pinned_peers: Arc<papaya::HashMap<NodeId, ()>>,
+    /// The names of the item stores that this node drives (`item_ledger::driver`): one driver for each.
+    pub(crate) driven_stores: Arc<papaya::HashMap<String, ()>>,
     /// Cached count of live (non-tombstone) store entries. Updated by the GC task;
     /// up to one GC interval stale but O(1) to read via system_stats().
     pub(super) live_entries: Arc<AtomicUsize>,
@@ -2221,6 +2255,8 @@ impl GossipAgent {
             governance_unaudited: Arc::new(AtomicU64::new(0)),
             #[cfg(feature = "compliance")]
             audit_chain: Arc::new(std::sync::Mutex::new(audit::AuditChainState::new())),
+            #[cfg(feature = "compliance")]
+            audit_history: Arc::new(audit_history::AuditHistory::default()),
             #[cfg(all(feature = "gateway", feature = "tls"))]
             action_evaluator: std::sync::OnceLock::new(),
             #[cfg(all(feature = "gateway", feature = "tls"))]
@@ -2285,6 +2321,10 @@ impl GossipAgent {
             grant_decisions_in_flight: papaya::HashSet::new(),
             #[cfg(all(feature = "gateway", feature = "tls"))]
             grant_issued_refused: Default::default(),
+            #[cfg(all(feature = "gateway", feature = "tls"))]
+            grant_refusals_unverified: Default::default(),
+            #[cfg(all(feature = "gateway", feature = "tls"))]
+            grant_refusal_verdicts: Default::default(),
             #[cfg(all(feature = "gateway", feature = "tls"))]
             grant_decision_refusals: Default::default(),
             #[cfg(all(feature = "gateway", feature = "tls"))]
@@ -2354,6 +2394,7 @@ impl GossipAgent {
             gossip_rxs: std::sync::Mutex::new(Some(gossip_rxs_inner)),
             peer_writers: peer_writers_arc,
             pinned_peers,
+            driven_stores: Arc::new(papaya::HashMap::new()),
             live_entries: Arc::new(AtomicUsize::new(0)),
             state: AtomicU8::new(AgentState::Idle as u8),
             shutdown_tx: shutdown_tx_arc,
@@ -2672,21 +2713,10 @@ impl GossipAgent {
         // Adopter-surface X3 (second PR): a grant's checkpoints travel in the KV (`grant/{agent}/{request}/checkpoint`);
         // every one that lands here is offered to this authority, so a grant issued — or revoked — at another node is
         // known to this node's verifier and to its sweep.
-        {
-            let (ctx, authority) = (Arc::clone(&self.task_ctx), Arc::clone(&authority));
-            let mut shutdown = self.task_ctx.shutdown_tx.subscribe();
-            self.task_ctx.spawn_task(async move {
-                // Woken by a checkpoint's write only, not by every key under the prefix (#678's review, finding 4).
-                let mut rx = mycelium_core::kv_handle::KvHandle::from_core(Arc::clone(&ctx.core)).subscribe_prefix_with_predicate("grant/", |k: &str| k.ends_with("/checkpoint"));
-                loop {
-                    tokio::select! {
-                        _ = capability_ops::await_shutdown(&mut shutdown) => break,
-                        changed = rx.changed() => { if changed.is_err() { break; } }
-                    }
-                    gateway_authority::feed_grant_checkpoints(&ctx, &authority);
-                }
-            });
-        }
+        // Woken by a checkpoint's or a revocation's write only, not by every key under the prefix (#678's review, finding 4).
+        grant_revocations::feed(&self.task_ctx, Arc::clone(&authority));
+        // What is deleted at a revocation key is remembered, for the store does not for long (#1167).
+        grant_revocations::GrantEndings::start(&self.task_ctx);
         // Identity-and-lifecycle I4: a `call:` mandate's checkpoints travel in the KV too
         // (`call/{gateway}/{term}/checkpoint`). A write under the family wakes this loop, which reads the written key
         // if this node holds that call's window — never the family, and not the windows it holds — so a call
@@ -3320,6 +3350,11 @@ impl GossipAgent {
         let _owner = self.task_ctx.identity_ledger.identity_owner.lock().await;
         let presented_before = tls.node_record();
         tls.activate(tls.reroot_material(node_record, roots)?)?;
+        #[cfg(feature = "compliance")]
+        {
+            self.task_ctx.audit_history.note_sealed(&self.task_ctx);
+            self.task_ctx.audit_history.wake.notify_one();
+        }
         self.task_ctx.peer_anchor_keys.pin().clear();
         let presented = tls.node_record();
         if presented != presented_before {
@@ -3468,6 +3503,14 @@ impl GossipAgent {
             stamps.rotated(&new_record);
         }
         revocation::retire(&self.task_ctx, tls, old_record, None);
+        // The first record under the new key, on top of the old key's: what carries the older history over.
+        #[cfg(feature = "compliance")]
+        audit::link_under_current_key(&self.task_ctx);
+        // What it sealed last, on disk now: a start under yet another key takes on nothing above it.
+        #[cfg(feature = "compliance")]
+        self.task_ctx.audit_history.note_sealed(&self.task_ctx);
+        #[cfg(feature = "compliance")]
+        self.task_ctx.audit_history.wake.notify_one();
         #[cfg(feature = "compliance")]
         if let Some(claim) = self.task_ctx.identity_ledger.role_claim.load_full() {
             // The claim this process made, never one read back: the record in the store is under the old key.
@@ -3632,7 +3675,8 @@ impl GossipAgent {
 
     /// Seal one event into this node's tamper-evident audit chain (WS2) and write
     /// it to `sys/audit/{self}/{seq}`. Returns the record's content hash — the
-    /// stable, citable identifier of the sealed event.
+    /// stable, citable identifier of the sealed event — or that it is [waiting](AuditSealed::Waiting): a node without
+    /// `[persistence]` that has just started fetches its log from its peers first, for ten seconds at most.
     ///
     /// Returns [`GossipError::InvalidField`](crate::GossipError::InvalidField) when the store did not keep the record —
     /// the live-entry cap (`max_store_entries`), an oversized `detail`, or a newer value
@@ -3654,23 +3698,42 @@ impl GossipAgent {
         target: impl Into<String>,
         outcome: audit::AuditOutcome,
         detail: Option<String>,
-    ) -> Result<[u8; 32], crate::error::GossipError> {
+    ) -> Result<AuditSealed, crate::error::GossipError> {
         audit::seal_and_write(&self.task_ctx, action, principal, target, outcome, detail)
     }
 
     /// Read `node`'s audit stream from KV, decoded and ordered by sequence. This
     /// is the content-hash slice primitive the M16 consumer builds on: filter the
-    /// returned records and cite each `record.content_hash()`.
+    /// returned records and cite each `record.content_hash()`. **What is in the store, unjudged:** which of them count, and on what
+    /// basis, is [`audit_history`](Self::audit_history)'s answer.
     pub fn audit_stream(&self, node: &NodeId) -> Vec<audit::SignedAuditRecord> {
         audit::read_stream(&self.task_ctx, node)
     }
 
-    /// Verify `node`'s full audit stream against its identity key. `Ok(())` means
-    /// the stream is intact from genesis; an [`AuditVerifyError`](crate::AuditVerifyError)
-    /// names the first violation, or `UnknownSigner` if `node`'s key is not known.
-    /// After [`audit_checkpoint`](Self::audit_checkpoint) + pruning, verification of a pruned
-    /// stream resumes from the signed checkpoint boundary instead of genesis.
-    pub fn audit_verify(&self, node: &NodeId) -> Result<(), audit::AuditVerifyError> {
+    /// `node`'s audit stream, each record **with its standing**: whether it counts, and on what basis
+    /// ([`AuditStanding`]). A record under a key that has ended counts for as much as what is linked on top of it, or as this node saw of
+    /// it before.
+    pub fn audit_history(&self, node: &NodeId) -> Vec<JudgedRecord> {
+        audit::judged_stream(&self.task_ctx, node).records
+    }
+
+    /// **Say in this node's own log that a second history of it was its own too**, and why: the two processes, the restored backup, the restart without
+    /// `[persistence]`. `branches` are points of that history, each a seq and content hash, as `GET /gateway/audit` of a reader that sees the conflict lists
+    /// them. That ends the conflict at every reader that remembers one of them or an earlier one of the same history. The record stays, and readers show it.
+    pub fn explain_audit_branch(&self, branches: &[(u64, [u8; 32])], reason: &str, asked_by: &str) -> Result<AuditSealed, crate::error::GossipError> {
+        audit_start::explain(&self.task_ctx, branches, reason, asked_by)
+    }
+
+    /// The second histories `node` has explained in its log.
+    pub fn explained_audit_branches(&self, node: &NodeId) -> Vec<ExplainedBranch> {
+        audit::judged_stream(&self.task_ctx, node).explained
+    }
+
+    /// Verify `node`'s full audit stream. `Ok` means it is intact from genesis, or from a checkpoint, and every record stands; the
+    /// [`AuditTally`] says on what basis how many do, **and is part of the answer**: a stream resting on the node's own word after a theft is
+    /// not one under its current key. An [`AuditVerifyError`](crate::AuditVerifyError) names the first violation, or `UnknownSigner` if
+    /// no key of `node` is known.
+    pub fn audit_verify(&self, node: &NodeId) -> Result<audit::AuditTally, audit::AuditVerifyError> {
         audit::verify_stream(&self.task_ctx, node)
     }
 
@@ -3693,10 +3756,10 @@ impl GossipAgent {
         audit::create_checkpoint(&self.task_ctx)
     }
 
-    /// Prune this node's own local audit records below the newest checkpoint boundary
+    /// Prune this node's own audit records below the newest checkpoint **it made itself** under its current key and remembers
     /// (SOC 2 WS-D). Export them first — pruning is irreversible locally. Returns the number
-    /// pruned; `0` if no checkpoint exists. Verification of the pruned stream then resumes from
-    /// the checkpoint.
+    /// pruned; `0` if it remembers none: after a new key, or without `[persistence]` after a restart, make a checkpoint first.
+    /// Verification of the pruned stream then resumes from the checkpoint.
     #[cfg(feature = "compliance")]
     pub fn audit_prune_to_checkpoint(&self) -> usize {
         audit::prune_to_checkpoint(&self.task_ctx, &self.node_id)

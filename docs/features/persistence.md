@@ -38,6 +38,8 @@ CI's two-domains job starts, sets `[persistence]` with `sync_mode = "Flush"`.
   hold every write behind them ([sizing](../operations/tuning.md#wal-ack-timeout-sizing)), and on a disk known to be slow; raise the
   clients' own timeouts with it.
 - A directory that cannot be created, or one another process owns, refuses the start by name.
+- **Never start 2.x on a directory that 3.0 has used**: it empties the journals in it. Back the directory up before the upgrade
+  ([upgrades](../operations/deployment.md#rolling-upgrades)).
 - `a_torn_wal_tail_is_repaired_at_start_before_the_first_acknowledged_append`, in
   [`src/lib_tests.rs`](../../src/lib_tests.rs).
 

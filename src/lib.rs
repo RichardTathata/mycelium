@@ -135,13 +135,14 @@
 //! | `agent/{node}/task/current/calls`  | Layer V tool-call counter for `tool_budget` enforcement       |
 //! | `grant/{agent}/{request}`          | adopter-surface X3 — a grant request the agent's state machine wrote (tool, arguments digest and rendering, policy revision, expiry); route-owned: the raw KV routes refuse the prefix, to read as to write, and leave its names out of the listing. Unsigned: a decision names its tool, resource, digest and expiry (`Shown`, identity-and-lifecycle I7-S), and the addressed node refuses one this record contradicts, and a record that disagrees with itself |
 //! | `grant/{agent}/{request}/issued`   | the signed grant (`SignedMandateGrant`, scope `grant:{request}`) written by `POST /gateway/grants/{agent}/{request}` (`grant:issue`) |
-//! | `grant/{agent}/{request}/refused`  | a supervisor's refusal, with the issuer and reason |
+//! | `grant/{agent}/{request}/refused`  | a supervisor's refusal, with who refused and why, signed as `grant/refusal` by the node that answered, for this request (`grant_refusals`); anything else here is read as absent and counted (`/stats` `grant_refusals_unverified`) |
 //! | `grant/{agent}/{request}/checkpoint` | the issuing node's revocation checkpoint for the grant's scope — sequence 1 at issue (nothing revoked), sequence 2 at revocation (the term named); every node's authority is fed it from the KV, so a grant issued or revoked at one node is known at every other |
+//! | `grant/{agent}/{request}/revoked`  | the issuing node's revocation, the same signed checkpoint of sequence 2, at a key of its own: a door refuses a new call where anything was ever written here, a deletion included, and the issuing node writes it again while the grant stands (`grant_revocations`) |
 //! | `call/{gateway}/{term}/checkpoint` | identity-and-lifecycle I4 — a `call:` mandate's revocation checkpoint for its scope `call:{term}`, written by the gateway that issued the mandate (`{gateway}` its `node:` principal): sequence 1 at the mint, the next to cancel the call. A provider reads its own copy when it admits the call (`ExecutionAuthority::assess_call`) and is fed it afterwards only while it holds the call's window. Route-owned: the raw KV routes refuse the prefix (`protected_key`). **Verified at read**: any member can gossip a key here, so a copy is used only when its body names the gateway and scope of its key and is signed by that gateway's node key; one that fails is treated as absent and counted (`GET /stats` `call_checkpoints_refused`). Written durably by a gateway with `gateway_mint_call_mandates` before it sends the call, and again — sequence 2, the term revoked — to cancel it; the gateway re-asserts its own value when another lands at the key (`call_checkpoints_reasserted`). Collected past D-5's floor (`agent::call_issuer`) |
-//! | `call/{gateway}/{term}/window` | identity-and-lifecycle I4, PR 2 — the end of the `call:` mandate's window (`CallWindow`, signed by the issuing gateway's node key as `call/window`), written durably beside the first checkpoint: what any node reads D-5's retention floor from, the window's end + 2·skew + `max_drain_secs`. **Verified at read** (body against key, signature under the key's gateway); one that fails is absent, and the collector then keeps the pair to the checkpoint's `issued_at_ms` + `GRANT_TTL_CAP_SECS` + 2·skew + `max_drain_secs` — a forged record only delays collection. Route-owned with `call/` |
+//! | `call/{gateway}/{term}/revoked-{tag}` | the gateway's cancel of the call, the same signed checkpoint, at a key of its own (#1225), which a hash of the signature on the call's mandate tells and no record says: a provider begins no call where anything was ever written here, a deletion included, and the gateway writes it again while the call's window stands |
+//! | `call/{gateway}/{term}/window` | identity-and-lifecycle I4, PR 2 — the end of the `call:` mandate's window (`CallWindow`, signed by the issuing gateway's node key as `call/window`), written beside the first checkpoint: what any node reads D-5's retention floor from, the window's end + 2·skew + `max_drain_secs`. **Verified at read** (body against key, signature under the key's gateway); one that fails is absent, and the collector then keeps the pair to the checkpoint's `issued_at_ms` + `GRANT_TTL_CAP_SECS` + 2·skew + `max_drain_secs` — a forged record only delays collection. Route-owned with `call/` |
 //! | `grant/{agent}/{request}/consumed` | written by the agent's commit: the request's grant admitted one transition, so the same tool and arguments ask again |
 //! | `grant/{agent}/{request}/used/{door}` | written by an enforcement point (`gateway`, `provider`) that admitted a call under the grant: a grant admits one call at each door, and a second presentation there is refused `GrantUsed` (adopter-surface X3, second PR). Since critique plan row CR2 the value is a record signed by the door's node — a use, or the release of one — and a reader takes **anything but *never written*** at the key as used, a tombstone included; only the door that made a use, from its own journal, reads its release as unused (`agent::grant_use`) |
-//! | `grant/{agent}/{request}/revoked`  | the revocation, with the issuer, the reason and the checkpoint's sequence, written by `POST /gateway/grants/{agent}/{request}/revoke` (`grant:issue`) at the issuing node |
 //! | `sched/{id}/last/{node}`           | adopter-surface Y2 — the highest slot `{node}` ran for a `[[schedule]]`, `"{slot} {period_ms} {phase_ms}"`: written by the node after a run's work succeeds, never lowered within one declaration — an entry of its own that no reader would count (another period or phase, or more than `MAX_AHEAD_SLOTS` ahead) is replaced by the slot run (`schedule::counted`), unless its stamp is newer, when LWW keeps it and the run's trace says `superseded`; every candidate reads the highest entry under its own period and phase, so a new holder knows what its predecessor ran (`src/schedule.rs`, `last_prefix`); one entry per node that ever held it. The holding itself is the advertisement `cap/{node}/schedule/{id}.holder`, which evaporates (the lease). A gateway client's schedule (Y12) runs as `{id}~{principal}` (`schedule::client_scoped_id`), so its entries are `sched/{id}~{principal}/last/{node}` — `~` is refused in every declared id, so they never meet an application's |
 //! | `faults/{class}/…`                 | adopter-surface X6 — the writes `mycelium test --faults` makes on the in-process fleet it builds for one run (a synced write per node, the revoke class's plant and forged write, a replay marker); never written on an adopter's node |
 //! | `agent/{node}/provision/{item}/error` | Last provisioning failure — written by the **application** provisioning handler, not the substrate |
@@ -583,8 +584,8 @@ pub use agent::{role_key, RoleClaim, SignedRoleClaim, ROLE_PREFIX};
 #[cfg(feature = "compliance")]
 pub use agent::{
     audit_key, audit_stream_prefix, verify_chain, verify_chain_keys, verify_linked, verify_stream_from_genesis,
-    AuditAction, AuditOutcome, AuditRecord, AuditSegments, AuditSink, AuditVerifyError, SignedAuditRecord,
-    AUDIT_PREFIX,
+    AuditAction, AuditBasis, AuditDoubt, AuditKeyState, AuditOutcome, AuditRecord, AuditSegments, AuditSigners, AuditSink, AuditStanding,
+    AuditSealed, AuditTally, AuditVerifyError, ExplainedBranch, JudgedRecord, BRANCH_TARGET, SignedAuditRecord, AUDIT_PREFIX, KEY_LINK_TARGET, JOURNAL_CUT_TARGET,
 };
 #[cfg(feature = "compliance")]
 pub use agent::{
@@ -622,6 +623,8 @@ pub use persistence::OwnershipLock;
 /// steps a companion's log takes on open so its first acknowledged record has a durable name
 /// (external review 2026-10-31 R6).
 pub use persistence::{create_dir_all_synced, create_dir_all_synced_observed, dir_syncs_passed_over, sync_parent_dir, sync_parent_dir_observed};
+/// How a node writes what is its own user's alone to read, for a companion's files and the binaries'.
+pub use mycelium_core::owner_only;
 pub use locality::LocalityPreference;
 #[cfg(feature = "consensus")]
 pub use consensus::{ConsensusConfig, ConsensusListenerHandle, ConsensusResult, GroupQuorum, consensus_kind, consensus_ns, electorate_roster_mismatches, electorate_waiting_refusals};
@@ -927,6 +930,10 @@ mod lib_tests;
 /// upgrade).
 #[cfg(all(test, feature = "compliance"))]
 mod ed25519_golden_tests;
+
+/// A federated call over two real gateways.
+#[cfg(all(test, feature = "a2a", feature = "compliance"))]
+mod federation_call_tests;
 
 #[cfg(test)]
 mod resource_bounds_tests;

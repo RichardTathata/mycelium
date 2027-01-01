@@ -251,6 +251,8 @@ impl tracing::field::Visit for Fields {
 #[tokio::test(flavor = "current_thread")]
 async fn the_bridges_credential_reaches_the_server_and_nowhere_else() {
     let logs = Arc::new(Mutex::new(Vec::new()));
+    // Never the default: with one subscriber alone another test's thread can switch a log line off for all (test_util's `Warnings`).
+    let _second = tracing::Dispatch::new(LogCapture(Arc::default()));
     let _guard = tracing::subscriber::set_default(LogCapture(Arc::clone(&logs)));
     let stub_port = alloc_port();
     let stub = Stub::spawn(stub_port, &["keyed-echo"]).await;
@@ -499,6 +501,8 @@ async fn two_bridges_listing_one_name_leave_it_with_the_first() {
 #[tokio::test(flavor = "current_thread")]
 async fn the_bridge_urls_path_and_query_reach_no_caller_log_or_stats() {
     let logs = Arc::new(Mutex::new(Vec::new()));
+    // Never the default: with one subscriber alone another test's thread can switch a log line off for all (test_util's `Warnings`).
+    let _second = tracing::Dispatch::new(LogCapture(Arc::default()));
     let _guard = tracing::subscriber::set_default(LogCapture(Arc::clone(&logs)));
     let stub_port = alloc_port();
     let stub = Stub::spawn(stub_port, &[]).await;
