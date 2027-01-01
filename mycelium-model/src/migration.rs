@@ -47,10 +47,9 @@ pub struct MigrationModel {
     /// Nodes that take no step of the migration itself — they learn no record, promise no retirement and report
     /// no manifest; they still propose and answer ballots. A smaller space, for one named interleaving.
     pub bystanders: Vec<Node>,
-    /// Which nodes record where each acceptance was made (critique plan CR30, `consensus_record_acceptance_group`).
-    /// A node that records keeps its acceptances' group, and its own carry asks for every report's and hears by the
-    /// engine's rule (`carry_hears`); one that does not keeps none — `Unknown`, as a node before 2.41.0 or one
-    /// restarted from a record without it — and its carry is the old one.
+    /// Which nodes record where each acceptance was made (critique plan CR30): every one, as in the engine, where a carry asks for every
+    /// report's group and hears by `carry_hears`. **Anything else is a planted fault**: a node that does not record keeps `Unknown`, as one does
+    /// whose record lost the group, and its own carry does not ask.
     pub recording: Recording,
     /// **Planted fault** — the successor decides early: its ordinary proposals are admitted, at the proposer's
     /// door and at every acceptor, without the predecessor's retirement or the carry's completion.
@@ -67,7 +66,7 @@ impl MigrationModel {
         Self {
             predecessor: vec![0, 1, 2], successor: vec![1, 2, 3], proposers: vec![0], carrier: 3, max_ballot: 3,
             carry_may_stall: false, successor_proposes: true, fixed_ballots: false, bystanders: Vec::new(),
-            recording: Recording::Nobody, successor_decides_early: false, completion_unproven: false,
+            recording: Recording::Everyone, successor_decides_early: false, completion_unproven: false,
         }
     }
 
@@ -88,20 +87,20 @@ impl MigrationModel {
     /// proposing at ballot 1 and node 0 at ballot 2, ballots to 3, no ballot of the successor's own, and node 0
     /// taking no part in the migration's own steps (nodes 1 and 2 retire the predecessor and report). Node 1 is
     /// in both groups; an acceptance it made in the predecessor at ballot 1 is what the successor's carry meets.
-    /// With nobody recording the two groups decide two values; with everyone recording they do not (#787).
+    /// Every node records where it accepted, and the two groups decide one value; with nobody recording they decide two (#787).
     pub fn overlap() -> Self {
         Self { proposers: vec![1, 0], fixed_ballots: true, bystanders: vec![0], successor_proposes: false, ..Self::rolling() }
     }
 
     /// **The reviewer's case on #787 (R6)**: [`overlap`](Self::overlap) with the carry run by node 2 — a member of
     /// both groups that holds the value the predecessor chose — instead of node 3. With node 1's stale acceptance
-    /// unrecorded and the rest recorded, the carry hears everything (one report's group is unknown) and the
+    /// unrecorded ([`Recording::AllBut`]) and the rest recorded, the carry hears everything (one report's group is unknown) and the
     /// carrier's own copy of the chosen value is the highest report.
     pub fn overlap_shared_carrier() -> Self {
         Self { carrier: 2, ..Self::overlap() }
     }
 
-    /// With `recording` set.
+    /// **Planted fault**, for anything but [`Recording::Everyone`]: with `recording` set.
     pub fn recording(mut self, recording: Recording) -> Self {
         self.recording = recording;
         self
@@ -124,7 +123,7 @@ impl MigrationModel {
         }
     }
 
-    /// Whether `role`'s phase 1 hears by `carry_hears`: a carry ballot whose carrier records (`asks_tagged`).
+    /// Whether `role`'s phase 1 hears by `carry_hears`: a carry ballot, unless its carrier is planted not to record.
     fn asks(&self, role: Role) -> bool {
         role == Role::Carry && self.records(self.carrier)
     }
@@ -183,12 +182,11 @@ impl MigrationModel {
 /// Which nodes record where each acceptance was made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Recording {
-    /// None: every acceptance's group is unknown, and no carry asks — the engine with the switch off.
+    /// None: every acceptance's group is unknown, and no carry asks.
     Nobody,
-    /// Every node: the engine with the switch on everywhere.
+    /// Every node: the engine.
     Everyone,
-    /// Every node but this one: a fleet part-way through turning the switch on, or with one node restarted
-    /// from a record that did not carry the group.
+    /// Every node but this one, whose record lost the group.
     AllBut(Node),
 }
 
