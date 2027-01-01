@@ -63,10 +63,26 @@ cargo run -p mycelium-coop-examples --bin procurement_authority
 ```
 
 **You should see** six numbered parts. The first four have the answer and the reason for it, the last two what the journal
-holds. The run ends with this line:
+holds. Shortened, it looks like this:
 
 <!-- output: examples/coop/ci_smoke.sh::procurement_authority -->
 ```text
+  1. a £200.00 order, inside the approved ceiling
+      seam      : Admitted
+…
+  2. a £2,500.00 order, over the ceiling
+      seam      : Denied
+…
+  3. selling an asset — no rule covers it
+      seam      : NotEstablished
+…
+  4. the steward halts purchasing — a different principal
+      seam      : Admitted
+…
+5. a misconfigured route — denied, and it ran anyway
+…
+6. a corrected observation — history kept
+…
 All assertions passed — a remit enforced at one route, and the gap where it is not.
 ```
 

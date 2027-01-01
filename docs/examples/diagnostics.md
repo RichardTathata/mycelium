@@ -58,13 +58,16 @@ You need a Rust toolchain (the repository pins it in `rust-toolchain.toml`) and 
 cargo run -p mycelium-coop-examples --bin diagnostics
 ```
 
-**You should see** the wish, the count, and then a box with the answer. These lines come from the run. The box, which
-comes before the last line, is not shown here:
+**You should see** the wish, the count, and then the answer with something to do:
 
 <!-- output: examples/coop/ci_smoke.sh::diagnostics -->
 ```text
+[coordinator @ depot-a] intent: keep 'rush-pool' in [1, 2] for the hand-off
+…
 [reality] 4 depots are actually serving 'rush-pool' — over the cap of 2
 [on-call @ depot-b] asking depot-b to diagnose the fleet (its local view only) …
+…
+│ • [Warning] Group 'rush-pool': live membership 4 is outside the governor's band [1, 2] (steady, not flapping). Action: reconcile the governor intent with the actual pool size.
 …
 All assertions passed — depot-b diagnosed the governed-group conflict on 'rush-pool' from its own local view, with no collector and no control plane.
 ```

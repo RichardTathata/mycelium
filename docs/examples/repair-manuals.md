@@ -65,6 +65,19 @@ cargo run -p mycelium-wasm-host --example repair_manuals
 **You should see** a line for each part with its number in front, four of them with what the command reached, and at the
 end `All assertions passed.`
 
+<!-- output: examples::repair_manuals -->
+```text
+1. the café has published two signed files: repair/manuals and kitchen/recipes
+2. the shelf has installed repair/manuals, and its index is made
+3. kitchen/recipes is refused: namespace_not_bound
+4. private file: refused
+4. parts list: chains in stock: 4
+4. other address: refused
+4. past the proxy: refused
+5. a visitor asks for "chain" and gets: bicycle chain: remove, clean, oil, refit
+All assertions passed.
+```
+
 ## What this run shows, and what it does not
 
 **What it asserts.** The run stops with an error unless each of these holds. The machine can confine the command. The
