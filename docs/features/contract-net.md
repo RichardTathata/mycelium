@@ -58,9 +58,9 @@ This feature is turned on in code, from the `mycelium-commitment` crate.
 
 ## See it work
 
-The [example index](../../examples/README.md#the-capability-matrix) lists
-[`redistribution_cn`](../../examples/README.md#the-capability-matrix): surplus-food pickups announced by a hub, offered
-for by drivers, each awarded exactly once, reported, and assessed by a food-bank auditor who signs. CI runs it.
+[Share out six food pickups, and nobody hands out the work](../examples/redistribution-cn.md) shows it as a moving
+diagram and walks through the code of [`redistribution_cn`](../../examples/README.md#the-capability-matrix), which CI
+runs on every change.
 
 ## What it guarantees, and what it does not
 

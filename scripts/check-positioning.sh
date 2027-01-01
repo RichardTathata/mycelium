@@ -24,6 +24,7 @@ hero=$(grep -A1 '^<!-- hero -->' docs/positioning.md | tail -1 | sed 's/^\*\*//;
 # ── 1. the doors ────────────────────────────────────────────────────────────────
 doors=(
   README.md
+  docs/index.md
   docs/guide/faq.md
   docs/guide/README.md
   docs/guide/building-on-mycelium.md

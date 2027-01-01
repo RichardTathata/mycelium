@@ -5,7 +5,7 @@ Chapter 14 covers two ways work finds a worker: the **tuple space** routes by po
 requirement is announced, participants offer, one is awarded.
 
 It is grounded in [`mycelium-commitment`](../../mycelium-commitment/). The runnable demonstration is
-[`redistribution_cn`](../../mycelium-commitment/examples/redistribution_cn.rs).
+[`redistribution_cn`](../examples/redistribution-cn.md).
 
 Two questions this chapter answers:
 
@@ -240,8 +240,8 @@ the two refusals say so.
 cargo run -p mycelium-commitment --example redistribution_cn
 ```
 
-Surplus food needs collecting; depots offer; one is awarded; it reports; the outcome is assessed.
-This example is a gate in CI, not just a demonstration.
+[Share out six food pickups, and nobody hands out the work](../examples/redistribution-cn.md) shows this run step by
+step, with its code and what it does not show. CI runs it on every change.
 
 ---
 

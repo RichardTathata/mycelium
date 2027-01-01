@@ -8,7 +8,9 @@ leaves the code, not when the tree changes, so this check greps for each one:
   * every **rule id** — an event's ``rule``, and any ``<ns>.<name>`` token in a step's text or a label whose
     namespace is a rule namespace — is an id in ``docs/reference/rule-catalogue.json``;
   * every **reason** (an event's ``reason``) comes with the event's ``rule``, is one of that rule's reasons in the
-    catalogue, and appears as a quoted string literal in a **library** anchor;
+    catalogue, and appears as a quoted string literal in a **library** anchor. A refusal the catalogue has no rule
+    for is named by its type instead, in CamelCase (``AlreadyAwarded``): then it is a word in a library anchor;
+  * every reason written after a rule in a step's text, as ``(prov.install: completed)``, is one of that rule's;
   * every **key path** (a label or a step's text that starts with ``<prefix>/`` and has a ``{placeholder}`` or
     more than one segment): its first segment and ``/``, and each ``{placeholder}``, appear in a library anchor;
     each other literal segment (the example's own names, such as ``demo``) appears in any anchor;
@@ -28,6 +30,8 @@ import re
 import sys
 from pathlib import Path
 
+VARIANT = re.compile(r"[A-Z][A-Za-z0-9]+")
+RULE_REASON = re.compile(r"\b([a-z][a-z0-9]*\.[a-z][a-z0-9_]*): ([a-z][a-z0-9_]*)\b")
 RULE_TOKEN = re.compile(r"\b([a-z][a-z0-9]*)\.([a-z][a-z0-9_]*)\b")
 KEY_TOKEN = re.compile(r"\b([a-z][a-z0-9_]*)/((?:[A-Za-z0-9_.{}-]+/)*[A-Za-z0-9_.{}-]+)")
 PLACEHOLDER = re.compile(r"\{[^{}]+\}")
@@ -80,6 +84,9 @@ def check(scene, root):
         for ns, name in RULE_TOKEN.findall(s):
             if ns in rule_ns:
                 rule(line, f"{ns}.{name}")
+        for rid, reason in RULE_REASON.findall(s):
+            if rid in reasons_of and reason not in reasons_of[rid]:
+                problems.append(f"{where(line)}: reason {reason} is not one of {rid}'s reasons in the catalogue")
         for m in KEY_TOKEN.finditer(s):
             first, rest = m.group(1), m.group(2)
             segments = rest.split("/")
@@ -113,6 +120,10 @@ def check(scene, root):
             rule(line, e["set"]["rule"])
         if isinstance(e.get("reason"), str):
             reason, rid = e["reason"], e.get("rule") or (e.get("set") or {}).get("rule")
+            if not isinstance(rid, str) and VARIANT.fullmatch(reason):
+                if not re.search(rf"\b{reason}\b", library):
+                    problems.append(f"{where(line)}: reason {reason} is a word in no library anchor")
+                continue
             if not isinstance(rid, str):
                 problems.append(f"{where(line)}: reason {reason} has no rule to belong to")
             elif rid in reasons_of and reason not in reasons_of[rid]:

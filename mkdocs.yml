@@ -1,9 +1,9 @@
-# Documentation site: PROTOTYPE. Two example pages, each opening on an animated diagram drawn from a trace (one by its own renderer, one by the generic renderer), and four theme hubs.
-# Build: pip install -r docs/requirements-docs.txt, then, from the repository root, with docs/ext on PYTHONPATH (the
-# outlinks extension lives there): PYTHONPATH=docs/ext zensical build --strict. Zensical is the record; MkDocs with
-# Material builds the same file as the fallback: PYTHONPATH=docs/ext mkdocs build --strict.
-# CI runs both: .github/workflows/docs-prototype.yml.
-# Only the pages in `nav` are built; every other file under docs/ is excluded until it joins the site.
+# The documentation site. Build it with scripts/build-docs-site.py, which copies the pages below into one directory,
+# maps their links, and runs the generator on a copy of this file. Running a generator on this file directly fails.
+#   python3 -m venv .venv && .venv/bin/pip install -r docs/requirements-docs.txt
+#   PATH="$PWD/.venv/bin:$PATH" python3 scripts/build-docs-site.py --serve
+# `nav` holds repository paths, and a page is on the site when it is named here; scripts/check-coverage-map.py fails
+# when a reader page is not. CI: .github/workflows/docs-site.yml.
 site_name: Mycelium
 # Needed for instant navigation (Material turns it off without one). The repository's GitHub Pages address;
 # a Pages workflow that deploys elsewhere sets DOCS_SITE_URL.
@@ -11,7 +11,6 @@ site_url: !ENV [DOCS_SITE_URL, "https://richardtathata.github.io/mycelium/"]
 site_description: A fleet that grows the capabilities it lacks, under rules it can show it kept.
 repo_url: https://github.com/RichardTathata/mycelium
 repo_name: RichardTathata/mycelium
-edit_uri: edit/main/docs/
 docs_dir: docs
 site_dir: site
 strict: true
@@ -20,32 +19,261 @@ validation:
   links:
     anchors: warn
 
-exclude_docs: |
-  /*
-  !/site-index.md
-  !/examples/
-  !/themes/
-  !/assets/
-  !/stylesheets/
-  *.test.mjs
-
 nav:
-  - Home: site-index.md
+  - Home:
+      - Mycelium: docs/index.md
+      - Why Mycelium: docs/philosophy.md
+      - Sovereignty: docs/sovereignty.md
+      - What it can do: docs/capabilities.md
+      - Questions people ask: docs/guide/faq.md
+      - All documentation by area: docs/README.md
+  - Start here:
+      - Start here: docs/start-here.md
+      - The first hour: docs/guide/tutorials/07-the-first-hour.md
+      - Installation: docs/guide/installation.md
+  - The journey:
+      - Ten chapters: docs/journey/README.md
+      - Agree · Six pickups, one driver each: docs/examples/redistribution-cn.md
+      - Grow · A fleet that grows what it lacks: docs/examples/first-stem-fleet.md
+      - Extend · A microgrid with no dispatcher: docs/examples/microgrid.md
   - Examples:
-      - Microgrid: examples/microgrid.md
-      - First stem fleet: examples/first-stem-fleet.md
-      - Trace format: examples/traces/FORMAT.md
-  - Themes:
-      - Developer: themes/developer.md
-      - Operations: themes/operations.md
-      - Security: themes/security.md
-      - Audit: themes/audit.md
+      - Every example: examples/README.md
+      - How to read the diagrams: docs/examples/reading-the-diagrams.md
+      - Food-Rescue Co-op: examples/coop/README.md
+      - Interactive chat: examples/chat/README.md
+      - Community skills: examples/community/README.md
+      - Ops Console: examples/ops_console/README.md
+      - Fluid pipeline: examples/fluid_pipeline/README.md
+      - Blackboard: mycelium-blackboard/examples/README.md
+      - Tuple space: mycelium-tuple-space/examples/README.md
+      - Stem host: mycelium-wasm-host/examples/README.md
+      - Reasoning: mycelium-reason/examples/README.md
+      - Guardrails: mycelium-guardrails/examples/README.md
+      - Wiki: mycelium-wiki/examples/README.md
+      - LangGraph: examples/langgraph/README.md
+      - LangChain over A2A: examples/a2a_langchain/README.md
+      - Strands: examples/strands_fleet/README.md
+      - Eve: examples/eve_weather/README.md
+      - Game of Life on a GPU: examples/conway-gpu/README.md
+      - Declarations: examples/units/README.md
+      - Catalogue declaration: examples/units/catalog/README.md
+      - The trace format: docs/examples/traces/FORMAT.md
+  - Developer:
+      - Build on the library: docs/develop/README.md
+      - The developer guide: docs/guide/README.md
+      - Share state:
+          - Gossip KV: docs/guide/01-gossip-kv.md
+          - Contracts and receipts: docs/guide/18-contracts-and-receipts.md
+          - Schema lifecycle: docs/guide/12-schema-lifecycle.md
+          - Errors: docs/guide/error-handling.md
+      - Signal and call:
+          - Signals: docs/guide/03-signals.md
+          - Coordinate by meaning: docs/guide/11-semantic-coordination.md
+      - Agree and share work:
+          - Consensus: docs/guide/04-consensus.md
+          - Pipelines: docs/guide/07-pipelines.md
+          - Commitments: docs/guide/24-commitments.md
+          - Patterns and pitfalls: docs/guide/14-patterns-and-pitfalls.md
+      - Grow capabilities:
+          - Capabilities: docs/guide/02-capabilities.md
+          - Tutorials: docs/guide/tutorials/README.md
+          - Your first stem fleet: docs/guide/tutorials/01-first-stem-fleet.md
+          - Code to declarations: docs/guide/tutorials/02-code-to-declarations.md
+          - The stem host: mycelium-wasm-host/README.md
+      - Agents and tools:
+          - Skills: docs/guide/05-skills.md
+          - MCP tools: docs/guide/06-tool-discovery.md
+          - A2A: docs/guide/08-a2a-interop.md
+          - Reasoning and LangGraph: docs/guide/15-reasoning-and-langgraph.md
+          - Knowledge: docs/guide/23-knowledge.md
+          - The agentic control plane: docs/guide/agentic-control-plane.md
+      - SDKs and adapters:
+          - Other languages: docs/guide/10-language-bridges.md
+          - Python: mycelium-py/README.md
+          - TypeScript: mycelium-ts/README.md
+          - LangGraph checkpoints: langgraph-checkpoint-mycelium/README.md
+          - Strands sessions: strands-session-mycelium/README.md
+          - AgentFacts: mycelium-agentfacts/README.md
+          - Commitments crate: mycelium-commitment/README.md
+      - Build on it:
+          - Integrator contract: docs/guide/building-on-mycelium.md
+          - Cookbook: docs/guide/cookbook.md
+          - Scaffolds: templates/README.md
+          - Governed call, Rust: templates/governed-call/README.md
+          - Governed call, Python: templates/governed-call-py/README.md
+          - One fleet on a network: templates/lan-fleet/README.md
+          - Two domains: templates/two-domains/README.md
+          - Contributing: CONTRIBUTING.md
+  - Operations:
+      - Run a fleet: docs/operate/README.md
+      - The operations runbooks: docs/operations/README.md
+      - Bring it up:
+          - Deployment: docs/operations/deployment.md
+          - Before go-live: docs/operations/production-readiness.md
+          - Kubernetes: deploy/kubernetes/README.md
+          - Terraform: deploy/terraform/README.md
+          - Topology: docs/guide/13-cluster-topology.md
+          - Artifacts: docs/operations/artifacts.md
+          - Companions: docs/operations/companions.md
+      - Watch and repair:
+          - Observability: docs/operations/observability.md
+          - Metrics: docs/operations/metrics.md
+          - Diagnostics: docs/operations/diagnostics.md
+          - Declared versus observed: docs/guide/tutorials/06-declared-versus-observed.md
+      - Keep it steady:
+          - Tuning: docs/operations/tuning.md
+          - Scaling: docs/operations/dynamic-scaling.md
+          - Admission control: docs/operations/admission-control.md
+          - Stability and budgets: docs/guide/22-stability-and-control.md
+          - Control profiles: docs/operations/control-profiles.md
+          - Capability lifecycle: docs/operations/capability-lifecycle.md
+          - Shadow and acceptance: docs/guide/tutorials/03-shadow-and-acceptance.md
+      - Run a pilot:
+          - Scope a pilot: docs/operations/customer-pilot.md
+          - Engagement kit: docs/operations/engagement-kit.md
+          - Pilot kit: docs/operations/pilot-kit/README.md
+          - Report template: docs/operations/pilot-kit/report-template.md
+  - Security:
+      - Who is in, who may act: docs/secure/README.md
+      - Threat model: docs/threat-model.md
+      - Who is in:
+          - Security in the library: docs/guide/09-security.md
+          - Certificates: docs/operations/cert-rotation.md
+          - Gateway TLS: docs/operations/gateway-tls.md
+          - Single sign-on: docs/operations/sso.md
+          - Roles: docs/operations/rbac.md
+      - Who may act:
+          - Authorising actions: docs/guide/20-authorising-actions.md
+          - Mandates: docs/guide/21-mandates.md
+          - Guardrails: docs/guide/16-guardrails.md
+          - Authority boundaries: docs/guide/tutorials/04-authority-boundaries.md
+      - What is confined:
+          - Confined fleet: docs/operations/confined-fleet.md
+          - Confined fleet on Kubernetes: deploy/confined-fleet/README.md
+          - Crown jewels: docs/operations/crown-jewel.md
+          - Who is responsible for what: docs/operations/shared-responsibility-matrix.md
+      - Other domains:
+          - Federation: docs/guide/17-federation.md
+          - Federation runbook: docs/operations/federation.md
+      - Report a weakness: SECURITY.md
+  - Audit:
+      - Show, prove, replay: docs/audit/README.md
+      - The audit trail: docs/operations/audit.md
+      - Replay and simulation: docs/guide/19-replay-and-simulation.md
+      - Replay a decision: docs/guide/tutorials/05-replay-a-decision.md
+      - Erasure: docs/operations/data-erasure.md
+  - What is proven:
+      - What is proven: docs/operations/what-is-proven.md
+  - Research:
+      - Research guide: docs/publications/research-guide.md
+      - Papers and decks: docs/publications/README.md
+  - Reference:
+      - Glossary: docs/guide/00-concepts.md
+      - Configuration: docs/reference/configuration.md
+      - Unit files: docs/reference/unit-file.md
+      - Command output as JSON: docs/reference/cli-json.md
+      - Rules: docs/reference/rule-catalogue.md
+      - Guarantees: docs/reference/guarantee-catalogue.md
+      - Adapter contract: docs/reference/adapter-contract.md
+      - Signatures: docs/reference/signatures.md
+      - Object identifiers: docs/reference/oid-arcs.md
+      - The agent guide: docs/reference/agent-skills/fleet.md
+      - The message: docs/positioning.md
+      - Brand: docs/brand/README.md
+      - Features A to Z:
+          - All features: docs/features/README.md
+          - A2A interoperability: docs/features/a2a.md
+          - Activation egress proxy: docs/features/activation-egress-proxy.md
+          - The adapter contract: docs/features/adapter-contract.md
+          - "Adaptive stability: governors and control profiles": docs/features/adaptive-stability.md
+          - Agent guide: docs/features/agent-guide.md
+          - AgentFacts: docs/features/agentfacts.md
+          - The artifact library and publishing: docs/features/artifact-library.md
+          - Audit trail and audit export: docs/features/audit-trail.md
+          - Authorising actions: docs/features/action-authorisation.md
+          - Authority from the declaration: docs/features/declared-authority.md
+          - The blackboard: docs/features/blackboard.md
+          - Capability discovery: docs/features/capability-discovery.md
+          - Causal exposure policy: docs/features/exposure-policy.md
+          - Causal records: docs/features/causal-records.md
+          - Client certificates for services: docs/features/client-certificates.md
+          - Confined activations: docs/features/confined-activations.md
+          - Confined fleet: docs/features/confined-fleet.md
+          - Consensus, electorates, locks and leadership: docs/features/consensus-electorates.md
+          - Context selection: docs/features/context-selection.md
+          - The contract net: docs/features/contract-net.md
+          - Credentials attached at egress: docs/features/credentials-at-egress.md
+          - Data-at-rest encryption: docs/features/data-at-rest-encryption.md
+          - Declare: docs/features/declare.md
+          - Declared activation: docs/features/declared-activation.md
+          - Demand-driven provisioning: docs/features/demand-provisioning.md
+          - Destination commit: docs/features/destination-commit.md
+          - Developer consent certificates: docs/features/consent-certificates.md
+          - Doctor: docs/features/doctor.md
+          - Durability receipts: docs/features/durability-receipts.md
+          - Egress allow-list: docs/features/egress-allow-list.md
+          - The Eve loader: docs/features/eve-loader.md
+          - Evidence journal: docs/features/evidence-journal.md
+          - Failure detection (SWIM, local-health aware): docs/features/failure-detector.md
+          - Fault classes against a declaration: docs/features/test-faults.md
+          - Federated domains: docs/features/federation.md
+          - Fleet-wide history limits: docs/features/fleet-history-limits.md
+          - Gateway caller identity: docs/features/gateway-caller-identity.md
+          - Gateway TLS: docs/features/gateway-tls.md
+          - Gossip KV: docs/features/gossip-kv.md
+          - Grants: docs/features/grants.md
+          - Groups and governed membership: docs/features/governed-membership.md
+          - The guarantee report and profiles: docs/features/guarantee-report.md
+          - Guardrails: docs/features/guardrails.md
+          - Hosted WASM components: docs/features/hosted-components.md
+          - The HTTP gateway and its credentials: docs/features/http-gateway.md
+          - Inference routing as policy: docs/features/inference-routing.md
+          - Init: docs/features/init.md
+          - Intents: docs/features/intents.md
+          - The knowledge layer: docs/features/knowledge-layer.md
+          - LLM prompt skills: docs/features/llm-prompt-skills.md
+          - Log overlay: docs/features/log-overlay.md
+          - The mailbox: docs/features/mailbox.md
+          - Mandates and authority drain: docs/features/mandates.md
+          - MCP tools: docs/features/mcp-tools.md
+          - Mesh mTLS and signed writes: docs/features/mesh-mtls.md
+          - Metrics and tracing: docs/features/metrics-and-tracing.md
+          - The multi-domain profile: docs/features/multi-domain-profile.md
+          - Node identity, proofs and revocation: docs/features/node-identity.md
+          - Opacity and stigmergic routing: docs/features/opacity.md
+          - The Ops Console: docs/features/ops-console.md
+          - Persistence: docs/features/persistence.md
+          - "Presence bands: floors and ceilings": docs/features/presence-bands.md
+          - Provider enforcement: docs/features/provider-enforcement.md
+          - Published node: docs/features/published-node.md
+          - The reason router: docs/features/reason-router.md
+          - Recurring work: docs/features/recurring-work.md
+          - Replay bundles: docs/features/replay.md
+          - The rule catalogue and the decision trace: docs/features/rule-catalogue-and-decision-trace.md
+          - Selective recovery: docs/features/selective-recovery.md
+          - "Service calls: RPC, scatter-gather and bulk": docs/features/service-calls.md
+          - Serving a model as a skill: docs/features/model-serving.md
+          - "Shadow acceptance: proposed, shadow, accept": docs/features/shadow-acceptance.md
+          - The side-effect contract: docs/features/side-effects.md
+          - "Signal mesh: admission, forwarding, suppression": docs/features/signal-mesh.md
+          - The signed catalogue: docs/features/signed-catalogue.md
+          - The signing envelope: docs/features/signing-envelope.md
+          - Single sign-on at the gateway (OIDC): docs/features/gateway-sso.md
+          - Skills: docs/features/skills.md
+          - Span export: docs/features/span-export.md
+          - The stem node: docs/features/stem.md
+          - Topology locality: docs/features/locality.md
+          - The tuple space: docs/features/tuple-space.md
+          - Unit files and wire-check: docs/features/unit-files-and-wire-check.md
+          - The wiki substrate: docs/features/wiki-substrate.md
+  - Releases:
+      - Releases: docs/releases.md
 
 theme:
   name: material
   variant: classic
   # The brand (docs/brand/): the mark inlined as the logo, so that it follows the scheme toggle.
-  custom_dir: docs/overrides
+  custom_dir: overrides
   logo: assets/brand/mark.svg
   favicon: assets/brand/favicon.svg
   language: en
@@ -78,7 +306,6 @@ theme:
     - search.suggest
     - search.highlight
     - content.code.copy
-    - content.action.edit
 
 plugins:
   - search
@@ -89,27 +316,27 @@ extra_css:
 extra_javascript:
   - path: assets/flow-player.js
     type: module
-  - path: assets/flow-text.js
-    type: module
 
 markdown_extensions:
   - admonition
   - attr_list
   - md_in_html
+  - tables
+  - footnotes
   - toc:
       permalink: true
+      toc_depth: 3
   - pymdownx.details
   - pymdownx.highlight:
       anchor_linenums: true
+      pygments_lang_class: true
   - pymdownx.inlinehilite
-  - pymdownx.snippets:
-      base_path: ["."]
-      check_paths: true
-      dedent_subsections: true
+  - pymdownx.magiclink
+  - pymdownx.tasklist
+  - pymdownx.tilde:
+      subscript: false
   - pymdownx.superfences:
       custom_fences:
         - name: mermaid
           class: mermaid
           format: !!python/name:pymdownx.superfences.fence_code_format
-  # A relative link that leaves docs/ points at the file on GitHub (docs/ext/outlinks.py).
-  - outlinks
