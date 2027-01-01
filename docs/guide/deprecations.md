@@ -13470,7 +13470,7 @@ over with the first one, which says that nothing is revoked: a provider that had
 `issuer`, `reason`, `at_ms` and the signature of the node that answered, as `grant/refusal`. One that is not so signed for that request
 is read as absent and counted (`/stats` `grant_refusals_unverified`); any member could make a waiting agent stop, and a request unanswerable, with one.
 `schema`, `request`, `signed`, `signed_with` and `relayed_by` are gone from it; the decision as its decider signed it is on the node's
-evidence record. The status route's `refusal` holds `request`, `node`, `issuer`, `reason` and `at_ms`, and `request` and `node` alone where a member
+evidence record. `issuer`, who refused, is what the node that signed says. The status route's `refusal` holds `request`, `node`, `issuer`, `reason` and `at_ms`, and `request` and `node` alone where a member
 removed the record and the node that answered is asked. A `grant_answered` event of the stream has a `node`.
 
 **Who is affected.** A client of its own that reads the state and does not know `barred`: treat it as `revoked`. A holder or a dashboard that shows
@@ -13479,8 +13479,8 @@ program that reads `grant/…/revoked`: it holds a signed checkpoint now.
 
 **The grant's own record prevents none either** ([#1219](https://github.com/RichardTathata/mycelium/issues/1219)). The issuing node journals the grant
 itself, and revokes by that; a member that removes `grant/…/issued`, or writes something else there, no longer causes `404 not_issued` or
-`409 unreadable_grant`. **A gateway that issues grants needs `[persistence]` for this**: without it a restart forgets, and the node goes by
-the record. And an issuer now collects (`collect_expired_records`) the grants it issued before it replaced its key; they stayed for good.
+`409 unreadable_grant`. **A gateway that issues grants needs `[persistence]` for this**: without it, or with its journal lost, a restart forgets, and the node goes by
+the record. `503 superseded` on an issue now says that the grant was sent and may be in force; revoke it if it is not to stand. It is not issued again. And an issuer now collects (`collect_expired_records`) the grants it issued before it replaced its key; they stayed for good.
 
 **Will the compiler tell me?** In TypeScript, a `switch` over `GrantStatus["state"]` that has to be exhaustive. Otherwise no.
 

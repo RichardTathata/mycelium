@@ -244,8 +244,10 @@ This feature is turned on in code.
       there, prevents no revocation: the node ends the grant it remembers, asks the evaluator about the resource it was issued on, and
       counts a record that says otherwise (`grant_issued_refused.revoke`). A node that does not remember goes by the
       record, `404 not_issued` where there is none and `409 unreadable_grant` where it is not the node's grant for this request: one
-      without `[persistence]`, after a restart. **There a member can still prevent a revocation, until the grant ends**, at most an hour
-      after its issue. Give a gateway that issues grants `[persistence]`.
+      without `[persistence]`, or that lost its journal, after a restart. **There a member can still prevent a revocation, until the grant ends**, at most an hour
+      after its issue. Give a gateway that issues grants `[persistence]`, and keep `grants/decisions.journal`
+      with the rest of its directory. A provider whose clock is behind takes a grant a little past its end, by when the issuing node no longer remembers
+      it: a revocation then goes by the record, too.
     - **Not built:** two gateways answering one request each remember only their own answer (the claim serialises one
       node's decisions); a journal entry corrupted inside a complete frame is skipped, counted
       (`journal_undecoded`), and raises the start fence.
@@ -477,7 +479,7 @@ has no row for this feature. The tests: in [`src/mandate/grant.rs`](../../src/ma
   - **A member cannot undo it** ([`is_barred`](../../src/agent/grant_revocations.rs)). The issuing node writes its signed revocation
     twice, over the grant's checkpoint and at `…/revoked`. A door refuses on either. At `…/revoked` it refuses on **anything**, a deletion
     too, and lets a new call through only where nothing was ever written, so what hides a revocation there is itself a refusal. While
-    the grant stands, the issuing node writes both again when a member has changed them, after its own restart too, without `[persistence]` as
+    the grant stands, the issuing node writes both again when a member has changed them, after its own restart too, with no memory of it as
     soon as it finds its signed revocation at another node: at once, then after 1 s,
     2 s, 4 s and so on to every 30 s, two messages each time, whatever the member's pace (`/stats`
     `grant_decision_memory.revocations_reasserted`). A provider remembers a deletion there in its journal, for the store
@@ -516,7 +518,7 @@ has no row for this feature. The tests: in [`src/mandate/grant.rs`](../../src/ma
   [`grant/refusal`](../reference/signatures.md). Every reader goes by that: the waiting agent, the holder's `GET /gateway/grants/request/{request}`,
   the lists, the stream, an A2A task that waits, and the route that issues. What does not verify is read as absent and counted, in reads
   (`/stats` `grant_refusals_unverified`). It holds the node, who refused, why and when; the decision its decider signed, and who relayed
-  it, are on that node's evidence record. The signature says who answered, not that they had the right to: **an agent goes only by the nodes it
+  it, are on that node's evidence record. **Who refused is what that node says**, and nothing in the refusal proves it. The signature says who answered, not that they had the right to: **an agent goes only by the nodes it
   takes grants from**. The key has to count today, so a refusal of a node that has replaced its key since is absent to the others.
   A node without `[tls]` refuses nothing, `403 no_identity`.
 - **What a member's write can still do**, since the request and `consumed` are signed by nobody (*not built*: plan row

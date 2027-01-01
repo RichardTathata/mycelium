@@ -917,7 +917,7 @@ async fn decide_grant_checked(
             // On disk or `503 not_durable` (#713's review, round 2): a `200` carrying `local_durability: failed` is the
             // shape the revoke lost; an answer that is not on disk is not an answer the agent can be held to.
             let written = write_record_durable(ctx, format!("{key}/refused"), record).await;
-            ae_record_execution(ctx, &preflight, if written.is_ok() { super::action_evaluator::Execution::Completed } else { super::action_evaluator::Execution::Failed }).await;
+            ae_record_execution(ctx, &preflight, execution_of(&written)).await;
             // Counted only once it stands (#713's review, round 4): a refusal the disk did not take is no refusal, and
             // the pending set it would have left is unchanged — the revoke arm's shape.
             match written {
@@ -926,6 +926,11 @@ async fn decide_grant_checked(
                     metrics::counter!("mycelium_grants_refused_total").increment(1);
                     set_pending_gauge(ctx, now_ms);
                     Ok(GrantOutcome { receipt })
+                }
+                // Sent, and written over: it is this node's answer all the same, and nothing of it is taken back.
+                Err(e) if is_superseded(&e) => {
+                    set_pending_gauge(ctx, now_ms);
+                    Err(GrantRefusal::door(not_written(&e).0, not_written(&e).1, format!("the refusal is signed and was sent, and another member keeps writing over its record: whoever read it in time goes by it, and this node answers so. Elsewhere the request may read as open until it expires: {e}")))
                 }
                 Err(e) => {
                     spent.withdraw(&key, crate::agent::grant_spent::Answer::Refused, now_ms, write_absent(&e)).await;
@@ -1037,7 +1042,7 @@ async fn decide_grant_checked(
             test_hold_issue(&ctx.node_id).await;
             let written = write_record_durable(ctx, format!("{key}/issued"), bytes).await;
             // The execution record says what the write did (#673's review, finding 8).
-            ae_record_execution(ctx, &preflight, if written.is_ok() { super::action_evaluator::Execution::Completed } else { super::action_evaluator::Execution::Failed }).await;
+            ae_record_execution(ctx, &preflight, execution_of(&written)).await;
             // Counted only once it stands (#713's review, round 4): no grant stands after a refused write, so none is
             // counted issued and the pending set is unchanged — the revoke arm's shape.
             match written {
@@ -1046,6 +1051,12 @@ async fn decide_grant_checked(
                     metrics::counter!("mycelium_grants_issued_total").increment(1);
                     set_pending_gauge(ctx, now_ms);
                     Ok(GrantOutcome { receipt })
+                }
+                // Each try sent the signed grant, and its holder may have it: taken back from memory, it could be neither revoked nor
+                // issued again. So it stays this node's answer, with the grant, and the revoke route goes by that.
+                Err(e) if is_superseded(&e) => {
+                    set_pending_gauge(ctx, now_ms);
+                    Err(GrantRefusal::door(not_written(&e).0, not_written(&e).1, format!("the grant is signed and was sent, and another member keeps writing over its record: its holder may have it, and it may be in force until {}. It is this node's answer to the request, which is not issued again. If the grant is not to stand, revoke it here; if the holder did not get it, have it ask again: {e}", grant.mandate.valid_until_ms)))
                 }
                 Err(e) => {
                     spent.withdraw(&key, issued, now_ms, write_absent(&e)).await;
@@ -1675,7 +1686,8 @@ async fn revoke_grant_checked(ctx: &Arc<TaskCtx>, caller: Option<&ResolvedPrinci
             if matches!(e, ReceiptError::StoreFull { .. }) {
                 return Err(GrantRefusal::door(not_written(&e).0, not_written(&e).1, format!("this node has ended the grant and stopped work under it here, but its store has no room for the signed revocation. It wrote a deletion at {own_key} instead, on which every door it reaches refuses a new call; work under way elsewhere goes on. It writes the signed one when there is room: {e}")));
             }
-            if !is_superseded(&e) {
+            // Nor where the one at its own key was written and sent, and the disk failed after it.
+            if !is_superseded(&e) && grant_revocations::revocation_of(ctx, &key, &ctx.node_id).is_none() {
                 spent.withdraw(&key, revoked, now_ms, write_absent(&e)).await;
             }
             if is_superseded(&e) {
@@ -1745,6 +1757,16 @@ fn is_superseded(e: &ReceiptError) -> bool {
     matches!(e, ReceiptError::DurabilityNotEstablished { reason, .. } if reason == SUPERSEDED)
 }
 
+/// What the evidence record says of an answer's write: one that was sent and written over may have taken effect.
+fn execution_of(written: &Result<serde_json::Value, ReceiptError>) -> super::action_evaluator::Execution {
+    use super::action_evaluator::Execution;
+    match written {
+        Ok(_) => Execution::Completed,
+        Err(e) if is_superseded(e) => Execution::Unknown,
+        Err(_) => Execution::Failed,
+    }
+}
+
 /// What the decider is told when an answer's record was not written, or is not known to be.
 fn unanswered(what: &str, e: &ReceiptError) -> String {
     if write_absent(e) {
@@ -1754,7 +1776,8 @@ fn unanswered(what: &str, e: &ReceiptError) -> String {
     }
 }
 
-/// **Take back an answer whose write was not established.** The log may still write it, after this node has said that the
+/// **Take back an answer whose write was not established**, and which therefore was not sent: a record goes to the store and to the others only
+/// once the log has it. One that was sent is never taken back (`is_superseded`). The log may still write it, after this node has said that the
 /// request stands unanswered. A tombstone newer than it goes to the store and into the log's queue behind it, not waited
 /// for: the log has just not answered. [`taken_back`] makes sure of it before an answer of the other kind is written.
 ///

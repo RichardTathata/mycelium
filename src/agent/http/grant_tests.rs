@@ -113,6 +113,7 @@ async fn node_with(http_port: u16, opts: Opts) -> (Arc<GossipAgent>, std::path::
             .map_action("grant.revoke", "*")
             .allow(Rule::new(SUPERVISOR, "grant.revoke", &tool))
             .allow(Rule::new(SUPERVISOR, "grant.issue", "*"))
+            .allow(Rule::new(SUPERVISOR, "grant.refuse", "*"))
             .allow(Rule::new(SUPERVISOR, "grant.revoke", "*")),
     ));
     let mut entitlements = EntitlementTable::new();
@@ -1841,6 +1842,72 @@ async fn an_answer_the_disk_will_not_take_is_refused_and_the_request_stays_pendi
     assert!(matches!(err, PolicyViolation::GrantRefused(_)), "{err}");
     a.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// **An answer that was sent is not taken back** (the review of #1219, J1; the reviewer's probe): a member holds the key of the answer with the
+/// latest stamp there is, so that the store never holds this node's record, and the route answers `503 superseded`; but each try was sent,
+/// and the agent at the other node has it. The grant stays the issuing node's: it is shown, not issued again, and revoked, and the call is
+/// refused. A refusal stays its answer too, and the agent stops. Seen failing first: the grant was neither issued again nor revoked, `409`
+/// for both, and the call ran.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_answer_that_was_sent_is_not_taken_back() {
+    for decision in ["issue", "refuse"] {
+        let http = [alloc_port(), alloc_port()];
+        let cert_dir = std::env::temp_dir().join(format!("x3-grant-sent-{}", http[0]));
+        let _ = std::fs::remove_dir_all(&cert_dir);
+        let (a, ..) = node_with(http[0], Opts { cert_dir: Some(cert_dir.clone()), persist: true, fleet_grants: true, ..Opts::default() }).await;
+        let (b, _, ran) = node_with(http[1], Opts { cert_dir: Some(cert_dir.clone()), bootstrap: vec![a.node_id().clone()], fleet_grants: true, ..Opts::default() }).await;
+        GrantedAcross::know(&a, &b).await;
+        let sm = b.agent_state_machine(policy(20_000));
+        sm.transition(ExecutionState::Planning).await.unwrap();
+        let waiting = tokio::spawn(async move { sm.transition_invoking("deploy", &GrantedAcross::args()).await });
+        let prefix = format!("grant/{}/", crate::agent::gateway_caller::node_principal(b.node_id()));
+        let asked = || crate::store::scan_kv_prefix(&a.task_ctx.kv_state, &prefix).into_iter().map(|(k, _)| k.to_string()).next();
+        assert!(until(|| asked().is_some(), Duration::from_secs(10)).await);
+        let key = asked().unwrap();
+        crate::agent::grant_test_signer::past_the_start_fence(http[0]);
+        // At A alone, as far as the test goes: what A sends reaches B.
+        let plant = |record: &str| crate::store::apply_and_notify(&a.task_ctx.kv_state, &crate::framing::make_gossip_update_stamped(b.node_id(), 1, Arc::from(format!("{key}/{record}")), bytes::Bytes::from_static(b"~"), false, u64::MAX));
+        let path = format!("/gateway/{}", key.replacen("grant/", "grants/", 1));
+        let decide = || supervisor(http[0], "alice-secret", reqwest::Method::POST, &path, Some(serde_json::json!({"decision": decision, "ttl_secs": 600, "reason": "freeze"})));
+        let (status, body) = if decision == "issue" {
+            let hold = super::grants::hold_issue_after_checkpoint(a.node_id());
+            let held = async {
+                assert!(until(|| mycelium_core::ops::kv_get(&a.task_ctx, &format!("{key}/checkpoint")).is_some(), Duration::from_secs(10)).await);
+                plant("issued");
+                drop(hold);
+            };
+            tokio::join!(decide(), held).0
+        } else {
+            plant("refused");
+            decide().await
+        };
+        let answer = tokio::time::timeout(Duration::from_secs(25), waiting).await.unwrap().unwrap();
+        let request = key.rsplit('/').next().unwrap();
+        let (_, row) = supervisor(http[0], "alice-secret", reqwest::Method::GET, &format!("/gateway/grants/issued/{request}"), None).await;
+        let again = decide().await;
+        let revoked = supervisor(http[0], "alice-secret", reqwest::Method::POST, &format!("{path}/revoke"), Some(serde_json::json!({"reason": "freeze"}))).await;
+        let said = match &answer {
+            Ok(Some(mandate)) => {
+                assert!(until(|| crate::agent::grant_revocations::is_barred(&b.task_ctx, &key), Duration::from_secs(10)).await);
+                call_deploy(&b, None, mandate, &GrantedAcross::args()).await.map_or_else(|e| e, |_| "ran".into())
+            }
+            other => format!("{other:?}"),
+        };
+        a.shutdown().await;
+        b.shutdown().await;
+        let _ = std::fs::remove_dir_all(&cert_dir);
+        assert_eq!((status, body["error"].as_str()), (503, Some("superseded")), "{decision}: {body}");
+        assert_eq!((again.0, again.1["error"].as_str()), (409, Some("already_answered")), "{decision}");
+        if decision == "issue" {
+            assert_eq!((&row["grants"][0]["state"], revoked.0), (&"live".into(), 200), "{row}, {}", revoked.1);
+            assert!(ended(&said), "{said}");
+        } else {
+            assert_eq!((&row["grants"][0]["state"], revoked.1["error"].as_str()), (&"refused".into(), Some("not_issued")), "{row}");
+            assert!(said.contains("GrantRefused") && said.contains("freeze"), "{said}");
+        }
+        assert_eq!(ran.load(Ordering::SeqCst), 0);
+    }
 }
 
 /// **An agent stops for a refusal of a node it takes grants from, and for nothing else** (#1222). B takes grants of its own node alone. A,
