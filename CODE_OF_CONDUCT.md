@@ -36,8 +36,7 @@ in public spaces when an individual is representing the project.
 
 ## Enforcement
 
-Report unacceptable behaviour to **security@mycelium.dev** (or
-richard.nicholson64@protonmail.com). All complaints will be reviewed and investigated
+Report unacceptable behaviour to **richard.nicholson64@protonmail.com**. All complaints will be reviewed and investigated
 promptly and fairly. Maintainers are obligated to maintain confidentiality.
 
 ## Attribution
