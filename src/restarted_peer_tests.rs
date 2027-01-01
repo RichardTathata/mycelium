@@ -115,6 +115,15 @@ pub(crate) fn doors(a: &GossipAgent) -> Vec<(&'static str, u64)> {
     mycelium_core::bounds::IndividualDoor::ALL.iter().map(|x| (x.name(), d.at(*x))).filter(|(_, n)| *n > 0).collect()
 }
 
+/// What `a` knows of `peer`, for the story of a call that was lost: the name of its process, the questions for names and what was refused, and its writer.
+pub(crate) fn story(a: &GossipAgent, peer: &NodeId) -> String {
+    let (n, get) = (&a.task_ctx.names, |c: &std::sync::atomic::AtomicU64| c.load(Ordering::Relaxed));
+    let writer = a.peer_writers.pin().get(peer).map(|e| format!("live {}, connected {}, backing off {}, gone {}, queued {}", e.is_live(), e.connected.load(Ordering::SeqCst),
+        e.backing_off.load(Ordering::SeqCst), e.link.found_gone(), e.tx.max_capacity() - e.tx.capacity()));
+    format!("[knows the peer's name {}, asked {}, refused here {}, turned away {}, members {}, forwards to it {}, writer {}, doors {:?}]", n.of(peer).is_some(), get(&n.asked), get(&n.refused),
+        get(&n.turned_away), a.peers().len(), a.peer_list_tx.borrow().contains(peer), writer.unwrap_or("none".into()), doors(a))
+}
+
 /// Whether a node gave up a peer between two readings of its [`doors`]: declared dead, the peer's writer ends, and a call that waited in it is lost
 /// and unknown. A node that is away for some seconds can be declared dead after its return, so no test here asks for such a call.
 pub(crate) fn given_up(before: &[(&'static str, u64)], after: &[(&'static str, u64)]) -> bool {
@@ -158,11 +167,13 @@ async fn first_calls_lost(n: usize, rounds: usize, backing_off: bool, down: Dura
         let to_it = round % 2 == 0;
         let dropped = |a: &GossipAgent| doors(a);
         let before = (dropped(&nodes[0]), dropped(&back));
+        let stories = || format!("the first node {}, the restarted one {}", story(&nodes[0], &last), story(&back, &first));
+        let told = stories();
         let answered = if to_it { call(&nodes[0], &last, Duration::from_secs(4)).await } else { call(&back, &first, Duration::from_secs(4)).await };
         if !answered && !given_up(&before.0, &dropped(&nodes[0])) && !given_up(&before.1, &dropped(&back)) {
             lost.push(format!(
-                "{n} nodes, round {round}, {} the restarted node; frames dropped, before and after, by the first node {:?} {:?} and by the restarted one {:?} {:?}",
-                if to_it { "to" } else { "from" }, before.0, dropped(&nodes[0]), before.1, dropped(&back),
+                "{n} nodes, round {round}, {} the restarted node; requests served by the fleet so far {}; before: {told}; after: {}",
+                if to_it { "to" } else { "from" }, served.load(Ordering::SeqCst), stories(),
             ));
         }
         nodes.push(back);
