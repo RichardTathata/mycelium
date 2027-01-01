@@ -210,10 +210,13 @@ fn note_loans(library: &GossipAgent, book: &Book, stuck: bool) -> JoinHandle<()>
     tokio::spawn(async move {
         while let Some(request) = requests.recv().await {
             let text = String::from_utf8_lossy(&request.payload()).to_string();
-            let (number, what) = text.split_once(' ').expect("a number and a seed");
-            let before = book.lock().unwrap().insert(number.to_string(), what.to_string());
+            let number = text.split(' ').next().expect("a loan begins with its number");
+            let known = book.lock().unwrap().iter().any(|line| line.split(' ').next() == Some(number));
+            if !known {
+                book.lock().unwrap().push(text.clone());
+            }
             if !stuck {
-                service.rpc_respond(&request, if before.is_some() { "noted before" } else { "noted" });
+                service.rpc_respond(&request, if known { "noted before" } else { "noted" });
             }
         }
     })
@@ -227,14 +230,13 @@ address. The garden gets one of two errors, and neither says that nothing was do
 ```rust title="examples/seed_exchange_calls.rs"
 let (service, to) = (garden.service(), harbour.node_id().clone());
 let asking = tokio::spawn(async move { service.rpc_call(to, LOAN, "17 beans", 10 * second).await });
-until("the loan is in the book", || book.lock().unwrap().contains_key("17")).await;
+until("the loan is in the book", || *book.lock().unwrap() == ["17 beans"]).await;
 harbour.shutdown_with_timeout(5 * second).await;
 let harbour = node(harbour_port, &[garden_port], &["harbour", "quay", "library"]).await;
 let _loans = note_loans(&harbour, &book, false);
 
 let ended = asking.await.unwrap();
 assert!(matches!(ended, Err(RpcError::Timeout | RpcError::CalleeRestarted)), "unknown: {ended:?}");
-assert_eq!(book.lock().unwrap().len(), 1, "no answer came, and the loan was noted all the same");
 ```
 
 The library that you call does not ask again by itself, and neither does Mycelium. Only you know whether asking twice
@@ -244,7 +246,8 @@ does harm.
 
 <a class="flow-step" id="step-6" href="#seeds-flow" data-flow-step="6">▶ Show this step</a>
 
-Here it does none, because the number is the same. The library finds it in the book:
+Here it does none, because the number is the same. The library finds it in the book. The garden asks up to five times,
+because the first call after a restart may still be meant for the process that is gone:
 
 <!-- snippet: examples/seed_exchange_calls.rs#again -->
 ```rust title="examples/seed_exchange_calls.rs"
@@ -261,8 +264,9 @@ assert_eq!(book.lock().unwrap().len(), 1, "asked again, and noted once");
 
 ## What to try next
 
-- Give the harbour the address `["riverside", "north", "quay"]`, in both places. It then shares as much with the garden
-  as the nearest library, and the run stops where it looks at the order.
+- Give the harbour the address `["riverside", "north", "quay"]`, in both places. It then shares as
+  much with the garden as the nearest library. The run waits half a minute for the old order and stops with
+  `not within 30 s`.
 - Ask again with `18 beans`. The library notes a second loan, and the run stops, because the answer is `noted` and not
   `noted before`.
 - Leave out `cfg.http_port`. The catalogue cannot be fetched, and the run stops with `NoHttpPort`.

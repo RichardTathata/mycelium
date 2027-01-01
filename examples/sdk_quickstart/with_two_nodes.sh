@@ -4,12 +4,18 @@
 #   examples/sdk_quickstart/with_two_nodes.sh python3 examples/sdk_quickstart/quickstart.py
 #
 # The command finds the nodes' gateways in BAKERY and PANTRY. MYCELIUM_BIN names the node program
-# (default target/debug/mycelium). It must be built with the `compliance` feature, or no scope is checked.
+# (default target/debug/mycelium). It must be built with the `compliance` feature: a node
+# without it does not start with the tokens below.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 bin="${MYCELIUM_BIN:-${CARGO_TARGET_DIR:-target}/debug/mycelium}"
 [[ -x "$bin" ]] || { echo "no node program at $bin: cargo build --bin mycelium --features compliance" >&2; exit 2; }
 base="${QUICKSTART_BASE_PORT:-9620}"
+for port in $((base + 10)) $((base + 11)); do
+  if curl -s -o /dev/null "http://127.0.0.1:$port/health"; then
+    echo "something answers at port $port already: stop it, or set QUICKSTART_BASE_PORT" >&2; exit 2
+  fi
+done
 logs="$(mktemp -d)"
 pids=()
 stop() {

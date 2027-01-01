@@ -19,7 +19,7 @@
 //!
 //! Run:  cargo run --example seed_exchange_calls
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -36,8 +36,8 @@ const STOCK: &str = "seeds.stock";
 const LOAN: &str = "seeds.loan";
 const CATALOGUE: &str = "seeds.catalogue";
 
-/// The loans that a library has noted, by their number. It outlives the node, as a file would.
-type Book = Arc<Mutex<BTreeMap<String, String>>>;
+/// The loans that a library has noted, one line for each. It outlives the node, as a file would.
+type Book = Arc<Mutex<Vec<String>>>;
 
 async fn node(port: u16, peers: &[u16], place: &[&str]) -> Arc<GossipAgent> {
     let mut cfg = GossipConfig::default();
@@ -73,10 +73,13 @@ fn note_loans(library: &GossipAgent, book: &Book, stuck: bool) -> JoinHandle<()>
     tokio::spawn(async move {
         while let Some(request) = requests.recv().await {
             let text = String::from_utf8_lossy(&request.payload()).to_string();
-            let (number, what) = text.split_once(' ').expect("a number and a seed");
-            let before = book.lock().unwrap().insert(number.to_string(), what.to_string());
+            let number = text.split(' ').next().expect("a loan begins with its number");
+            let known = book.lock().unwrap().iter().any(|line| line.split(' ').next() == Some(number));
+            if !known {
+                book.lock().unwrap().push(text.clone());
+            }
             if !stuck {
-                service.rpc_respond(&request, if before.is_some() { "noted before" } else { "noted" });
+                service.rpc_respond(&request, if known { "noted before" } else { "noted" });
             }
         }
     })
@@ -160,14 +163,13 @@ async fn main() {
     // ANCHOR: stops
     let (service, to) = (garden.service(), harbour.node_id().clone());
     let asking = tokio::spawn(async move { service.rpc_call(to, LOAN, "17 beans", 10 * second).await });
-    until("the loan is in the book", || book.lock().unwrap().contains_key("17")).await;
+    until("the loan is in the book", || *book.lock().unwrap() == ["17 beans"]).await;
     harbour.shutdown_with_timeout(5 * second).await;
     let harbour = node(harbour_port, &[garden_port], &["harbour", "quay", "library"]).await;
     let _loans = note_loans(&harbour, &book, false);
 
     let ended = asking.await.unwrap();
     assert!(matches!(ended, Err(RpcError::Timeout | RpcError::CalleeRestarted)), "unknown: {ended:?}");
-    assert_eq!(book.lock().unwrap().len(), 1, "no answer came, and the loan was noted all the same");
     // ANCHOR_END: stops
     println!("5. no answer from the harbour, and the loan is in its book: the garden did not know");
 

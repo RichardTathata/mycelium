@@ -24,14 +24,14 @@ async function until(what: string, check: () => Promise<boolean>): Promise<void>
 }
 
 // ANCHOR: ask
-/** Ask again when no answer comes or the provider is still too new here. A question may be asked twice. */
+/** Ask again when nothing was sent, or when no answer comes: this question may be asked twice. */
 async function ask(caller: MyceliumAgent, provider: string, question: string): Promise<string> {
   for (let i = 0; i < 10; i++) {
     try {
       return (await caller.rpcCall(provider, "match.bread", Buffer.from(question), { timeoutSecs: 3 })).toString();
     } catch (e) {
-      const tooNew = e instanceof Error && e.message.includes("412");
-      if (!tooNew && (e as Error).name !== "TimeoutError") throw e;
+      const notSent = /provider_without_caller_context|not_sent/.test((e as Error).message);
+      if (!notSent && (e as Error).name !== "TimeoutError") throw e;
       await sleep(500);
     }
   }

@@ -28,14 +28,14 @@ async def until(what: str, check) -> None:
 
 # ANCHOR: ask
 async def ask(caller: MyceliumAgent, provider: str, question: bytes) -> bytes:
-    """Ask again when no answer comes or the provider is still too new here. A question may be asked twice."""
+    """Ask again when nothing was sent, or when no answer comes: this question may be asked twice."""
     for _ in range(10):
         try:
             return await asyncio.to_thread(caller.rpc_call, provider, "match.bread", question, timeout_secs=3)
         except TimeoutError:
             pass
         except httpx.HTTPStatusError as refused:
-            if refused.response.status_code != 412:
+            if refused.response.status_code not in (412, 503):  # nothing was sent
                 raise
             await asyncio.sleep(0.5)
     raise AssertionError("no answer after ten questions")

@@ -109,7 +109,7 @@ give fixed answers. No van leaves.
 **What was in force.** Three nodes run, and the co-op's authority as a fourth program. The nodes talk over TLS. Every
 agent has a password of its own, and that is how a node knows which agent calls. The appointment is signed by an
 authority of the co-op, and the courier signs each call as well. Each node has a journal on disk. The nodes are built
-with the `compliance` feature. Without it a gateway does not check what a password is good for.
+with the `compliance` feature. Without it a node with such passwords does not start.
 
 **What it does not exercise.**
 

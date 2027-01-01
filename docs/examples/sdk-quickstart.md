@@ -90,12 +90,16 @@ node sent it. The bakery's node answers 403 when the bakery tries to write, and 
 machine.
 
 **What was in force.** Each node knows one token, with a list of what it allows. The node is built with the `compliance`
-feature. Without it the token is asked for, and the list is not looked at. No TLS.
+feature. Without it
+a node with such a token does not start. No TLS.
 
 **What it does not exercise.**
 
 - **Limitation:** what another node allows. A token is known to one node, and that node checks it. Nothing here checks
   the pantry's question at the bakery's node ([provider enforcement](../features/provider-enforcement.md)).
+- **Limitation:** proof of who it was. Without TLS between the nodes, the name of the caller and the sender of a message
+  are what the other node says ([the HTTP gateway](../features/http-gateway.md),
+  [TLS between the nodes](../features/mesh-mtls.md)).
 - **Limitation:** a stream that breaks. The SDK does not open it again, and messages sent meanwhile are gone
   ([know what a broken connection costs](../develop/sdks-and-frameworks.md#know-what-a-broken-connection-costs)).
 - **Limitation:** a program that fails. The offer has a lease of a minute, and the program is done sooner. One that runs
@@ -228,22 +232,23 @@ assert.equal(await ask(pantry, provider, "9"), "6 crates");
 await offer.drop();
 ```
 
-A question to a node that has just arrived may be refused with 412, because the nodes do not know each other well enough
-yet. And a question without an answer may have been answered or not. This one can be asked again:
+A question may be refused with 412: the pantry's node has not yet heard from the other node that it checks who calls. Then
+nothing was sent, and the same holds for 503 here, so asking again is safe. After a timeout it is not so clear: the
+question may have been answered. This one does no harm when it is asked twice:
 
 In Python:
 
 <!-- snippet: examples/sdk_quickstart/quickstart.py#ask -->
 ```python title="examples/sdk_quickstart/quickstart.py"
 async def ask(caller: MyceliumAgent, provider: str, question: bytes) -> bytes:
-    """Ask again when no answer comes or the provider is still too new here. A question may be asked twice."""
+    """Ask again when nothing was sent, or when no answer comes: this question may be asked twice."""
     for _ in range(10):
         try:
             return await asyncio.to_thread(caller.rpc_call, provider, "match.bread", question, timeout_secs=3)
         except TimeoutError:
             pass
         except httpx.HTTPStatusError as refused:
-            if refused.response.status_code != 412:
+            if refused.response.status_code not in (412, 503):  # nothing was sent
                 raise
             await asyncio.sleep(0.5)
     raise AssertionError("no answer after ten questions")
@@ -253,14 +258,14 @@ In TypeScript:
 
 <!-- snippet: examples/sdk_quickstart/quickstart.mts#ask -->
 ```typescript title="examples/sdk_quickstart/quickstart.mts"
-/** Ask again when no answer comes or the provider is still too new here. A question may be asked twice. */
+/** Ask again when nothing was sent, or when no answer comes: this question may be asked twice. */
 async function ask(caller: MyceliumAgent, provider: string, question: string): Promise<string> {
   for (let i = 0; i < 10; i++) {
     try {
       return (await caller.rpcCall(provider, "match.bread", Buffer.from(question), { timeoutSecs: 3 })).toString();
     } catch (e) {
-      const tooNew = e instanceof Error && e.message.includes("412");
-      if (!tooNew && (e as Error).name !== "TimeoutError") throw e;
+      const notSent = /provider_without_caller_context|not_sent/.test((e as Error).message);
+      if (!notSent && (e as Error).name !== "TimeoutError") throw e;
       await sleep(500);
     }
   }
@@ -268,7 +273,8 @@ async function ask(caller: MyceliumAgent, provider: string, question: string): P
 }
 ```
 
-With each question comes the name of the token that asked. The pantry's node has signed it:
+With each question comes the name of the token that asked. The pantry's node puts it there. With TLS between the nodes it
+also signs it:
 
 In Python:
 
@@ -360,7 +366,8 @@ assert.equal((await pantry.get("match/pantry/needs"))?.toString(), "bread");
 
 - Add `kv:write` to the bakery's token in `with_two_nodes.sh`. The last part then stops with an error, because the write
   is accepted.
-- Build the node without `--features compliance`. The last part stops in the same way: nobody looks at the list.
+- Build the node without `--features compliance`. It does not start with such a token, and the script stops after half a
+  minute with `no node answers`. The log that it prints names the setting.
 - Ask for 3 crates. The program stops, because the answer is `3 crates` and not six.
 
 ## Where this matters
@@ -374,6 +381,6 @@ assert.equal((await pantry.get("match/pantry/needs"))?.toString(), "bread");
 ## Tested by
 
 - The CI job **Eve fleet (an Eve agent directory, unchanged, on three nodes)** runs both programs on every change (✓),
-  and fails when one of them does not end with its `OK` line.
+  and fails when one of them ends with an error.
 - The diagram's names are checked against the code (`scripts/check-scene-names.py`), and the code on this page is a
   copy that is compared with the example (`scripts/sync-snippets.py`).
