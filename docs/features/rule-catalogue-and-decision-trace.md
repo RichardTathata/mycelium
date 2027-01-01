@@ -64,7 +64,8 @@ fails when a descriptor moves and the checked-in catalogue does not.
   to 64 bytes (`ten_thousand_refused_signals_leave_one_record_and_change_no_delivery`, in [`src/lib_tests.rs`](../../src/lib_tests.rs)). Nor can it
   make the trace lose other decisions, since counting takes a lock of its own
   (`counting_a_repeating_decision_and_keeping_another_share_no_lock`). What it can do is to take the 64 places, so that other refusals are only
-  counted for a minute, or until the next drain. A signal
+  counted for a minute, or until the next drain. Under a flood on several connections a count
+  is a lower bound: what two threads count at once may go to `repeat_contended`. A signal
   for another node is passed on and refused by nobody, so it leaves no record.
 - **Not built:** a trace of the rules marked catalogue only; a trace that is complete under load (it is a prefix
   with drop counts); a whole agent's replay decision for decision beyond what the scheduler seam covers
