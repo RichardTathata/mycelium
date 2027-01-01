@@ -60,7 +60,7 @@ mutated('examples/README.md', '[`diagnostics`](../docs/examples/diagnostics.md)'
 case('chooser-after-path')
 mutated('examples/README.md', '\n## Learning path\n', '\n## Learning steps\n', 'expected the chooser, then')
 case('compass-off-map')
-mutated('README.md', '| [Federation](docs/capabilities.md) |', '| [Federation](docs/guide/17-federation.md) |',
+mutated('README.md', '| [Authority](docs/capabilities.md) |', '| [Authority](docs/guide/20-authorising-actions.md) |',
         'compass row does not point into docs/capabilities.md')
 case('ops-journey-missing')
 mutated('docs/operate/README.md', '## Operator journey', '## Operator route', 'no "## Operator journey" section')

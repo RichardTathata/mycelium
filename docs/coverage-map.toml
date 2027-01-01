@@ -10,8 +10,8 @@
 [page]
 "AGENTS.md" = { state = "old", fate = "kept", off_site = "for a coding agent in the repository" }
 "CONTRIBUTING.md" = { state = "old", fate = "kept" }
-"README.md" = { state = "old", fate = "kept", off_site = "the repository's own front page; the site has docs/index.md" }
-"SECURITY.md" = { state = "old", fate = "kept" }
+"README.md" = { state = "refreshed", fate = "kept", off_site = "the repository's own front page; the site has docs/index.md" }
+"SECURITY.md" = { state = "refreshed", fate = "kept" }
 "deploy/confined-fleet/README.md" = { state = "refreshed", fate = "kept" }
 "deploy/kubernetes/README.md" = { state = "refreshed", fate = "kept" }
 "deploy/terraform/README.md" = { state = "refreshed", fate = "kept" }
@@ -198,7 +198,7 @@
 "docs/guide/cookbook.md" = { state = "refreshed", fate = "merged", into = ["docs/develop/building-on-it.md"] }
 "docs/guide/error-handling.md" = { state = "refreshed", fate = "merged", into = ["docs/develop/building-on-it.md"] }
 "docs/guide/faq.md" = { state = "refreshed", fate = "kept" }
-"docs/guide/installation.md" = { state = "old", fate = "kept" }
+"docs/guide/installation.md" = { state = "refreshed", fate = "kept" }
 "docs/guide/tutorials/01-first-stem-fleet.md" = { state = "old", fate = "merged", into = ["docs/examples/first-stem-fleet.md"] }
 "docs/guide/tutorials/02-code-to-declarations.md" = { state = "refreshed", fate = "merged", into = ["docs/operate/declaring-a-fleet.md"] }
 "docs/guide/tutorials/03-shadow-and-acceptance.md" = { state = "refreshed", fate = "merged", into = ["docs/operate/capability-lifecycle.md"] }

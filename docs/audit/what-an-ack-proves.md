@@ -64,12 +64,13 @@ answer in time, and has it all the same. Perhaps it said that it has not got it,
 
 No call in this library ever answers "nothing happened" when it does not know. A receipt says `DeliveryUnknown`, and names how far it had come. A call to
 another node says `Timeout`, and means the same.
-So in a report, a lost answer is **not** a failed action. To find out, the program asks again with the same operation id.
+So in a report, a lost answer is **not** a failed action. To find out, the program asks again: a destination with the same operation id, the shared state with the receipt it got.
 
 ### Look for the operation id
 
 Each operation has an id that its caller chose, and keeps it when it is tried again. So two records with one id are two attempts at
-**one** thing. The same id with another content is refused as a conflict.
+**one** thing, as its caller says. The destination holds the caller to it: the same id with another content is refused there as a
+conflict. The shared state does not.
 
 The id is a name, and no proof of who asked. Who asked is in the [decision](decisions-and-evidence.md), from the checked
 identity of the caller.

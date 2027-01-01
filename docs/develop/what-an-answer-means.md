@@ -99,8 +99,8 @@ If your own program may stop in the middle, prepare the write first:
 
 ### Wait long enough
 
-A node waits up to five seconds for its disk, and two for room in its queues. **A client that gives up sooner takes a slow disk for a lost request.** The clients for Python and TypeScript wait thirty
-seconds. Leave that as it is, or go not below ten.
+A node waits up to five seconds for its disk, and two for room in its queues. **A client that gives up sooner takes a slow disk for a lost request.** The client for Python waits 15 seconds, and
+the one for TypeScript 30. Leave that as it is, or go not below ten.
 
 ### Do something outside, once
 

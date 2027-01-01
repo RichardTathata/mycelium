@@ -1,52 +1,45 @@
-# Security Policy
+# Security policy
 
-## Reporting a Vulnerability
+## Report a weakness
 
-**Do not open a public GitHub issue for security vulnerabilities.** Public disclosure before
-a fix is available puts all Mycelium users at risk.
+**Please do not open a public issue.** Everybody who runs Mycelium would be at risk until it is mended. Write to us instead:
 
-Instead, send a private report to:
+**security@mycelium.dev** (or richard.nicholson64@protonmail.com until a dedicated address is configured)
 
-**security@mycelium.dev** (or richard.nicholson64@protonmail.com until a dedicated address
-is configured)
+Say, as far as you can:
 
-Include:
-- A description of the vulnerability and its potential impact
-- Steps to reproduce or a proof-of-concept (even partial)
-- The version or commit where you observed the issue
+- what is wrong, and what somebody could do with it;
+- how to see it, in steps or with a small program. A part of it is enough;
+- which release or commit you looked at.
 
-## Response commitments
+| We | Within |
+|---|---|
+| answer that we have it | 48 hours |
+| say what is affected, and how badly | 5 working days |
+| publish a mend, or a way to live with it | 30 days if it is critical, 90 days otherwise |
+| publish an advisory | at a time that we agree with you |
 
-| Milestone | Target |
-|-----------|--------|
-| Acknowledge receipt | 48 hours |
-| Confirm scope and severity | 5 business days |
-| Release patch or mitigation | 30 days (critical), 90 days (medium/low) |
-| Public CVE / advisory | Coordinated with reporter |
+If we cannot keep a date, we tell you so, and why.
 
-If a timeline cannot be met we will notify you promptly and explain why.
+## What belongs here
 
-## Scope
+- the library `mycelium` (`src/`);
+- what goes between nodes: its form, TLS, and the signatures;
+- who gets in and who may do what, at the gateway and where the work runs;
+- keys: how they are made, used and checked;
+- how a release is built, and its proof of origin (`.github/workflows/release.yml`).
 
-**In scope:**
-- The `mycelium` Rust library (`src/`)
-- Wire protocol security (framing, TLS handshake, Ed25519 signing)
-- Authentication and authorisation in the HTTP gateway
-- Cryptographic primitives (key generation, signing, verification)
-- The release workflow and its build provenance (`.github/workflows/release.yml`)
+What does not:
 
-**Out of scope:**
-- Demo credentials in `examples/` (e.g., `postgresql://pipeline:pipeline@...` in the
-  fluid_pipeline Docker Compose — these are intentional local-only demo credentials)
-- Vulnerabilities in third-party dependencies (report those upstream; we will pull fixes
-  into Mycelium promptly when they are available)
-- Denial-of-service via resource exhaustion in a test/dev cluster
+- the passwords in `examples/`. They are for a demonstration on your own machine;
+- a weakness in a library that we use. Report it there. We take the mend as soon as there is one;
+- making a test cluster slow by flooding it.
 
-## Verifying a release
+Some limits are known and written down: see [the threat model](docs/threat-model.md) and [what is proven](docs/operations/what-is-proven.md). If you can do more than these pages say, we want to know.
 
-From the first tag cut after security-operations SO3, every release tarball, `SHA256SUMS` and the container image
-carry a GitHub artifact attestation (SLSA v1 build provenance, signed keyless through Sigstore and logged in the public
-Rekor log), which the release workflow verified before it attached the file:
+## Check a release
+
+Every program archive, the list of checksums and the container image carry a proof of where they were built (SLSA build provenance, signed through Sigstore). Put the release in the place of `NEW`:
 
 ```bash
 ID="https://github.com/RichardTathata/mycelium/.github/workflows/release.yml@refs/tags/vNEW"
@@ -54,14 +47,11 @@ gh attestation verify mycelium-NEW-linux-x86_64.tar.gz --repo RichardTathata/myc
 gh attestation verify oci://ghcr.io/richardtathata/mycelium:NEW --repo RichardTathata/mycelium --cert-identity "$ID" --deny-self-hosted-runners
 ```
 
-`--cert-identity` is exact (workflow file and tag); gh's `--signer-workflow` is a prefix match and would also admit a
-workflow whose path merely starts with `release`.
+Use `--cert-identity`, and not `--signer-workflow`. The second compares only the beginning of the name, and would also take a workflow with a longer one.
+[How to check without a network, or with `cosign`](RELEASING.md#8-publish-the-github-release).
 
-The offline and `cosign` forms are in [`RELEASING.md` § 8](RELEASING.md#8-publish-the-github-release). A release asset
-that fails verification, or that verifies as built by any workflow other than `release.yml` or from any ref other than
-its `refs/tags/v…` tag, is a vulnerability: report it as above.
+If this fails for a file from our releases, or names another workflow or something other than a release tag, that is a weakness. Report it as above.
 
-## Credit
+## Thanks
 
-We are happy to acknowledge security reporters in the release notes and CHANGELOG unless
-you prefer to remain anonymous. Please let us know your preference when you report.
+We name those who report a weakness in the release notes, if they wish. Tell us when you write.
