@@ -68,8 +68,9 @@ logs and two primaries are in [`tests/board_stores.rs`](../../mycelium-blackboar
   log. So use a mirror, a log, or both.
 - **A primary that is back does not hide what its mirror has.** Before it opens it makes a pass over the mirrors in sight, also when its log was lost, or is older, so
   no acked fact comes back. One whose log was damaged lets a mirror that lost nothing serve, and the status says that its last changes may be lost.
-- **Two primaries become one**, whether a partition made them or a slow start. No fact is lost, and what one of them acked stays acked. Until they
-  meet, a fact can be claimed at both, and after a partition, or after the death of a primary whose last acks its mirror did not have, both claimers were told that their ack is accepted: both did the work. Nothing is
+- **Two primaries become one**, whether a partition made them or a slow start. No fact is lost, and what one of them acked stays acked. **Until they
+  meet, a fact can be claimed at both**, also for a moment when two begin to serve at once. So work that must not run twice carries the fact's id to the place that can
+  refuse a second one: a [destination that keeps it](destination-commit.md), or a receiver that knows what it has done. After a partition, or after the death of a primary whose last acks its mirror did not have, both claimers can have been told that their ack is accepted: both did the work. Nothing is
   dropped, as a fact is never changed after it was posted. (Two contents under one id, which takes a machine that was copied while it ran, are
   reported as a `Conflict` and counted: `facts_dropped()`, `mycelium_blackboard_conflicts_total`.)
 - **A change of the primary takes about 13 s after a death, and well under a second after a stop**, with `cap_refresh` at 3 s; on a busy machine up to some 20 s. Calls

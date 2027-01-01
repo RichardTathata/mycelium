@@ -233,6 +233,17 @@ async fn an_item_that_nobody_had_cannot_be_finished() {
     s.queues.doors(&s.store, &Doors::Open); // as after a change of the primary
     s.ack(next);
     assert_eq!(s.counts("t"), (0, 0, 0));
+    // put here and handed out by another store that served too: its lease came here, and may have run out
+    for lapsed in [false, true] {
+        let at = s.put("u", None, "y");
+        let ticket = s.store.waiting().into_iter().map(|w| w.0).find(|t| t.at == at).unwrap();
+        s.store.lease(&ticket, if lapsed { 10 } else { 60_000 }).unwrap();
+        if lapsed {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            assert_eq!(s.queues.lapse(&s.store), [at]);
+        }
+        s.ack(at);
+    }
 }
 
 #[tokio::test]

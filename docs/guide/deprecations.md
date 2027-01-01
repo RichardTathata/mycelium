@@ -13809,9 +13809,11 @@ either: 3.0 refuses it by name and leaves it as it is, also where all its work i
 
 **What you do, for each space:**
 
-1. Stop the producers. Let the workers drain it with 2.x, until `depth()` shows nothing queued and nothing in flight at any stage.
+1. Stop the producers. Let the workers drain it with 2.x, until **every node** of `GET /gateway/tuple/overview` shows `depth` 0 and `inflight` 0 at every stage, the secondaries too.
+   `depth()` asks the primary alone, and a secondary can hold work that the primary does not know of. What to do with that, and how to tell whether it was done:
+   [the steps](../operations/companions.md#upgrading-from-2x).
 2. Stop all its nodes. 2.x and 3.0 nodes never share a space: 3.0 does not speak 2.x at all.
-3. Move each 2.x log file aside, with its `.lock`. `wal_path` is now **a folder**, made at the start; the path may stay the same once the file is gone.
+3. Move each 2.x log file aside, with its `.lock`, and **keep it**: 2.x can still read it, and 3.0 cannot. `wal_path` is now **a folder**, made at the start; the path may stay the same once the file is gone.
 4. Start the 3.0 nodes, and the clients with the 3.0 packages. For the first start set `start_empty`, or the primary may wait up to 20 s for a store that
    holds something.
 5. **A capability policy on `tuple/{ns}.primary` says nothing in 3.0.** Set it again on `tuple/{ns}.store`, in the signed form if it was signed. Until then each store
@@ -13832,7 +13834,8 @@ either: 3.0 refuses it by name and leaves it as it is, also where all its work i
 
 - `cap_refresh` is 3 s by default, before 10 s. A mirror serves about 13 s after its primary died, and at once after a `shutdown()`. Calls wait meanwhile.
 - **Two primaries become one.** A `complete` that was accepted can be dropped there, if another worker completed the same item at the other primary. Both
-  were told that theirs is accepted. It is logged as a `Conflict` and counted.
+  were told that theirs is accepted. It is logged as a `Conflict` and counted. Until they meet, an item can be handed out at both, as in 2.x: work that must not run twice carries
+  the item's id to the place that can refuse a second one ([the page](../features/tuple-space.md#what-it-guarantees-and-what-it-does-not)).
 - **A log is bound to its space, not to its fleet.** A folder that is copied to another fleet's node, under the same space, is opened there: a space is often made
   before its node knows its fleet. The node logs its fleet when the store starts (`it runs in this fleet`).
 - A primary that starts again takes in what its mirrors hold before it opens. A configured primary that finds another serving mirrors that one.
@@ -13862,7 +13865,7 @@ either: 3.0 refuses it by name and leaves it as it is, also where all its work i
 **Will the compiler tell me?** **Yes** for the types, the settings and the methods, in Rust and TypeScript. **No** for Python, for a stored number, for a
 tool that reads `{ns}.primary` or the metrics, nor for work left in a 2.x queue.
 
-- ***Check:*** before you stop 2.x, `GET /gateway/tuple/depth` shows `depth` 0 and `inflight` 0 at every stage. After the start one node's
+- ***Check:*** before you stop 2.x, `GET /gateway/tuple/overview` shows `depth` 0 and `inflight` 0 at every stage of every node. After the start one node's
   overview has `store.stand` `serving`, and the others `mirror`.
 - **Code:** `mycelium-tuple-space/src/` (`lib.rs`, `queues.rs`, `rpc.rs`, `http.rs`), `src/item_ledger/`, `mycelium-effects/src/tuple_consumer.rs`. Tests:
   `mycelium-tuple-space/tests/stores.rs`, `an_id_of_another_form_is_refused_by_name`.
@@ -13872,8 +13875,9 @@ tool that reads `{ns}.primary` or the metrics, nor for work left in a 2.x queue.
 **The board must be empty before the upgrade, or its facts posted again after it.** No log of 2.x is read: 3.0 refuses it by name and leaves it as it is. Facts get
 new ids, so what you keep elsewhere under a 2.x id names nothing any more.
 
-**What you do, for each board:** as for a [tuple space](#301-the-tuple-space-stands-on-the-item-ledger-300-1176-1181). Stop those who post, claim and ack until
-`depth()` shows `available` 0 and `inflight` 0, stop all nodes, move each log file and its `.lock` aside, and start the 3.0 nodes and clients. Facts that are
+**What you do, for each board:** as for a [tuple space](#301-the-tuple-space-stands-on-the-item-ledger-300-1176-1181). Stop those who post, and let
+the 2.x workers claim and ack until `depth()` shows `available` 0 and `inflight` 0, and stop all nodes. That is the primary's view alone, and a board shows no other: so start each former secondary once more with 2.x, alone, on a copy of its
+log, and ask it for its `depth` ([the steps](../operations/companions.md#upgrading-from-2x)). Move each log file and its `.lock` aside, keep them, and start the 3.0 nodes and clients. Facts that are
 only read, and that nobody will ack: `read` them with 2.x, and `post` them again with 3.0. **A capability policy on `blackboard/{ns}.primary` says nothing in 3.0:** set it again on
 `blackboard/{ns}.store`. Until then each store logs a warning with the policy's name, and every node may serve.
 
@@ -13895,6 +13899,7 @@ only read, and that nobody will ack: `read` them with 2.x, and `post` them again
 **What changes in running:** as in §301 for `cap_refresh`, the takeover, two primaries that become one, the start of a primary, and the advertisement, which is
 `blackboard/{ns}.{life}.store`. And for the board:
 
+- Until two primaries have met, a fact can be claimed at both, as in 2.x. Work that must not run twice carries the fact's id to the place that can refuse a second one.
 - **Calls wait for a primary**, for ten `cap_refresh`; before, they failed at once with `NoProvider`. `depth` still does.
 - A claim goes with the role when the primary is stopped; before, the fact could be claimed again at once.
 - An ack after the claim's time was up is taken, if nobody else has acked the fact; before, it was refused. Where another holds the fact at that moment both did the
