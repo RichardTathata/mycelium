@@ -14,6 +14,9 @@ use tokio::sync::watch;
 pub const REACH: &str = "reach";
 /// A node that is asked whether it can be reached has this long.
 const REACH_MS: u64 = 2_000;
+/// For this long after a look the node that it found is asked without another look, which reads every advertisement of the namespace. One that
+/// serves no more says so, and one that is gone does not answer: either ends it.
+const LOOK_COUNTS_MS: u64 = 250;
 /// Between two looks for a node that serves: from, and to.
 const BACKOFF_MS: (u64, u64) = (20, 500);
 
@@ -53,8 +56,8 @@ pub struct Caller {
     agent: Arc<GossipAgent>,
     namespace: String,
     name: String,
-    /// The node on another address that answered last.
-    reached: Mutex<Option<NodeId>>,
+    /// The node on another address that answered last, and until when a look that found it counts.
+    reached: Mutex<Option<(NodeId, u64)>>,
     closed: AtomicBool,
 }
 
@@ -72,7 +75,11 @@ impl Caller {
     pub async fn call(&self, to: &NodeId, op: &str, request: Bytes, within: Duration) -> Result<Bytes, RpcError> {
         let message: Arc<str> = format!("{}.{}.{op}", self.namespace, self.name).into();
         let answer = self.agent.service().rpc_call(to.clone(), message, request, within).await;
-        *self.reached.lock() = answer.is_ok().then(|| to.clone());
+        let mut reached = self.reached.lock();
+        match &*reached {
+            Some((node, _)) if node == to && answer.is_ok() => {}
+            _ => *reached = answer.is_ok().then(|| (to.clone(), 0)),
+        }
         answer
     }
 
@@ -110,22 +117,40 @@ impl Search<'_> {
 
     /// The node to ask. `None`: none that can be reached is known, which [`missed`](Self::missed) takes as `Moved(None)`.
     pub async fn next(&mut self) -> Option<At> {
-        self.follows = self.told.is_some();
-        let node = self.told.take().or_else(|| self.server())?;
         let caller = self.caller;
+        self.follows = self.told.is_some();
+        // a store of this node's own knows better
+        if self.doors.is_none() && !self.follows
+            && let Some((node, until_ms)) = &*caller.reached.lock()
+            && super::store::now_ms() < *until_ms
+        {
+            return Some(At::There(node.clone()));
+        }
+        let node = self.told.take().or_else(|| self.server())?;
         if node == *caller.agent.node_id() {
             return Some(At::Here);
         }
         // a direct route: without it a request to a node that is no active peer is relayed through the fleet
         caller.agent.connect_peer(node.clone());
-        if caller.reached.lock().as_ref() != Some(&node) {
+        if caller.reached.lock().as_ref().is_none_or(|r| r.0 != node) {
             caller.call(&node, REACH, Bytes::new(), Duration::from_millis(REACH_MS)).await.ok()?;
+        }
+        if !self.follows
+            && let Some((reached, until_ms)) = &mut *caller.reached.lock()
+            && *reached == node
+        {
+            *until_ms = super::store::now_ms() + LOOK_COUNTS_MS;
         }
         Some(At::There(node))
     }
 
     /// It was not done there. `Ok`: look again.
     pub async fn missed(&mut self, moved: Option<Option<NodeId>>) -> Result<(), GaveUp> {
+        if moved.is_some()
+            && let Some((_, until_ms)) = &mut *self.caller.reached.lock()
+        {
+            *until_ms = 0;
+        }
         if let Some(Some(node)) = &moved
             && !self.follows
         {
@@ -164,4 +189,38 @@ macro_rules! ask_who_serves {
             }
         }
     }};
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::GossipConfig;
+
+    /// What a look found is asked without another one for a moment; "not me" and an answer that does not come each end that at once.
+    #[tokio::test]
+    async fn what_a_look_found_counts_until_it_is_denied() {
+        let id = |port| NodeId::new("127.0.0.1", port).unwrap();
+        let [me, other] = [id(crate::test_util::alloc_port()), id(crate::test_util::alloc_port())];
+        let mut config = GossipConfig::default();
+        config.bind_address = "127.0.0.1".into();
+        config.bind_port = me.to_socket_addr().port();
+        let agent = Arc::new(GossipAgent::new(me, config));
+        agent.start().await.unwrap();
+        // nobody is advertised, so a look finds nobody
+        let caller = Caller::new(Arc::clone(&agent), "shop", "orders");
+        let wait = Duration::from_secs(5);
+        let found = || *caller.reached.lock() = Some((other.clone(), u64::MAX));
+        assert_eq!(caller.search(None, wait).next().await, None);
+        found();
+        let mut search = caller.search(None, wait);
+        assert_eq!(search.next().await, Some(At::There(other.clone())));
+        search.missed(Some(None)).await.unwrap();
+        assert_eq!(search.next().await, None, "it said that it does not serve");
+        found();
+        assert!(caller.call(&other, "put", Bytes::new(), Duration::from_millis(50)).await.is_err());
+        assert_eq!(caller.search(None, wait).next().await, None, "it did not answer");
+        *caller.reached.lock() = Some((other.clone(), 0));
+        assert_eq!(caller.search(None, wait).next().await, None, "the look is too long ago");
+        agent.shutdown().await;
+    }
 }

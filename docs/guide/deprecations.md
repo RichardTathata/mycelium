@@ -13838,6 +13838,10 @@ either: 3.0 refuses it by name and leaves it as it is, also where all its work i
 - An ack or a `complete` after the worker's time was up is taken, if nobody else has finished the item; before, it was refused. Where another worker holds the
   item at that moment both did the work: the first finish counts, and the second is answered `NotFound` (HTTP 404). An item that no worker has had is refused as before, unless it came from the log or
   from another node, which cannot say whether somebody had it.
+- A caller asks the node that served it last for up to 250 ms before it looks again who serves. A policy that was changed, or a member that was removed, reaches it that much
+  later. A node that is asked and does not serve says so, at every call; whether the policy admits it, it does not check.
+- **The processor time an item takes** is about what it was, or less, and does not grow with what waits: 190 to 220 µs for a `put`, a `take` and an `ack` by way of a third node, at the primary, its
+  mirror and the client together, with 200 bytes an item and with or without a log, for an empty space and for one of 100,000 items. 2.x took 235 to 350 µs. (Release build, Apple M2 Max, runs of 12 to 15 s, on a busy machine.)
 - After a change of the primary a lane is in the order of the items' first `put`. What a worker had at a clean stop is queued again when its lease ends.
 - `wal_path` is a folder of the store's own: one that holds other files and no log is refused, and nothing in it is changed.
 - An item too large for a message is refused also where the space has no mirror.
