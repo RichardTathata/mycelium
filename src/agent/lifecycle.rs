@@ -692,6 +692,10 @@ impl GossipAgent {
     /// `guard` does not own and undo. Returns what [`Self::start_commit`] needs.
     async fn start_prepare(&self, guard: &mut StartGuard<'_>) -> Result<Prepared, GossipError> {
         self.preflight()?;
+        #[cfg(feature = "gateway")]
+        if let Some(why) = super::gateway_caller::issuer_of_another_node(&self.config, &self.node_id) {
+            tracing::warn!("start: {why}");
+        }
         // The bind address and the node id, checked with the rest of the configuration — before the state or the
         // boundary is touched (#1069's review, finding 5).
         let bind_ip: IpAddr = self.config.bind_address.parse().map_err(|e| {

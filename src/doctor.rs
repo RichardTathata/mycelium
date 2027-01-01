@@ -116,7 +116,7 @@ pub struct Doctor {
     pub confinement: Option<ConfinementReport>,
     pub persistence: Option<Persistence>,
     /// What `start()` would warn about in the configuration as a whole, though it would start: an audit log with neither `[persistence]` nor a
-    /// peer to find it with after a restart. In the JSON form, `warnings`.
+    /// peer to find it with after a restart; a gateway whose `gateway_identity_issuer` is another node's id. In the JSON form, `warnings`.
     pub warnings: Vec<String>,
     /// When the certificate a start would run with ends (`tls`): absent where a start would make the node its first one.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -269,6 +269,8 @@ fn run_inner(config_path: Option<&Path>, attach: Option<Attach<'_>>) -> Doctor {
     };
     #[cfg(feature = "compliance")]
     d.warnings.extend(crate::agent::audit_start::no_memory(&cfg, &node).map(str::to_string));
+    #[cfg(feature = "gateway")]
+    d.warnings.extend(crate::agent::gateway_caller::issuer_of_another_node(&cfg, &node));
     #[cfg(feature = "tls")]
     if let Some(ends_ms) = cfg.tls.as_ref().and_then(|tls| mycelium_core::tls::configured_certificate_end(tls, &node)) {
         use crate::agent::renewal::{days_left, End};

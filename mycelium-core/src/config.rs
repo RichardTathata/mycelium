@@ -2097,7 +2097,8 @@ pub struct GossipConfig {
     /// `token:{issuer}/…` for bearer tokens, and the `via` a provider sees. `None` (default) = this
     /// node's id, so two gateways never mint the same identity by accident. Set the **same** value on
     /// gateways that deliberately share one identity namespace (a load-balanced pair with identical
-    /// token tables). OIDC principals are qualified by the IdP issuer instead. Env:
+    /// token tables), and a name, not a node's address: a provider takes an issuer that is a node's id from that node alone.
+    /// OIDC principals are qualified by the IdP issuer instead. Env:
     /// `GOSSIP_GATEWAY_IDENTITY_ISSUER`.
     #[serde(default)]
     pub gateway_identity_issuer: Option<String>,

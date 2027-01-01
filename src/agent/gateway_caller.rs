@@ -118,6 +118,29 @@ pub fn legacy_token_principal(issuer: &str) -> String { format!("token:{issuer}/
 pub fn positional_token_principal(issuer: &str, index: usize) -> String { format!("token:{issuer}/#{index}") }
 /// The principal of a `gateway_named_tokens` entry: `token:{issuer}/{name}`.
 pub fn named_token_principal(issuer: &str, name: &str) -> String { format!("token:{issuer}/{name}") }
+/// The node a token principal is of: `token:{node}/…` where the issuer is a node's id, as it is by default. `None` for any other
+/// principal, and for an issuer that is a name (`gateway_identity_issuer`), which says nothing of the node it comes from.
+fn token_issuer_node(principal: &str) -> Option<NodeId> {
+    principal.strip_prefix("token:")?.split('/').next()?.parse().ok()
+}
+
+/// The name of [`CallerError::TokenOfAnotherGateway`].
+pub(crate) const TOKEN_OF_ANOTHER_GATEWAY: &str = "token_of_another_gateway";
+
+/// What a gateway says at its start, and `mycelium doctor` before it, whose `gateway_identity_issuer` is another node's id: each provider
+/// refuses what it sends for a token.
+#[cfg(feature = "gateway")]
+pub(crate) fn issuer_of_another_node(config: &crate::config::GossipConfig, node: &NodeId) -> Option<String> {
+    config.http_port?;
+    let issuer = config.gateway_identity_issuer.as_deref()?;
+    let of: NodeId = issuer.parse().ok()?;
+    (of != *node).then(|| format!(
+        "gateway_identity_issuer = \"{issuer}\" is another node's id, and this node is {node}: a provider refuses what this gateway sends for a \
+         token ({TOKEN_OF_ANOTHER_GATEWAY}), since only {issuer} vouches for its own. Give it a name that is no node's address, the same one on \
+         each gateway that shares its tokens, or leave it out"
+    ))
+}
+
 /// The principal of a `gateway_consent_principals` entry (identity-and-lifecycle I7): `consent:{issuer}/{name}` — the
 /// principal a consent certificate `mycelium-consent://{issuer}/{name}` names. It decides grants and presents no bearer.
 #[cfg(all(feature = "gateway", feature = "tls"))]
@@ -273,6 +296,15 @@ pub enum CallerError {
         /// The signature-verified sender of the frame.
         sender: NodeId,
     },
+    /// The envelope names a token of one node (`token:{node}/…`) and comes from another. Only the node that checked a token
+    /// vouches for it, so this is a member that names somebody else's client, or a gateway whose `gateway_identity_issuer` is
+    /// another node's id.
+    TokenOfAnotherGateway {
+        /// The node whose token the envelope names.
+        issuer: NodeId,
+        /// The signature-verified sender of the frame.
+        sender: NodeId,
+    },
     /// This node has a `tls` identity (the mesh is authenticated) and the envelope is unsigned.
     Unsigned,
     /// The signer is not a key this node trusts for `via` (never learned, or revoked).
@@ -335,6 +367,7 @@ impl CallerError {
         match self {
             CallerError::Malformed(_) => "malformed",
             CallerError::ViaMismatch { .. } => "via_mismatch",
+            CallerError::TokenOfAnotherGateway { .. } => TOKEN_OF_ANOTHER_GATEWAY,
             CallerError::Unsigned => "unsigned",
             CallerError::UnknownSigner => "unknown_signer",
             CallerError::BadSignature => "bad_signature",
@@ -378,6 +411,12 @@ impl std::fmt::Display for CallerError {
             CallerError::ViaMismatch { claimed, sender } => {
                 write!(f, "caller context names gateway {claimed} but the frame came from {sender}")
             }
+            CallerError::TokenOfAnotherGateway { issuer, sender } => write!(
+                f,
+                "caller context names a token of {issuer}, and {sender} sent it: only the gateway that checked a token vouches for it. \
+                 If {sender} is a gateway of yours, its `gateway_identity_issuer` is another node's id: give it a name that is no node's \
+                 address, the same one on each gateway that shares its tokens"
+            ),
             CallerError::Unsigned => f.write_str("caller context is unsigned on an authenticated mesh"),
             CallerError::UnknownSigner => f.write_str("caller context signer is not a trusted key for the gateway"),
             CallerError::BadSignature => f.write_str("caller context signature does not verify"),
@@ -1923,6 +1962,14 @@ fn verify_at(ctx: &TaskCtx, req: &RpcRequest, now_ms: u64) -> Result<Option<Gate
         }
         _ => return Err(CallerError::ClientSignature("client_signature_malformed")),
     };
+
+    // A token is checked by one gateway, and that one vouches for it: any member can sign an envelope that names it. A client's own
+    // signature changes nothing here: no certificate names a node's id as the issuer (`tls::valid_client_segment`).
+    if let Some(issuer) = token_issuer_node(&env.p)
+        && issuer != via
+    {
+        return Err(CallerError::TokenOfAnotherGateway { issuer, sender: via });
+    }
 
     // Identity-and-lifecycle I5: the OIDC user's exchanged token, or its absence on an action.
     let exchanged = exchanged_token_at(ctx, req, &env, &attestation, now_ms)?;

@@ -746,7 +746,7 @@ pub(crate) fn pre_execution_refusal(bytes: &[u8]) -> Option<String> {
         return None;
     }
     let reason = v["error"]["data"]["reason"].as_str()?;
-    (reason.starts_with("client_signature_") || reason.starts_with("client_key_") || reason == "stale" || reason == "unknown_signer")
+    (reason.starts_with("client_signature_") || reason.starts_with("client_key_") || reason == "stale" || reason == "unknown_signer" || reason == gateway_caller::TOKEN_OF_ANOTHER_GATEWAY)
         .then(|| reason.to_string())
 }
 

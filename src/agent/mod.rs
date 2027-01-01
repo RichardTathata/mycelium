@@ -43,6 +43,8 @@ mod overlay_consistent;
 mod overlay_reliable;
 pub(crate) mod rpc;
 pub(crate) mod gateway_caller;
+#[cfg(all(test, feature = "gateway", feature = "tls"))]
+mod token_gateway_tests;
 /// The probes `mycelium test --faults` drives against a built fleet (adopter-surface X6). Its `revoke` class
 /// rotates a node on compromise, which `compliance` provides, so the probes exist under the same gate.
 #[cfg(all(feature = "tls", feature = "compliance"))]

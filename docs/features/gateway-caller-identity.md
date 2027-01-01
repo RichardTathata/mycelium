@@ -26,7 +26,7 @@ It is on by default in a build with `gateway`; it is signed in a build with `tls
   [refused at load](../reference/configuration.md#gateway_caller_profile).
 - [`gateway_identity_issuer`](../reference/configuration.md#gateway_identity_issuer): the issuer that qualifies this
   gateway's token principals; without it, the gateway's node id, so two gateways never mint the same identity by
-  accident.
+  accident. For gateways that share their tokens, set one name on each, and not a node's address: a provider takes such an issuer from that node alone.
 - [`tls`](../reference/configuration.md#tls): the identity the context is signed with.
 - In a provider, [`request_principal`](../../src/agent/gateway_caller.rs) reads the caller and
   [`request_authorized`](../../src/agent/gateway_caller.rs) (`compliance`) checks it against an allow-list.
@@ -54,6 +54,10 @@ one of three questions. The end-to-end run is a test in
   provider refuses it (`misaddressed`), the same one refuses it a second time (`replayed`), another fleet refuses it
   even under a key it trusts (`bad_signature`), and one that names no provider or carries no id is `malformed`. The first two are dropped without an
   answer and counted (`caller_envelopes_replayed` on `GET /stats`).
+- **A token counts only from the gateway that checked it**, where its issuer is a node's id, as by default: a provider refuses
+  `token:{node}/…` from any other node (`token_of_another_gateway`), before anything runs. **Not built:** the same
+  for an issuer that is a name, for `oidc:`, `federation:` and `anonymous`: these a provider takes from any member ([what is proven](../operations/what-is-proven.md#key-less-principal-is-bound-to-its-gateway)). Tests:
+  [`token_gateway_tests.rs`](../../src/agent/token_gateway_tests.rs).
 - **The gateway sends only to a provider whose promise it has seen** (#802, [§115](../guide/deprecations.md)). The
   provider promises what it enforces by publishing its marker before it advertises work; the gateway judges only what
   it holds. Gossip can deliver a provider's `tools/` or `cap/` entry before its marker, so until the marker arrives

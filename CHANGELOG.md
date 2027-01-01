@@ -28,6 +28,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   environment (`GOSSIP_GATEWAY_CALLER_PROFILE`) still names `legacy` does not start, and says what replaced it;
   `secure` starts and is logged as having no effect. A provider allow-list that named the gateway node to admit those
   clients must list their principals; a companion's peer still sees the gateway node (§261, *Not covered*).
+- **Breaking: a token's name counts only from the gateway that checked the token.** A provider refuses a caller context that names
+  another node's token, `token_of_another_gateway`. A gateway whose `gateway_identity_issuer` is another
+  node's id is told so at its start and by `mycelium doctor`. ***Check:*** `gateway_identity_issuer` on your gateways: a name, and no node's address.
 - **`consensus_votes_to_proposer` and the unbound second vote** (2026-12-25, #874, `deprecations.md` §262). A
   phase-2 vote always goes where the default since 2.44.0 sent it: to the proposer for a `Cluster` or `Groups` proposal
   and for a verified electorate a route can carry, at the group's scope otherwise. **A configuration file or an
