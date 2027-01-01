@@ -92,6 +92,10 @@ each may use. The build needs the features `tls` and `a2a`.
   them on the way can take the partner's place ([federation](../features/federation.md)).
 - **Limitation:** a line that fails while a booking is under way. The caller is then told that the outcome is not known
   ([federation in operation](../operate/federation-in-operation.md)).
+- **Limitation:** a call that somebody copied. Until it expires, it can be used once more at another gateway of the bank, or
+  after a restart ([federation in operation](../operate/federation-in-operation.md#limitations)).
+- **Limitation:** many calls at once. `CallPolicy::default()` sets no limit on a partner's calls at the same time; set
+  `max_in_flight_per_partner` ([federation in operation](../operate/federation-in-operation.md)).
 - **Limitation:** two fleets on a real network. A test with two meshes in Docker cuts the link between them and checks that
   they never merge ([what is proven](../operations/what-is-proven.md)).
 
@@ -204,7 +208,8 @@ edge.revoke(&kitchen);
 let refused = to_the_bank.call("delivery/book", "two crates, Monday", Repeatability::AtMostOnce).await;
 ```
 
-It holds from the next call on, and the kitchen does not have to agree.
+It holds from the next call on, and the kitchen does not have to agree. It is held in memory: also take the partner out of the
+program, or it is back after a restart.
 
 ## What to try next
 
