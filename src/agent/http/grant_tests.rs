@@ -75,7 +75,7 @@ fn stamp_ahead(from: &GossipAgent, key: &str) {
 
 /// How far the clock that orders `n`'s writes is ahead of its wall clock: what a stamp from elsewhere moves.
 fn ahead_ms(n: &GossipAgent) -> u64 {
-    mycelium_core::hlc::physical_ms(n.task_ctx.hlc.current()).saturating_sub(mycelium_core::sim_seam::wall_now_ms())
+    mycelium_core::hlc::physical_ms(n.task_ctx.hlc.tick()).saturating_sub(mycelium_core::sim_seam::wall_now_ms())
 }
 
 async fn node_with(http_port: u16, opts: Opts) -> (Arc<GossipAgent>, std::path::PathBuf, Arc<AtomicUsize>) {
@@ -2459,6 +2459,7 @@ async fn a_members_stamp_does_not_stop_work_under_a_standing_mandate() {
     n.shutdown().await;
     let _ = std::fs::remove_dir_all(&cert_dir);
     assert_eq!(before, (true, false, 0));
+    assert!(ahead > 1_000, "the premise: the stamps came, and moved the clock that orders writes, by {ahead} ms");
     assert!(refused == 0 && !cancelled, "refused {refused} of 100, the work stopped: {cancelled}");
 }
 
