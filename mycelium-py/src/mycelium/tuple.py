@@ -52,7 +52,7 @@ class TupleBackpressureError(Exception):
 
 
 class TupleNotFoundError(Exception):
-    """Unknown item id — already acked, expired back to the queue, or never existed."""
+    """The item is not at that hop: it was completed or acked, here or by another worker that had it, or never existed."""
 
 
 class TupleSpace(PoolOwner):
@@ -81,8 +81,9 @@ class TupleSpace(PoolOwner):
         *,
         backpressure: str = "raise",          # "raise" | "block"
         backpressure_timeout_secs: float = 30.0,
-    ) -> int:
-        """Write an item to ``stage``. Returns the item id.
+    ) -> str:
+        """Write an item to ``stage``. Returns the item's id,
+        a string: ``{32 hexadecimal digits}.{hop}``.
 
         ``backpressure="raise"``: raises :class:`TupleBackpressureError`
         immediately when the primary is saturated.
@@ -102,7 +103,7 @@ class TupleSpace(PoolOwner):
                 await asyncio.sleep(delay)
                 delay = min(delay * 2, 5.0)
 
-    async def _put_once(self, stage: str, payload: bytes) -> int:
+    async def _put_once(self, stage: str, payload: bytes) -> str:
         async with self._pool.asy() as c:
             r = await c.post("/gateway/tuple/put", json={
                 "ns": self._ns,
@@ -113,14 +114,14 @@ class TupleSpace(PoolOwner):
             retry_ms = int(float(r.headers.get("Retry-After", "1")) * 1000)
             raise TupleBackpressureError(retry_ms)
         raise_for_refusal(r)
-        return int(r.json()["id"])
+        return str(r.json()["id"])
 
     # ── Worker API ───────────────────────────────────────────────────────────
 
     async def take(
         self, stage: str, timeout_secs: float = 30.0,
         *, correlation: Optional[str] = None, parent: Optional[str] = None,
-    ) -> tuple[int, bytes]:
+    ) -> tuple[str, bytes]:
         """Blocking claim. Returns ``(item_id, payload)``.
 
         ``correlation`` and ``parent`` (adopter-surface Y11) ride in the body's ``_meta``: read only when an
@@ -147,11 +148,11 @@ class TupleSpace(PoolOwner):
             raise TimeoutError(f"no item on stage {stage!r} within {timeout_secs}s")
         raise_for_refusal(r)
         body = r.json()
-        return int(body["id"]), base64.b64decode(body["payload_b64"])
+        return str(body["id"]), base64.b64decode(body["payload_b64"])
 
     # ── Keyed-exact-match rendezvous (M13 — fan-in joins) ─────────────────────
 
-    async def put_keyed(self, stage: str, key: str, payload: bytes) -> int:
+    async def put_keyed(self, stage: str, key: str, payload: bytes) -> str:
         """Put ``payload`` on ``stage`` under correlation ``key`` (M13). Claimed
         only by a matching :meth:`take_by_key` — the two-stream rendezvous ("an
         invoice AND its matching purchase order"). Returns the item id."""
@@ -166,12 +167,12 @@ class TupleSpace(PoolOwner):
             retry_ms = int(float(r.headers.get("Retry-After", "1")) * 1000)
             raise TupleBackpressureError(retry_ms)
         raise_for_refusal(r)
-        return int(r.json()["id"])
+        return str(r.json()["id"])
 
     async def take_by_key(
         self, stage: str, key: str, timeout_secs: float = 30.0,
         *, correlation: Optional[str] = None, parent: Optional[str] = None,
-    ) -> tuple[int, bytes]:
+    ) -> tuple[str, bytes]:
         """Blocking keyed claim (M13): claims the oldest item on ``stage`` whose
         correlation key is ``key``, or parks until one arrives. Returns
         ``(item_id, payload)``; raises :class:`TimeoutError` on timeout. ``timeout_secs``
@@ -189,13 +190,18 @@ class TupleSpace(PoolOwner):
             raise TimeoutError(f"no item keyed {key!r} on stage {stage!r} within {timeout_secs}s")
         raise_for_refusal(r)
         body = r.json()
-        return int(body["id"]), base64.b64decode(body["payload_b64"])
+        return str(body["id"]), base64.b64decode(body["payload_b64"])
 
-    async def complete(self, item_id: int, next_stage: str, payload: bytes) -> int:
+    async def complete(self, item_id: str, next_stage: str, payload: bytes) -> str:
         """Atomic pipeline advance: acks ``item_id`` AND puts ``next_stage``
-        in one WAL record — no crash window between stages. PREFERRED over
+        in one record of the log — no crash window between stages. PREFERRED over
         separate put + ack for every mid-pipeline transition. Returns the
-        new item id."""
+        item's id there: the same item, one hop further.
+
+        After a partition, or a primary that stalled, another worker may have
+        completed the same item too. Of two such results one is dropped, though
+        both callers were told that theirs is accepted; the node counts it as
+        ``results_dropped`` in ``GET /gateway/tuple/overview``."""
         async with self._pool.asy() as c:
             r = await c.post("/gateway/tuple/complete", json={
                 "ns": self._ns,
@@ -206,9 +212,9 @@ class TupleSpace(PoolOwner):
         if r.status_code == 404:
             raise TupleNotFoundError(f"unknown item id {item_id}")
         raise_for_refusal(r)
-        return int(r.json()["next_id"])
+        return str(r.json()["next_id"])
 
-    async def ack(self, item_id: int) -> None:
+    async def ack(self, item_id: str) -> None:
         """Terminal ack: last stage of a pipeline or explicit abandonment."""
         async with self._pool.asy() as c:
             r = await c.post("/gateway/tuple/ack", json={

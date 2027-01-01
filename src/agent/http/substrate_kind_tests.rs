@@ -25,7 +25,8 @@ fn alloc_port() -> u16 { crate::test_util::alloc_port() }
 fn b64(bytes: &[u8]) -> String { base64::engine::general_purpose::STANDARD.encode(bytes) }
 
 /// Kinds under the two prefixes that no list names: refused before anyone lists them.
-const UNLISTED: &[&str] = &["consensus.future", "consensus.", "sys.anything", "sys.", "sys.explain.v2"];
+const UNLISTED: &[&str] = &["consensus.future", "consensus.", "sys.anything", "sys.", "sys.explain.v2",
+                            "tuple.work.store", "blackboard.a.b.store"];
 
 /// The listed kinds outside the two prefixes: refused by name alone.
 const BY_NAME: &[&str] = &["invoke.bulk"];
@@ -34,7 +35,8 @@ const BY_NAME: &[&str] = &["invoke.bulk"];
 /// (application) kind no substrate receiver listens on. None may be refused.
 const LOOKALIKES: &[&str] = &["consensus", "Consensus.propose", "CONSENSUS.COMMIT", "consensusx.propose", "xconsensus.propose",
                               "sys", "Sys.explain", "system.explain", "sysx.explain", "repair.request", "rpc.results",
-                              "cap.invoke", "cap.invokes/text/echo", "invoke.bulks", "Invoke.bulk", "invoke"];
+                              "cap.invoke", "cap.invokes/text/echo", "invoke.bulks", "Invoke.bulk", "invoke",
+                              "shop.orders.store", "store", ".store"];
 
 const REPLY_KINDS: &[&str] = &[crate::signal::signal_kind::RPC_RESULT, crate::signal::signal_kind::BULK_RESULT];
 
@@ -42,7 +44,8 @@ const REPLY_KINDS: &[&str] = &[crate::signal::signal_kind::RPC_RESULT, crate::si
 const TOKEN: &str = "secret";
 
 /// A scoped token holding every scope the ten doors ask (`mesh:read`, `mesh:write`, `mesh:serve`, and
-/// `consensus:write` for `overlay/emit_reliable`) and nothing else — where the build has scoped tokens.
+/// `consensus:write` for `overlay/emit_reliable`) and those of the two companions whose stores talk (without them a store's message is
+/// refused for its family's scope first), and nothing else — where the build has scoped tokens.
 #[cfg(feature = "compliance")]
 const SCOPED: &str = "every-kind-door";
 
@@ -88,7 +91,7 @@ async fn node(cfg_edit: impl FnOnce(&mut GossipConfig)) -> (Arc<GossipAgent>, St
     cfg.health_check_max_jitter_ms = 50;
     cfg.gateway_auth_token = Some(TOKEN.into());
     #[cfg(feature = "compliance")]
-    cfg.gateway_scoped_tokens.push(crate::GatewayToken::new(SCOPED, ["mesh:read", "mesh:write", "mesh:serve", "consensus:write"].iter().map(|s| s.to_string()).collect()));
+    cfg.gateway_scoped_tokens.push(crate::GatewayToken::new(SCOPED, ["mesh:read", "mesh:write", "mesh:serve", "consensus:write", "tuple:read", "tuple:write", "board:read", "board:write"].iter().map(|s| s.to_string()).collect()));
     cfg_edit(&mut cfg);
     let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg));
     agent.start().await.unwrap();

@@ -95,4 +95,8 @@ pub enum Warning {
     SteppedDown { for_node: NodeId },
     /// It does not find its own advertisement in what it reads. Not the same as being alone.
     Blind,
+    /// The policy `{namespace}/{name}.store` asks for a role that this node does not have: no other node asks its store or follows it.
+    MayNotServe,
+    /// A policy on a name that Mycelium 2.x advertised, which says nothing here: set it on `{namespace}/{name}.store`.
+    OldPolicy { on: String },
 }

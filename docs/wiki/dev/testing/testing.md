@@ -1208,8 +1208,8 @@ two things the deadline is:
   it gave up first, never the verdict it was written to check. Raising it does not weaken the
   test — it is what makes the test a test.
 
-Scenario 13 was the second kind. A tuple put costs up to 16 s server-side (`resolve_primary_blocking`
-waits 3 × `cap_refresh`, then one `rpc_call` at 10 s; a take's RPC deadline is `timeout_secs + 5`),
+Scenario 13 was the second kind. A tuple put cost up to 16 s server-side (it waited
+3 × `cap_refresh` for a primary, then one `rpc_call` at 10 s; a take's RPC deadline is `timeout_secs + 5`),
 and the scenario allowed the client 5 s for a put and exactly 10 for a take. It passed for weeks
 because the first attempt usually succeeds; it failed twice in three runs once scenarios 03/04/05
 started leaving an outbound writer in reconnect backoff, where a dropped request frame makes the

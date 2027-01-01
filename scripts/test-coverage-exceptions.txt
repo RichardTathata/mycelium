@@ -12,7 +12,6 @@ rust tests/schedule_replay.rs::schedule_replay::record_the_schedule_run_into_the
 
 # Measurements and tools, not assertions about correctness.
 rust src/lib.rs::mycelium_core::store::tests::apply_and_notify_throughput_smoke — perf smoke, meaningful only under --release on quiet hardware
-rust src/lib.rs::mycelium_tuple_space::store::tests::wal_throughput_smoke — perf smoke, meaningful only under --release on quiet hardware
 rust src/lib.rs::mycelium::swim_oracle_tests::swim_scale_oracle — heavy scale harness (minutes of CPU), run by hand
 rust src/lib.rs::mycelium::resource_bounds_tests::worst_case_chunk_apply_with_an_fsync_wal — a measurement (minutes of fsync), run by hand; its numbers are recorded in docs/reference/configuration.md beside peer_write_stall_timeout_ms
 rust src/lib.rs::mycelium::agent::lock_lifecycle_review_tests::measure_read_slot_cost — read-cost measurement (5,000 slots × 100 records, #[ignore]), run by hand; its numbers are recorded in docs/design/lock-lifecycle.md
@@ -35,23 +34,6 @@ rust src/lib.rs::mycelium::restarted_peer_tests::measure_the_window_after_a_rest
 rust src/lib.rs::mycelium::agent::audit_history::tests::what_a_look_costs — a measurement (#[ignore]): what a node's look at 100 audit streams of 10,000 records takes, run by hand; its figures are in docs/operations/audit.md
 rust src/lib.rs::mycelium_core::tls::node_record::tests::what_a_record_costs — a measurement (#[ignore]): the size of a node's certificate record and the time to check one; its figures are in the certificate runbook
 rust src/lib.rs::mycelium_core::persistence::durability_tests::regenerate_golden_fixture_fixint_v1 — writes the checked-in fixture; running it in CI would rewrite what the replay test checks
-
-# A primary back empty before its mirror promotes hides what the mirror holds (#1181, in design): these assert the wanted
-# behaviour and fail until it is built. The two board tests under `Auto` pass, and are too slow for CI.
-rust tests/mirror_sync_faults.rs::mirror_sync_faults::a_crashed_primary_without_a_log_leaves_its_items_served — #1181, #[ignore]: fails until its fix
-rust tests/mirror_sync_faults.rs::mirror_sync_faults::a_stopped_primary_without_a_log_leaves_its_items_served — #1181, #[ignore]: fails until its fix
-rust tests/mirror_sync_faults.rs::mirror_sync_faults::a_primary_whose_log_was_lost_leaves_its_items_served — #1181, #[ignore]: fails until its fix
-rust tests/mirror_sync_faults.rs::mirror_sync_faults::a_crashed_auto_primary_without_a_log_leaves_its_items_served — #1181, #[ignore]: fails until its fix
-rust tests/mirror_sync_faults.rs::mirror_sync_faults::a_stopped_auto_primary_without_a_log_leaves_its_items_served — #1181, #[ignore]: fails until its fix
-rust tests/mirror_sync_faults.rs::mirror_sync_faults::a_configured_primary_back_after_the_promotion_does_not_hide_the_items — #1181, #[ignore]: fails until its fix
-rust tests/board_mirror_sync_faults.rs::board_mirror_sync_faults::a_crashed_primary_without_a_log_leaves_its_facts_served — #1181, #[ignore]: fails until its fix
-rust tests/board_mirror_sync_faults.rs::board_mirror_sync_faults::a_stopped_primary_without_a_log_leaves_its_facts_served — #1181, #[ignore]: fails until its fix
-rust tests/board_mirror_sync_faults.rs::board_mirror_sync_faults::a_primary_whose_log_was_lost_leaves_its_facts_served — #1181, #[ignore]: fails until its fix
-rust tests/board_mirror_sync_faults.rs::board_mirror_sync_faults::a_crashed_auto_primary_without_a_log_leaves_its_facts_served — #1181, #[ignore]: passes, 50 to 70 s at the default interval
-rust tests/board_mirror_sync_faults.rs::board_mirror_sync_faults::a_stopped_auto_primary_without_a_log_leaves_its_facts_served — #1181, #[ignore]: passes, 50 to 70 s at the default interval
-rust tests/board_mirror_sync_faults.rs::board_mirror_sync_faults::a_configured_primary_back_after_the_promotion_does_not_hide_the_facts — #1181, #[ignore]: fails until its fix
-rust src/lib.rs::mycelium_tuple_space::store::tests::a_lease_expiring_during_a_sync_drops_no_item — #1181, #[ignore]: fails until its fix
-rust src/lib.rs::mycelium_tuple_space::store::tests::a_mirror_past_the_head_of_a_shorter_log_is_not_told_it_is_done — #1181, #[ignore]: fails until its fix
 
 # Illustrative fragments in module docs (`rust,ignore`): they show registration order against an agent
 # the snippet does not construct.

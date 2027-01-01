@@ -30,7 +30,7 @@ impl Companion<Text> for Shop {
         *self.lane.lock().unwrap() = lane;
         self.doors.lock().unwrap().push(doors.clone());
     }
-    fn arrived(&self, tickets: Vec<Ticket>) {
+    fn arrived(&self, _: &Store<Text>, tickets: Vec<Ticket>, _: Vec<ItemId>) {
         self.lane.lock().unwrap().join(tickets);
     }
     fn conflicts(&self, conflicts: Vec<Conflict>) {
@@ -960,7 +960,7 @@ fn a_client_cannot_advertise_the_state_of_a_store() {
 #[test]
 fn what_dead_lives_said_does_not_pile_up() {
     let y = id();
-    let (mut a, b) = {
+    let (mut a, mut b) = {
         let a = One::start(&id(), Start::new(Part::Primary, &[&y]).config(empty));
         wait("it serves", || a.stand() == Stand::Serving);
         let b = One::start(&y, Start::new(Part::Mirror, &[&a.id]));
@@ -978,6 +978,10 @@ fn what_dead_lives_said_does_not_pile_up() {
     let of_a = |n: &One| n.adverts().iter().filter(|x| x.0 == a.id).count();
     wait("one is left at each", || of_a(&a) == 1 && of_a(&b) == 1);
     wait("one serves and the other has compared", || [&a, &b].iter().filter(|n| n.stand() == Stand::Serving).count() == 1 && same(&a, &b));
+    // what another node said is not this one's to remove, however long ago
+    b.kill();
+    std::thread::sleep(10 * LOOK);
+    assert_eq!(a.adverts().iter().filter(|x| x.0 == b.id).count(), 1);
 }
 
 /// A store of one name has one driver on a node. The second is refused by name, and when the first is gone it may start.
@@ -1001,4 +1005,25 @@ fn a_second_driver_of_one_store_is_refused() {
     let (agent, shop) = (Arc::clone(&a.agent), Arc::clone(&a.shop) as Arc<dyn Companion<Text>>);
     let again = a.runtime.as_ref().unwrap().block_on(async move { StoreDriver::start_with(agent, config, shop, || Store::open("a", None)).await });
     assert!(again.is_ok(), "{:?}", again.err());
+}
+
+/// A policy on `{name}.store` says who may serve. A store of a node without the role is asked by nobody and followed by nobody.
+#[cfg(feature = "compliance")]
+#[test]
+fn a_policy_on_the_stores_name_says_who_may_serve() {
+    let (a, b) = pair(Start::new(Part::Auto, &[]), |a| Start::new(Part::Auto, &[a]));
+    let asked = |n: &One| who_serves(&n.agent, "shop", "orders");
+    wait("the mirror's node knows whom to ask", || asked(&b) == Some(a.id.clone()));
+    assert!(b.agent.set_capability_authz("shop", "orders.store", vec!["operator".into()]));
+    wait("one that may not serve is not asked", || asked(&b).is_none());
+    wait("nor followed", || b.stand() == Stand::Serving);
+    assert!(!may_serve(&b.agent, "shop", "orders"));
+    wait("each says so of itself", || [&a, &b].iter().all(|n| n.shop.warned.lock().unwrap().contains(&Warning::MayNotServe)));
+    assert!(b.agent.set_capability_authz("shop", "orders.store", vec![]));
+    wait("one again", || (a.stand() == Stand::Serving) != (b.stand() == Stand::Serving) && asked(&a).is_some() && asked(&a) == asked(&b));
+    // one of 2.x, on a name that nobody advertises now
+    assert!(b.agent.set_capability_authz("shop", "orders.primary", vec!["operator".into()]));
+    let old = Warning::OldPolicy { on: "orders.primary".into() };
+    wait("it is named", || [&a, &b].iter().all(|n| n.shop.warned.lock().unwrap().contains(&old)));
+    assert!(asked(&b).is_some(), "and decides nothing");
 }

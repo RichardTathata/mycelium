@@ -60,7 +60,7 @@ struct Net {
     nodes: Vec<One>,
     now: u64,
     /// The wall clock went on by this much while the steady one stood still.
-    slept: u64,
+    slept: i64,
     /// One that is gone does not run at all. Else it is cut off, and if it serves it goes on looking, and sees nobody.
     asleep: bool,
     queue: VecDeque<(usize, usize, u64, Request<Blob>, u64)>,
@@ -127,7 +127,7 @@ impl Net {
 
     fn here<R>(&self, i: usize, f: impl FnOnce(&Machine<Blob>, &Here<'_, Blob>) -> R) -> R {
         let n = &self.nodes[i];
-        f(&n.machine, &Here { ledger: &n.ledger, ids: &n.ids, leases: &n.leases, log_accepts: n.log_accepts, incomplete: n.incomplete, now_ms: self.now, wall_ms: WALL + self.now + self.slept })
+        f(&n.machine, &Here { ledger: &n.ledger, ids: &n.ids, leases: &n.leases, log_accepts: n.log_accepts, incomplete: n.incomplete, now_ms: self.now, wall_ms: (WALL + self.now).saturating_add_signed(self.slept) })
     }
 
     fn status(&self, i: usize) -> Status {
@@ -167,7 +167,7 @@ impl Net {
         while let Some(input) = inputs.pop_front() {
             let n = &mut self.nodes[i];
             n.leases.1 = self.now;
-            let here = Here { ledger: &n.ledger, ids: &n.ids, leases: &n.leases, log_accepts: n.log_accepts, incomplete: n.incomplete, now_ms: self.now, wall_ms: WALL + self.now + self.slept };
+            let here = Here { ledger: &n.ledger, ids: &n.ids, leases: &n.leases, log_accepts: n.log_accepts, incomplete: n.incomplete, now_ms: self.now, wall_ms: (WALL + self.now).saturating_add_signed(self.slept) };
             for e in n.machine.step(&here, input) {
                 match e {
                     Effect::Send { call, to, request, wait_ms } => {
@@ -801,6 +801,35 @@ fn beside_a_damaged_store_one_that_lost_nothing_takes_the_role() {
             assert_eq!(net.status(w).counters.fill_limit_reached, 0, "{name}");
         }
     }
+}
+
+/// The damaged one is gone again before it has brought what it has left. The whole one waits for it to the limit, and names it when it
+/// serves: once it is out of sight nothing else would say that items may be missing.
+#[test]
+fn a_damaged_store_that_is_gone_before_it_gave_what_it_had_is_waited_for_and_named() {
+    let mut net = Net::new(&[Part::Primary, Part::Mirror], |_, _| {});
+    net.run(5);
+    net.put(0, 2);
+    net.run(2);
+    net.queue.clear();
+    net.reopen(0, Part::Primary, Some("damaged-0000000000000003"), |_| {});
+    net.reopen(1, Part::Mirror, None, |_| {});
+    net.carries = Box::new(|_, _, _| false); // it is seen, and nothing it says comes
+    for _ in 0..40 {
+        if net.stands()[1] == Filling {
+            break;
+        }
+        net.run(1);
+    }
+    assert_eq!(net.stands(), [Filling, Filling]);
+    net.nodes[0].gone = true;
+    net.run(4);
+    assert_eq!(net.stands()[1], Filling);
+    let at = net.nodes[0].id.clone();
+    assert_eq!(net.status(1).waiting_for, std::slice::from_ref(&at));
+    net.run(40);
+    assert_eq!(net.stands()[1], Serving);
+    assert!(net.nodes[1].warned.contains(&Warning::FillLimit { missing: vec![at] }), "{:?}", net.nodes[1].warned);
 }
 
 /// The mirror had everything to the last that it heard, and has not restarted.
@@ -3016,6 +3045,18 @@ fn a_shorter_look_shortens_no_time() {
 
 // ── a primary that slept ──
 
+/// Either clock is enough. The steady one stands still while the machine sleeps, and the wall clock may be set back meanwhile.
+#[test]
+fn one_clock_is_enough_to_say_that_a_look_is_late() {
+    for (steady, wall, late) in [(5, 5, true), (0, 5, true), (5, 0, true), (1, 1, false), (0, -5, false)] {
+        let mut net = three();
+        net.now += steady * LOOK;
+        net.slept = (wall - steady as i64) * LOOK as i64;
+        net.look(0);
+        assert_eq!(net.stands()[0] != Serving, late, "{steady} looks by the steady clock, {wall} by the wall");
+    }
+}
+
 /// It wakes after more than an advertisement counts. Its mirror serves by now, or has heard of it: before it hands out again it asks.
 #[test]
 fn a_primary_that_wakes_late_asks_before_it_goes_on() {
@@ -3041,7 +3082,7 @@ fn a_primary_that_wakes_late_asks_before_it_goes_on() {
             }
             if by_the_wall {
                 // the machine slept, and its steady clock with it
-                net.slept = 5 * LOOK;
+                net.slept = 5 * LOOK as i64;
             }
             net.look(0);
             assert!(net.stands()[0] != Serving, "taken over {taken_over}, by the wall {by_the_wall}");

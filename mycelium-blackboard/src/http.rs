@@ -18,7 +18,7 @@ use bytes::Bytes;
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::{Blackboard, BlackboardError, Fact, Predicate};
+use crate::{Blackboard, BlackboardError, ClaimId, Fact, Predicate};
 use mycelium::ResolvedPrincipal;
 
 const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STANDARD;
@@ -50,7 +50,7 @@ fn err_response(e: &BlackboardError) -> Response {
         }
         BlackboardError::NotFound => (StatusCode::NOT_FOUND, HeaderMap::new()),
         BlackboardError::AttributesTooLong { .. } => (StatusCode::BAD_REQUEST, HeaderMap::new()),
-        BlackboardError::FactTooLarge { .. } => (StatusCode::PAYLOAD_TOO_LARGE, HeaderMap::new()),
+        BlackboardError::FactTooLarge { .. } | BlackboardError::AnswerTooLarge { .. } => (StatusCode::PAYLOAD_TOO_LARGE, HeaderMap::new()),
         BlackboardError::CalleeRestarted => (StatusCode::GATEWAY_TIMEOUT, HeaderMap::new()),
         _ => (StatusCode::BAD_GATEWAY, HeaderMap::new()),
     };
@@ -71,12 +71,24 @@ fn bad_request(msg: &str) -> Response {
     (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response()
 }
 
+/// What a claimer shows, as a body carries it. A number is what a 2.x client sends, or one that still has a 2.x id: it is told so, and not that
+/// the fact is unknown.
+fn claim_id(id: &serde_json::Value) -> Result<ClaimId, String> {
+    const FORM: &str = "ack and release take the `claim` that claim gave, `{32 hexadecimal digits}.{number}`, and not the id of the fact";
+    let text = match id {
+        serde_json::Value::String(text) => text,
+        serde_json::Value::Number(_) => return Err(format!("{FORM}. A number is an id of Mycelium 2.x, which 3.0 does not know: update the client")),
+        _ => return Err(FORM.into()),
+    };
+    text.parse().map_err(|_| FORM.into())
+}
+
 fn ns_mismatch(bb: &Blackboard, ns: &Option<String>) -> bool {
     ns.as_ref().is_some_and(|n| n.as_str() != bb.namespace().as_ref())
 }
 
 fn fact_json(f: &Fact) -> serde_json::Value {
-    json!({ "id": f.id, "attributes": f.attributes, "payload_b64": B64.encode(&f.payload) })
+    json!({ "id": f.id.to_string(), "attributes": f.attributes, "payload_b64": B64.encode(&f.payload) })
 }
 
 /// Build a [`Predicate`] from the JSON `eq` map + `present` list.
@@ -107,7 +119,7 @@ async fn gw_post(State(bb): State<Arc<Blackboard>>, Json(b): Json<PostBody>) -> 
         return bad_request("payload_b64 is not valid base64");
     };
     match bb.post(b.attributes, Bytes::from(payload)).await {
-        Ok(id) => Json(json!({ "id": id })).into_response(),
+        Ok(id) => Json(json!({ "id": id.to_string() })).into_response(),
         Err(e) => err_response(&e),
     }
 }
@@ -169,7 +181,7 @@ async fn gw_claim(
     let claimed = bb.claim(&pred).await;
     pass.finish(crate::claim_outcome(&claimed)).await;
     match claimed {
-        Ok(Some(f)) => Json(json!({ "claimed": true, "fact": fact_json(&f) })).into_response(),
+        Ok(Some(c)) => Json(json!({ "claimed": true, "claim": c.claim.to_string(), "fact": fact_json(&c.fact) })).into_response(),
         Ok(None) => Json(json!({ "claimed": false })).into_response(),
         Err(e) => err_response(&e),
     }
@@ -178,14 +190,19 @@ async fn gw_claim(
 #[derive(Deserialize)]
 struct IdBody {
     ns: Option<String>,
-    id: u64,
+    /// The `claim` that a claim gave. Read by [`claim_id`].
+    id: serde_json::Value,
 }
 
 async fn gw_ack(State(bb): State<Arc<Blackboard>>, Json(b): Json<IdBody>) -> Response {
     if ns_mismatch(&bb, &b.ns) {
         return bad_request("unknown namespace");
     }
-    match bb.ack(b.id).await {
+    let claim = match claim_id(&b.id) {
+        Ok(claim) => claim,
+        Err(form) => return bad_request(&form),
+    };
+    match bb.ack(claim).await {
         Ok(()) => Json(json!({ "ok": true })).into_response(),
         Err(e) => err_response(&e),
     }
@@ -195,7 +212,11 @@ async fn gw_release(State(bb): State<Arc<Blackboard>>, Json(b): Json<IdBody>) ->
     if ns_mismatch(&bb, &b.ns) {
         return bad_request("unknown namespace");
     }
-    match bb.release(b.id).await {
+    let claim = match claim_id(&b.id) {
+        Ok(claim) => claim,
+        Err(form) => return bad_request(&form),
+    };
+    match bb.release(claim).await {
         Ok(()) => Json(json!({ "ok": true })).into_response(),
         Err(e) => err_response(&e),
     }
