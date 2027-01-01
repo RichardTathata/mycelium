@@ -1,6 +1,7 @@
 //! An evidence file: what it shows, what it does not let anybody change, and what it says it cannot show.
 
 use super::*;
+use crate::WITNESS_TARGET;
 use crate::agent::audit::{AuditAction, AuditOutcome, AuditRecord};
 use crate::agent::audit_history::tests::{at, fresh, node, T};
 use mycelium_core::tls::key_file::PairKey;
@@ -98,6 +99,77 @@ fn a_file_shows_who_saw_what_before_a_theft_and_says_from_where_on_nobody_did() 
     for says in ["ONLY THE NODE'S OWN", "from seq 2 on", "That it is complete", "word of 1 other node", "That the time given for the theft is right", "if the CA's own key was stolen"] {
         assert!(text.contains(says), "the report does not say `{says}`:\n{text}");
     }
+    assert!(text.contains("1 other node(s) of the fleet say(s) so, and nobody else: 127.0.0.1:7101"), "{text}");
+}
+
+/// **What the file says of itself.** A checkpoint of the node that names a later record; a note that counts for nothing, and why; the earlier notes of a witness whose later one the node
+/// explained; a newer key whose certificate was left out. And how `verify` ends, for a script.
+#[test]
+fn a_file_tells_what_is_missing_and_which_notes_do_not_count() {
+    use crate::agent::revocation_record::Ending;
+    let ca = ca_dir("ev-says");
+    let (fleet, n, w) = (fleet_of(&ca), node(), NodeId::new("127.0.0.1", 7101).unwrap());
+    let apart = || std::thread::sleep(std::time::Duration::from_millis(5));
+    let (k, w_old) = (certified(&ca, &n, "n"), certified(&ca, &w, "w-old"));
+    apart();
+    let (newer, w_new) = (certified(&ca, &n, "n2"), certified(&ca, &w, "w-new"));
+    let cas = [ca_der(&ca)];
+    let of = |extra: Vec<Part>, r: &[SignedAuditRecord]| verify_evidence(&file(&n, [vec![cert(&k), cert(&w_old), cert(&w_new)], extra, records_of(r)].concat()), &cas).unwrap();
+    let r = stream(fleet, &n, &[(&k, T), (&k, T + 1), (&k, T + 2), (&k, T + 3)]);
+    let note = |by: &Certified, of: &SignedAuditRecord, ms| Part::Note(B64.encode(noted(fleet, &w, by, of, ms).encode()));
+    let (_, last) = (3, r[3].record.content_hash());
+    let point = crate::agent::audit::AuditCheckpoint { node_id: n.clone(), checkpoint_seq: 4, prev_hash: last, hlc: at(T + 4), revocation_root: [0; 32], revocations: 0 };
+    let point = || Part::Checkpoint(B64.encode(SignedAuditCheckpoint::sign(point.clone(), fleet, k.key.secret()).unwrap().encode()));
+    let (whole, cut) = (of(vec![point()], &r), of(vec![point()], &r[..2]));
+    let uncounted = of(vec![note(&w_old, &r[1], T + 9), note(&w_new, &r[0], T + 9), note(&k, &r[2], T + 9)], &r[1..]);
+    // The history that was lost at a restart, which the witness had noted twice.
+    let lost = stream(fleet, &n, &[(&k, T - 9), (&k, T - 8), (&k, T - 7)]);
+    let hex: String = lost[2].record.content_hash().iter().map(|b| format!("{b:02x}")).collect();
+    let said = format!("{{\"branches\":[{{\"seq\":2,\"content_hash\":\"{hex}\"}}],\"reason\":\"a restart\"}}");
+    let word = SignedAuditRecord::sign(record(&n, 4, T + 20, last, super::super::audit_start::BRANCH_TARGET, Some(said)), fleet, k.key.ed25519()).unwrap();
+    let told = [r.clone(), vec![word]].concat();
+    let both = of(vec![note(&w_new, &lost[1], T - 5), note(&w_new, &lost[2], T - 4)], &told);
+    let later = of(vec![note(&w_new, &lost[2], T - 4), note(&w_new, &lost[1], T - 3)], &told);
+    // The node called its key stolen with a newer one, whose certificate is not among the file's.
+    let ending = Ending { node: &n, kind: mycelium_core::removal::RevocationKind::Stolen, cut_off: at(T + 9), stamp: at(T + 10), reason: None, revoker_record: newer.record.clone(), revoked_record: k.record.clone() };
+    let left_out = of(vec![Part::Revocation(B64.encode(SignedRevocation::sign(fleet, newer.key.secret(), ending).unwrap().encode()))], &r);
+    let schema = file(&n, vec![]).replacen("mycelium.audit-evidence/1", "x\\u001b]0;y", 1);
+    let strange = verify_evidence(&schema, &cas).unwrap_err();
+    let _ = std::fs::remove_dir_all(&ca);
+    let code = crate::audit_cli::exit_code;
+    assert_eq!((code(&whole), whole.missing_up_to), (0, None));
+    assert_eq!((code(&cut), cut.missing_up_to), (1, Some(3)));
+    assert!(cut.text().contains("RECORDS ARE MISSING AT THE END") && cut.text().contains("went on to seq 3"), "{}", cut.text());
+    assert_eq!(uncounted.notes_not_counted.values().sum::<u64>(), 3);
+    for why in ["not its newest in this file", "from before the file begins", "no key that the CA certified"] {
+        assert!(uncounted.text().contains(why), "{why}: {}", uncounted.text());
+    }
+    assert_eq!((code(&both), both.notes.iter().map(|n| n.explained).collect::<Vec<_>>()), (3, vec![true, true]));
+    assert_eq!(code(&later), 1, "what the witness saw after the point that was explained is not covered");
+    assert!(left_out.newer_keys_left_out == [n.to_string()] && left_out.text().contains("that key's certificate was left out"));
+    assert!(whole.newer_keys_left_out.is_empty() && !strange.contains('\u{1b}'), "{strange:?}");
+}
+
+/// **A file whose end was cut off does not hold where a note in it speaks of what was cut**, and says which record is missing. Without such a note nothing in the file shows
+/// it, and the report says that. A note on what was pruned away below the file's beginning is no lack.
+#[test]
+fn a_note_on_a_record_that_was_cut_off_is_shown() {
+    let ca = ca_dir("ev-cut");
+    let (fleet, n, w) = (fleet_of(&ca), node(), NodeId::new("127.0.0.1", 7101).unwrap());
+    let (k, wk) = (certified(&ca, &n, "n"), certified(&ca, &w, "w"));
+    let r = stream(fleet, &n, &[(&k, T), (&k, T + 1), (&k, T + 2)]);
+    let with = |records: &[SignedAuditRecord], of: Option<&SignedAuditRecord>| {
+        let mut parts = vec![cert(&k), cert(&wk)];
+        parts.extend(of.map(|of| Part::Note(B64.encode(noted(fleet, &w, &wk, of, T + 9).encode()))));
+        parts.extend(records_of(records));
+        verify_evidence(&file(&n, parts), &[ca_der(&ca)]).unwrap()
+    };
+    let (whole, cut, unnoted, later) = (with(&r, Some(&r[2])), with(&r[..2], Some(&r[2])), with(&r[..2], None), with(&r[1..], Some(&r[0])));
+    let _ = std::fs::remove_dir_all(&ca);
+    assert!(whole.holds() && whole.notes[0].agrees);
+    assert!(!cut.holds() && cut.notes[0].missing && cut.text().contains("THAT RECORD IS NOT IN THIS FILE"), "{}", cut.text());
+    assert!(unnoted.holds() && unnoted.text().contains("That it is complete"));
+    assert!(later.notes.is_empty());
 }
 
 /// **An explained branch is said, and is no plain yes.** A witness noted the history a node lost at a restart. The file holds only once the node has explained it, by the
@@ -225,6 +297,11 @@ fn nobody_speaks_for_another_in_a_file() {
     let plain = of(vec![], &r);
     let by_the_later = of(vec![ending(&new, &old)], &r);
     let by_the_earlier = of(vec![ending(&old, &new)], &r);
+    // Changed after it was signed: another time of the theft.
+    let Part::Revocation(signed) = ending(&new, &old) else { unreachable!() };
+    let mut changed = SignedRevocation::decode(&B64.decode(signed).unwrap()).unwrap();
+    changed.revocation.cut_off = at(since - 1);
+    let altered = of(vec![Part::Revocation(B64.encode(changed.encode()))], &r);
     let with_note = of(vec![ending(&new, &old), seen(&w_new)], &r);
     let with_an_old_note = of(vec![ending(&new, &old), seen(&w_old)], &r);
     // Signed by another CA, for this node's key.
@@ -241,7 +318,7 @@ fn nobody_speaks_for_another_in_a_file() {
     }
     let of = |s: &[&str]| s.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     let good = of(&["attested:current_key", "attested:linked_by_current_key"]);
-    assert_eq!((plain, by_the_earlier, by_no_ca), (good.clone(), good.clone(), good));
+    assert_eq!((plain, by_the_earlier, altered, by_no_ca), (good.clone(), good.clone(), good.clone(), good));
     assert_eq!(by_the_later, of(&["attested:current_key", "attested:own_word"]));
     assert_eq!(with_note, of(&["attested:current_key", "attested:witnessed"]));
     assert_eq!(with_an_old_note, of(&["attested:current_key", "attested:own_word"]), "a thief of the witness's old key could have written it");

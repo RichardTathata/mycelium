@@ -104,10 +104,12 @@ fn stream_answer(tc: &TaskCtx, node: &crate::node_id::NodeId, rows: super::audit
         "count":        records.len(),
         "standing":     tally,
         "conflict_from_seq": judged.conflict,
-        // Each is one member's word; `agrees` is whether the record at that seq here is the one it saw.
+        // This node saw the log go on to this seq, and that record is not here.
+        "seen_beyond": judged.seen_beyond,
+        // Each is one member's word; `agrees` is whether the record at that seq here is the one it saw, and `missing` that there is none.
         "notes": tc.audit_history.notes_on(tc, node).iter().map(|n| json!({
             "witness": n.witness.to_string(), "seq": n.seq, "content_hash": hex32(&n.content_hash), "at_ms": n.at_ms,
-            "agrees": !judged.disagreeing.contains(n),
+            "agrees": judged.held_at(n.seq) == Some(n.content_hash), "missing": judged.held_at(n.seq).is_none(),
         })).collect::<Vec<_>>(),
         // The points this node remembers of the other history: what `POST /gateway/audit/branch` on the node itself takes.
         "conflict_points": judged.unexplained.iter().map(|p| json!({ "seq": p.seq, "content_hash": hex32(&p.hash), "seen_at_ms": p.at_ms })).collect::<Vec<_>>(),

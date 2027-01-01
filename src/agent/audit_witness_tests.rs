@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::agent::audit::SignedAuditRecord;
-use crate::agent::audit_history::tests::{at, chain, end, fresh, key, names, node, seal, signers, started, T};
+use crate::agent::audit_history::tests::{at, saw_another, chain, end, fresh, key, names, node, seal, signers, started, T};
 use crate::agent::audit_history::{judge_with, look, AuditBasis, AuditKeyState, AuditStanding, THEFT_MARGIN_MS};
 use crate::GossipAgent;
 use mycelium_core::removal::KeyEnd;
@@ -204,7 +204,7 @@ async fn a_note_bears_the_fleets_time() {
 }
 
 /// Records of `a`'s own, sealed as if hours ago: planted under its key where its chain goes on.
-async fn aged(a: &GossipAgent, hours: u64) {
+pub(crate) async fn aged(a: &GossipAgent, hours: u64) {
     let id = a.node_id();
     let now = mycelium_core::sim_seam::wall_now_ms();
     let k = a.task_ctx.tls.get().unwrap().signing_key();
@@ -223,7 +223,7 @@ async fn until(what: &str, mut ok: impl FnMut() -> bool) {
 }
 
 /// Three nodes under one CA.
-async fn three(tag: &str) -> ([GossipAgent; 3], std::path::PathBuf) {
+pub(crate) async fn three(tag: &str) -> ([GossipAgent; 3], std::path::PathBuf) {
     let (dir, port) = fresh(tag);
     let a = started(&dir, port, false).await;
     let mut all = vec![a];
@@ -241,7 +241,7 @@ async fn three(tag: &str) -> ([GossipAgent; 3], std::path::PathBuf) {
     (all.try_into().map_err(|_| "three").unwrap(), dir)
 }
 
-fn notes_in(n: &GossipAgent) -> usize {
+pub(crate) fn notes_in(n: &GossipAgent) -> usize {
     n.audit_stream(n.node_id()).iter().filter(|r| is_note(&r.record)).count()
 }
 
@@ -278,13 +278,19 @@ async fn the_others_note_a_stream_once_and_idle_nodes_write_nothing() {
     // The witness rotates: what it said is said again under the new key, with the time it gave.
     let b_id = b.node_id().clone();
     let gave = b.audit_notes(&id).into_iter().find(|n| n.witness == *b.node_id()).unwrap();
+    let looks = || b.task_ctx.audit_history.looks.load(std::sync::atomic::Ordering::SeqCst);
+    // A rotation and a checkpoint wake the node's own look, which goes before this test's: a node has one at a time.
+    let over = looks();
     b.rotate_identity(std::time::Duration::from_millis(50)).await.unwrap();
+    until("its own look after the rotation", || looks() > over).await;
     look(&b.task_ctx);
     look(&b.task_ctx);
     let new_key = b.identity_public_key().unwrap();
     let again: Vec<_> = b.audit_notes(&id).into_iter().filter(|n| n.key == new_key).collect();
     // It prunes its own log, and the notes go with it: it says them again.
+    let over = looks();
     b.audit_checkpoint().unwrap();
+    until("its own look after the checkpoint", || looks() > over).await;
     let pruned = b.audit_prune_to_checkpoint();
     let between = notes_in(&b);
     look(&b.task_ctx);
@@ -305,6 +311,55 @@ async fn the_others_note_a_stream_once_and_idle_nodes_write_nothing() {
     assert_eq!(again.iter().map(|n| (n.seq, n.content_hash, n.at_ms)).collect::<Vec<_>>(), [(gave.seq, gave.content_hash, gave.at_ms)]);
 }
 
+/// **A node whose own log does not stand in its own eyes writes no note**: its key was called stolen and it goes on with it, or there are two histories of it. Nobody could take its
+/// word, and as it did not find its notes again it said them anew at each look, without end. With a new key it says each once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_witness_whose_own_log_does_not_stand_writes_nothing() {
+    for stolen in [true, false] {
+        let ([a, b, c], dir) = three("no-word").await;
+        until("the first looks", || [&a, &b, &c].iter().all(|n| n.task_ctx.audit_history.has_looked())).await;
+        aged(&a, 7).await;
+        until("the record is there", || b.audit_stream(a.node_id()).len() == 1).await;
+        look(&b.task_ctx);
+        look(&b.task_ctx);
+        let first = notes_in(&b);
+        let key = b.identity_public_key().unwrap();
+        if stolen {
+            b.task_ctx.key_standing.set(b.node_id(), mycelium_core::removal::NodeStanding { anchored: None, ended: [(key, KeyEnd::stolen(1))].into() });
+        } else {
+            saw_another(&b.task_ctx.audit_history, b.node_id(), 0, key, mycelium_core::sim_seam::wall_now_ms());
+        }
+        let looks = || b.task_ctx.audit_history.looks.load(std::sync::atomic::Ordering::SeqCst);
+        let over = looks();
+        for _ in 0..5 {
+            look(&b.task_ctx);
+        }
+        // No look of its own follows either: nothing wakes it.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let (then, own_looks) = (notes_in(&b), looks() - over - 5);
+        seal(&a, "ask");
+        let asked = a.audit_note_now().await.unwrap().1.into_iter().find(|n| n.witness == *b.node_id()).unwrap().answer;
+        let again = if stolen {
+            let over = looks();
+            b.rotate_identity(std::time::Duration::from_millis(50)).await.unwrap();
+            until("its own look after the rotation", || looks() > over).await;
+            for _ in 0..3 {
+                look(&b.task_ctx);
+            }
+            notes_in(&b)
+        } else {
+            2
+        };
+        for n in [a, b, c] {
+            n.shutdown().await;
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!((first, then, own_looks), (1, 1, 0), "stolen: {stolen}");
+        assert!(asked.as_ref().is_err_and(|e| e.contains("does not stand")), "{asked:?}");
+        assert_eq!(again, 2, "what it had said, once more under its new key");
+    }
+}
+
 /// Asked for, a note is there in seconds, from every other node of a fleet of three. A node alone has no witness, and is told so by an empty
 /// list; one that sealed nothing has nothing to note.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -317,7 +372,9 @@ async fn a_note_on_request_and_what_a_small_fleet_has() {
     b_waits(Some(Vec::new()));
     let b_says = a.audit_note_now().await.unwrap().1.into_iter().find(|n| n.witness == *b.node_id()).unwrap().answer;
     let owed = vec![Owed { node: c.node_id().clone(), tip: (0, [1; 32]), age_ms: u64::MAX, rank: 0 }];
-    let while_waiting = round(&b.task_ctx, owed, &Notes::new(), &mut Notes::new(), &HashMap::new(), 1);
+    let had = notes_in(&b);
+    round(&b.task_ctx, owed, &Notes::new(), &mut Notes::new(), &HashMap::new(), 1);
+    let while_waiting = notes_in(&b) > had || !b.task_ctx.audit_chain.lock().unwrap().waiting.as_ref().unwrap().is_empty();
     b_waits(None);
     let (seq, asked) = a.audit_note_now().await.unwrap();
     let mut answered: Vec<(u16, Result<u64, String>)> = asked.into_iter().map(|n| (port_of(&n.witness), n.answer.map(|(seq, _)| seq))).collect();

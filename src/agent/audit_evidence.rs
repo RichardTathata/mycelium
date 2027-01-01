@@ -11,7 +11,7 @@
 
 use super::audit::{AuditSigners, AuditVerifyError, SignedAuditCheckpoint, SignedAuditRecord};
 use super::audit_history::{judge_with, AuditKeyState, Signers};
-use super::audit_witness::{read, WitnessNote, WITNESS_TARGET};
+use super::audit_witness::{read, WitnessNote};
 use super::revocation_record::SignedRevocation;
 use super::TaskCtx;
 use crate::node_id::NodeId;
@@ -111,6 +111,8 @@ pub struct EvidenceNote {
     pub agrees: bool,
     /// Whether what it saw is of a second history that the node has explained.
     pub explained: bool,
+    /// Whether there is no record at that seq in the file, though the file begins at or below it: it was taken out, or the file ends too early.
+    pub missing: bool,
 }
 
 /// A second history the node says was its own too ([`BRANCH_TARGET`](super::audit_start::BRANCH_TARGET)).
@@ -146,6 +148,12 @@ pub struct EvidenceReport {
     /// How many certificates in the file no CA given has issued.
     pub unknown_certificates: usize,
     pub notes: Vec<EvidenceNote>,
+    /// How many notes in the file count for nothing, by why.
+    pub notes_not_counted: BTreeMap<String, u64>,
+    /// The seq up to which a checkpoint of the node says the log went, though the file ends before.
+    pub missing_up_to: Option<u64>,
+    /// The nodes that have a newer key than those whose certificates are in the file, as a revocation in it shows.
+    pub newer_keys_left_out: Vec<String>,
     /// The highest seq a witness saw of this history.
     pub noted_up_to: Option<u64>,
     /// In plain words, what this file does not show.
@@ -156,7 +164,7 @@ impl EvidenceReport {
     /// Whether every record in the file stands and follows on from the one before it, and no witness saw another history that the node has not explained. **On what basis they stand is
     /// in [`standing`](Self::standing)**, and what the file cannot show in [`not_shown`](Self::not_shown).
     pub fn holds(&self) -> bool {
-        self.records > 0 && self.breaks.is_empty() && self.conflict_from_seq.is_none() && self.notes.iter().all(|n| n.agrees || n.explained) && self.standing.keys().all(|k| k.starts_with("attested:"))
+        self.records > 0 && self.missing_up_to.is_none() && self.breaks.is_empty() && self.conflict_from_seq.is_none() && self.notes.iter().all(|n| n.agrees || n.explained) && self.standing.keys().all(|k| k.starts_with("attested:"))
     }
 
     /// The report for a person to read.
@@ -170,8 +178,15 @@ impl EvidenceReport {
             _ => o.push_str("no record\n"),
         }
         o.push_str(if self.holds() { "\nEVERY RECORD IN THE FILE STANDS, and each follows on from the one before it. On what basis:\n" } else { "\nTHIS DOES NOT HOLD AS A WHOLE:\n" });
+        let who: BTreeSet<&str> = self.notes.iter().filter(|n| n.agrees).map(|n| n.witness.as_str()).collect();
         for (standing, n) in &self.standing {
-            let _ = writeln!(o, "  {n:>8}  {}", in_words(standing));
+            let _ = match standing.as_str() {
+                "attested:witnessed" => writeln!(o, "  {n:>8}  {} other node(s) of the fleet say(s) so, and nobody else: {}", who.len(), who.iter().copied().collect::<Vec<_>>().join(", ")),
+                other => writeln!(o, "  {n:>8}  {}", in_words(other)),
+            };
+        }
+        if let Some(seq) = self.missing_up_to {
+            let _ = writeln!(o, "  RECORDS ARE MISSING AT THE END: a checkpoint of the node says that its log went on to seq {seq}");
         }
         if !self.breaks.is_empty() {
             let _ = writeln!(o, "  the record at seq {} does not follow on from the one before it: something is missing there, or was replaced", list(&self.breaks));
@@ -201,7 +216,10 @@ impl EvidenceReport {
             o.push_str("  nobody\n");
         }
         for n in &self.notes {
-            let _ = writeln!(o, "  {} saw it up to seq {} at {}{}", n.witness, n.seq, utc(n.at_ms), match (n.agrees, n.explained) { (true, _) => "", (_, true) => ": another record, of the explained branch", _ => ": ANOTHER record than the one in this file" });
+            let _ = writeln!(o, "  {} saw it up to seq {} at {}{}", n.witness, n.seq, utc(n.at_ms), match (n.agrees, n.explained) { (true, _) => "", (_, true) => ": another record, of the explained branch", _ if n.missing => ": THAT RECORD IS NOT IN THIS FILE", _ => ": ANOTHER record than the one in this file" });
+        }
+        for (why, n) in &self.notes_not_counted {
+            let _ = writeln!(o, "  {n} note(s) count for nothing: {why}");
         }
         o.push_str("\nWhat this file does not show:\n");
         for line in &self.not_shown {
@@ -220,7 +238,6 @@ fn in_words(standing: &str) -> &'static str {
     match standing {
         "attested:current_key" => "signed by the node's newest key in this file",
         "attested:linked_by_current_key" => "signed by an older key, and linked by a record or checkpoint under the newest: the node itself stands by it",
-        "attested:witnessed" => "other nodes say that they saw it while its key was good",
         "attested:own_word" => "its key was called stolen since, and ONLY THE NODE'S OWN newer key vouches for it",
         "unattested:not_signed" => "NOT SIGNED by any key the CA certified for the node",
         "unattested:signer_unknown" => "signed, under a certificate that none of the CA certificates given has issued: not checked",
@@ -252,7 +269,7 @@ pub fn verify_evidence(text: &str, ca_certs: &[Vec<u8>]) -> Result<EvidenceRepor
     let mut lines = text.lines().enumerate();
     let header: Header = lines.next().and_then(|(_, l)| serde_json::from_str(l).ok()).ok_or("this is not an audit evidence file")?;
     if header.schema != EVIDENCE_SCHEMA {
-        return Err(format!("this file is `{}`, and this version reads `{EVIDENCE_SCHEMA}`", header.schema.chars().take(64).collect::<String>()));
+        return Err(format!("this file is `{}`, and this version reads `{EVIDENCE_SCHEMA}`", header.schema.chars().filter(|c| !c.is_control()).take(64).collect::<String>()));
     }
     let node: NodeId = header.node.parse().map_err(|_| "the header names no node")?;
     // All of one fleet, or none of this means anything.
@@ -337,6 +354,12 @@ pub fn verify_evidence(text: &str, ca_certs: &[Vec<u8>]) -> Result<EvidenceRepor
             end_key(&r.revocation.node_id, key, r.end());
         }
     }
+    // A revocation shows the certificate of the key that made it: a key the file may say nothing else of.
+    let revokers: Vec<(NodeId, [u8; 32], u64)> = revocations.iter().filter(|r| r.verify_signature(fleet)).filter_map(|r| {
+        let c = NodeRecord::parse(&r.revoker_record).ok()?;
+        let ours = c.identity.node_uris.contains(&mycelium_core::tls::node_uri(&r.revocation.node_id)) && c.identity.key == r.revoker() && cas.iter().any(|ca| ca.check.as_issued(&c).is_ok());
+        ours.then(|| (r.revocation.node_id.clone(), c.identity.key, c.first_issued_ms))
+    }).collect();
     let signers_of = |node: &NodeId| {
         let none = Keys::default();
         let of = keys.get(node).unwrap_or(&none);
@@ -346,10 +369,24 @@ pub fn verify_evidence(text: &str, ca_certs: &[Vec<u8>]) -> Result<EvidenceRepor
 
     // The notes: each under its witness's newest key in the file.
     let mut notes: Vec<WitnessNote> = Vec::new();
-    for s in said.iter().filter(|s| s.record.target == WITNESS_TARGET && s.record.node_id != node) {
+    let mut notes_not_counted: BTreeMap<String, u64> = BTreeMap::new();
+    let mut counts_not = |why: &str, n: usize| {
+        if n > 0 {
+            *notes_not_counted.entry(why.into()).or_default() += n as u64;
+        }
+    };
+    for s in &said {
         let of = signers_of(&s.record.node_id);
-        if let Some(signer) = of.of_record(s).filter(|k| k.state == AuditKeyState::Current) {
-            notes.extend(read(&s.record, signer.key).into_iter().filter(|(stream, _)| *stream == node).map(|(_, n)| n));
+        let on_it: Vec<WitnessNote> = read(&s.record, [0; 32]).into_iter().filter(|(stream, _)| *stream == node).map(|(_, n)| n).collect();
+        match of.of_record(s) {
+            _ if s.record.node_id == node => counts_not("the node is no witness of itself", on_it.len().max(1)),
+            _ if on_it.is_empty() => counts_not("it says nothing of this log", 1),
+            None => counts_not("no key that the CA certified for its witness signed it", on_it.len()),
+            Some(k) if k.state != AuditKeyState::Current => counts_not("its witness signed it with a key that is not its newest in this file", on_it.len()),
+            Some(k) => {
+                let key = k.key;
+                notes.extend(on_it.into_iter().map(|n| WitnessNote { key, ..n }));
+            }
         }
     }
     notes.sort_by_key(|n| (n.at_ms, n.seq));
@@ -367,8 +404,25 @@ pub fn verify_evidence(text: &str, ca_certs: &[Vec<u8>]) -> Result<EvidenceRepor
     for r in &judged.records {
         *standing.entry(format!("{}:{}", r.standing.name(), r.standing.basis())).or_default() += 1;
     }
-    let evidence_notes: Vec<EvidenceNote> = notes.iter().filter(|n| judged.has(n.seq, &n.content_hash) || judged.disagreeing.contains(n))
-        .map(|n| EvidenceNote { witness: n.witness.to_string(), seq: n.seq, at_ms: n.at_ms, agrees: !judged.disagreeing.contains(n), explained: judged.explained.iter().any(|b| (b.seq, b.content_hash) == (n.seq, n.content_hash)) })
+    // A note on a record that is not here is shown too, unless the file begins above it, as after a pruning.
+    let missing = |n: &WitnessNote| judged.held_at(n.seq).is_none() && first_seq.is_none_or(|first| n.seq >= first);
+    // With the point that the node explained go the witness's earlier notes on what came before it in the same history.
+    let named = |n: &WitnessNote| judged.explained.iter().any(|b| (b.seq, b.content_hash) == (n.seq, n.content_hash));
+    let explained = |n: &WitnessNote| named(n) || notes.iter().any(|m| m.witness == n.witness && named(m) && n.seq <= m.seq && n.at_ms <= m.at_ms);
+    let dated = |n: &WitnessNote| judged.dated_at(n.seq).is_none_or(|ms| ms <= n.at_ms.saturating_add(super::audit_history::THEFT_MARGIN_MS));
+    let (shown, others): (Vec<&WitnessNote>, Vec<&WitnessNote>) = notes.iter().partition(|n| (judged.has(n.seq, &n.content_hash) && dated(n)) || judged.disagreeing.contains(n) || missing(n));
+    for n in others {
+        counts_not(match judged.held_at(n.seq) {
+            None => "it is on a record from before the file begins",
+            Some(_) if !dated(n) => "it is dated well before the record it is on",
+            Some(_) => "the record it is on does not stand",
+        }, 1);
+    }
+    let evidence_notes: Vec<EvidenceNote> = shown.into_iter()
+        .map(|n| {
+            let agrees = judged.held_at(n.seq) == Some(n.content_hash);
+            EvidenceNote { witness: n.witness.to_string(), seq: n.seq, at_ms: n.at_ms, agrees, explained: !agrees && explained(n), missing: missing(n) }
+        })
         .collect();
     let mut signers: Vec<EvidenceSigner> = Vec::new();
     for n in std::iter::once(node.clone()).chain(notes.iter().map(|n| n.witness.clone()).collect::<std::collections::HashSet<_>>()) {
@@ -389,6 +443,12 @@ pub fn verify_evidence(text: &str, ca_certs: &[Vec<u8>]) -> Result<EvidenceRepor
             });
         }
     }
+    let names = std::iter::once(&node).chain(said.iter().map(|s| &s.record.node_id)).map(|n| n.to_string()).collect::<BTreeSet<_>>();
+    let newer_keys_left_out: Vec<String> = names.into_iter().filter(|name| {
+        let Ok(n) = name.parse::<NodeId>() else { return false };
+        let newest = signers_of(&n).all().iter().map(|s| s.first_issued_ms()).max();
+        revokers.iter().any(|(of, key, first)| *of == n && newest.is_none_or(|newest| *first > newest) && !signers_of(&n).all().iter().any(|s| s.key == *key))
+    }).collect();
     let noted_up_to = evidence_notes.iter().filter(|n| n.agrees).map(|n| n.seq).max();
     let mut report = EvidenceReport {
         node: node.to_string(),
@@ -405,6 +465,9 @@ pub fn verify_evidence(text: &str, ca_certs: &[Vec<u8>]) -> Result<EvidenceRepor
         signers,
         unknown_certificates,
         notes: evidence_notes,
+        notes_not_counted,
+        missing_up_to: judged.seen_beyond,
+        newer_keys_left_out,
         noted_up_to,
         not_shown: Vec::new(),
     };
@@ -436,6 +499,10 @@ fn not_shown(r: &EvidenceReport, header: &Header) -> Vec<String> {
          disagree. Get one from a second node, and compare the last seq and its hash.",
         header.made_by.chars().filter(|c| !c.is_control()).take(80).collect::<String>()
     )];
+    out.push("That a signer, or a witness, has no newer key. The newest key in the file is taken for the one it signs with now; a file without a newer certificate shows nothing of it.".into());
+    for name in &r.newer_keys_left_out {
+        out.push(format!("WHOSE KEY IS CURRENT, FOR {name}: a revocation in the file was made with a newer key of it, and that key's certificate was left out."));
+    }
     match (r.noted_up_to, r.last_seq) {
         (Some(noted), Some(last)) if last > noted => out.push(format!("That anybody but {} saw the records from seq {} on: the last witness saw it up to seq {noted}.", r.node, noted + 1)),
         (None, Some(_)) => out.push(format!("That anybody but {} saw any of it: no witness's note is in the file.", r.node)),

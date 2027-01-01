@@ -96,7 +96,7 @@ entry granting it — see [`rbac.md`](rbac.md) §2). Response shape:
   { "node": "10.0.0.7:8080",
     "count": 1422,
     "standing": { "attested:current_key": 1400, "attested:linked_by_current_key": 22 },
-    "conflict_from_seq": null, "conflict_points": [], "explained_branches": [],
+    "conflict_from_seq": null, "conflict_points": [], "explained_branches": [], "seen_beyond": null,
     "verify_error": null,
     "segments": { "signed_and_linked": 1422, "unverified": 0, "linked_across_gap": 0, … },
     "head_hash": "9f86d081…",
@@ -171,6 +171,8 @@ What a node saw it keeps for itself, and somebody outside the fleet has to be to
 
 - **How old ones go.** They are records of the witness's log, and go when the witness [prunes](#5-retention--checkpoint-export-prune-soc-2-ws-d) it. It then says them again in one or a few new records, at most sixteen for each stream and
   further apart the older they are, as it does after a rotation of its own key, for the records that are still held. **A node that never prunes keeps every note.**
+- **When a witness writes none.** While its own log does not stand in its own eyes, since its key was called stolen and it goes on with it, or since there are two histories of it: nobody could take its word. And
+  while it is fetching its own log after a start. `mycelium audit note` names the reason.
 
 **Before planned work, ask for a note now:**
 
@@ -179,6 +181,9 @@ mycelium audit note --gateway http://NODE:PORT        # scope audit:write, or PO
 # the audit log of 10.0.0.7:8080 is at seq 1421; 3 other node(s) noted it now:
 #   10.0.0.3:8080  saw it up to seq 1421 at 2026-12-27T09:30:04Z
 ```
+
+Only the first 16 witnesses of a stream answer, each at most once a minute for one stream. So a member that asks without end costs every node at most 16 notes a minute for
+each member that does, about 11 MB a day.
 
 It exits 1 when no node noted it. In code: `agent.audit_note_now().await`.
 
@@ -209,6 +214,21 @@ up to ten minutes of its last records read `not_linked`. They are kept, and the 
 nothing changed judges nothing. With 100 streams of 10,000 records each (226 MB), measured once on a desktop, optimised
 build: the first look 62 s, one with ten new records in each stream 5.8 s, one with nothing new 1.0 s; `GET /gateway/audit` over all of them judges for 3.9 s. It runs off
 the node's runtime, one stream at a time, and what it checked the next look does not check again. A checked record costs 32 bytes of memory.
+
+### When the newest records are taken away
+
+Any member can delete entries of the shared store, the audit records of another node too. **A record taken out of the middle breaks the chain at every reader at once. The newest ones are another matter: what
+is left verifies.** What shows that they are gone:
+
+| | Where the owner has `[persistence]`, or goes on running | Where it restarts without `[persistence]` before it seals again |
+|---|---|---|
+| everybody | its next record links to what is gone: `verify_error` at every reader | nothing: it takes the shortened log back from its peers, and goes on from there |
+| a node that saw them, by its own memory | `seen_beyond`, in `GET /gateway/audit` and `audit_verify`: the highest `seq` it saw | the same, and [two branches](#two-branches) once the log has gone on past that `seq` |
+| whoever reads a witness's note on them | the note has `missing` true; an evidence file with it does not hold | the same, and `agrees` false once another record is there |
+
+A reader's own memory outlives its restart only with `[persistence]`, and covers what it had looked at, every ten minutes. Notes are written every six hours, or when
+[asked for](#notes-by-other-nodes). **So records deleted within minutes, which no other node had looked at, by somebody who keeps the owner from sealing again, show nowhere.** An
+[`AuditSink`](#4-export-to-an-external-siem--worm-soc-2-ws-c) has its own copy of each record it took.
 
 ### Two branches
 
@@ -294,10 +314,17 @@ the report names the CA of each signer, and what stands under one that was not g
 | Exit | Meaning |
 |---|---|
 | 0 | every record in the file stands and follows on from the one before it. **On what basis is in the report**: `own_word` is exit 0 too |
-| 1 | something does not stand, is missing in between, or a witness saw another record |
-| 2 | it is no evidence file, it is cut short, or no CA certificate was given |
+| 3 | as 0, and the node has [explained a second history](#two-branches): read which, and why, before you rest on it |
+| 1 | something does not stand, records are missing in between or at the end, or a witness saw another record |
+| 2 | it is no evidence file, it is cut short or over the limit, or no CA certificate was given |
 
 "The node's current key" in this report is the newest key in the file, since the file is all there is.
+
+**What leaves the fleet with the file.** Every record of the log: who did what to what and when, with the details. The certificates of the node and its witnesses, with their addresses, and the revocations with
+their reasons. And with each witness's note the names of the other nodes it noted in the same record, up to 64, and how far their logs went. The command says so each time. Nothing can be taken out of a file without `verify`
+saying so: **whoever must not learn all that must not get the file.**
+
+`verify` reads the file into memory whole, up to 256 MiB; `--max-mib` allows more. It reads plain files, and no device or pipe.
 
 **What a file cannot show, the report says each time.** Above all: whoever makes the file can leave out the end of the log, a key that was called stolen since, or a note that disagrees. **Ask a second node for the
 same file and compare the last seq and its hash.** Nor can it show that the witnesses tell the truth, that the stated time of a theft is right, that all that happened was recorded, or anything
@@ -495,7 +522,8 @@ by design (the chain is meant to notice).
 | `verify_error` `UnknownSigner` | owner's identity key not learned | confirm peering + shared CA; the key arrives via `sys/identity/` gossip |
 | `verify_error` `BrokenLink`/`BadSignature` | records tampered or store hand-edited | treat as an incident; cite the offending `seq` + `content_hash` |
 | `notes` of a stream is empty for longer than the interval | the fleet has one node, the others are built without `compliance` or have `audit_witness_secs = 0`, or the stream has only notes in it | ask for a note with `mycelium audit note`: it says why each node did not |
-| a note with `agrees: false` | that member saw another record at the seq: the node's log was replaced after it, or the member does not tell the truth | treat as an incident: compare with the other witnesses and the sink's copy |
+| a note with `missing: true`, or `seen_beyond` on a stream | records at the end of the log are not here: deleted, or not come yet | if it stays so for more than a minute, treat as an incident ([what shows it](#when-the-newest-records-are-taken-away)); compare with the sink's copy |
+| a note with `agrees: false` and `missing: false` | that member saw another record at the seq: the node's log was replaced after it, or the member does not tell the truth | treat as an incident: compare with the other witnesses and the sink's copy |
 | records read `signer_unknown` | their certificate is under a CA this node does not trust: usually the fleet's earlier CA, for a node that joined later or restarted without `[persistence]` | read them on a node that was up while that CA was trusted, or check an export with the old CA's certificate (§4) |
 | `audit_streams_in_conflict` above 0 on `/stats`; an `error`: `audit: two branches of this node's audit stream both have support …` | the node signed two histories (a directory put back from an older backup, two processes with one identity, a restart without `[persistence]` and without a peer), or somebody with its key did | find the cause ([two branches](#two-branches)); compare with the sink's archive from `conflict_from_seq` on; if you can explain it, say so with `POST /gateway/audit/branch` |
 | `audit_streams_full` above 0; a `warn`: `audit: this node remembers points of 8 separate chains …` | a stream falls into more than eight runs that link to nothing: records deleted, or planted by a holder of the current key | look at the stream; until it is one chain again, new runs are judged without this node's memory |

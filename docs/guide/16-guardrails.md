@@ -92,8 +92,10 @@ for line in narrate_proof(&proof) { println!("{line}"); }
 Any node can run it — the chain gossips fleet-wide, so a neutral third party proves the denial exactly
 as the provider would. **Read the framing honestly** (the tool states it in its own output):
 
-- It **PROVES**: the provider *tamper-evidently sealed stopping* these callers — the records cannot be
-  forged, reordered, or removed without the chain failing to verify.
+- It **PROVES**: the provider *tamper-evidently sealed stopping* these callers — nobody without its key can have
+  made, changed or reordered these records, or taken one out from between them.
+- It **DOES NOT PROVE** that these are all. Any member can delete the newest records, and the chain verifies without them until the
+  provider seals its next one ([what shows it, and when](../operations/audit.md#when-the-newest-records-are-taken-away)).
 - It **DOES NOT PROVE**: that a caller "could not have done Y *anywhere*." The chain is **per-node**, and
   only *guarded* capabilities that reach the gate seal denials — absence here is not proof of absence
   elsewhere. If the chain doesn't verify, the proof is *voided*, not asserted.

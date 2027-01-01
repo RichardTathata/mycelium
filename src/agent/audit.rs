@@ -1501,6 +1501,9 @@ pub struct AuditTally {
     /// **The lowest seq from which the node has explained a second history** ([`GossipAgent::explain_audit_branch`](super::GossipAgent::explain_audit_branch)):
     /// the stream is not one plain history from there, though it verifies.
     pub explained_branch: Option<u64>,
+    /// **This node saw the log go on to this seq, or a checkpoint of its owner says so, and that record is not here**: a member deleted the newest ones, or they have not come yet. What is here verifies
+    /// all the same.
+    pub seen_beyond: Option<u64>,
 }
 
 /// Verify `node`'s full stream: every record signed by a key of the node, linked to the one before it from genesis or a checkpoint
@@ -1527,7 +1530,7 @@ impl StreamRead {
                 _ => e,
             });
         }
-        let mut tally = AuditTally { explained_branch: judged.explained.iter().map(|b| b.seq).min(), ..Default::default() };
+        let mut tally = AuditTally { explained_branch: judged.explained.iter().map(|b| b.seq).min(), seen_beyond: judged.seen_beyond, ..Default::default() };
         for r in &judged.records {
             let seq = r.signed.record.seq;
             match r.standing {

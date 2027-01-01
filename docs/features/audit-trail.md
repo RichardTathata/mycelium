@@ -82,7 +82,8 @@ edited, and can you erase one person, each answered by running the mechanism. CI
   `[persistence]` (§245).
 - **Not built:** nothing shows what the maker of an evidence file left out, and a witness's note is a member's word
   ([ledger](../operations/what-is-proven.md#audit-standing-outside-the-fleet)); the chain is per node and proves a record was not edited, not that a node recorded everything it
-  did; a seal that fails does not refuse the action it records (it is warned about, and a governance change counted
+  did; the newest records can be deleted by any member, and who notices is
+  [in the runbook](../operations/audit.md#when-the-newest-records-are-taken-away); a seal that fails does not refuse the action it records (it is warned about, and a governance change counted
   `governance_unaudited`); the sink's mirror copy can be dropped under back-pressure, and nothing re-sends it; without
   `[persistence]` a slot that reads empty after a restart (a write lost, a tombstone swept) can have its `seq` signed
   again (§245); full verification from genesis after pruning is

@@ -41,6 +41,8 @@ const MAX_SAW: usize = 64;
 const ASKED_EVERY_MS: u64 = 60_000;
 /// How long a witness waits for a record it was asked about to reach it, and the asker for the witness.
 const ARRIVES_MS: u64 = 5_000;
+/// How far down the rank a witness still answers a request: the first three, with room for those that are away.
+const ASKABLE: usize = 16;
 const ANSWERS: std::time::Duration = std::time::Duration::from_secs(8);
 
 /// One thing a witness saw.
@@ -196,14 +198,15 @@ impl Saw {
 /// Note what is due, and say again what this node had noted and its log no longer holds under its current key: after a rotation, and after it
 /// pruned. `before` are the notes of the look before, `lowest` the first seq held of each stream. What it wrote goes into `notes` at once, or the next
 /// look would write it again.
-pub(crate) fn round(ctx: &TaskCtx, owed: Vec<Owed>, before: &Notes, notes: &mut Notes, lowest: &HashMap<NodeId, u64>, now: u64) -> bool {
+pub(crate) fn round(ctx: &TaskCtx, owed: Vec<Owed>, before: &Notes, notes: &mut Notes, lowest: &HashMap<NodeId, u64>, now: u64) {
     let every_ms = ctx.config.audit_witness_secs.saturating_mul(1_000);
-    let Some(tls) = ctx.tls.get().filter(|_| every_ms > 0) else { return false };
+    let Some(tls) = ctx.tls.get().filter(|_| every_ms > 0) else { return };
     // A node that is fetching its own log does not know yet what it had noted.
     if ctx.audit_chain.lock().unwrap_or_else(|e| e.into_inner()).waiting.is_some() {
-        return false;
+        return;
     }
     let current = tls.verifying_key_bytes();
+    let lowest_own = lowest.get(&ctx.node_id).copied();
     let mut saw: Vec<Saw> = Vec::new();
     for (node, lowest) in lowest {
         let mine = |of: &Notes| of.get(node).into_iter().flatten().filter(|n| n.witness == ctx.node_id && n.seq >= *lowest).cloned().collect::<Vec<_>>();
@@ -214,6 +217,7 @@ pub(crate) fn round(ctx: &TaskCtx, owed: Vec<Owed>, before: &Notes, notes: &mut 
         let mut kept = Chain::default();
         said.iter().for_each(|n| kept.push(Point::new(n.seq, n.content_hash, n.key, n.at_ms)));
         let gone = kept.points.iter().filter(|p| !held.iter().any(|n| n.key == current && (n.seq, n.content_hash) == (p.seq, p.hash)));
+        let gone = gone.filter(|p| ctx.audit_history.say_again((current, lowest_own), node, p.seq, p.hash));
         saw.extend(gone.map(|p| Saw { node: node.to_string(), seq: p.seq, content_hash: hex32(&p.hash), at_ms: p.at_ms }));
     }
     saw.sort_by(|a, b| (&a.node, a.seq).cmp(&(&b.node, b.seq)));
@@ -222,7 +226,6 @@ pub(crate) fn round(ctx: &TaskCtx, owed: Vec<Owed>, before: &Notes, notes: &mut 
     for (node, note) in written.iter().filter_map(|s| s.own(ctx, current)) {
         notes.entry(node).or_default().push(note);
     }
-    !written.is_empty()
 }
 
 // ── A note now ──────────────────────────────────────────────────────────────────────────────
@@ -327,8 +330,18 @@ async fn note_now(ctx: &Arc<TaskCtx>, owner: &NodeId, ask: &Ask) -> Answer {
         }
         mycelium_core::sim_seam::sleep_ms("audit.note.arrives", 50).await;
     }
+    if ctx.audit_chain.lock().unwrap_or_else(|e| e.into_inner()).waiting.is_some() {
+        return no("it has just started and is fetching its own log; ask again");
+    }
+    // A member could ask every node there is, and each note is at every node for good.
+    if ranked(ctx, owner).iter().position(|m| *m == ctx.node_id).is_none_or(|rank| rank >= ASKABLE) {
+        return no("it is not among the first witnesses of this stream");
+    }
     let (at, owner, wanted) = (Arc::clone(ctx), owner.clone(), ask.seq);
     let looked = tokio::task::spawn_blocking(move || {
+        if !super::audit::judged_stream(&at, &at.node_id).stands_now() {
+            return no("its own audit log does not stand, so its note would count for nothing");
+        }
         let judged = super::audit::judged_stream(&at, &owner);
         let now = fleet_now(&at);
         if !judged.has(wanted, &hash) {
@@ -343,14 +356,12 @@ async fn note_now(ctx: &Arc<TaskCtx>, owner: &NodeId, ask: &Ask) -> Answer {
         let Ok(detail) = serde_json::to_string(&Note { saw: vec![saw.clone()] }) else { return no("the note cannot be written") };
         match super::audit::seal_and_write(&at, AuditAction::Admin, "mycelium", WITNESS_TARGET, AuditOutcome::Success, Some(detail)) {
             Ok(super::audit_start::AuditSealed::Sealed(_)) => {}
-            Ok(super::audit_start::AuditSealed::Waiting) => return no("it has just started and is fetching its own log; ask again"),
-            Err(_) => return no("its own audit log did not take the note"),
+            _ => return no("its own audit log did not take the note"),
         }
         at.audit_history.noted_on_request(owner, seq, now);
         if let Some((node, note)) = at.tls.get().and_then(|t| saw.own(&at, t.verifying_key_bytes())) {
             at.audit_history.take_in(node, note);
         }
-        at.audit_history.look_again_soon();
         Answer::Saw(saw)
     })
     .await;
@@ -359,4 +370,4 @@ async fn note_now(ctx: &Arc<TaskCtx>, owner: &NodeId, ask: &Ask) -> Answer {
 
 #[cfg(test)]
 #[path = "audit_witness_tests.rs"]
-mod tests;
+pub(crate) mod tests;

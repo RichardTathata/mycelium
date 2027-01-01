@@ -13591,7 +13591,8 @@ from a node without `[tls]`.
 - **Every node with `[tls]` and `compliance` notes three or so other nodes' audit streams in its own**, every six hours where there is something new: a record with the target `audit/witness` and the
   principal `mycelium`, which says the seq and the hash it saw, and when. `audit_witness_secs` sets how often; `0` stops this node's notes.
 - **A record can stand as `witnessed`**, on the word of other nodes, where it stood on the node's own word or not at all ([the table](../operations/audit.md#3-verifying-evidence)).
-- **`mycelium audit evidence`** writes a stream to a file, and **`mycelium audit verify`** checks it with the CA's certificate and nothing else.
+- **A stream says where it went on to**, if this node saw more of it than is here: `seen_beyond`, in `GET /gateway/audit` and `AuditTally` ([why](../operations/audit.md#when-the-newest-records-are-taken-away)).
+- **`mycelium audit evidence`** writes a stream to a file, and **`mycelium audit verify`** checks it with the CA's certificate and nothing else. The file holds [all the log says, and names of other nodes](../operations/audit.md#a-file-that-proves-itself).
 - **`mycelium audit note`**, or `POST /gateway/audit/note` with the new scope `audit:write`, asks for notes now.
 
 **Why.** After a theft nobody but the robbed node could say what its log had been, and nobody without a node could check any of it.

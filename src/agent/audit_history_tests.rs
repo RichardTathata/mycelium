@@ -66,6 +66,11 @@ pub(crate) fn chain(from: Option<(u64, [u8; 32])>, by: &[(&Key, u64)]) -> Vec<Si
         .collect()
 }
 
+/// `h` saw another record at `seq` of `of`'s stream under `key`, at `at_ms`.
+pub(crate) fn saw_another(h: &AuditHistory, of: &NodeId, seq: u64, key: [u8; 32], at_ms: u64) {
+    h.lock().chains.entry(of.clone()).or_default().push(Chain { points: vec![Point { seq, hash: [9; 32], key, at_ms }] });
+}
+
 pub(crate) fn end(r: &[SignedAuditRecord]) -> Option<(u64, [u8; 32])> {
     r.last().map(|r| (r.record.seq, r.record.content_hash()))
 }
@@ -951,11 +956,104 @@ async fn streams_taken_at_once_are_each_as_read_alone() {
     assert_eq!((sizes, verified), ((3, 1, true, true), true), "two records and the rotation's");
 }
 
+/// **What holds when a member takes the newest records away.** What is left verifies. A node that saw them says how far the log went; one that did not says nothing. The
+/// next record the owner seals links to what is gone, and then it shows to everybody. What the owner pruned to its checkpoint is no such lack.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn newest_records_taken_away_show_to_who_saw_them_and_with_the_next_record() {
+    let (dir, port) = fresh("cut-tail");
+    let (pp, sp) = (crate::test_util::alloc_port(), crate::test_util::alloc_port());
+    let saw = joined(&dir, pp, true, port).await;
+    let a = joined(&dir, port, true, pp).await;
+    let stranger = joined(&dir, sp, true, pp).await;
+    let id = a.node_id().clone();
+    for i in 0..4 {
+        seal(&a, &format!("t/{i}"));
+    }
+    until("both have the log", || [&saw, &stranger].iter().all(|n| n.audit_stream(&id).len() == 4)).await;
+    look_at(&saw.task_ctx, &id, &crate::agent::audit::StreamRows::of(&saw.task_ctx, &id));
+    for seq in [2, 3] {
+        assert!(saw.kv().delete(crate::audit_key(&id, seq)));
+    }
+    until("they are gone everywhere", || [&saw, &stranger, &a].iter().all(|n| n.audit_stream(&id).len() == 2)).await;
+    let says = |n: &crate::GossipAgent| n.audit_verify(&id).map(|t| (t.current_key, t.seen_beyond));
+    let cut = (says(&saw), says(&stranger));
+    seal(&a, "next");
+    until("the next record is there", || [&saw, &stranger].iter().all(|n| n.audit_stream(&id).len() == 3)).await;
+    let next = (says(&saw), says(&stranger));
+    for n in [&a, &saw, &stranger] {
+        n.shutdown().await;
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(cut, (Ok((2, Some(3))), Ok((2, None))));
+    assert!(next.0.is_err() && next.1.is_err(), "{next:?}");
+    // Pruned by the owner to its checkpoint: nothing is missing.
+    let (k, h) = (key(1), AuditHistory::default());
+    let keys = signers(vec![k.signer(1, AuditKeyState::Current, None)]);
+    let r = chain(None, &[(&k, T), (&k, T + 1)]);
+    look_with(&h, &r, &keys, T + 9);
+    let chains = h.lock().chains[&node()].clone();
+    let (seq, hash) = end(&r).unwrap();
+    let beyond = |cps: &[SignedAuditCheckpoint]| judge_with(&node(), vec![], cps, &keys, &chains, &[]).seen_beyond;
+    assert_eq!((beyond(&[]), beyond(&[checkpoint(&k, seq + 1, hash)])), (Some(1), None));
+}
+
+/// **Two looks at once write a note once.** The two that did it twice: the look that a rotation or a checkpoint wakes, and another that had begun before that one had written. Here
+/// both have seen that a note is due, and then that one has to be said again; the one that ends second writes nothing, nor does one that began while the first was writing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_looks_at_once_write_a_note_once() {
+    use crate::agent::audit_witness::tests::{aged, notes_in, three};
+    let ([a, b, c], dir) = three("two-looks").await;
+    until("the first looks", || [&a, &b, &c].iter().all(|n| n.task_ctx.audit_history.has_looked())).await;
+    aged(&a, 7).await;
+    until("the record is there", || b.audit_stream(a.node_id()).len() == 1).await;
+    let ctx = &b.task_ctx;
+    let begun = || {
+        let mut round = Round::begin(ctx);
+        for (node, rows) in crate::agent::audit::StreamRows::of_all(ctx).into_values() {
+            let looked = look_at(ctx, &node, &rows);
+            round.take(ctx, &node, &looked);
+        }
+        round
+    };
+    let (one, other) = (begun(), begun());
+    one.end(ctx);
+    other.end(ctx);
+    let due = notes_in(&b);
+    let looks = || ctx.audit_history.looks.load(std::sync::atomic::Ordering::SeqCst);
+    // The rotation wakes the node's own look, which says the note again; this one had begun before it.
+    let over = looks();
+    b.rotate_identity(std::time::Duration::from_millis(50)).await.unwrap();
+    let late = begun();
+    until("its own look after the rotation", || looks() > over).await;
+    late.end(ctx);
+    look(ctx);
+    let again = notes_in(&b);
+    // One that begins while another writes.
+    ctx.audit_history.rounds.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let meanwhile = begun();
+    let over = looks();
+    meanwhile.end(ctx);
+    let wrote = looks() > over;
+    ctx.audit_history.rounds.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    look(ctx);
+    let goes_on = looks() > over;
+    for n in [a, b, c] {
+        n.shutdown().await;
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!((due, again), (1, 2), "one when it was due, and that one again under the new key");
+    assert!(!wrote && goes_on, "the next look writes again");
+}
+
 /// A note dated further ahead than clocks may differ does not count yet, and counts when its time has come.
 #[test]
 fn a_note_dated_ahead_waits_for_its_time() {
     let now = mycelium_core::sim_seam::wall_now_ms();
     let note = |at_ms| (node(), WitnessNote { witness: NodeId::new("10.0.0.1", 1).unwrap(), seq: 0, content_hash: [1; 32], at_ms, note_seq: 0, key: [1; 32] });
+    // What is said again is so once, until the key changes or the log begins elsewhere.
+    let (h, one) = (AuditHistory::default(), NodeId::new("10.0.0.1", 1).unwrap());
+    let asked = [([1; 32], Some(0)), ([1; 32], Some(0)), ([2; 32], Some(0)), ([2; 32], Some(4)), ([2; 32], Some(4))].map(|since| h.say_again(since, &one, 7, [7; 32]));
+    assert_eq!(asked, [true, false, true, true, false]);
     let looked = Looked { said: Arc::new(vec![note(now - 1), note(now + THEFT_MARGIN_MS / 2), note(now + 2 * THEFT_MARGIN_MS)]), ..Default::default() };
     assert_eq!(timely(&looked).len(), 2);
 }

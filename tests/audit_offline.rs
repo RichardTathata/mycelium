@@ -99,3 +99,23 @@ async fn an_evidence_file_is_checked_with_the_network_and_the_data_gone() {
     assert!(String::from_utf8_lossy(&without.stderr).contains("no CA certificate is given"));
     assert_eq!(left.len(), 2, "it wrote nothing: {left:?}");
 }
+
+/// Before a file leaves the operator's hands the command says what is in it, on the terminal and not in the file.
+#[test]
+fn the_command_that_makes_a_file_says_what_leaves_with_it() {
+    use std::io::{Read as _, Write as _};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let gateway = std::thread::spawn(move || {
+        let (mut c, _) = listener.accept().unwrap();
+        let _ = c.read(&mut [0; 4096]).unwrap();
+        c.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 9\r\nconnection: close\r\n\r\nthe file\n").unwrap();
+    });
+    let made = Command::new(env!("CARGO_BIN_EXE_mycelium")).args(["audit", "evidence", "--gateway", &url]).env_remove("http_proxy").output().unwrap();
+    gateway.join().unwrap();
+    let said = String::from_utf8_lossy(&made.stderr).into_owned();
+    assert_eq!((made.status.code(), &made.stdout[..]), (Some(0), &b"the file\n"[..]), "{said}");
+    for says in ["what leaves the fleet", "principals", "addresses", "names of the other nodes"] {
+        assert!(said.contains(says), "it does not say `{says}`: {said}");
+    }
+}

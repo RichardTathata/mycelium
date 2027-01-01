@@ -266,6 +266,8 @@ pub(crate) struct Looked {
     said: Arc<Vec<(NodeId, WitnessNote)>>,
     /// What its witnesses have not noted.
     unnoted: Option<super::audit_witness::Unnoted>,
+    /// Whether its newest record stands under the owner's current key, in one history.
+    stands: bool,
 }
 
 /// **Who signed each record of a stream, as it was found once**, so a look checks the signatures of what is new alone. An entry is of the record and its
@@ -451,6 +453,9 @@ pub(crate) struct Judged {
     /// What witnesses say of another record at the seq of one that stands. A note alone makes no conflict: one member could make every stream
     /// one.
     pub(crate) disagreeing: Vec<WitnessNote>,
+    /// **The newest record of this history that this node saw, or that a checkpoint of its owner names, and that is not here**, where it is newer than all that is: somebody took the end away, or it has not
+    /// come (again) yet. Not what the node itself pruned to a checkpoint.
+    pub(crate) seen_beyond: Option<u64>,
     /// The lowest seq at which two branches both have support.
     pub(crate) conflict: Option<u64>,
     /// The ends of what stands under the current key now: what this node will remember.
@@ -461,6 +466,21 @@ pub(crate) struct Judged {
 
 impl Judged {
     /// Whether the record at `seq` has this hash, and stands.
+    /// Whether the owner can go on from it: its newest record stands under its current key, and in one history: what is in conflict does not stand. So does a log with nothing in it.
+    pub(crate) fn stands_now(&self) -> bool {
+        self.records.is_empty() || self.newest_under_current().is_some()
+    }
+
+    /// The date of the record held at `seq`, Unix ms.
+    pub(crate) fn dated_at(&self, seq: u64) -> Option<u64> {
+        self.records.binary_search_by_key(&seq, |r| r.signed.record.seq).ok().map(|i| mycelium_core::hlc::physical_ms(self.records[i].signed.record.hlc))
+    }
+
+    /// The content hash of the record held at `seq`, whatever it rests on.
+    pub(crate) fn held_at(&self, seq: u64) -> Option<[u8; 32]> {
+        self.records.binary_search_by_key(&seq, |r| r.signed.record.seq).ok().map(|i| self.records[i].signed.record.content_hash())
+    }
+
     pub(crate) fn has(&self, seq: u64, hash: &[u8; 32]) -> bool {
         let at = self.records.binary_search_by_key(&seq, |r| r.signed.record.seq);
         at.is_ok_and(|i| self.records[i].standing.is_attested() && self.records[i].signed.record.content_hash() == *hash)
@@ -605,6 +625,13 @@ pub(crate) fn judge_with(
     others.sort_by_key(|p| (p.seq, p.at_ms));
     others.dedup_by_key(|p| p.hash);
     let conflict = others.first().map(|p| p.seq);
+    let pruned_to = checkpoints.iter().filter(|c| vouched.contains_key(&c.checkpoint.prev_hash)).map(|c| c.checkpoint.checkpoint_seq).max().unwrap_or(0);
+    let last = records.last().map(|r| r.record.seq);
+    let seen_beyond = chains.iter().flat_map(|c| &c.points).filter(|p| seen.contains_key(&p.hash) && !ended(p) && p.seq >= pruned_to).map(|p| p.seq).max().filter(|seq| last.is_none_or(|last| *seq > last));
+    // So says the node's own checkpoint above the newest record that stands, if the one it names is not here.
+    let newest = records.iter().zip(&standing).rev().find(|(_, s)| s.is_attested() || matches!(s, AuditStanding::Conflict)).map(|(r, _)| r.record.seq);
+    let named = checkpoints.iter().map(|c| &c.checkpoint).filter(|c| vouched.contains_key(&c.prev_hash) && newest.is_some_and(|n| c.checkpoint_seq > n + 1) && !hashes.contains(&c.prev_hash));
+    let seen_beyond = seen_beyond.max(named.map(|c| c.checkpoint_seq - 1).max());
     if let Some(from) = conflict {
         for (s, r) in standing.iter_mut().zip(&records) {
             if r.record.seq >= from && s.is_attested() {
@@ -616,7 +643,7 @@ pub(crate) fn judge_with(
         records.binary_search_by_key(&n.seq, |r| r.record.seq).is_ok_and(|i| standing[i].is_attested() && hashes[i] != n.content_hash)
     }).cloned().collect();
     disagreeing.sort_by_key(|n| (n.seq, n.at_ms));
-    Judged { signed: by.iter().map(Option::is_some).collect(), checked, disagreeing, records: records.into_iter().zip(standing).map(|(signed, standing)| JudgedRecord { signed, standing }).collect(), explained, unexplained: others, conflict, tips, used }
+    Judged { signed: by.iter().map(Option::is_some).collect(), checked, disagreeing, records: records.into_iter().zip(standing).map(|(signed, standing)| JudgedRecord { signed, standing }).collect(), explained, unexplained: others, seen_beyond, conflict, tips, used }
 }
 
 /// Whether what was seen at `at_ms` was there before a theft at `since` (HLC), with room for clocks that differ.
@@ -725,6 +752,11 @@ enum What {
 const AWAY_LOOKS: u32 = 6;
 const AWAY_MS: u64 = 60 * 60_000;
 
+/// The key a node signs with, and the first seq its own log holds.
+type SaidSince = ([u8; 32], Option<u64>);
+/// A note: the stream, the seq and the record's hash.
+type Noted = (NodeId, u64, [u8; 32]);
+
 #[derive(Default)]
 pub(crate) struct Remembered {
     /// The certificate record of each key that signed a record held here, by node and key.
@@ -746,6 +778,8 @@ pub(crate) struct Remembered {
     full: HashSet<NodeId>,
     /// The notes this node wrote on request, by stream: up to which seq, and when.
     on_request: HashMap<NodeId, (u64, u64)>,
+    /// The notes this node has said again, under this key and since it last pruned: each once.
+    said_again: (Option<SaidSince>, HashSet<Noted>),
 }
 
 /// A semaphore of one.
@@ -762,6 +796,14 @@ impl Default for OneAtATime {
 pub(crate) struct AuditHistory {
     /// One stream is read and judged at a time, by the look and for callers of the gateway: who comes after finds checked what the one before has checked.
     reading: OneAtATime,
+    /// Even between two rounds of notes, odd while one is written: see [`Round::end`].
+    rounds: std::sync::atomic::AtomicU64,
+    /// How long this node waits for its log at a start, where a test wants longer.
+    #[cfg(test)]
+    pub(crate) start_wait_ms: std::sync::atomic::AtomicU64,
+    /// How many looks at all streams are over.
+    #[cfg(test)]
+    pub(crate) looks: std::sync::atomic::AtomicU64,
     inner: Mutex<Remembered>,
     /// Whether a certificate is genuine as of its issue, by digest, with the roots generation it was judged under.
     verdicts: papaya::HashMap<[u8; 32], (u64, bool)>,
@@ -924,13 +966,17 @@ impl AuditHistory {
         self.notes.load().is_some()
     }
 
-    /// Look again without waiting for the next turn.
-    pub(crate) fn look_again_soon(&self) {
-        self.wake.notify_one();
-    }
-
     pub(crate) fn noted_lately(&self, node: &NodeId, now: u64, within_ms: u64) -> Option<(u64, u64)> {
         self.lock().on_request.get(node).copied().filter(|(_, at)| now.saturating_sub(*at) < within_ms)
+    }
+
+    /// Whether the note on `seq` of `node`'s stream is still to be said again. The change of the key, or a pruning, begins anew.
+    pub(crate) fn say_again(&self, since: SaidSince, node: &NodeId, seq: u64, hash: [u8; 32]) -> bool {
+        let mut inner = self.lock();
+        if inner.said_again.0 != Some(since) {
+            inner.said_again = (Some(since), HashSet::new());
+        }
+        inner.said_again.1.insert((node.clone(), seq, hash))
     }
 
     pub(crate) fn noted_on_request(&self, node: NodeId, seq: u64, now: u64) {
@@ -1176,12 +1222,12 @@ pub(crate) fn look_at(ctx: &TaskCtx, node: &NodeId, rows: &super::audit::StreamR
         .records
         .iter()
         .filter(|r| super::audit_witness::is_note(&r.signed.record))
-        .filter(|r| matches!(r.standing, AuditStanding::Attested { basis, .. } if basis != AuditBasis::OwnWord))
+        .filter(|r| r.standing.is_attested())
         .filter_map(|r| Some(super::audit_witness::read(&r.signed.record, signers.of_record(&r.signed)?.key)))
         .flatten()
         .collect();
     let lowest = judged.records.first().map(|r| r.signed.record.seq);
-    let looked = Looked { lowest, said: Arc::new(said), unnoted: super::audit_witness::unnoted(ctx, node, &judged, &notes) };
+    let looked = Looked { stands: judged.stands_now(), lowest, said: Arc::new(said), unnoted: super::audit_witness::unnoted(ctx, node, &judged, &notes) };
     history.checked.pin().insert(node.clone(), Arc::new(Checked { print, looked: looked.clone(), ..judged.checked }));
     looked
 }
@@ -1193,15 +1239,23 @@ struct Round {
     notes: Notes,
     owed: Vec<super::audit_witness::Owed>,
     lowest: HashMap<NodeId, u64>,
+    /// Whether this node's own stream stands.
+    stands: bool,
+    /// The count of rounds as it began.
+    began: u64,
 }
 
 impl Round {
     fn begin(ctx: &TaskCtx) -> Self {
+        let began = ctx.audit_history.rounds.load(std::sync::atomic::Ordering::SeqCst);
         let before = ctx.audit_history.notes.load_full();
-        Self { now: super::audit_witness::fleet_now(ctx), before, notes: Notes::new(), owed: Vec::new(), lowest: HashMap::new() }
+        Self { began, now: super::audit_witness::fleet_now(ctx), before, notes: Notes::new(), owed: Vec::new(), lowest: HashMap::new(), stands: true }
     }
 
     fn take(&mut self, ctx: &TaskCtx, node: &NodeId, looked: &Looked) {
+        if node == &ctx.node_id {
+            self.stands = looked.stands;
+        }
         self.lowest.extend(looked.lowest.map(|seq| (node.clone(), seq)));
         for (stream, note) in timely(looked) {
             self.notes.entry(stream).or_default().push(note);
@@ -1213,18 +1267,35 @@ impl Round {
     }
 
     /// Every stream was looked at: note what is due, and go by what was said from here on.
+    ///
+    /// **One look at a time writes notes, and only one that saw all the notes there are.** Where another has written since this one began, or is writing, this one
+    /// does not know what that one said, and would say it again: it ends without a word, and the next look finds all there is.
     fn end(self, ctx: &TaskCtx) {
-        let Self { now, before, mut notes, owed, lowest } = self;
+        use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+        struct Written<'a>(&'a AtomicU64);
+        impl Drop for Written<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, SeqCst);
+            }
+        }
+        let rounds = &ctx.audit_history.rounds;
+        if self.began % 2 == 1 || rounds.compare_exchange(self.began, self.began + 1, SeqCst, SeqCst).is_err() {
+            return;
+        }
+        let _written = Written(rounds);
+        let Self { began: _, now, before, mut notes, owed, lowest, stands } = self;
         let history = &ctx.audit_history;
         let checked = history.checked.pin();
         for gone in checked.keys().filter(|node| !lowest.contains_key(node)).cloned().collect::<Vec<_>>() {
             checked.remove(&gone);
         }
-        let wrote = super::audit_witness::round(ctx, owed, before.as_deref().unwrap_or(&Notes::new()), &mut notes, &lowest, now);
-        history.notes.store(Some(Arc::new(notes)));
-        if wrote {
-            history.look_again_soon();
+        // What a node writes whose own log does not stand, nobody can read as its word: it writes no note, and would say the same ones again at each look.
+        if stands {
+            super::audit_witness::round(ctx, owed, before.as_deref().unwrap_or(&Notes::new()), &mut notes, &lowest, now);
         }
+        history.notes.store(Some(Arc::new(notes)));
+        #[cfg(test)]
+        history.looks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 }
 

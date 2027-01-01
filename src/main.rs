@@ -483,12 +483,14 @@ fn identity_cli(args: Vec<String>) -> i32 {
 #[cfg(feature = "compliance")]
 fn audit_cli(args: Vec<String>) -> i32 {
     use mycelium::{audit_cli as au, identity_cli::Gateway};
-    const USAGE: &str = "Usage: mycelium audit verify <file> --ca <ca-cert.pem> [--ca <earlier-ca-cert.pem>]... [--format text|json]
+    const USAGE: &str = "Usage: mycelium audit verify <file> --ca <ca-cert.pem> [--ca <earlier-ca-cert.pem>]... [--max-mib <n>] [--format text|json]
        mycelium audit evidence [--node <host:port>] [--out <file>] [--gateway <url>] [--token <bearer>]
        mycelium audit note [--gateway <url>] [--token <bearer>] [--format text|json]
        mycelium audit branch --seq <n> --hash <64 hex> [--seq <n> --hash <64 hex>]... --reason <text> [--gateway <url>] [--token <bearer>] [--format text|json]
   verify    check an evidence file. It reads the file and the CA certificates, and nothing else: no node, no network
-            exit 0: every record stands and follows on from the one before it; 1: not all do; 2: it cannot be read
+            exit 0: every record stands and follows on from the one before it; 3: so they do, and the node explains a second history;
+            1: not all do, or some are missing; 2: it cannot be read
+            a file over 256 MiB needs --max-mib <n>: it is read into memory whole
   evidence  a node's audit log, the gateway's own by default, with all that `verify` needs beside the CA's certificate
   note      ask three other nodes to note the gateway's node's log now, as before planned work
   branch    end a conflict you can explain: the gateway's node says in its log that the history through each point was its own too, and why
@@ -499,6 +501,7 @@ fn audit_cli(args: Vec<String>) -> i32 {
     if !matches!(verb.as_str(), "verify" | "evidence" | "note" | "branch") { eprintln!("{USAGE}"); return 2; }
     let (mut gateway, mut token) = ("http://127.0.0.1:8300".to_string(), std::env::var("MYCELIUM_GATEWAY_TOKEN").ok());
     let (mut file, mut cas, mut node, mut out, mut json) = (None, Vec::new(), None, None, false);
+    let mut max_mib = au::FILE_MAX_MIB;
     let (mut seqs, mut hashes, mut reason) = (Vec::<u64>::new(), Vec::new(), None);
     while let Some(a) = it.next() {
         let mut value = |flag: &str| option_value(&mut it, flag).map_err(|e| { eprintln!("{e}\n{USAGE}"); 2 });
@@ -515,6 +518,10 @@ fn audit_cli(args: Vec<String>) -> i32 {
             ("branch", "--reason") => match value("--reason") { Ok(v) => reason = Some(v), Err(c) => return c },
             ("evidence", "--node") => match value("--node") { Ok(v) => node = Some(v), Err(c) => return c },
             ("evidence", "--out") => match value("--out") { Ok(v) => out = Some(v), Err(c) => return c },
+            ("verify", "--max-mib") => match value("--max-mib") {
+                Ok(v) => match v.parse() { Ok(n) => max_mib = n, Err(_) => { eprintln!("--max-mib takes a number, not `{v}`\n{USAGE}"); return 2; } },
+                Err(c) => return c,
+            },
             ("verify", "--ca") => match value("--ca") { Ok(v) => cas.push(v), Err(c) => return c },
             ("verify", f) if file.is_none() && !is_option(f) => file = Some(f.to_string()),
             _ => { eprintln!("unknown argument `{a}` for `audit {verb}`\n{USAGE}"); return 2; }
@@ -522,11 +529,7 @@ fn audit_cli(args: Vec<String>) -> i32 {
     }
     if verb == "verify" {
         let Some(file) = file else { eprintln!("{USAGE}"); return 2; };
-        let read = |path: &str| {
-            let size = std::fs::metadata(path).map_err(|e| format!("{path}: {e}"))?.len();
-            if size > au::FILE_MAX { return Err(format!("{path}: it is over {} bytes", au::FILE_MAX)); }
-            std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))
-        };
+        let read = |path: &str| au::read_file(path, max_mib);
         let checked = read(&file).and_then(|text| {
             let cas = cas.iter().map(|c| Ok((c.clone(), read(c)?))).collect::<Result<Vec<_>, String>>()?;
             au::check(&text, &cas)
@@ -534,8 +537,8 @@ fn audit_cli(args: Vec<String>) -> i32 {
         return match checked {
             Ok(report) => {
                 let holds = report.holds();
-                if json { print_json(&au::document("verify", serde_json::json!({ "holds": holds, "report": report }))); } else { print!("{}", report.text()); }
-                i32::from(!holds)
+                if json { print_json(&au::document("verify", serde_json::json!({ "holds": holds, "report": &report }))); } else { print!("{}", report.text()); }
+                au::exit_code(&report)
             }
             Err(e) => { eprintln!("audit verify: {e}"); 2 }
         };
@@ -556,10 +559,10 @@ fn audit_cli(args: Vec<String>) -> i32 {
         return match rt.block_on(au::evidence(&gw, node.as_deref())) {
             Ok(text) => match out {
                 Some(path) => match std::fs::write(&path, &text) {
-                    Ok(()) => { eprintln!("wrote {path}: check it with `mycelium audit verify {path} --ca <ca-cert.pem>`"); 0 }
+                    Ok(()) => { eprintln!("{}\nwrote {path}: check it with `mycelium audit verify {path} --ca <ca-cert.pem>`", au::LEAVES_THE_FLEET); 0 }
                     Err(e) => { eprintln!("{path}: {e}"); 1 }
                 },
-                None => { print!("{text}"); 0 }
+                None => { eprintln!("{}", au::LEAVES_THE_FLEET); print!("{text}"); 0 }
             },
             Err(e) => { eprintln!("audit evidence: {e}"); 1 }
         };
