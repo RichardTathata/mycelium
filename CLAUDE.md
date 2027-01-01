@@ -107,7 +107,8 @@ check-full` adds the test suites + wasm-host clippy. The underlying set:
 export RUSTFLAGS="$RUSTFLAGS --cfg mycelium_unstable_provisional_oids" RUSTDOCFLAGS="$RUSTDOCFLAGS --cfg mycelium_unstable_provisional_oids"   # the opt-in the two provisional-* features need (RELEASING.md § 2)
 cargo test --lib --features tls,metrics,a2a,llm,test-frame-filter,provisional-consent-grade,provisional-ca-generation   # CI's line; test-frame-filter for the lock_lifecycle* tests, provisional-* for I7's and I2's
 cargo test --lib --features test-frame-filter                       # CI's default-feature lib run
-cargo clippy --lib --tests -- -D warnings                 # default features — catches tls-only dead code
+cargo clippy --lib --tests -- -D warnings                 # default features, tls among them
+cargo clippy --lib --no-default-features --features cli,gateway,consensus -- -D warnings   # the defaults without tls — catches tls-only dead code (not with --tests: dev-deps re-enable it)
 cargo clippy --lib --tests --features tls,metrics,a2a,llm -- -D warnings
 cargo test --lib --features compliance,a2a,provisional-consent-grade,provisional-ca-generation   # CI runs it strict (CI_RETEST_STRICT=1)
 cargo test --lib --no-default-features --features gateway
