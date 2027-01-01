@@ -640,6 +640,9 @@ impl Default for OneAtATime {
 pub(crate) struct AuditHistory {
     /// One stream is read and judged at a time, by the look and for callers of the gateway: who comes after finds checked what the one before has checked.
     reading: OneAtATime,
+    /// How long this node waits for its log at a start, where a test wants longer.
+    #[cfg(test)]
+    pub(crate) start_wait_ms: std::sync::atomic::AtomicU64,
     inner: Mutex<Remembered>,
     /// Whether a certificate is genuine as of its issue, by digest, with the roots generation it was judged under.
     verdicts: papaya::HashMap<[u8; 32], (u64, bool)>,

@@ -402,6 +402,16 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `delivery` they do not know as `unknown`.
 - **A federated call gives its slot back however it ends.** An egress refusal, and a caller that stopped waiting, kept it:
   after `slots_per_partner` of them, 1 say, every call to that partner's gateway was refused `NoCapacity` until a restart.
+- **A first call to a node that has just joined, and one that it makes, is answered in a fleet of any size, at the default** (#1194).
+  With `group_aware_forwarding = false` a call still goes to the forwarding set alone, and a first call to a newcomer can be lost, uncounted. Past about nine nodes
+  a newcomer is in no node's forwarding set until a health tick, and half of the first calls to one were lost, with no counter. A
+  node's own call goes straight to its target now, over a link that closes after 2 s idle, 64 at most beside those that are closing, and only to a node it has
+  reason to know: a client of the gateway cannot make it dial an address of its choosing.
+- **`shutdown()` returns with the SWIM port free**, which a probe under way held for 275 ms longer; a stopping node answers no probe.
+- **A node that many others call makes room for its members** (#1194). `max_connections` was one pool: with
+  every slot held, a member could not connect, nor its writes arrive. When the last eighth is taken, the idlest connection that
+  carried nothing but calls is closed, with none lost that it reads within a second, and a caller in one of those slots leaves after its first call. `SystemStats::inbound_call_links_closed` counts them (`deprecations.md`
+  §285).
 - **Rights whose allocation is in doubt are not given out twice** (#1191). When the disk did not answer in time, `RightsLedger` told
   the allocator `DeliveryUnknown` and went on. If the record landed after all, the next open counted it as live, beside the right the
   allocator had given to somebody else instead. The ledger now refuses every further change of rights as `LedgerRefusal::Unsettled`
@@ -448,8 +458,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   could run it a second time: in 24 runs under load no request ran twice, of 5 795, nor of 5 639 before the change. The first
   call after a restart was lost 768 times of 768 before, and 0 of 768 after. A peer whose host does not answer at all is left
   to the relays until a dial gets through.
-  Tested in fleets of two to six, where every node forwards to every other. Past about nine nodes a call to a peer that is in
-  no node's forwarding set yet, a newcomer above all, can still be lost until a health tick, and no counter names it (#1194).
+  Tested in fleets of two to six, where every node forwards to every other.
 - **A health tick no longer closes a healthy connection in a small fleet** (#990). With every member already a forwarding
   target, each tick evicted one writer and opened it again, and lost the call it carried. A peer that does leave the
   forwarding set now gets what was already accepted for it.
