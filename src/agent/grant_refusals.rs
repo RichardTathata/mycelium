@@ -18,7 +18,7 @@ pub(crate) struct Refusal {
     pub(crate) grant: String,
     /// The node that answered, whose key signs.
     pub(crate) node: String,
-    /// The principal that refused, as that node established it.
+    /// The principal that refused, as that node says.
     pub(crate) issuer: String,
     pub(crate) reason: String,
     pub(crate) at_ms: u64,
@@ -60,11 +60,36 @@ impl Refusal {
 /// anything else there is absent, and counted (`/stats` `grant_refusals_unverified`, in reads).
 pub(crate) fn at(ctx: &TaskCtx, base: &str) -> Option<Refusal> {
     let bytes = mycelium_core::ops::kv_get(ctx, &format!("{base}/refused"))?;
-    let read = Refusal::naming(base, &bytes).filter(|(r, node, sig)| gateway_caller::signed_by_node(ctx, &sig::domain::GRANT_REFUSAL, node, &r.payload(), sig));
+    let read = Refusal::naming(base, &bytes).filter(|(r, node, sig)| verified(ctx, base, bytes.clone(), r, node, sig));
     if read.is_none() {
         ctx.grant_refusals_unverified.fetch_add(1, Ordering::Relaxed);
     }
     read.map(|(r, ..)| r)
+}
+
+/// How many verdicts are remembered; past that the memory starts over.
+const VERDICTS_AT_MOST: usize = 16_384;
+
+/// What a verdict was given on, and the verdict: the record, and the keys of the node it names.
+pub(crate) type Verdict = (bytes::Bytes, Vec<sig::PublicKey>, bool);
+
+/// Whether `node` signed `r`, as the record `bytes` at `base` says, **verified once** for as long as the record and the node's keys stay as they
+/// are: the lists are read at every write under `grant/`, and any member can write refusals in numbers.
+fn verified(ctx: &TaskCtx, base: &str, bytes: bytes::Bytes, r: &Refusal, node: &crate::node_id::NodeId, carried: &str) -> bool {
+    let keys = gateway_caller::verifying_public_keys_for(ctx, node);
+    let verdicts = ctx.grant_refusal_verdicts.pin();
+    if let Some((on, under, verdict)) = verdicts.get(base)
+        && *on == bytes
+        && *under == keys
+    {
+        return *verdict;
+    }
+    let verdict = gateway_caller::signed_under(ctx, &sig::domain::GRANT_REFUSAL, &keys, &r.payload(), carried);
+    if verdicts.len() >= VERDICTS_AT_MOST {
+        verdicts.clear();
+    }
+    verdicts.insert(base.to_string(), (bytes, keys, verdict));
+    verdict
 }
 
 /// **Was the request at `base` refused**, by a signed refusal or by this node's own memory of its answer, which no member can remove?

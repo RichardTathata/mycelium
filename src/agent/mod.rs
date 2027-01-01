@@ -1548,6 +1548,9 @@ pub(crate) struct TaskCtx {
     /// Reads of `…/refused` that found something else than a refusal its node signed for the request (#1222).
     #[cfg(all(feature = "gateway", feature = "tls"))]
     pub(crate) grant_refusals_unverified: std::sync::atomic::AtomicU64,
+    /// Which refusals were verified, by request, and on what ([`grant_refusals::at`]). Lock-free, no lock row.
+    #[cfg(all(feature = "gateway", feature = "tls"))]
+    pub(crate) grant_refusal_verdicts: papaya::HashMap<String, grant_refusals::Verdict>,
     /// Grant decisions refused on authority grounds before the evaluator ran, by code (#911): each also recorded.
     #[cfg(all(feature = "gateway", feature = "tls"))]
     pub(crate) grant_decision_refusals: grant_decision::DecisionRefusals,
@@ -2303,6 +2306,8 @@ impl GossipAgent {
             grant_issued_refused: Default::default(),
             #[cfg(all(feature = "gateway", feature = "tls"))]
             grant_refusals_unverified: Default::default(),
+            #[cfg(all(feature = "gateway", feature = "tls"))]
+            grant_refusal_verdicts: Default::default(),
             #[cfg(all(feature = "gateway", feature = "tls"))]
             grant_decision_refusals: Default::default(),
             #[cfg(all(feature = "gateway", feature = "tls"))]

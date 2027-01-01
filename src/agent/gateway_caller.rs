@@ -1770,7 +1770,7 @@ pub(crate) fn signed_by_node_once(ctx: &TaskCtx, domain: &sig::Domain<sig::Fleet
 }
 
 #[cfg(all(feature = "gateway", feature = "tls"))]
-fn signed_under(ctx: &TaskCtx, domain: &sig::Domain<sig::Fleet>, keys: &[sig::PublicKey], payload: &[u8], carried: &str) -> bool {
+pub(crate) fn signed_under(ctx: &TaskCtx, domain: &sig::Domain<sig::Fleet>, keys: &[sig::PublicKey], payload: &[u8], carried: &str) -> bool {
     let (Some(tls), Ok(carried)) = (ctx.tls.get(), sig::Signature::from_base64(carried)) else { return false };
     sig::verify(domain, tls.fleet(), keys, payload, &carried).is_ok()
 }
