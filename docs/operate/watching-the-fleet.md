@@ -133,6 +133,7 @@ With the crate `mycelium-agentfacts` a node publishes a signed description of it
 
 ## Examples that show this
 
+- [Look after a fleet with what it says about itself](../examples/operators-morning.md): a configuration, three nodes and two faults.
 - [`observed_fleet`](../../examples/README.md#the-capability-matrix): three nodes for the Ops Console, as above.
 - [`diagnostics`](../../examples/coop/README.md#12--diagnostics): a fleet with a fault, and how its nodes describe it.
 

@@ -8,12 +8,12 @@ watch or run, and the page that explains the idea.
 |---|---|---|---|
 | 1. A fleet that grows | A missing capability is installed, and restored when its provider stops | [A stem fleet](../examples/first-stem-fleet.md) | [Start here](../start-here.md) |
 | 2. Share state | Nodes hold the same facts with no server between them | [`hello_mesh`](../../examples/hello_mesh.rs) | [Gossip KV](../develop/sharing-state.md) |
-| 3. Signal | A message reaches everyone, a group or one node, and a busy node may turn it down | [Pass over a depot that is full](../examples/stigmergy.md) | [Signals](../develop/events-and-scopes.md) |
-| 4. Agree | One job has one owner, and everybody can check why | [Six food pickups](../examples/redistribution-cn.md) | [Consensus](../develop/agreeing.md), [commitments](../guide/24-commitments.md) |
+| 3. Signal | A message reaches everyone, a group or one node, and a busy node may turn it down | [Tell everybody, some, or one](../examples/ride-share-signals.md), [pass over a depot that is full](../examples/stigmergy.md) | [Signals](../develop/events-and-scopes.md) |
+| 4. Agree | One job has one owner, and everybody can check why | [Who steers the battery](../examples/battery-dispatch.md), [six food pickups](../examples/redistribution-cn.md) | [Consensus](../develop/agreeing.md), [commitments](../guide/24-commitments.md) |
 | 5. Grow capabilities | Signed components, floors, and who may publish what | [Food-Rescue Co-op, `provisioning`](../../examples/coop/README.md) | [A fleet that grows](../develop/a-fleet-that-grows.md) |
 | 6. Govern authority | A call is checked where the work happens, and stops when its authority ends | [An agent buys for the kitchen](../examples/procurement-authority.md) | [Authorising actions](../guide/20-authorising-actions.md) |
 | 7. Secure | Who is in, and what another organisation may reach | [Two domains](../../templates/two-domains/README.md) | [Security in the library](../guide/09-security.md), [federation](../guide/17-federation.md) |
-| 8. Operate | See what the fleet does, and what it is missing | [The Ops Console](../../examples/ops_console/README.md) | [Operations](../operate/README.md) |
+| 8. Operate | See what the fleet does, and what it is missing | [An operator's morning](../examples/operators-morning.md), [the Ops Console](../../examples/ops_console/README.md) | [Operations](../operate/README.md) |
 | 9. Audit and prove | Answer an auditor's questions, and replay a run | [Replay a decision](../guide/tutorials/05-replay-a-decision.md) | [Replay](../guide/19-replay-and-simulation.md) |
 | 10. Extend | Share work from a board or a queue, and add agents and other languages | [A microgrid with no dispatcher](../examples/microgrid.md) | [Other languages](../develop/sdks-and-frameworks.md) |
 

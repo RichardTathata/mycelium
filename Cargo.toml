@@ -381,6 +381,12 @@ name              = "observed_fleet"
 path              = "examples/observed_fleet.rs"
 required-features = ["gateway"]
 
+# An operator's checks over a small fleet: the doctor's report names `tls`, and the numbers need `metrics`.
+[[example]]
+name              = "operators_morning"
+path              = "examples/operators_morning.rs"
+required-features = ["gateway", "metrics", "tls"]
+
 [profile.release]
 lto = true
 codegen-units = 1

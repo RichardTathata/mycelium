@@ -34,9 +34,11 @@ nav:
   - The journey:
       - Ten chapters: docs/journey/README.md
       - Share · One log that everybody writes into: docs/examples/harvest-log.md
+      - Signal · Tell everybody, some, or one: docs/examples/ride-share-signals.md
       - Signal · Pass over a depot that is full: docs/examples/stigmergy.md
       - Signal · Hand a question to one node: docs/examples/mailbox-llm.md
       - Signal · A pool keeps its size: docs/examples/elastic-intent.md
+      - Agree · Who steers the battery: docs/examples/battery-dispatch.md
       - Agree · Six pickups, one driver each: docs/examples/redistribution-cn.md
       - Agree · One node with every job: docs/examples/coordinator-by-accretion.md
       - Grow · A fleet that grows what it lacks: docs/examples/first-stem-fleet.md
@@ -48,6 +50,7 @@ nav:
       - Govern · Who may coordinate next: docs/examples/strict-eligibility.md
       - Govern · Hand over a job: docs/examples/curator-handover.md
       - Govern · Which limits hold: docs/examples/guardrail-fleet.md
+      - Operate · An operator's morning: docs/examples/operators-morning.md
       - Operate · Ask any node what is wrong: docs/examples/diagnostics.md
       - Operate · Which card an agent runs under: docs/examples/card-feed.md
       - Audit · Ask why nothing was installed: docs/examples/why-not-installed.md
