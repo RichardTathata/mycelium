@@ -40,9 +40,8 @@ before.
 
 ## See it work
 
-The [example index](../../examples/README.md#the-capability-matrix) lists [`mcp_tool_authority`](../../examples/README.md#the-capability-matrix): an evaluator deciding
-which MCP tools an agent may call at the gateway, run in CI. [`a2a_skill_authority`](../../examples/README.md#the-capability-matrix) does the same at `/a2a`
-([A2A interoperability](a2a.md)). [Let an agent buy for the kitchen, up to a limit](../examples/procurement-authority.md)
+[One kitchen, two doors](../examples/two-doors.md): one evaluator decides the calls of a tool over MCP and of a skill over
+A2A, and CI runs it. [Let an agent buy for the kitchen, up to a limit](../examples/procurement-authority.md)
 shows the three answers of an evaluator as a moving diagram, without a gateway.
 
 ## What it guarantees, and what it does not

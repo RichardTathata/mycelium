@@ -272,11 +272,9 @@ path              = "examples/federation_node.rs"
 required-features = ["gateway", "tls", "a2a", "cli"]
 
 [[example]]
-name              = "mcp_tool_authority"
-path              = "examples/mcp_tool_authority.rs"
-# The AE preflight on the MCP path is `gateway` + `tls`-gated; `compliance` gives the evidence
-# journal, without which the gateway enforces but cannot attribute.
-required-features = ["tls", "compliance"]
+name              = "two_doors"
+path              = "examples/two_doors.rs"
+required-features = ["tls", "a2a", "compliance"]  # the evaluator is gateway + tls; `compliance` has the evidence journal
 
 [[example]]
 name              = "auditor_questions"
@@ -308,11 +306,6 @@ required-features = ["compliance", "a2a", "cli"]  # `cli`: its logging setup is 
 
 # Examples that use optional features declare them, so builds without those features skip them rather than failing
 # (`cargo check --all-targets --no-default-features`).
-[[example]]
-name              = "a2a_skill_authority"
-path              = "examples/a2a_skill_authority.rs"
-required-features = ["tls", "a2a"]             # the action evaluator is gateway + tls; CI runs it with these
-
 [[example]]
 name              = "a2a_sdk_node"
 path              = "examples/a2a_sdk_node.rs"

@@ -115,7 +115,7 @@ async fn the_a2a_door_sends_the_same_refusal_body_as_mcp() {
 /// terminal state is correct and expected on a slow skill, and a test that merely forbade the
 /// event would forbid the feature.
 ///
-/// Found by `examples/a2a_skill_authority`'s first CI run (2026-09-25), which is what that
+/// Found by the A2A example's first CI run (2026-09-25), which is what that
 /// example exists for.
 #[cfg(feature = "a2a")]
 #[tokio::test]

@@ -9,7 +9,7 @@ example shows it on its own.
 
 | Capability | Feature page | Example |
 |---|---|---|
-| <a id="st1"></a>Embed the library in a program, and leave out what it does not need | — | [`hello_mesh`](../../examples/README.md#the-capability-matrix) |
+| <a id="st1"></a>Embed the library in a program, and leave out what it does not need | — | [`hello_mesh`](../../examples/README.md#the-capability-matrix), [`fridge_board`](../examples/fridge-board.md) |
 | <a id="st2"></a>Run the published node | [Published node](../features/published-node.md) | — |
 | <a id="st3"></a>`mycelium init`: a project to start from | [Init](../features/init.md) | — |
 | <a id="st4"></a>`mycelium doctor`: what a node enforces, before it starts | [Doctor](../features/doctor.md) | — |
@@ -20,18 +20,18 @@ example shows it on its own.
 
 | Capability | Feature page | Example |
 |---|---|---|
-| <a id="kv1"></a>Shared state that every node holds: the later write wins, and gaps repair themselves | [Gossip KV](../features/gossip-kv.md) | [`hello_mesh`](../../examples/README.md#the-capability-matrix), [`conway`](../../examples/README.md#the-capability-matrix) |
-| <a id="kv2"></a>Entries that expire | — | — |
-| <a id="kv3"></a>A limit on the size of a write, refused by name | — | — |
-| <a id="kv4"></a>State that survives a restart | [Persistence](../features/persistence.md) | [`receipt_ladder`](../../examples/README.md#the-capability-matrix) |
+| <a id="kv1"></a>Shared state that every node holds: the later write wins, and gaps repair themselves | [Gossip KV](../features/gossip-kv.md) | [`hello_mesh`](../../examples/README.md#the-capability-matrix), [`conway`](../../examples/README.md#the-capability-matrix), [`fridge_board`](../examples/fridge-board.md) |
+| <a id="kv2"></a>Entries that expire | — | [`fridge_board`](../examples/fridge-board.md) |
+| <a id="kv3"></a>A limit on the size of a write, refused by name | — | [`fridge_board`](../examples/fridge-board.md) |
+| <a id="kv4"></a>State that survives a restart | [Persistence](../features/persistence.md) | [`receipt_ladder`](../../examples/README.md#the-capability-matrix), [`fridge_board`](../examples/fridge-board.md) |
 | <a id="kv5"></a>State encrypted on disk | [Data-at-rest encryption](../features/data-at-rest-encryption.md) | — |
 | <a id="kv6"></a>Receipts that say how far a write got | [Durability receipts](../features/durability-receipts.md) | [`receipt_ladder`](../../examples/README.md#the-capability-matrix) |
 | <a id="kv7"></a>Logs that nodes append to and follow | [Log overlay](../features/log-overlay.md) | [`three_node_demo`](../../examples/README.md#the-capability-matrix) |
 | <a id="kv8"></a>Schemas, and changing them | — | — |
 | <a id="kv9"></a>A manifest of the mesh | — | — |
 | <a id="kv10"></a>Who owns which keys, and how a stray write is noticed | — | — |
-| <a id="kv11"></a>How nodes find each other | — | [`three_node_demo`](../../examples/README.md#the-capability-matrix), [`hello_mesh`](../../examples/README.md#the-capability-matrix) |
-| <a id="kv12"></a>Noticing that a node has failed | [Failure detection (SWIM, local-health aware)](../features/failure-detector.md) | — |
+| <a id="kv11"></a>How nodes find each other | — | [`three_node_demo`](../../examples/README.md#the-capability-matrix), [`hello_mesh`](../../examples/README.md#the-capability-matrix), [`fridge_board`](../examples/fridge-board.md) |
+| <a id="kv12"></a>Noticing that a node has failed | [Failure detection (SWIM, local-health aware)](../features/failure-detector.md) | [`fridge_board`](../examples/fridge-board.md) |
 | <a id="kv13"></a>Nearest first | [Topology locality](../features/locality.md) | — |
 
 ## 3. Signal
@@ -85,7 +85,7 @@ example shows it on its own.
 | <a id="gc18"></a>Comparing what was declared with what is there | — | [`compare_stem_observations`](../../examples/README.md#the-capability-matrix) |
 | <a id="gc19"></a>Work that recurs | [Recurring work](../features/recurring-work.md) | — |
 | <a id="gc20"></a>Skill files and `skillrunner` | [Skills](../features/skills.md) | [`community`](../examples/community.md), [`invoke_skill`](../examples/community.md) |
-| <a id="gc21"></a>MCP tools | [MCP tools](../features/mcp-tools.md) | [`three_node_demo`](../../examples/README.md#the-capability-matrix), [`mcp_toolgrowth`](../../examples/README.md#the-capability-matrix), [`mcp_tool_authority`](../../examples/README.md#the-capability-matrix) |
+| <a id="gc21"></a>MCP tools | [MCP tools](../features/mcp-tools.md) | [`three_node_demo`](../../examples/README.md#the-capability-matrix), [`mcp_toolgrowth`](../../examples/README.md#the-capability-matrix), [`two_doors`](../examples/two-doors.md) |
 | <a id="gc22"></a>An MCP tool served from Python or TypeScript | — | [`mcp_toolgrowth`](../../examples/README.md#the-capability-matrix) |
 | <a id="gc23"></a>Prompts as skills | [LLM prompt skills](../features/llm-prompt-skills.md) | [`mailbox_llm`](../examples/mailbox-llm.md), [`llm_pipeline`](../../examples/README.md#the-capability-matrix) |
 
@@ -93,7 +93,7 @@ example shows it on its own.
 
 | Capability | Feature page | Example |
 |---|---|---|
-| <a id="ga1"></a>Deciding on an action: permit, deny, or not established | [Authorising actions (the action evaluator)](../features/action-authorisation.md) | [`procurement_authority`](../examples/procurement-authority.md), [`mcp_tool_authority`](../../examples/README.md#the-capability-matrix) |
+| <a id="ga1"></a>Deciding on an action: permit, deny, or not established | [Authorising actions (the action evaluator)](../features/action-authorisation.md) | [`procurement_authority`](../examples/procurement-authority.md), [`two_doors`](../examples/two-doors.md) |
 | <a id="ga2"></a>Rules and mandates from the declaration | [Authority from the declaration](../features/declared-authority.md) | — |
 | <a id="ga3"></a>Checking again where the work runs | [Provider enforcement](../features/provider-enforcement.md) | [`authority_drain`](../../examples/README.md#the-capability-matrix) |
 | <a id="ga4"></a>Mandates, and authority that ends | [Mandates and authority drain](../features/mandates.md) | [`authority_drain`](../../examples/README.md#the-capability-matrix), [`curator_handover`](../examples/curator-handover.md) |
@@ -125,7 +125,7 @@ example shows it on its own.
 | <a id="se6"></a>The HTTP gateway and its tokens | [The HTTP gateway and its credentials](../features/http-gateway.md) | — |
 | <a id="se7"></a>Single sign-on | [Single sign-on at the gateway (OIDC)](../features/gateway-sso.md) | — |
 | <a id="se8"></a>TLS at the gateway | [Gateway TLS](../features/gateway-tls.md) | — |
-| <a id="se9"></a>Telling a provider who called the gateway | [Gateway caller identity](../features/gateway-caller-identity.md) | [`a2a_skill_authority`](../../examples/README.md#the-capability-matrix) |
+| <a id="se9"></a>Telling a provider who called the gateway | [Gateway caller identity](../features/gateway-caller-identity.md) | [`two_doors`](../examples/two-doors.md) |
 | <a id="se10"></a>The hosts a node may call | [Egress allow-list](../features/egress-allow-list.md) | — |
 | <a id="se11"></a>Credentials added on the way out | [Credentials attached at egress](../features/credentials-at-egress.md) | — |
 | <a id="se12"></a>Agents that reach nothing but their gateway | [Confined fleet (agent pods reach only their gateway)](../features/confined-fleet.md) | [`confined_fleet_node`](../../examples/README.md#the-capability-matrix) |
@@ -181,6 +181,6 @@ example shows it on its own.
 | <a id="ex11"></a>TypeScript | — | — |
 | <a id="ex12"></a>LangGraph checkpoints | — | [`langgraph`](../examples/langgraph.md) |
 | <a id="ex13"></a>Strands sessions | — | [`strands_fleet_node`](../examples/strands-fleet.md) |
-| <a id="ex14"></a>A2A: agents of other frameworks | [A2A interoperability](../features/a2a.md) | [`a2a_skill_authority`](../../examples/README.md#the-capability-matrix), [`a2a_langchain`](../../examples/README.md#the-capability-matrix) |
+| <a id="ex14"></a>A2A: agents of other frameworks | [A2A interoperability](../features/a2a.md) | [`two_doors`](../examples/two-doors.md), [`a2a_langchain`](../../examples/README.md#the-capability-matrix) |
 | <a id="ex15"></a>Eve agents | [The Eve loader](../features/eve-loader.md) | [`eve_fleet_node`](../examples/eve-weather.md) |
 | <a id="ex16"></a>What each adapter carries | [The adapter contract](../features/adapter-contract.md) | — |

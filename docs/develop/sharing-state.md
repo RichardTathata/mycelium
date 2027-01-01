@@ -138,6 +138,8 @@ capabilities. `mycelium` contains the same code and the same calls. Take the sma
 
 ## Examples that show this
 
+- [Three fridges, one list](../examples/fridge-board.md): a change that spreads, two changes of one entry, an offer that
+  grows old, an entry that is too large, and a node that was off.
 - [Three stems install a service](../examples/first-stem-fleet.md#step-1): a signed entry is written on one node, and
   three others read it from their own copy.
 - [`hello_mesh`](../../examples/hello_mesh.rs): one node writes a key, and a second one, which knows only the first

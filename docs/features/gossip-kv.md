@@ -37,9 +37,9 @@ two-domains job starts, sets the listening address.
 
 ## See it work
 
-The [example index](../../examples/README.md#the-capability-matrix) lists
-[`hello_mesh`](../../examples/README.md#the-capability-matrix), two nodes sharing a key; CI compiles it and does not run
-it. [`conway`](../../examples/README.md#the-capability-matrix) is a grid of nodes each reading its neighbours from its
+[Three fridges, one list](../examples/fridge-board.md): a change spreads, the later of two wins, and a node that was off
+catches up. CI runs it. In the [example index](../../examples/README.md#the-capability-matrix), `hello_mesh` is two nodes sharing a
+key, and [`conway`](../../examples/README.md#the-capability-matrix) is a grid of nodes each reading its neighbours from its
 local replica, in a browser.
 
 ## What it guarantees, and what it does not

@@ -194,7 +194,7 @@ links = []
 [[feature]]
 name = "Authorising actions (the action evaluator)"
 page = "action-authorisation.md"
-example = "mcp_tool_authority"
+example = "two_doors"
 ids = ["rule:ae.preflight", "guarantee:ae.authorised_at_seam", "guarantee:ae.recorded_before_dispatch",
        "concept:enforcement-point", "concept:indeterminate", "concept:action-envelope", "concept:evaluator", "concept:policy-revision"]
 
@@ -301,7 +301,7 @@ plans = ["docs/plans/v3-contracts-axis.md D27"]
 [[feature]]
 name = "A2A interoperability"
 page = "a2a.md"
-example = "a2a_skill_authority"
+example = "two_doors"
 ids = ["cargo:mycelium/a2a", "guarantee:a2a.admission", "rule:a2a.admission", "concept:a2a-agent-card"]
 plans = ["docs/plans/post-360-hardening.md N"]
 
@@ -402,7 +402,7 @@ ids = ["concept:bundle", "cargo:mycelium/sim", "cargo:mycelium-core/sim", "conce
 [[feature]]
 name = "Gossip KV"
 page = "gossip-kv.md"
-example = "hello_mesh"
+example = "fridge_board"
 ids = ["rule:kv.propagation", "rule:kv.expiry"]
 
 [[feature]]

@@ -2155,15 +2155,15 @@ mod tests {
     }
 
     /// **An exposure rule is never an allowance** (adopter-surface Y5; #701's review, finding 3): the
-    /// `a2a_skill_authority` example with its weather rule turned into an exposure rule still reports the weather edge
+    /// `depot-remit` fixture with its weather rule turned into an exposure rule still reports the weather edge
     /// `unauthorisable` — the runtime's evaluator never loads such a rule, so nothing admits the call — and a unit whose
     /// only rule is one is not governed. Seen failing first: 0 errors, the exposure rule read as admitting.
     #[test]
     fn an_exposure_rule_admits_no_edge_and_governs_no_unit() {
-        let client = unit("client", include_str!("../examples/units/a2a_skill_authority/client.toml"));
-        let gateway_text = include_str!("../examples/units/a2a_skill_authority/gateway.toml");
+        let client = unit("client", include_str!("../tests/fixtures/units/depot-remit/client.toml"));
+        let gateway_text = include_str!("../tests/fixtures/units/depot-remit/gateway.toml");
         let weather = "resource  = \"skill:weather/lookup\"";
-        assert!(gateway_text.contains(weather), "the example names its weather rule");
+        assert!(gateway_text.contains(weather), "the fixture names its weather rule");
         let exposed = gateway_text.replacen(weather, &format!("{weather}\nexposure  = {{ max_unresolved = 1 }}"), 1);
         let gateway = unit("gateway", &exposed);
         let r = check(&[client.clone(), gateway], &[], &CheckOptions::default());

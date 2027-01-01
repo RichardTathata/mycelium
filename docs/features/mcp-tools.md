@@ -140,8 +140,8 @@ those above — and keeps it bridged ([`src/agent/mcp_declared.rs`](../../src/ag
 The [example index](../../examples/README.md#the-capability-matrix) lists
 [`three_node_demo`](../../examples/README.md#the-capability-matrix), the chat demo: tool nodes join live and the model
 discovers their tools on its next message. The chat needs a real model, so CI runs this binary's nodes only in other
-smokes, never the chat; CI does run [`mcp_tool_authority`](../../examples/README.md#the-capability-matrix), where an
-evaluator decides which tools an agent may call through `/mcp`. And [`mcp_toolgrowth`](../../examples/README.md#the-capability-matrix)
+smokes, never the chat; CI does run [one kitchen, two doors](../examples/two-doors.md), where
+an evaluator decides which calls of a tool pass `/mcp`. And [`mcp_toolgrowth`](../../examples/README.md#the-capability-matrix)
 grows a tool on demand ([hosted components](hosted-components.md)).
 
 ## What it guarantees, and what it does not

@@ -33,7 +33,7 @@ checks only the stem recut; the browser still reads `examples/node_n*.toml`.
 Stems use `docker/docker-compose.stem-examples.yml`. The hosting units'
 `trusted_publishers` is the suite's test publisher, `keys/publisher.pem`: a fixture anyone can sign with.
 
-**Not here, and why:** `mcp_tool_authority`, `authority_drain`, `composed_commit` and
+**Not here, and why:** `authority_drain`, `composed_commit` and
 `procurement_authority` declare MCP tools and mandates only — a tool is not a capability and the
 unit format has no row for it; `federation_node` and `invoke_skill` take their names from the
 environment or the command line; `identity_one_record` advertises roles, not capabilities. The

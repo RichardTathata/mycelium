@@ -306,16 +306,13 @@ jobs:
       # Closure plan C12: the stop, measured. Admit calls under a mandate, revoke it, and check T_admit
       # and T_drain on a live node against the bound the class declares.
       - run: scripts/example-case.sh cargo run --example authority_drain --features compliance
-      # Policy at the gateway, per MCP tool call. Five acts: permitted-and-executed, denied on an
-      # argument value, denied by remit, and twice INDETERMINATE — which refuses. The fourth act
-      # is the gate: an unmapped tool must never fall through to permit.
-      - run: scripts/example-case.sh cargo run --example mcp_tool_authority --features tls,compliance
+      # One rule at both doors, MCP and A2A, where the second asks for no token: permitted, denied on a value, refused for
+      # a missing value, refused for who asks; and only what was permitted reaches the tool.
+      - run: scripts/example-case.sh cargo run --example two_doors --features tls,a2a,compliance
+      # Shared state among three nodes: spread, later write wins, a refused oversized write, a restart from disk, a lost node.
+      - run: scripts/example-case.sh cargo run --example fridge_board
       # composed-effect.md §9's demonstration: permitted at the gateway, refused at the resource.
       - run: scripts/example-case.sh cargo run --example composed_commit --features tls,compliance
-      # The OTHER door, and the unguarded one: `/a2a` requires no bearer, so the evaluator is the
-      # whole gate there. Seven acts, including the streaming path — a refusal must arrive as a
-      # `failed` task event and CLOSE the stream, not leave a subscriber waiting on silence.
-      - run: scripts/example-case.sh cargo run --example a2a_skill_authority --features tls,a2a
       - run: scripts/example-case.sh cargo run --example knowledge_layer --features tls
       # Strict eligibility from the shipped history source: an appointing authority's signed heads, a
       # reader's checkpoint, and each verdict asserted — including `Unknown` for a missing record and for

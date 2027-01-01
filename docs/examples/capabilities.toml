@@ -64,10 +64,10 @@ GC17 = { chapter = 5, name = "`mycelium declare`: units kept current at a gatewa
 GC18 = { chapter = 5, name = "Comparing what was declared with what is there", examples = ["compare_stem_observations", "bike_depots"] }
 GC19 = { chapter = 5, name = "Work that recurs", features = ["recurring-work"], surfaces = ["route:/gateway/schedules/*", "py:schedule_*", "ts:schedule*", "ts:runSchedule"], examples = ["bike_depots"] }
 GC20 = { chapter = 5, name = "Skill files and `skillrunner`", features = ["skills"], surfaces = ["bin:skillrunner"], examples = ["community", "invoke_skill"] }
-GC21 = { chapter = 5, name = "MCP tools", features = ["mcp-tools"], surfaces = ["route:/mcp"], examples = ["three_node_demo", "mcp_toolgrowth", "mcp_tool_authority"] }
+GC21 = { chapter = 5, name = "MCP tools", features = ["mcp-tools"], surfaces = ["route:/mcp"], examples = ["three_node_demo", "mcp_toolgrowth", "two_doors"] }
 GC22 = { chapter = 5, name = "An MCP tool served from Python or TypeScript", surfaces = ["route:/gateway/mcp/provide*", "py:serve_tool", "py:respond_tool", "py:arespond_tool", "ts:respondTool"], examples = ["mcp_toolgrowth"] }
 GC23 = { chapter = 5, name = "Prompts as skills", features = ["llm-prompt-skills"], surfaces = ["route:/gateway/prompts*"], examples = ["mailbox_llm", "llm_pipeline"] }
-GA1 = { chapter = 6, name = "Deciding on an action: permit, deny, or not established", features = ["action-authorisation"], examples = ["procurement_authority", "mcp_tool_authority", "two_doors"] }
+GA1 = { chapter = 6, name = "Deciding on an action: permit, deny, or not established", features = ["action-authorisation"], examples = ["procurement_authority", "two_doors"] }
 GA2 = { chapter = 6, name = "Rules and mandates from the declaration", features = ["declared-authority"], examples = ["pantry_approvals"] }
 GA3 = { chapter = 6, name = "Checking again where the work runs", features = ["provider-enforcement"], examples = ["authority_drain"] }
 GA4 = { chapter = 6, name = "Mandates, and authority that ends", features = ["mandates"], examples = ["authority_drain", "curator_handover"] }
@@ -94,7 +94,7 @@ SE5 = { chapter = 7, name = "Certificates for a developer's consent", features =
 SE6 = { chapter = 7, name = "The HTTP gateway and its tokens", features = ["http-gateway"], examples = ["member_portal"] }
 SE7 = { chapter = 7, name = "Single sign-on", features = ["gateway-sso"], examples = ["member_portal"] }
 SE8 = { chapter = 7, name = "TLS at the gateway", features = ["gateway-tls"], examples = ["member_portal"] }
-SE9 = { chapter = 7, name = "Telling a provider who called the gateway", features = ["gateway-caller-identity"], examples = ["a2a_skill_authority", "two_doors"] }
+SE9 = { chapter = 7, name = "Telling a provider who called the gateway", features = ["gateway-caller-identity"], examples = ["two_doors"] }
 SE10 = { chapter = 7, name = "The hosts a node may call", features = ["egress-allow-list"], examples = ["egress_guard"] }
 SE11 = { chapter = 7, name = "Credentials added on the way out", features = ["credentials-at-egress"], examples = ["egress_guard"] }
 SE12 = { chapter = 7, name = "Agents that reach nothing but their gateway", features = ["confined-fleet"], examples = ["confined_fleet_node", "egress_guard"] }
@@ -135,14 +135,13 @@ EX10 = { chapter = 10, name = "Python", examples = ["langgraph", "a2a_langchain"
 EX11 = { chapter = 10, name = "TypeScript", examples = ["sdk_quickstart_ts"] }
 EX12 = { chapter = 10, name = "LangGraph checkpoints", examples = ["langgraph"] }
 EX13 = { chapter = 10, name = "Strands sessions", examples = ["strands_fleet_node"] }
-EX14 = { chapter = 10, name = "A2A: agents of other frameworks", features = ["a2a"], surfaces = ["route:/a2a", "route:/.well-known/agent*"], examples = ["a2a_skill_authority", "a2a_langchain", "two_doors"] }
+EX14 = { chapter = 10, name = "A2A: agents of other frameworks", features = ["a2a"], surfaces = ["route:/a2a", "route:/.well-known/agent*"], examples = ["two_doors", "a2a_langchain"] }
 EX15 = { chapter = 10, name = "Eve agents", features = ["eve-loader"], examples = ["eve_fleet_node"] }
 EX16 = { chapter = 10, name = "What each adapter carries", features = ["adapter-contract"], examples = ["sdk_quickstart_py", "sdk_quickstart_ts"] }
 
 # Examples still to be written, with the programs they take in. A name leaves this list when it is in the matrix.
 [planned]
 first_fleet = "from the published program to a fleet that installs what it lacks; takes the place of hello_capability as the first step"
-fridge_board = "community fridges share their stock; takes in hello_mesh"
 pledge_receipts = "donation pledges and their receipts; takes in receipt_ladder"
 harvest_log = "the allotments' harvest log"
 ride_share_signals = "volunteer drivers and the four scopes; takes in semantic_coordination"
@@ -150,7 +149,6 @@ seed_exchange_calls = "seed libraries answer each other"
 battery_dispatch = "three members declare who may vote, and the microgrid chooses a dispatcher; takes in distributed_lock, consensus, coordination_integrity"
 repair_manuals = "the Repair Café publishes a manual search"
 bike_depots = "declared depots and a nightly round; takes in compare_stem_observations"
-two_doors = "one tool behind MCP and A2A; takes in mcp_tool_authority, a2a_skill_authority"
 pantry_approvals = "a supervisor approves a restock"
 exactly_once_delivery = "a delivery booked once; takes in destination_commit, counting_destination, composed_commit"
 kitchen_budgets = "the kitchen's limits on its models; takes in control_envelope_viz, llm_agent"

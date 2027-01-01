@@ -169,7 +169,7 @@ The authority vocabulary a unit expects to hold. Absence is denial and there is 
 | `purpose` | string | absent | Why it exists. A record, not checked. |
 
 ```toml
-# examples/units/a2a_skill_authority/client.toml
+# tests/fixtures/units/depot-remit/client.toml
 [[mandate]]
 holder     = "client"
 scope      = "depot-remit"
@@ -208,7 +208,7 @@ exposure  = { max_unresolved = 3, max_oldest_age_ms = 600000, scope = "fleet_tal
 ```
 
 ```toml
-# examples/units/a2a_skill_authority/gateway.toml
+# tests/fixtures/units/depot-remit/gateway.toml
 [[rule]]
 actor            = "client"
 operation        = "skill.invoke"

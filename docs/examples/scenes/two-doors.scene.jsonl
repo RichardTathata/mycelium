@@ -1,0 +1,18 @@
+{"format":"mycelium-flow-trace","version":2,"source":"authored","title":"One kitchen, two doors","descr":"A kitchen takes orders over MCP and over A2A. One rule is asked at both doors. What it permits is cooked, and what it denies or cannot decide never reaches the kitchen.","patterns":["P14"],"anchors":["src/rules.rs","src/agent/action_evaluator.rs","examples/two_doors.rs"],"example":"two_doors","duration_ms":16450,"components":[{"id":"dana","kind":"client","label":"dana","layer":"I","x":0.1,"y":0.25,"x2":0.2,"y2":0.1},{"id":"anon","kind":"client","label":"no token","layer":"I","x":0.1,"y":0.78,"x2":0.8,"y2":0.1},{"id":"mcp","kind":"gateway","label":"MCP door","layer":"IV","x":0.42,"y":0.25,"x2":0.2,"y2":0.42},{"id":"a2a","kind":"gateway","label":"A2A door","layer":"IV","x":0.42,"y":0.78,"x2":0.8,"y2":0.42},{"id":"cook","kind":"provider","label":"kitchen","layer":"IV","x":0.82,"y":0.5,"x2":0.5,"y2":0.82}],"edges":[{"id":"dana-mcp","from":"dana","to":"mcp"},{"id":"dana-a2a","from":"dana","to":"a2a"},{"id":"anon-a2a","from":"anon","to":"a2a"},{"id":"mcp-cook","from":"mcp","to":"cook"},{"id":"a2a-cook","from":"a2a","to":"cook"}],"steps":[{"n":1,"label":"permitted","t":0,"at":"mcp","alt":"dana orders thirty portions over MCP. The rule permits up to forty, and the kitchen cooks."},{"n":2,"label":"denied","t":3800,"at":"mcp","alt":"Three hundred portions are more than forty. The same rule reads the number, and denies."},{"n":3,"label":"not decided","t":6750,"at":"mcp","alt":"An order without a number. The rule cannot be applied, so nobody has permitted it, and it is refused."},{"n":4,"label":"the other door","t":9700,"at":"a2a","alt":"No token is asked for at the A2A door. The caller is called anonymous, and the same rule says who may order."},{"n":5,"label":"told who asked","t":12650,"at":"cook","alt":"dana orders at the A2A door with a token. The kitchen is told that dana asked, not only which door passed it on."}]}
+{"t":0,"seq":1,"ev":"step","n":1}
+{"t":150,"seq":2,"ev":"msg","kind":"call","from":"dana","to":"mcp","label":"30"}
+{"t":1000,"seq":3,"ev":"msg","kind":"call","from":"mcp","to":"cook","label":"30"}
+{"t":1850,"seq":4,"ev":"msg","kind":"receipt","from":"cook","to":"mcp"}
+{"t":3800,"seq":5,"ev":"step","n":2}
+{"t":3950,"seq":6,"ev":"msg","kind":"call","from":"dana","to":"mcp","label":"300"}
+{"t":4800,"seq":7,"ev":"msg","kind":"call","from":"mcp","to":"cook","outcome":"refused","reason":"denied","rule":"ae.preflight","label":"300"}
+{"t":6750,"seq":8,"ev":"step","n":3}
+{"t":6900,"seq":9,"ev":"msg","kind":"call","from":"dana","to":"mcp","label":"?"}
+{"t":7750,"seq":10,"ev":"msg","kind":"call","from":"mcp","to":"cook","outcome":"refused","reason":"indeterminate","rule":"ae.preflight","label":"?"}
+{"t":9700,"seq":11,"ev":"step","n":4}
+{"t":9850,"seq":12,"ev":"msg","kind":"call","from":"anon","to":"a2a","label":"30"}
+{"t":10700,"seq":13,"ev":"msg","kind":"call","from":"a2a","to":"cook","outcome":"refused","reason":"denied","rule":"ae.preflight","label":"anonymous"}
+{"t":12650,"seq":14,"ev":"step","n":5}
+{"t":12800,"seq":15,"ev":"msg","kind":"call","from":"dana","to":"a2a","label":"30"}
+{"t":13650,"seq":16,"ev":"msg","kind":"call","from":"a2a","to":"cook","label":"dana"}
+{"t":14500,"seq":17,"ev":"msg","kind":"receipt","from":"cook","to":"a2a"}

@@ -35,9 +35,9 @@ It is on by default in a build with `gateway`; it is signed in a build with `tls
 
 ## See it work
 
-No runnable example exists: the [example index](../../examples/README.md#the-capability-matrix) has no row for it on
-its own, and [`auditor_questions`](../../examples/README.md#the-capability-matrix) asks "who actually did this?" as
-one of three questions. The end-to-end run is a test in
+In [one kitchen, two doors](../examples/two-doors.md#step-5) the cook is told who asked, behind the gateway that passed the
+order on. [`auditor_questions`](../../examples/README.md#the-capability-matrix) asks "who actually did this?" as
+one of three questions. Every refusal is tested in
 [`src/agent/http/gateway_caller_tests.rs`](../../src/agent/http/gateway_caller_tests.rs):
 `authorized_callers_judges_the_client_not_the_gateway_node`. Every door that dispatches is driven by
 `every_dispatching_door_carries_the_client_never_the_node`, beside it.

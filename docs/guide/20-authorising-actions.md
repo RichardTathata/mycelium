@@ -199,84 +199,28 @@ wants a less loaded host.
 
 ## Which tools an agent may actually call
 
-The MCP path is where this is most often wanted, because a scope is such a coarse answer there.
-`POST /mcp` requires `mcp:invoke` — binary. An agent granted *"can use tools"* can use **every**
-tool the fleet advertises.
+A scope is a coarse answer. `POST /mcp` asks for `mcp:invoke`, and an agent that has it may call **every** tool the fleet
+offers. The evaluator decides each call, between the check of the token and the dispatch.
 
-The preflight sits in `mcp_handler`, between the auth layer and the dispatch, and decides per call:
+[Two doors](../examples/two-doors.md) shows it: a call permitted, one denied for a value it carries, one refused because a
+value is missing, and one refused for who asks.
 
-```bash
-cargo run --example mcp_tool_authority --features tls,compliance
-```
-
-Five acts against a real gateway, one agent, three real tools and one purchasing remit:
-
-| # | Call | Verdict |
-|---|---|---|
-| 1 | `purchase.place`, £120 | **permitted** — dispatched, the tool ran, it answered |
-| 2 | `purchase.place`, £900 | **denied** — over the ceiling, decided on an argument *value* |
-| 3 | `ledger.export` | **denied** — outside the remit; a standing answer a retry will not change |
-| 4 | `weather.lookup` | **indeterminate → refused** — no clause covers it |
-| 5 | `purchase.place`, no amount | **indeterminate → refused** — a rule that cannot be applied |
-
-Act 4 is the one to read twice. The policy has *no opinion* about `weather.lookup`, so authority was
-never established — and the gateway **refuses** rather than falling through to allow because nothing
-said no. The evidence records *could not decide*, not *denied*. Those are different facts, and an
-engine that conflates them lies in both directions: reporting a gap as a prohibition, or admitting a
-call nobody authorised.
-
-**The evaluator sees only what it declares.** The envelope carries a **digest** of the whole argument
-set plus the values named in `security_relevant_arguments` — here just `amount_pence`, because a
-ceiling is not something a digest can check. Attaching a policy is therefore not a licence to read
-every payload crossing the gateway; declaring less is seeing less.
-
-**And it is a route-level preflight — with the other doors now closed (2.15.0).** It governs what
-*this gateway* dispatches; the raw routes refuse protected kinds (`403 protected_kind`), and a
-provider that runs `with_provider_enforcement()` decides again where the work runs, so a member
-reaching a provider directly is refused as the gateway would refuse it. What a *misconfigured* route
-still shows is the evidence rule, which is why [`procurement_authority`](../../examples/coop/README.md)
-spends an act on a misconfigured route that denied a call **and it happened anyway**, with the
-evidence saying both.
+- **A rule that cannot be applied refuses.** No clause for a tool, or a missing argument, gives *indeterminate*: authority is
+  not established. That is recorded as it is, not as a denial.
+- **The evaluator sees what it asks for.** The envelope carries a digest of all arguments, and the values named in
+  `security_relevant_arguments`.
+- **This gateway decides what it dispatches.** A member that calls a provider directly is checked by the provider, if it runs
+  [`with_provider_enforcement()`](../features/provider-enforcement.md).
 
 ## The other door, and why it is the one that matters
 
-`/mcp` is where your own agent code calls in, and it is gated: a bearer carrying `mcp:invoke` is
-required before the evaluator is ever consulted. **`/a2a` is not.** An A2A client discovers
-`/.well-known/agent-card.json` and calls; the gateway resolves a bearer if one is offered and calls the
-caller `anonymous` if not, but it does **not refuse for want of one**. The route is public by design
-— that is what makes it an interoperable A2A endpoint.
+An A2A client reads `/.well-known/agent-card.json` and calls `/a2a`. No token is asked for. A caller that offers none is
+`anonymous`, a principal that a rule can name like any other. So at that door the evaluator is the whole check, and a rule
+that stands only at `/mcp` is passed by using the other door. Attach one evaluator, and it is asked at both, for
+`tasks/send` and for the stream of `tasks/sendSubscribe`. A refused stream ends with a `failed` task event.
 
-So at that door the per-call decision is the *whole* of the gate, and the consequence is worth
-stating plainly: **an enforcement point that can be walked around by choosing a different door is
-not an enforcement point.** A remit enforced on `tools/call` and not on `skill.invoke` is a remit an
-agent escapes by speaking A2A instead of MCP — and the evidence journal would have gone on recording
-true sentences about the guarded door while the remit went unenforced at the other one.
-
-The preflight therefore runs on **both** A2A paths, `tasks/send` and the `tasks/sendSubscribe`
-stream, with the same refusal body `/mcp` sends:
-
-```bash
-cargo run --example a2a_skill_authority --features tls,a2a
-```
-
-| # | Call | Verdict |
-|---|---|---|
-| 0 | `tools/list` and `tasks/send`, neither with a bearer | `/mcp` → **401**; `/a2a` → answered, caller `anonymous` |
-| 1 | `depot/dispatch`, in-area | **permitted** — the skill ran, and the remit names `anonymous` explicitly |
-| 2 | `depot/dispatch`, out-of-area | **denied** — decided on the message text |
-| 3 | `ledger/export` | **denied** — `-32030`, with `data.reason` and `data.policy_revision` |
-| 4 | `weather/lookup` | **indeterminate → refused** — advertised, covered by no clause |
-| 5 | `depot/teleport` | **`-32001` skill not found** — refused *before* the evaluator ran |
-| 6 | `ledger/export` over `tasks/sendSubscribe` | **denied** — arrives as a `failed` task-status event, and the stream closes |
-
-Act 1 is the one that changes how you write policy here. Permitting `anonymous` **by name** is a
-decision; permitting it because no clause mentioned it is an accident, and act 4 is what the second
-one would have looked like had the profile not refused.
-
-Act 5 is in the demonstration on purpose. Skill resolution precedes the evaluator, so an
-unadvertised skill is refused as *not found* and **no evidence record claims a policy decided it** —
-a refusal that is a fact about discovery, not about authority. A gallery in which every refusal
-looks alike teaches the wrong thing.
+A skill that nobody offers is answered *not found* before the evaluator is asked. No record then says that a policy
+decided it.
 
 The line runs the other way too. The [grant](../features/grants.md) decision and revoke routes refuse many
 decisions **before** their preflight — a signature that is not the decider's, a decision for another request, a
@@ -286,15 +230,6 @@ record with verdict `deny`, or `indeterminate` where authority could not be esta
 `checked` = `["refused before the evaluator: {code}"]`, so it is never mistaken for a policy's decision. Only the
 routes' discovery and shape refusals — `unknown_request`, `not_issued`, `not_a_member`, `bad_request` — and a decision
 still in flight stay unrecorded.
-
-Act 6 is the failure mode a streaming edge invites. A refusal that simply dropped the subscription
-would leave the client waiting on silence, which is indistinguishable from a slow skill; instead it
-learns exactly what a unary caller learns.
-
-**What this does not cover:** authentication. Every act runs as `anonymous`, because that is what the
-door hands the evaluator by default. `anonymous` is a *principal*, not a bypass. An operator wanting
-named principals here configures `gateway_named_tokens` and the client presents a bearer — nothing
-in the seam changes, and [`gateway_caller`](09-security.md) is where that half is described.
 
 ## Three refusals, and the one that refuses a permit
 

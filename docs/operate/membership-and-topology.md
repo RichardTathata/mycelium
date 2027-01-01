@@ -136,6 +136,8 @@ back.
 
 ## Examples that show this
 
+- [Three fridges, one list](../examples/fridge-board.md#step-1): two nodes are told of a third, and all three know each
+  other. Later one loses power, and the others notice.
 - [Three stems install a service](../examples/first-stem-fleet.md#step-4): three nodes start with the address of one, and find
   each other.
 - [`hello_mesh`](../../examples/README.md#the-capability-matrix): the smallest fleet, two nodes.

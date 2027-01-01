@@ -144,8 +144,8 @@ node, or take one snapshot of the file system. A copy of a directory that is bei
 
 ## Examples that show this
 
-- [The index](../../examples/README.md#the-capability-matrix): `a2a_skill_authority` refuses a call without a name,
-  `authority_drain` stops running work, and `coordination_integrity` shows why the token must be checked.
+- [One kitchen, two doors](../examples/two-doors.md): a call without a name is refused where no token is asked for.
+- [The index](../../examples/README.md#the-capability-matrix): `authority_drain` stops running work, and `coordination_integrity` shows why the token must be checked.
 
 ## Reference
 
