@@ -1200,10 +1200,7 @@ fn tls_cli(args: Vec<String>) -> i32 {
         }
         match mycelium::issue_node_cert(std::path::Path::new(&ca_dir), &node_id, std::path::Path::new(&out)) {
             Ok((cert, key)) => {
-                let warnings: Vec<String> = [std::path::Path::new(&ca_dir), std::path::Path::new(&out)]
-                    .into_iter()
-                    .flat_map(mycelium::tls_writable_by_others)
-                    .collect();
+                let warnings = issue_warnings(std::path::Path::new(&ca_dir), std::path::Path::new(&out), &cert);
                 if json {
                     let ca_cert = std::path::Path::new(&ca_dir).join("ca-cert.pem");
                     return tls_json(serde_json::json!({
@@ -1232,6 +1229,15 @@ fn tls_cli(args: Vec<String>) -> i32 {
     }
 }
 
+/// What to warn of beside a certificate just issued to `cert`: a directory others may write to, and dates that look wrong.
+#[cfg(feature = "tls")]
+fn issue_warnings(ca_dir: &std::path::Path, out: &std::path::Path, cert: &std::path::Path) -> Vec<String> {
+    let ends = std::fs::read_to_string(cert).ok().and_then(|pem| mycelium::tls_renew::ends_ms(&pem));
+    [ca_dir, out].into_iter().flat_map(mycelium::tls_writable_by_others)
+        .chain(ends.into_iter().flat_map(|ends| mycelium::tls_renew::doubts(ca_dir, ends)))
+        .collect()
+}
+
 /// `mycelium tls issue --ca-dir <dir> --client <name> --issuer <issuer> --out <dir> [--force]` — issue a **client
 /// certificate** (identity-and-lifecycle I1) for the gateway principal `token:{issuer}/{name}`, where `issuer` is the
 /// fleet's `gateway_identity_issuer`. Writes `<out>/client-{issuer}-{name}.cert.pem` and `.key.pem`: the key goes to
@@ -1257,8 +1263,7 @@ fn tls_issue_client(ca_dir: &str, issuer: &str, name: &str, out: &str, force: bo
         match mycelium::issue_client_cert(std::path::Path::new(ca_dir), issuer, name, std::path::Path::new(out)) {
             Ok((cert, key)) => {
                 // The same directories `--node` checks: the CA's, and the one the key was written to (#767's review, L2).
-                let warnings: Vec<String> =
-                    [std::path::Path::new(ca_dir), std::path::Path::new(out)].into_iter().flat_map(mycelium::tls_writable_by_others).collect();
+                let warnings = issue_warnings(std::path::Path::new(ca_dir), std::path::Path::new(out), &cert);
                 let about = std::path::Path::new(out).join(mycelium::client_file_name(issuer, name));
                 let fleet = fleet_of(&std::path::Path::new(ca_dir).join("ca-cert.pem"));
                 if json {
@@ -1325,8 +1330,7 @@ fn tls_issue_consent(ca_dir: &str, issuer: &str, name: &str, public_key: &str, g
         };
         match mycelium::issue_consent_cert(std::path::Path::new(ca_dir), issuer, name, &spki, grade, std::path::Path::new(out)) {
             Ok(cert) => {
-                let warnings: Vec<String> =
-                    [std::path::Path::new(ca_dir), std::path::Path::new(out)].into_iter().flat_map(mycelium::tls_writable_by_others).collect();
+                let warnings = issue_warnings(std::path::Path::new(ca_dir), std::path::Path::new(out), &cert);
                 let about = std::path::Path::new(out).join(mycelium::consent_file_name(issuer, name));
                 let fleet = fleet_of(&std::path::Path::new(ca_dir).join("ca-cert.pem"));
                 if json {
@@ -1480,7 +1484,8 @@ fn tls_renew(args: Vec<String>, json: bool) -> i32 {
     const USAGE: &str = "Usage: mycelium tls renew --ca-dir <dir> <cert.pem or directory> --out <dir> (--revocations <file> | --without-revocations) [--format text|json]
   --revocations          what the fleet revoked and removed, from any gateway of the fleet:
                          mycelium identity revocations --records --format json --gateway <url> > ended.json
-  --without-revocations  renew without looking; a revoked key stays revoked in the fleet all the same";
+  --without-revocations  renew without looking, as where no node of the fleet runs to ask. A revoked key and a removed
+                         member then get a certificate as well, which the fleet refuses all the same";
     let (mut ca_dir, mut out, mut ended, mut without, mut path) = (None, None, None, false, None);
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
@@ -1502,7 +1507,7 @@ fn tls_renew(args: Vec<String>, json: bool) -> i32 {
     }
     #[cfg(feature = "tls")]
     {
-        use mycelium::tls_renew::{certificates, renew, Ended, Outcome};
+        use mycelium::tls_renew::{certificates, doubts, renew, Ended, Outcome};
         use mycelium_core::tls::utc;
         let (ca_dir, out) = (std::path::Path::new(&ca_dir), std::path::Path::new(&out));
         let ended = match ended.map(|f| Ended::read(std::path::Path::new(&f), ca_dir)).transpose() {
@@ -1511,14 +1516,18 @@ fn tls_renew(args: Vec<String>, json: bool) -> i32 {
         };
         if !without { eprintln!("{}", ended.age(mycelium_core::sim_seam::wall_now_ms())); }
         if ended.unproven > 0 { eprintln!("warning: {} revocations in the file prove nothing under this CA and are passed over", ended.unproven); }
+        if without {
+            eprintln!("renewing without the fleet's list: a revoked key or a removed member among these gets a certificate too. The fleet refuses it all the same; take out what should be gone");
+        }
         let files = match certificates(std::path::Path::new(&path)) { Ok(f) => f, Err(e) => { eprintln!("{path}: {e}"); return 2; } };
         if files.is_empty() { eprintln!("{path}: no certificate here to renew"); return 1; }
-        let (mut listed, mut refused, mut written) = (Vec::new(), 0, 0);
+        let (mut listed, mut refused, mut written, mut doubted) = (Vec::new(), 0, 0, std::collections::BTreeSet::new());
         for file in &files {
             let from = file.display().to_string();
             match renew(ca_dir, file, out, &ended) {
                 Outcome::Renewed { to, made } => {
                     written += 1;
+                    doubted.extend(doubts(ca_dir, made.ends_ms));
                     if json {
                         listed.push(serde_json::json!({ "from": from, "outcome": "renewed", "names": made.name, "to": to.display().to_string(), "ended_ms": made.ended_ms, "ends_ms": made.ends_ms, "first_issued_ms": made.first_issued_ms }));
                     } else {
@@ -1538,7 +1547,8 @@ fn tls_renew(args: Vec<String>, json: bool) -> i32 {
             }
         }
         if json { print_json(&tls_doc(serde_json::json!({ "command": "renew", "certificates": listed }))); }
-        else if written > 0 { println!("put each file in the place of the old one: a running node takes it within a few minutes, and no key file changes"); }
+        else if written > 0 { println!("put each file in the place of the old one: a running node takes it within a few minutes, and no key file changes. Keep the old files until every node has taken its new one"); }
+        for said in doubted { eprintln!("warning: {said}"); }
         i32::from(refused > 0)
     }
     #[cfg(not(feature = "tls"))]

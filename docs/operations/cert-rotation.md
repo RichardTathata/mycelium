@@ -127,17 +127,71 @@ Then put each file in the place of the old one:
   restarts, and makes the next one when 60 days are left. If it lost that file and the CA's list, it makes a certificate that ranks as
   new; its peers go by the one from before while that is good, and the node publishes its own in time.
 
-**Every node says when its certificate is about to end**, from 60 days before: once a day in the log, and at once when it has ended, as `certificate` on `GET /health`
+**Every certificate lasts 365 days**, a node's, a service's and a consent key's, and [no longer than the CA](#when-the-ca-ends).
+
+**Every node says when its certificate is about to end**, from 60 days before: once a day in the log, from 14 days before as an error, with the file and
+the command; as `certificate` on `GET /health`
 (`state`: `ok`, `ending`, `ended`), as `identity_cert_days_left` on `GET /stats`, as the gauge `gossip_identity_cert_days_left`, and in
 `mycelium doctor`.
 
-**What an end does.** The certificates this release makes end in 2099, so for now a renewal gives the same end, and the command
-says so and writes nothing. Once a certificate has ended, no peer believes what its key signs, and none opens a new connection to the node: the
+**What an end does.** No peer believes what the key signs, and none opens a new connection to the node: the
 peers count that as `ended` in `mesh_handshakes_refused_by_reason` and log the names in the certificate. That is the certificate's word
 and no proof of who called: whoever kept a copy of a node's old certificate can cause the line after the node was renewed. The node runs
-on, and a start under that certificate is not refused. **Do not count on its open sessions**: nothing closes them at the end, but a
+on, and **does not start again**. **Do not count on its open sessions**: nothing closes them at the end, but a
 connection that carries no data closes after `writer_idle_timeout_secs` (30 s by default), and the next one is refused. A quiet node is
-cut off within about that time.
+cut off within about that time. As long as a session stays open, what the node sends over it without a signature is still taken: signals, and the entries it answers a state request with. Nothing it signed before is lost: its [audit records](audit.md) and its
+[knowledge records](../guide/23-knowledge.md#after-a-rotation-and-after-a-start) still count up to the end.
+
+#### When a node's clock ran ahead
+
+A clock a year ahead makes a good certificate read as ended, and that passes: once the clock is right the peers trust the node again within a minute,
+with no restart and no new certificate. **What the node wrote meanwhile does not pass.**
+
+- **The running node goes on stamping ahead** after the clock is right, because its stamps never go back. Each thing that it writes stands over what the
+  others write later. **Restart it once the clock is right**: its stamps are then at most `max_clock_drift_ms` ahead, with `[persistence]` or without.
+- **What it wrote before the restart stays** at every node, until the time it is stamped with. No write or deletion of that key wins before, the
+  node's own neither. Use other keys.
+- **The capabilities that it advertised are not found**, for the same reason: a record from the time to come counts as not fresh, and the node's next one
+  does not replace it. Start the node under another address or port, and give it a certificate for that name.
+
+`kv_future_stamps` on `GET /stats` of its peers counts the writes that came from too far ahead: alert on it, and the node is caught in minutes.
+
+#### Once a year
+
+A certificate lasts 365 days. Renew all of them together, on one day a year that has a name in your calendar, at least 60 days before the first one ends:
+
+1. **Take out what should no longer exist.** Move the certificates of nodes, services and people that have left out of the directory: the command renews
+   whatever lies there.
+2. Make the list of what the fleet revoked, at any running node, and run `mycelium tls renew` over the directory of certificates, as above.
+3. Put each node's file in place. No restart. **Keep the old files until every node has taken its new one** (`GET /health`): a mistake, as a CA host whose
+   clock was a year behind, is then undone by putting them back.
+4. Publish each service's certificate at a gateway again. The service keeps its key and changes nothing.
+5. Send each developer the renewed consent certificate. They [enrol it again](../features/consent-certificates.md), with the key they have.
+6. `mycelium tls show ./renewed` says how many days each has, and every node's `/health` says so for its own.
+
+**Certificates renewed on one day end on one day.** A renewal that everybody forgot stops the whole fleet at once, a year later. Spread the nodes
+over the year, or make sure that somebody reads the alert on `gossip_identity_cert_days_left`: one of the two.
+
+#### A fleet that stood still for more than a year
+
+Each node refuses to start and says so: when its certificate ended, and what this host's clock says. **Look at the clock first.** A host that came up
+with a wrong one reads a good certificate as ended, and starts once the clock is right. If the certificates have ended:
+
+```bash
+mycelium tls renew --ca-dir ./fleet-ca ./issued --without-revocations --out ./renewed   # on the CA's host; it needs no running node
+```
+
+No node runs that could give the list, so there is none to give. A key the fleet revoked and a removed member may so get a new certificate, and are refused all the same:
+each node with `[persistence]` remembers who was removed and what was revoked. A fleet whose nodes keep nothing on disk forgot its revocations when it stopped, and
+[needs a new CA](#whose-ca-and-which-fleet). Then put the files in place and start the nodes. A node with the CA's key beside it renews its own.
+
+#### When the CA ends
+
+A CA lasts ten years from when it was made, and no certificate lasts longer than its CA. In the CA's last year each renewal is shorter than
+the one before, every node says once a day in its log when the CA ends, and after the end `mycelium tls issue` and `tls renew` refuse. What verifies certificates
+does not read a CA's own dates, so this end is Mycelium's: held by every certificate under it. **A fleet cannot
+take a new CA while it runs** ([what there is](#succeeding-the-fleet-ca-identity-and-lifecycle-i2--what-this-release-has-and-what-it-does-not-yet)): plan a stop, a new CA and new
+certificates within that year.
 
 ### Whose CA, and which fleet
 
