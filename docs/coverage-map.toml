@@ -51,6 +51,7 @@
 "docs/examples/strands-fleet.md" = { state = "refreshed", fate = "new" }
 "docs/examples/strict-eligibility.md" = { state = "refreshed", fate = "new" }
 "docs/examples/traces/FORMAT.md" = { state = "refreshed", fate = "new" }
+"docs/examples/why-not-installed.md" = { state = "refreshed", fate = "new" }
 "docs/examples/wiki-chat.md" = { state = "refreshed", fate = "new" }
 "docs/features/README.md" = { state = "old", fate = "kept" }
 "docs/features/a2a.md" = { state = "old", fate = "kept" }

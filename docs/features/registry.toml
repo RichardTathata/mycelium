@@ -698,8 +698,7 @@ plans = ["docs/plans/guarantees-and-rule-catalogue.md"]
 [[feature]]
 name = "Rule catalogue and decision trace"
 page = "rule-catalogue-and-decision-trace.md"
-example = "none"
-example_watch = ["decision_trace", "rule_catalogue"]
+example = "why_not_installed"
 ids = ["concept:rule-catalogue", "concept:decision-trace"]
 plans = ["docs/plans/guarantees-and-rule-catalogue.md"]
 

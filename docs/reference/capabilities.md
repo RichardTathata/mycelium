@@ -158,7 +158,7 @@ example shows it on its own.
 | Capability | Feature page | Example |
 |---|---|---|
 | <a id="au1"></a>The audit trail, and exporting it | [Audit trail and audit export](../features/audit-trail.md) | [`auditor_questions`](../../examples/README.md#the-capability-matrix) |
-| <a id="au2"></a>Every rule, and the trace of what each decided | [Rule catalogue and decision trace](../features/rule-catalogue-and-decision-trace.md) | — |
+| <a id="au2"></a>Every rule, and the trace of what each decided | [Rule catalogue and decision trace](../features/rule-catalogue-and-decision-trace.md) | [`why_not_installed`](../examples/why-not-installed.md) |
 | <a id="au3"></a>Replaying a recorded run | [Replay bundles](../features/replay.md) | [`replay_a_bundle`](../../examples/README.md#the-capability-matrix) |
 | <a id="au4"></a>Looking up one decision and its evidence | — | — |
 | <a id="au5"></a>What is proven, and the model of the consensus | — | [`replay_a_bundle`](../../examples/README.md#the-capability-matrix) |

@@ -130,6 +130,7 @@ not to raw source. The suite READMEs carry the per-example walkthrough + the exa
 | [`hello_mesh`](../docs/develop/sharing-state.md#examples-that-show-this) · [src](hello_mesh.rs) | ● | · | · | · | Intro | CLI | · | · | · | · | · |
 | [`hello_capability`](../docs/develop/service-calls.md#examples-that-show-this) · [src](hello_capability.rs) | · | · | · | ● | Intro | CLI | · | · | · | · | [✓](units/hello_capability/) |
 | [`repair_manuals`](../docs/examples/repair-manuals.md) · [src](../mycelium-wasm-host/examples/repair_manuals.rs) | ○ | · | · | ● | Adv | CLI | · | · | · | ✓ | · |
+| [`why_not_installed`](../docs/examples/why-not-installed.md) · [src](../mycelium-wasm-host/examples/why_not_installed.rs) | ○ | · | · | ● | Adv | CLI | · | · | · | ✓ | · |
 | [`first_stem_fleet`](../docs/guide/tutorials/01-first-stem-fleet.md) · [src](../mycelium-wasm-host/examples/first_stem_fleet.rs) | ○ | · | · | ● | Intro | CLI | · | · | · | ✓ | · |
 | [`compare_stem_observations`](../docs/guide/tutorials/06-declared-versus-observed.md) · [src](compare_stem_observations.rs) | · | · | · | · | Intro | CLI | · | · | · | ✓ | · |
 | [`conway`](../docs/develop/sharing-state.md#examples-that-show-this) · [src](conway.rs) | ● | ○ | · | · | Intro | Web | · | · | ✓ | · | · |

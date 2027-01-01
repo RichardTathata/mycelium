@@ -73,7 +73,7 @@ GA3 = { chapter = 6, name = "Checking again where the work runs", features = ["p
 GA4 = { chapter = 6, name = "Mandates, and authority that ends", features = ["mandates"], examples = ["authority_drain", "curator_handover"] }
 GA5 = { chapter = 6, name = "Only those with a known history are eligible", examples = ["strict_eligibility"] }
 GA6 = { chapter = 6, name = "Grants: a person approves, and silence refuses", features = ["grants"], surfaces = ["route:/gateway/grants/*", "py:grant*", "ts:grant*"], examples = ["pantry_approvals"] }
-GA7 = { chapter = 6, name = "The evidence journal", features = ["evidence-journal"], examples = ["procurement_authority", "why_not_installed"] }
+GA7 = { chapter = 6, name = "The evidence journal", features = ["evidence-journal"], examples = ["procurement_authority"] }
 GA8 = { chapter = 6, name = "Linking a request to everything it caused", features = ["causal-records"], examples = ["pantry_approvals"] }
 GA9 = { chapter = 6, name = "Holding new work while an effect is unknown", features = ["exposure-policy"], examples = ["kitchen_budgets"] }
 GA10 = { chapter = 6, name = "Limits over the whole fleet's history", features = ["fleet-history-limits"], examples = ["kitchen_budgets"] }
@@ -119,7 +119,7 @@ OP11 = { chapter = 8, name = "Counters that say what the next release will refus
 AU1 = { chapter = 9, name = "The audit trail, and exporting it", features = ["audit-trail"], surfaces = ["route:/gateway/audit", "route:/gateway/audit/branch"], examples = ["auditor_questions"] }
 AU2 = { chapter = 9, name = "Every rule, and the trace of what each decided", features = ["rule-catalogue-and-decision-trace"], surfaces = ["cli:rules", "cli:explain"], examples = ["why_not_installed"] }
 AU3 = { chapter = 9, name = "Replaying a recorded run", features = ["replay"], examples = ["replay_a_bundle"] }
-AU4 = { chapter = 9, name = "Looking up one decision and its evidence", surfaces = ["route:/gateway/records/*", "route:/gateway/transparency", "route:/gateway/explain"], examples = ["why_not_installed"] }
+AU4 = { chapter = 9, name = "Looking up one decision and its evidence", surfaces = ["route:/gateway/records/*", "route:/gateway/transparency", "route:/gateway/explain"], without_example = "no example asks these routes yet; `why_not_installed` reads a trace on its own host" }
 AU5 = { chapter = 9, name = "What is proven, and the model of the consensus", examples = ["replay_a_bundle"] }
 AU6 = { chapter = 9, name = "The comparisons behind the papers", without_example = "research programs, run from the research guide" }
 EX1 = { chapter = 10, name = "The tuple space: a queue with stages", features = ["tuple-space"], surfaces = ["route:/gateway/tuple/*"], examples = ["llm_pipeline", "redistribution"] }
@@ -156,7 +156,6 @@ member_portal = "the co-op's member portal"
 egress_guard = "agents that may call one supplier"
 foodbank_federation = "two organisations work together; takes in the three federation examples"
 operators_morning = "an operator's first hour; takes in observed_fleet"
-why_not_installed = "asking the trace why a depot did not install"
 seed_knowledge = "seed-saving knowledge; takes in knowledge_layer"
 local_models = "models on the kitchen's own machine; takes in ollama_serve, openai_serve"
 sdk_quickstart_py = "food matching in Python"

@@ -50,6 +50,7 @@ nav:
       - Govern · Which limits hold: docs/examples/guardrail-fleet.md
       - Operate · Ask any node what is wrong: docs/examples/diagnostics.md
       - Operate · Which card an agent runs under: docs/examples/card-feed.md
+      - Audit · Ask why nothing was installed: docs/examples/why-not-installed.md
       - Extend · A microgrid with no dispatcher: docs/examples/microgrid.md
       - Extend · Ask for a model by name: docs/examples/fleet-reasoning.md
       - Extend · Answers from a wiki: docs/examples/wiki-chat.md
