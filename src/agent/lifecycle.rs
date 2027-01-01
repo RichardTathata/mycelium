@@ -649,7 +649,7 @@ impl GossipAgent {
                 return Err(GossipError::InvalidField {
                     field,
                     reason: "it binds locks, elections and consistent writes, which only a build with the `consensus` feature has. \
-                             Build with it, or remove the setting"
+                             Build with it, or remove the setting: this build proposes nothing, and the secure profiles count `cons.safety_profile` as met by that"
                         .into(),
                 });
             }

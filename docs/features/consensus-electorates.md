@@ -85,6 +85,8 @@ in [`src/lib_tests.rs`](../../src/lib_tests.rs).
 
 ## What it guarantees, and what it does not
 
+- **A vote of the whole cluster counts every peer, also those that do not vote.** A node whose build has no `consensus` feature, as a stem, passes the messages on and never votes, and its peers count it
+  for the majority all the same. In a fleet with many stems such a vote may not be reachable: let an electorate decide, with members that vote.
 - **A re-proposal of the decided value is `AlreadyDecided`**, not `Superseded` (which means another value won) and
   not `Committed` (no ballot ran); the locks, `consistent_set` and the receipt path read it as they read
   `Superseded` (engineering review ER29).

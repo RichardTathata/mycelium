@@ -102,7 +102,8 @@ this page is the index + the gate.
   `ca-cert.pem` (never `ca-key.pem`) in its `auto_cert_dir` → [cert-rotation.md § Issuing node
   certificates off-node](cert-rotation.md). A node holding the CA key also logs one warning at start naming the consequence (one compromised host mints every node's identity; revocation cannot recover it) unless it runs `profile = "dev"` (post-360 row T). A node that re-signs its own certificate with the CA key at
   start refuses to start under the profile, naming `id.ca_key_off_node`. **Rev 3's addition is a setting too:**
-  `cons.safety_profile` is `consensus_require_electorate = true` — a lock, a leader election or a consistent
+  `cons.safety_profile` is `consensus_require_electorate = true` (**leave the line out on a stem**, and in any build without `consensus`: it makes no proposals, so the profile reads `not_applicable` there, and the setting is
+  refused) — a lock, a leader election or a consistent
   write is then refused (`electorate_not_governed`) unless an **electorate group** decides it: declare each
   with `POST /gateway/govern/electorate` (`govern:write`, every member running the consensus listener), mark the one
   the cluster-scoped locks use `"exclusive_default": true` — once, only once every node runs P2. **An electorate's
