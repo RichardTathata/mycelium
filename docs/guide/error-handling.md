@@ -131,6 +131,8 @@ pub enum ConsistencyError {
   fleet's exclusive default (or two groups marked the default), a genesis that would be a second default, or a slot
   proposed on a group that is not its home (a `lock/`-family slot off the fleet's electorate, `leader/{g}` off `g`).
   `detail` says which; nothing was proposed. **409** `electorate_mismatch`.
+- `ClockApart` — this node's clock does not agree with a quorum's, or its own stamps are ahead of its clock; `detail` says by how much. Nothing was proposed, and trying again does not
+  help before the clock is right ([why](04-consensus.md#the-proposers-clock-must-agree-with-the-others)). **503** `clock_apart`.
 - `ElectorateError` (from `declare_electorate`) — `MembershipFrozen` (the group has an electorate and the roster
   differs — **409** `membership_frozen`), `NotAMember` (**403**), `InvalidGroup` (**400**), `Refused` (a precondition
   no retry changes — a second default, a door refusal; **409** `refused`), `NotDecided` (after the bounded retries;

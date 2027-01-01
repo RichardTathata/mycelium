@@ -485,6 +485,26 @@ reopens.
 
 ---
 
+### The proposer's clock must agree with the others'
+
+The end of a lease and its fencing token come from the clock of the node that proposes. So before a node proposes a value of its own it compares clocks: each acceptor
+says with its promise what time it has, and a quorum must be within **five minutes** of the proposer, which counts itself ([`max_clock_drift_ms`](../reference/configuration.md#max_clock_drift_ms)).
+Otherwise nothing is proposed, and the call returns `ClockApart` (HTTP **503** `clock_apart`), which names the node it differs from and by how much, and so does a warning in the log. **Set the wrong clock right.** Once the clocks agree the next call goes through. Only a node whose
+clock was more than ten minutes ahead must be restarted too, for its tokens stay ahead.
+
+- From a clock that is ahead a lock would be held until that time. From one that is behind it has ended for everybody else when it is granted, and two nodes hold it.
+- **A node with a right clock waits for nothing**: it goes on at the first quorum. Where that quorum holds an acceptor with a wrong clock it hears one more.
+- The node with the wrong clock is told at once where a quorum disagrees with it.
+- **As many wrong clocks as leave no quorum that agrees stop every lease**, from a difference of five minutes on: one of two nodes, two of three, three of five. In a fleet of two both nodes are told, each after
+  `phase1_timeout`, 5 s by default, for neither can tell whose clock is wrong.
+- A lease that it holds already goes on to its end; it cannot renew it.
+- A value that another node proposed it carries on as before, and so it does a value of its own that it has accepted already. The founding of an
+  [electorate](#discovery-is-not-an-electorate) and a migration are not checked.
+
+**What this does not cover.** A quorum whose clocks are wrong together agrees. A node that is its own quorum asks nobody. A member that lies can write any end, and may ask for a long lease
+openly: a lease's length has no limit outside the gateway's routes. After a token from a clock that was ahead, the next holder's can be lower; a resource that remembers the highest one
+refuses it until time has caught up. With `max_clock_drift_ms = 0` nothing is compared.
+
 ## The distributed lock service
 
 `agent.consensus().distributed_lock(name, ttl)` is the raw **try-lock**. Most callers want the

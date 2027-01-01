@@ -43,7 +43,7 @@ fn answer(signer: &GossipAgent, asked: &Bytes, asked_by: u64) -> Option<Bytes> {
     let msg = match decode_consensus_msg(&signed.msg_bytes)? {
         ConsensusMsg::PrepareTerm { slot, ballot, .. } => ConsensusMsg::PrepareAckTerm {
             slot, ballot, voter, accepted_ballot: 0, accepted_digest: None, accepted: None, accepted_is_envelope: false,
-            committed_digest: None, asked_by,
+            committed_digest: None, asked_by, at_ms: mycelium_core::sim_seam::wall_now_ms(),
         },
         ConsensusMsg::ProposeTerm { slot, ballot, envelope, .. } => ConsensusMsg::VoteForValue {
             slot, ballot, voter, value_digest: value_digest(&envelope), locality: None, asked_by,

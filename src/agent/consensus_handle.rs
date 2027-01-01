@@ -71,6 +71,7 @@ pub(crate) fn receipt_from(proposed: crate::consensus::Proposed) -> Result<crate
         ConsensusResult::ElectorateNotGoverned { slot, group } => Err(CommitError::ElectorateNotGoverned { slot, group }),
         ConsensusResult::ElectorateStale { slot, group, epoch, seen_epoch } => Err(CommitError::ElectorateStale { slot, group, epoch, seen_epoch }),
         ConsensusResult::ElectorateMismatch { slot, group, detail } => Err(CommitError::ElectorateMismatch { slot, group, detail }),
+        ConsensusResult::ClockApart { slot, detail } => Err(CommitError::ClockApart { slot, detail }),
         // ER29: a slot already decided for this value is, to the receipt path, a slot this call did not win.
         ConsensusResult::Superseded { slot, ballot } | ConsensusResult::AlreadyDecided { slot, ballot } =>
             Err(CommitError::Superseded { slot, ballot }),
@@ -535,6 +536,7 @@ impl ConsensusHandle {
             ConsensusResult::ElectorateNotGoverned { group, .. } => Err(ConsistencyError::ElectorateNotGoverned { group }),
             ConsensusResult::ElectorateStale { group, epoch, seen_epoch, .. } => Err(ConsistencyError::ElectorateStale { group, epoch, seen_epoch }),
             ConsensusResult::ElectorateMismatch { group, detail, .. } => Err(ConsistencyError::ElectorateMismatch { group, detail }),
+            ConsensusResult::ClockApart { detail, .. } => Err(ConsistencyError::ClockApart { detail }),
         }
     }
 
@@ -683,6 +685,7 @@ impl ConsensusHandle {
             ConsensusResult::ElectorateNotGoverned { group, .. } => Err(ConsistencyError::ElectorateNotGoverned { group }),
             ConsensusResult::ElectorateStale { group, epoch, seen_epoch, .. } => Err(ConsistencyError::ElectorateStale { group, epoch, seen_epoch }),
             ConsensusResult::ElectorateMismatch { group, detail, .. } => Err(ConsistencyError::ElectorateMismatch { group, detail }),
+            ConsensusResult::ClockApart { detail, .. } => Err(ConsistencyError::ClockApart { detail }),
         };
         acquired.map_err(|error| NotAcquired { contended: matches!(error, ConsistencyError::Timeout { .. }) && watch.contended(), error })
     }
@@ -811,6 +814,7 @@ impl ConsensusHandle {
             ConsensusResult::ElectorateNotGoverned { group, .. } => Err(ConsistencyError::ElectorateNotGoverned { group }),
             ConsensusResult::ElectorateStale { group, epoch, seen_epoch, .. } => Err(ConsistencyError::ElectorateStale { group, epoch, seen_epoch }),
             ConsensusResult::ElectorateMismatch { group, detail, .. } => Err(ConsistencyError::ElectorateMismatch { group, detail }),
+            ConsensusResult::ClockApart { detail, .. } => Err(ConsistencyError::ClockApart { detail }),
         }
     }
 

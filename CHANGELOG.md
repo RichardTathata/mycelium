@@ -266,6 +266,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Breaking: a certificate lasts a year** (2027-01-01, `docs/guide/deprecations.md` §304): a node's, a service's and a consent key's, and never longer than the
   fleet's CA, which lasts ten. Renew them once a year with `mycelium tls renew`; no key changes and no node restarts. A node does not start under a certificate
   that has ended, and says whether to look at the clock or to renew. What a member signed before its certificate ended goes on counting.
+- **A node whose clock is wrong gets no lease.** Each acceptor says with its promise what time it has (`PrepareAckTerm.at_ms`, wire 13), and a proposer whose clock is not within
+  `max_clock_drift_ms` of a quorum's proposes nothing of its own: `ConsensusResult::ClockApart`, HTTP 503 `clock_apart`. Before, a 5 s lock taken by a node whose clock was a year ahead was
+  held for a year.
 - **An entry that is stamped far ahead is not applied**: more than twice `max_clock_drift_ms` ahead of the receiver's clock, ten minutes by default. Before, one
   write from a clock that was a year ahead held its key for a year, and a node whose clock had leapt for seconds was lost to the fleet, its capabilities with it.
   The frame is passed on and counted (`/stats` `kv_stamps_refused`, `clock_behind_fleet`; `mycelium_kv_stamps_refused_total`). What a node finds on its own disk

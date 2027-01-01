@@ -196,6 +196,7 @@ pub(super) fn commit_error_response(err: crate::CommitError) -> axum::response::
         CommitError::NotAMember { group, .. } => not_a_member_response(&group),
         CommitError::ElectorateNotGoverned { group, .. } => electorate_not_governed_response(group.as_deref()),
         CommitError::ElectorateStale { group, epoch, seen_epoch, .. } => electorate_stale_response(&group, epoch, seen_epoch),
+        CommitError::ClockApart { detail, .. } => clock_apart_response(&detail),
         CommitError::ElectorateMismatch { group, detail, .. } => electorate_mismatch_response(group.as_deref(), &detail),
         // `CommitError` is `#[non_exhaustive]` in `mycelium-core`: a refusal this build does not
         // name is still a refusal, and its `Display` says what it is.
@@ -359,6 +360,7 @@ pub(super) async fn gw_overlay_lock_acquire(
         crate::consensus::ConsensusResult::ElectorateNotGoverned { group, .. } => electorate_not_governed_response(group.as_deref()),
         crate::consensus::ConsensusResult::ElectorateStale { group, epoch, seen_epoch, .. } => electorate_stale_response(&group, epoch, seen_epoch),
         crate::consensus::ConsensusResult::ElectorateMismatch { group, detail, .. } => electorate_mismatch_response(group.as_deref(), &detail),
+        crate::consensus::ConsensusResult::ClockApart { detail, .. } => clock_apart_response(&detail),
     }
 }
 
@@ -479,6 +481,7 @@ pub(super) async fn gw_overlay_elect(
         crate::consensus::ConsensusResult::ElectorateNotGoverned { group, .. } => electorate_not_governed_response(group.as_deref()),
         crate::consensus::ConsensusResult::ElectorateStale { group, epoch, seen_epoch, .. } => electorate_stale_response(&group, epoch, seen_epoch),
         crate::consensus::ConsensusResult::ElectorateMismatch { group, detail, .. } => electorate_mismatch_response(group.as_deref(), &detail),
+        crate::consensus::ConsensusResult::ClockApart { detail, .. } => clock_apart_response(&detail),
     }
 }
 
@@ -539,6 +542,13 @@ pub(super) fn electorate_mismatch_response(group: Option<&str>, detail: &str) ->
     (StatusCode::CONFLICT, Json(json!({
         "ok": false, "error": "electorate_mismatch", "group": group, "detail": detail,
     }))).into_response()
+}
+
+/// **503 `clock_apart`**: this node's clock does not agree with the electorate's, so nothing was proposed; `detail` says by how much. An operator's to put
+/// right: trying again does not help before.
+#[cfg(feature = "consensus")]
+pub(super) fn clock_apart_response(detail: &str) -> axum::response::Response {
+    (StatusCode::SERVICE_UNAVAILABLE, Json(json!({ "ok": false, "error": "clock_apart", "detail": detail }))).into_response()
 }
 
 /// **403 `electorate_not_governed`**: an exclusive outcome (a lock, a leader, a consistent write) was asked of a

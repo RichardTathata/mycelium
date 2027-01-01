@@ -61,6 +61,10 @@ pub struct SlotModel {
     /// every member with a proposal in flight receives (a plain group's, and a large electorate's). That is the
     /// over-approximation CI pins: every run with the flag is one of its runs, and so is every mix of the two addresses.
     pub votes_to_proposer: bool,
+    /// Whether phase 1 may go on hearing promises after the first quorum (`Action::Heard` ends it). The engine does, for clocks that agree, and when it stops is
+    /// not modelled: here it may stop at any point from the first quorum on. That a proposer then proposes nothing (`ConsensusResult::ClockApart`) is a ballot that
+    /// times out and a call that returns.
+    pub hears_more: bool,
     /// Whether a proposer that lost a ballot **stands back**: it draws no other while its own acceptor is promised to a
     /// rival and it sees no decision, until it stops waiting (`Action::StopWaiting`; in the engine, 500 ms). The refusal
     /// that starts it in the engine is not modelled: here every failed ballot does, which waits more often.
@@ -85,9 +89,14 @@ impl SlotModel {
         Self {
             members: 3, outsider: true, proposers: 2, calls: 1, max_ballot: 2, lease: 1, skew: 0, margin: 0,
             horizon: 0, release: false, retries: true, whole_ballots: false, count_outside_votes: false,
-            votes_to_proposer: false, stands_back: false, stands_back_for_ever: false,
+            votes_to_proposer: false, hears_more: false, stands_back: false, stands_back_for_ever: false,
             tries: 1, deadline_from_the_last_try: false,
         }
+    }
+
+    /// This model, with a phase 1 that may hear more than a quorum ([`hears_more`](Self::hears_more)).
+    pub fn with_hearing_more(self) -> Self {
+        Self { hears_more: true, ..self }
     }
 
     /// **Slot reuse after a lapsed lease**, every message its own step: [`acceptor`](Self::acceptor) with a
@@ -127,7 +136,7 @@ impl SlotModel {
         Self {
             members: 3, outsider: false, proposers: 2, calls: 1, max_ballot: 3, lease: 4, skew: 2, margin: 2,
             horizon: 6, release: true, retries: false, whole_ballots: true, count_outside_votes: false,
-            votes_to_proposer: false, stands_back: false, stands_back_for_ever: false,
+            votes_to_proposer: false, hears_more: false, stands_back: false, stands_back_for_ever: false,
             tries: 1, deadline_from_the_last_try: false,
         }
     }
@@ -262,6 +271,8 @@ pub enum Action {
     StopWaiting(Node),
     /// The call's next ballot.
     Retry(Node, u64),
+    /// Phase 1 stops hearing, with a quorum of promises or more ([`SlotModel::hears_more`]).
+    Heard(Node),
     /// The ballot times out.
     TimeOut(Node),
     /// The call returns without a decision.
@@ -461,6 +472,9 @@ impl Model for SlotModel {
                 Phase::Preparing { .. } | Phase::Proposing { .. } =>
                     if self.retries || node.calls < self.calls { out.push(Action::TimeOut(p)) },
             }
+            if self.hears_more && matches!(&node.phase, Phase::Preparing { promisers, .. } if promisers.len() >= self.quorum()) {
+                out.push(Action::Heard(p));
+            }
             if self.release && node.guard.is_some() { out.push(Action::Release(p)); }
             if self.tries > 1 { out.push(Action::Settle(p)); }
             if self.outsider && matches!(node.phase, Phase::Preparing { .. } | Phase::Proposing { .. }) {
@@ -560,7 +574,7 @@ impl Model for SlotModel {
                         reports.sort_unstable();
                     }
                     *promisers = promisers.with(voter);
-                    if promisers.len() >= self.quorum() { self.finish_phase1(&mut s, to); }
+                    if promisers.len() >= self.quorum() && !self.hears_more { self.finish_phase1(&mut s, to); }
                 }
             }
             Action::Deliver(Msg::Propose { ballot, from, value }, n) => {
@@ -635,6 +649,10 @@ impl Model for SlotModel {
                 if view(node).live != Some(own) { return None; }
                 self.grant(&mut s, p, own, own);
             }
+            Action::Heard(p) => {
+                if !matches!(&s.nodes[usize::from(p)].phase, Phase::Preparing { promisers, .. } if promisers.len() >= self.quorum()) { return None; }
+                self.finish_phase1(&mut s, p);
+            }
             Action::Outsider(p) => {
                 let out = self.members;
                 if !self.outsider || !shared::counted(filter.as_deref(), out) { return None; }
@@ -642,7 +660,7 @@ impl Model for SlotModel {
                 match node.phase {
                     Phase::Preparing { ref mut promisers, .. } => {
                         *promisers = promisers.with(out);
-                        if promisers.len() >= self.quorum() { self.finish_phase1(&mut s, p); }
+                        if promisers.len() >= self.quorum() && !self.hears_more { self.finish_phase1(&mut s, p); }
                     }
                     Phase::Proposing { ref mut voters, .. } => {
                         *voters = voters.with(out);

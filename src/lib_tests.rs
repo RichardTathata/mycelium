@@ -16866,7 +16866,7 @@ mod identity_proof_default {
         let ack = |value: Vec<u8>| ConsensusMsg::PrepareAckTerm {
             slot: Arc::from("leader/g"), ballot: 2, voter: victim.clone(),
             accepted_ballot: 1, accepted_digest: Some([0u8; 32]),
-            accepted: Some(Bytes::from(value)), accepted_is_envelope: true, committed_digest: None, asked_by: 0,
+            accepted: Some(Bytes::from(value)), accepted_is_envelope: true, committed_digest: None, asked_by: 0, at_ms: 0,
         };
         // Where the value lands in the encoding, found with a marker rather than assumed.
         let marker = vec![0xABu8; 64];
@@ -22089,7 +22089,7 @@ async fn votes_from_outside_the_electorate_are_not_counted() {
             for ballot in 1..=8u64 {
                 for msg in [
                     ConsensusMsg::PrepareAckTerm { slot: Arc::from("work/w"), ballot, voter: dctx.node_id.clone(),
-                        accepted_ballot: 0, accepted_digest: None, accepted: None, accepted_is_envelope: false, committed_digest: None, asked_by },
+                        accepted_ballot: 0, accepted_digest: None, accepted: None, accepted_is_envelope: false, committed_digest: None, asked_by, at_ms: mycelium_core::sim_seam::wall_now_ms() },
                     ConsensusMsg::VoteForValue { slot: Arc::from("work/w"), ballot, voter: dctx.node_id.clone(),
                         value_digest: value_digest(&v), locality: None, asked_by },
                 ] {
