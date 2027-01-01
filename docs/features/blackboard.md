@@ -87,6 +87,7 @@ logs and two primaries are in [`tests/board_stores.rs`](../../mycelium-blackboar
   HTTP 400). **A `read` has to fit one answer** when it is asked from another node, about 10 MB: a larger one is refused (`BlackboardError::AnswerTooLarge`; HTTP 413).
 - **Who may serve** is the [capability policy](../operations/rbac.md#who-may-provide-a-capability) on `blackboard/{ns}.store`, signed by an authority that every node lists: a node without the role is not asked and not followed by
   others. It can still serve the callers on itself, and logs a warning.
+  **While nobody may serve under this name, each mirror takes the role for itself.** So after an authority's key was replaced, sign the policy for this name again first.
 - **A primary whose log did not take an ack gives out no claim** for 5 s, and none at all while the log refuses every change: the work would be done for nothing.
 - **An id is a string of 32 hexadecimal digits**, in every language, and is not given out twice. A number, as Mycelium 2.x gave, is refused with a 400 that says so.
 - **A log of Mycelium 2.x is refused by name** and left as it is ([upgrade](../guide/deprecations.md#302-the-blackboard-stands-on-the-item-ledger-300-1176-1181)).
