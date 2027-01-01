@@ -19,8 +19,8 @@ fn der(p: &Path) -> Vec<u8> {
     CertificateDer::from_pem_file(p).unwrap().as_ref().to_vec()
 }
 
-fn ca_key(dir: &Path) -> ed25519_dalek::SigningKey {
-    mycelium_core::tls::key_file::PairKey::parse(&std::fs::read(dir.join("ca-key.pem")).unwrap()).unwrap().ed25519().clone()
+fn ca_key(dir: &Path) -> mycelium_core::tls::key_file::PairKey {
+    mycelium_core::tls::key_file::PairKey::parse(&std::fs::read(dir.join("ca-key.pem")).unwrap()).unwrap()
 }
 
 /// Another CA of the fleet of the CA in `of`, at `generation`, in `dir`.
@@ -40,7 +40,7 @@ fn committed(base: &Path) -> (PathBuf, CaCommitment) {
 /// A second commitment the old CA's key signed, naming another successor: what a holder of a stolen CA key makes.
 fn rival(base: &Path, d1: &Path, tag: &str) -> CaCommitment {
     let other = sibling(d1, &base.join(tag), 1);
-    CaCommitment::sign(&der(&d1.join("ca-cert.pem")), &ca_key(d1), &other).unwrap()
+    CaCommitment::sign(&der(&d1.join("ca-cert.pem")), ca_key(d1).secret(), &other).unwrap()
 }
 
 /// A node on the secure posture under the CA in `d1`, with or without `[persistence]`.
@@ -183,11 +183,11 @@ async fn a_kv_copy_of_a_commitment_is_compared_with_the_pin_and_never_becomes_on
     let stolen = rival(&base, &d1, "rival");
     let attacker_dir = base.join("attacker");
     let attacker_ca = sibling(&d1, &attacker_dir, 1);
-    let forged = CaCommitment::sign(&der(&d1.join("ca-cert.pem")), &ca_key(&attacker_dir), &attacker_ca);
+    let forged = CaCommitment::sign(&der(&d1.join("ca-cert.pem")), ca_key(&attacker_dir).secret(), &attacker_ca);
     assert!(forged.is_err(), "the signer refuses a key that is not the certificate's");
     // Forged by hand: the stolen-key commitment's body under a signature the old CA did not make.
     let mut forged = stolen.clone();
-    forged.sig[0] ^= 1;
+    *forged.signature.last_mut().unwrap() ^= 1;
     put(&a.task_ctx, &at(1), forged.to_pem().as_bytes());
     for _ in 0..3 {
         ca_commit::scan(&a.task_ctx);
@@ -245,7 +245,7 @@ async fn beside_a_pin_a_file_no_ca_signed_refuses_the_start_and_an_early_one_has
     std::fs::copy(d1.join(CA_COMMIT_FILE), &file).unwrap();
     started(&id, &cfg).await.shutdown().await;
     let mut forged = rival(&base, &d1, "rival");
-    forged.sig = [7u8; 64];
+    *forged.signature.last_mut().unwrap() ^= 1;
     std::fs::write(&file, forged.to_pem()).unwrap();
     let err = GossipAgent::new(id.clone(), cfg.clone()).start().await.expect_err("no CA signed it").to_string();
     assert!(err.contains("ca-commit.pem") && err.contains("did not sign"), "{err}");
@@ -309,7 +309,7 @@ async fn a_node_pins_one_commitment_per_committing_ca_and_keeps_both_across_rest
     a.shutdown().await;
 
     let rival = sibling(&d2, &base.join("rival2"), 2);
-    let stolen = CaCommitment::sign(&der(&d2.join("ca-cert.pem")), &ca_key(&d2), &rival).unwrap();
+    let stolen = CaCommitment::sign(&der(&d2.join("ca-cert.pem")), ca_key(&d2).secret(), &rival).unwrap();
     std::fs::write(&file, stolen.to_pem()).unwrap();
     let a = started(&id, &cfg1).await;
     assert_eq!(held(&a).len(), 2, "nothing more pinned");
@@ -350,7 +350,7 @@ async fn a_kv_copy_is_compared_with_the_pin_for_its_own_ca_and_never_pins() {
     let at = |n: u16| format!("{}127.0.0.1:{n}/{}", ca_commit::CA_COMMIT_PREFIX, "ab".repeat(32));
     assert_eq!(held(&a), vec![first.clone()], "the spent pin for CA0 alone");
     let mut forged = second.clone();
-    forged.sig[0] ^= 1;
+    *forged.signature.last_mut().unwrap() ^= 1;
     put(&a.task_ctx, &at(1), forged.to_pem().as_bytes());
     ca_commit::scan(&a.task_ctx);
     assert_eq!(counts(), (1, 0), "CA1's key did not sign it: absent, counted");
@@ -371,7 +371,7 @@ async fn a_kv_copy_is_compared_with_the_pin_for_its_own_ca_and_never_pins() {
     let a = started(&id, &cfg1).await;
     assert_eq!(held(&a).len(), 2);
     let rival = sibling(&d2, &base.join("rival2"), 2);
-    let stolen = CaCommitment::sign(&der(&d2.join("ca-cert.pem")), &ca_key(&d2), &rival).unwrap();
+    let stolen = CaCommitment::sign(&der(&d2.join("ca-cert.pem")), ca_key(&d2).secret(), &rival).unwrap();
     put(&a.task_ctx, &at(3), stolen.to_pem().as_bytes());
     for _ in 0..2 {
         ca_commit::scan(&a.task_ctx);

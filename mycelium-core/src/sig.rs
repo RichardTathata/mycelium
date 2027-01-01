@@ -815,6 +815,22 @@ impl Signature {
         Ok(Signature { suite, hint, bytes: carried[HEADER..].to_vec() })
     }
 
+    /// The suite it says it is of.
+    pub fn suite(&self) -> Suite {
+        self.suite
+    }
+
+    /// Whether it is as long as a signature of its suite is. [`from_bytes`](Self::from_bytes) does not look, and [`verify`] does: this is
+    /// for a reader that keeps one which it does not verify.
+    pub fn is_whole(&self) -> bool {
+        match self.suite {
+            Suite::Ed25519 => self.bytes.len() == 64,
+            // DER: two numbers of up to 33 bytes.
+            Suite::P256 => (8..=72).contains(&self.bytes.len()),
+            Suite::Pair => self.bytes.len() == 64 + ML_DSA_65_SIG,
+        }
+    }
+
     /// The carried bytes.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(HEADER + self.bytes.len());

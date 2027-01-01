@@ -12,6 +12,7 @@ is right.
 > the three `federation/` domains, `consensus/message`,
 > the two `facts/` domains, the six `commitment/` domains,
 > the five `knowledge/` domains and `rights/head` ([their payloads](#what-a-knowledge-record-signs)),
+> `identity/revocation`, `ca/succession`, `ca/key-revocation`, `membership/removal`, `capability/policy`,
 > `ca/key-endorsement` and an application's own data ([`sign_app`](#an-applications-own-data)). Each other kind moves to it
 > in a change of its own, and until then is signed as before. The
 > places that still sign by hand are listed in

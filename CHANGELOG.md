@@ -137,6 +137,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **`mycelium authority`** (`deprecations.md` §290): an authority over a fleet makes its key offline, signs a member's removal or a policy
   over who may provide a capability into a file that a person can read, and any member carries it in. Nodes list the key
   (`membership_authorities`, `capability_authorities`). Guarantees `id.removal_authority` and `cap.provider_policy`.
+- **Breaking: a CA's commitment to its successor is signed with both of its keys** (`deprecations.md` §294), for its fleet. What 2.x wrote is refused
+  by name. **Source breaks:** `CaCommitment::sign` and its field `sig`.
 - **Breaking: a node's own key is no authority over the fleet** (§290), and a policy that no listed authority signed closes its
   capability. `with_membership_authorities`, `offer_member_removal` and the `set_capability_authz` family are gone.
 - **A removal and a policy outlive a restart and a deletion from the shared store** (§290), at every node that has counted them.

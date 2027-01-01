@@ -1520,3 +1520,43 @@ async fn a_pass_with_a_wrong_clock_refuses_nobody_for_good() {
         ("right once more", true, true, vec![1, 1]),
     ]);
 }
+
+/// **A copy of a commitment that is not one is read once while the roots are the same**, by its whole value; under other roots it is read
+/// again, since it can be one then. One that differs in its last byte is another value.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bad_copy_of_a_commitment_is_checked_once_under_the_same_roots() {
+    use super::ca_commit::{self, CA_COMMIT_PREFIX};
+    let base = fresh_dir("bad-copy");
+    let (ctx, t, ia, [_, (ca2, der2)], _) = quiet_node_with_members(&base, 0).await;
+    // The second CA's commitment: not one that a node which trusts the first alone can take.
+    let (file, _) = crate::tls::commit_successor(&ca2, &base.join("ca3")).unwrap();
+    let genuine = std::fs::read(file).unwrap();
+    let state = &ctx.ca_commitment;
+    let (checked, unverified) = (|| state.checked.load(std::sync::atomic::Ordering::Relaxed), || state.unverified.load(std::sync::atomic::Ordering::Relaxed));
+    let at = |n: u32| format!("{CA_COMMIT_PREFIX}10.0.0.{n}:7000/x");
+    for n in 1..=3 {
+        put(&ctx, &at(n), &genuine);
+    }
+    for n in 10..60 {
+        put(&ctx, &at(n), format!("junk {n}").as_bytes());
+    }
+    let begun = checked();
+    ca_commit::scan(&ctx);
+    let first = checked() - begun;
+    for _ in 0..3 {
+        ca_commit::scan(&ctx);
+    }
+    let later = checked() - begun - first;
+    put(&ctx, &at(4), &[&genuine[..], b"\n"].concat());
+    ca_commit::scan(&ctx);
+    let other = checked() - begun - first - later;
+    let counted = unverified();
+    let own2 = crate::test_util::certified_again(&ca2, &ia, &t);
+    t.activate(t.reroot_material(own2, vec![der2]).unwrap()).unwrap();
+    ca_commit::scan(&ctx);
+    let under_others = checked() - begun - first - later - other;
+    let taken = unverified() == counted;
+    let _ = std::fs::remove_dir_all(&base);
+    assert_eq!((first, later, other, under_others), (51, 0, 1, 52), "(values checked at the first scan, at three more, for one that differs, under other roots)");
+    assert!(taken, "MISSED: the genuine one, when its CA is trusted");
+}
