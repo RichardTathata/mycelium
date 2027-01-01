@@ -87,6 +87,7 @@ each pulling from the deepest pending lane. CI runs it. That a secondary promote
   term from the clock and 48 random bits. A number, as Mycelium 2.x gave, is refused with a 400 that says so.
 - **Who may serve** is the [capability policy](../operations/rbac.md#who-may-provide-a-capability) on `tuple/{ns}.store`, signed by an authority that every node lists: a node without the role is not asked and not followed by others. It
   can still serve the callers on itself; it logs a warning, and its overview says `store.may_not_serve`.
+  **While nobody may serve under this name, each mirror takes the role for itself.** So after an authority's key was replaced, sign the policy for this name again first.
 - **A primary whose log did not take a finish hands nothing out** for 5 s, and nothing at all while the log refuses every change: the work would be done for nothing.
 - **A log of Mycelium 2.x is refused by name** and left as it is ([upgrade](../guide/deprecations.md#301-the-tuple-space-stands-on-the-item-ledger-300-1176-1181)).
 - **One store of a space on a node, and one process on a folder.** A second is refused at its start.
