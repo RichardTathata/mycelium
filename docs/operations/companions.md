@@ -73,15 +73,25 @@ what is each one's own is below.
 3.0 reads no log of 2.x and does not talk to a 2.x node. So a space or a board is emptied with 2.x, and begins anew with 3.0. All nodes and all clients of one
 namespace change together; another namespace can wait.
 
-1. **Stop the producers.** With the 2.x clients let the workers finish: a tuple space is empty when `GET /gateway/tuple/depth` shows `depth` 0 and `inflight` 0 at every stage, a board when
-   `GET /gateway/bb/depth` shows `available` 0 and `inflight` 0. Facts that nobody will ack: `read` them and keep them, to post them again in step 6.
-2. **Stop the workers, then the nodes.** Look at the two depths once more before the last node goes.
-3. **Move each log file aside**, `wal_path` and `wal_path.lock`, on every node. Keep it until you are sure. Set `wal_path` to a folder, or leave it: 3.0 makes the
-   folder there. If a file is left, the node says `is a tuple-space log of Mycelium 2.x` (or `a blackboard log`), names it, and does not start the store.
-4. **Start the 3.0 nodes**, the primary with `start_empty = true` for this one start. Without it an empty primary that was given peers waits up to 20 s for a store that holds
+1. **Stop the producers**, and let the 2.x workers go on until nothing is left. `GET /gateway/tuple/depth` and `GET /gateway/bb/depth` ask **the primary alone**, and a mirror can hold work
+   that the primary does not know of. So ask for every node:
+   - **A tuple space:** `GET /gateway/tuple/overview`, at each node that has a log. Every entry of `nodes`, the secondaries too, has to show `depth` 0 and `inflight` 0 at every stage.
+     Each node writes its figures about every 10 s, so look twice.
+   - **A board** has no such view. The primary's `depth` has to show `available` 0 and `inflight` 0, and step 3 asks the others. Facts that nobody will ack: `read` them and keep them, to
+     post them again in step 7.
+2. **Stop the workers, then the nodes.** Look once more before the last node goes.
+3. **Look into the log of each secondary that showed work, and of each secondary of a board.** One after the other, with nothing else of that namespace running: start the 2.x node
+   alone, on a copy of its log, as `Primary` and without bootstrap peers. Now its own `depth` says what it holds.
+   - **The log does not say whether that work was done.** It may never have reached the present primary, and then nobody did it. Or it was done, and the secondary was not told, as a
+     2.x primary sends a change twice and then gives up. So look each one up where its effect would be.
+   - **To take it out:** `take` or `claim` each, and `ack` it. What was not done, keep, and put it into 3.0 in step 7. Where doing it twice does no harm, let the workers finish it here.
+4. **Keep every 2.x log.** Move `wal_path` and `wal_path.lock` aside on every node, and delete them only when you miss nothing: 2.x can still read them, and 3.0 cannot. Set `wal_path`
+   to a folder, or leave it: 3.0 makes the folder there. If a file is left, the node says `is a tuple-space log of Mycelium 2.x` (or `a blackboard log`), names it, and does not
+   start the store.
+5. **Start the 3.0 nodes**, the primary with `start_empty = true` for this one start. Without it an empty primary that was given peers waits up to 20 s for a store that holds
    something. Wait until `status()` says `Serving` on one node and `Mirror` on the others, then take `start_empty` away.
-5. **Set the policy on who may serve again**, if you have one: on `tuple/{ns}.store` or `blackboard/{ns}.store`, and no longer on `{ns}.primary`.
-6. **Start the 3.0 workers, then the producers**, and post the facts that you kept. They get new ids.
+6. **Set the policy on who may serve again**, if you have one: on `tuple/{ns}.store` or `blackboard/{ns}.store`, and no longer on `{ns}.primary`.
+7. **Start the 3.0 workers, then the producers**, and put the work and post the facts that you kept. They get new ids.
 
 - **Why empty:** an effect that was committed under 2.x is not recognised by its [destination](../features/destination-commit.md), so work that crossed the upgrade would be done twice.
 - **A 2.x client against a 3.0 node** gets ids it cannot read: Python fails on `int(...)`. One that sends an old number gets a 400 that names the new form.
