@@ -626,7 +626,7 @@ async fn admit_after(ctx: &Arc<TaskCtx>, principal: &str, call: Option<&Admitted
     // Identity-and-lifecycle I4 (D-3): the call's `call:` mandate is assessed **here, once**, immediately before its
     // work is registered — there is no earlier assessment for it to disagree with. Established: the work is
     // registered a second time, under the `call:` mandate, so a cancel stops it. Revoked: the gateway cancelled the
-    // call before it began, and it is refused whatever the rule. Anything else: under a cancellable rule (D-2) the
+    // call before it began, and it is refused whatever the rule; so it is where its revocation may be hidden (`Barred`). Anything else: under a cancellable rule (D-2) the
     // call is refused, so stripping or spoiling the slot cannot make it run uncancellable; under any other rule it
     // runs unregistered, as it did before I4.
     let mut call_work = None;
@@ -634,7 +634,7 @@ async fn admit_after(ctx: &Arc<TaskCtx>, principal: &str, call: Option<&Admitted
         match assess_call_slot(ctx, call) {
             // A stop at a door that cannot stop is the door's release, not a confirmed stop (#794's review).
             Ok(guard) => call_work = Some(if call.unstoppable_at.is_some() { guard.unconfirmed() } else { guard }),
-            Err((cause, found)) if cause == CallCause::Revoked || call.cancellable => {
+            Err((cause, found)) if matches!(cause, CallCause::Revoked | CallCause::Barred) || call.cancellable => {
                 #[cfg(feature = "metrics")]
                 metrics::counter!("mycelium_provider_call_mandate_refusals_total", "cause" => cause.label()).increment(1);
                 if let Some(permit) = call.permit.as_ref() {
@@ -647,6 +647,8 @@ async fn admit_after(ctx: &Arc<TaskCtx>, principal: &str, call: Option<&Admitted
                 }
                 let message = if cause == CallCause::Revoked {
                     format!("authority not established: the call was cancelled before it ran ({found}); nothing ran (call_mandate_not_established)")
+                } else if cause == CallCause::Barred {
+                    format!("authority not established: the call may have been cancelled before it ran ({found}); nothing ran (call_mandate_not_established)")
                 } else {
                     format!("authority not established: the rule that permits this call is cancellable, and the call's call: mandate is not established at this provider ({found}); nothing ran (call_mandate_not_established)")
                 };
@@ -699,6 +701,9 @@ pub(crate) enum CallCause {
     Malformed,
     /// The term is not this envelope's: the mandate was minted for another call.
     OtherEnvelope,
+    /// Something other than the gateway's revocation stands at the call's revocation key (#1225): it hides a cancel, or a member ended the
+    /// call. Either way the call does not run, whatever the rule.
+    Barred,
     /// The mandate verified and is refused for another reason than revocation (its window, its operation).
     Refused,
     /// The mandate did not verify here (its issuer, its key, its checkpoint), or this node holds as many windows
@@ -710,8 +715,9 @@ impl CallCause {
     /// Every cause, for the test that pins the set (`the_causes_of_a_call_mandate_refusal_are_a_closed_list`, whose
     /// own exhaustive `match` stops compiling when a variant is added and not listed).
     #[cfg(all(test, feature = "compliance"))]
-    pub(crate) const ALL: [Self; 9] = [
+    pub(crate) const ALL: [Self; 10] = [
         Self::Revoked,
+        Self::Barred,
         Self::NoEnvelope,
         Self::NoCallMandate,
         Self::UnsignedEnvelope,
@@ -725,6 +731,7 @@ impl CallCause {
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Revoked => "revoked",
+            Self::Barred => "barred",
             Self::NoEnvelope => "no_envelope",
             Self::NoCallMandate => "no_call_mandate",
             Self::UnsignedEnvelope => "unsigned_envelope",
@@ -767,7 +774,7 @@ fn assess_call_slot(ctx: &Arc<TaskCtx>, call: &AdmittedCall) -> Result<super::ga
     }
     let now = ctx.hlc.decision_now_ms();
     let assessed = authority.assess_call(&slot.gateway, &call.operation, &call.resource, &call.arguments, &presented, now, super::fleet_of(ctx), &super::gateway_member_keys(ctx), |key| {
-        mycelium_core::ops::kv_get(ctx, key)
+        super::grant_revocations::entry(ctx, key).map(|(_, value)| value)
     });
     match assessed.binding.map(|b| b.state) {
         Some(MandateState::Established) => {
@@ -784,6 +791,7 @@ fn assess_call_slot(ctx: &Arc<TaskCtx>, call: &AdmittedCall) -> Result<super::ga
         }
         Some(MandateState::Refused(crate::mandate::MandateRefusal::Revoked { term })) => Err((CallCause::Revoked, format!("term {term} is revoked"))),
         Some(MandateState::Refused(r)) => Err((CallCause::Refused, format!("refused: {r}"))),
+        Some(MandateState::Unknown(why)) if why == super::gateway_authority::CALL_BARRED => Err((CallCause::Barred, why)),
         Some(MandateState::Unknown(why)) => Err((CallCause::NotVerified, why)),
         None => not(CallCause::NotVerified, "the call: mandate was not assessed"),
     }

@@ -235,6 +235,7 @@ the notice.
 | 287 | **code that calls `audit_verify`, `verify_chain`, `verify_chain_keys`, `verify_linked` or `verify_stream_from_genesis`, builds or verifies a `SignedAuditRecord` or a `SignedAuditCheckpoint`, matches `AuditVerifyError`, or uses `prove_denials`**; a reader of `verified` in `GET /gateway/audit`; whoever prunes the audit log; a fleet that will drop an old CA | 3.0.0 | read a record's `standing` with its basis; keep the certificates the sink is given; make a checkpoint before pruning ([§287](#287-an-audit-record-is-shown-with-what-its-standing-rests-on-300)) | **Yes** for Rust; **no** for the route, the pruning and the CA |
 | 288 | an alert or a dashboard on the reading `legacy` of `GET /stats` `grant_use` or `mycelium_grant_use_reads_total`, or on `GET /stats` `grant_markers_without_window` | 3.0.0 | remove it; watch `unverifiable` | **No** — the names are no longer there ([§288](#288-the-reading-legacy-of-a-grants-use-marker-and-the-counter-of-markers-without-a-window-are-gone-300)) |
 | 295 | a client that reads the state of its grant (`barred` is new); whoever shows a holder who revoked a grant and why; a program that reads `grant/…/revoked` | 3.0.0 (#1167) | treat `barred` as `revoked`; read who and why with `audit:read` at the node that issued the grant |
+| 299 | code that calls `ExecutionAuthority::assess_call`, or matches `CancelRefusal`; whoever matches the cause of a refused `call:` mandate | 3.0.0 (#1225) | return what the store holds, a deletion included; treat `barred` as `revoked`; cancel again on `NotStanding` ([§299](#299-a-cancel-stands-against-what-a-member-writes-300-1225)) | **Yes** for `assess_call`; **no** for the two names |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -13535,3 +13536,25 @@ unreadable_grant` ([#1219](https://github.com/RichardTathata/mycelium/issues/121
   a_provider_whose_store_is_full only_the_issuers_revocation the_holder_is_told grant_revocations`.
 - **Code:** `src/agent/grant_revocations.rs`, `src/agent/http/grants.rs` (`revoke_grant_checked`, `write_record_durable`),
   `src/agent/gateway_authority.rs` (`unless_barred`), `src/agent/grant_use.rs` (`remember_ended`).
+
+## 299. A cancel stands against what a member writes (3.0.0, #1225)
+
+A member could hide the cancel of a call by writing the call's first checkpoint back. The gateway writes a cancel at two keys now, and
+keeps both: [how](../features/mandates.md).
+
+**A change of behaviour under every rule.** A provider refuses a call where anything stands at the second key, also under a rule that is not
+`cancellable`. Under such a rule a call whose `call:` mandate does not establish for another reason still runs.
+
+| Before | Now |
+|---|---|
+| a cancel at `call/{gateway}/{term}/checkpoint` | there and at `call/{gateway}/{term}/revoked`; anything at the second refuses a call that has not begun |
+| `data.cause` of a refused `call:` mandate, and the label of `mycelium_provider_call_mandate_refusals_total`: nine names | `barred` beside them: the call may have been cancelled, and did not run, whatever its rule |
+| `cancel_call` answered with a receipt where the KV did not take the cancel | `CancelRefusal::NotStanding`; A2A `-32603` |
+| `ExecutionAuthority::assess_call(…, read_local: FnOnce(&str) -> Option<Bytes>)` | `Fn(&str) -> Option<Option<Bytes>>`, called for both keys: `None` where nothing was ever written, `Some(None)` for a deletion |
+| `call_checkpoints_reasserted` counts calls | it counts records, two for a cancel |
+| a restarted gateway forwarded a cancel only when asked | it forwards what it cancelled before, once after each restart |
+
+**Will the compiler tell me?** Yes for `assess_call`. No for the names: `CancelRefusal` is `non_exhaustive`.
+
+- ***Check:*** `curl -s http://GATEWAY:HTTP_PORT/stats | jq .call_checkpoints_reasserted`: a number that keeps rising means a member writes over this gateway's records.
+- **Code:** `src/agent/call_issuer.rs` (`write_cancel`, `look_at`, `forward_again`), `src/agent/gateway_authority.rs` (`assess_call`).

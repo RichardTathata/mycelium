@@ -349,6 +349,10 @@ pub enum CancelRefusal {
         /// Why the disk refused the revoking checkpoint.
         error: String,
     },
+    /// The cancel is on disk and was forwarded, and the gossip KV does not hold it as this gateway wrote it: another member keeps writing
+    /// over it, or the store has no room. This gateway writes it again while the call's window stands; a provider that the forward
+    /// does not reach hears of it then.
+    NotStanding,
 }
 
 impl std::fmt::Display for CancelRefusal {
@@ -362,6 +366,7 @@ impl std::fmt::Display for CancelRefusal {
                 "the cancel could not be recorded on disk: it is held in memory only, here and at the provider it was forwarded to, which answered {}: {error}",
                 class.label()
             ),
+            Self::NotStanding => f.write_str("the cancel is on this node's disk and was forwarded to the call's provider, but the gossip store does not hold it as this node wrote it: another member keeps writing over it, or the store has no room; it is written again while the call's window stands"),
         }
     }
 }
@@ -375,6 +380,7 @@ impl From<super::call_issuer::RevokeRefusal> for CancelRefusal {
             R::NoIdentity => Self::NoIdentity,
             R::UnknownTerm => Self::UnknownTerm,
             R::NotDurable(e) => Self::NotDurable(e),
+            R::NotStanding => Self::NotStanding,
         }
     }
 }
@@ -1093,7 +1099,7 @@ pub(crate) async fn revoke_within_bound(ctx: &TaskCtx, term: &str, site: &'stati
     let mut bound = mycelium_core::sim_seam::deadline_ms("authority/revoke-bound", cancel_answer_bound_ms(ctx));
     let report = move |term: &str, r: Result<bool, super::call_issuer::RevokeRefusal>| {
         if let Err(e) = r {
-            tracing::warn!(term, site, "a call not sent could not be revoked on disk: {e:?}");
+            tracing::warn!(term, site, "a call not sent could not be revoked as it should be: {e:?}");
         }
     };
     let Some(owner) = ctx.call_issuer.owner.get().and_then(std::sync::Weak::upgrade) else {
@@ -1338,7 +1344,7 @@ pub(crate) fn cancel_mcp_call(ctx: &Arc<TaskCtx>, key: &McpCallKey) -> Result<Op
     let ctx2 = Arc::clone(ctx);
     ctx.spawn_task(async move {
         if let Err(e) = super::call_issuer::finish_revoke(&ctx2, &pending).await {
-            tracing::warn!("mcp notifications/cancelled: the cancel was not recorded: {e:?}");
+            tracing::warn!("mcp notifications/cancelled: the cancel was not recorded as it should be: {e:?}");
         }
     });
     Ok(Some(DoorCancel::Recording))

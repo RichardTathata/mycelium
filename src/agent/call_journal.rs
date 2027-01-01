@@ -132,7 +132,7 @@ type Read = (Option<Vec<u8>>, Vec<(Kept, Option<[u8; 32]>)>, u64, u64);
 fn read(path: &Path, now_ms: u64, past: u64) -> std::io::Result<Read> {
     let (mut salt, mut undecoded) = (None, 0);
     let mut calls: std::collections::HashMap<String, (Kept, Option<[u8; 32]>)> = Default::default();
-    let records = if path.exists() { super::journal::read_journal(path)? } else { Vec::new() };
+    let records = if path.try_exists()? { super::journal::read_journal(path)? } else { Vec::new() };
     let all = records.len() as u64;
     for bytes in records {
         match decode::<Entry>(&bytes) {
@@ -161,6 +161,8 @@ fn read(path: &Path, now_ms: u64, past: u64) -> std::io::Result<Read> {
 pub(crate) fn finding(path: &Path) -> Option<String> {
     let lost = "calls from before the restart cannot be cancelled at this gateway";
     match read(path, 0, 0) {
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => Some(format!("{} cannot be seen from this user: run `mycelium doctor` as the node's. Whether the \
+                                node can read the calls it has issued is not said here", path.display())),
         Err(e) => Some(format!("{} names the calls this gateway has issued and cannot be read: {e}. The node starts, {lost}, and each new call \
                                 costs two synced writes instead of one until the file is moved away", path.display())),
         Ok((_, _, n, _)) if n > 0 => Some(format!("{} holds {n} entries this version does not read. The node starts, and {lost} if one of them names them", path.display())),

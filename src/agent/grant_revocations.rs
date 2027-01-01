@@ -158,6 +158,20 @@ pub(crate) fn put_right<const N: usize>(ctx: &TaskCtx, keys: &[String; N], right
     written
 }
 
+/// **Make `value` stand at `key`, where it was just written**: read back, and written again over what another member put there in between,
+/// a few times. Whether it stands. For whoever answers that a record is written: the write's own answer does not say that a newer one
+/// won, for it takes its stamp before it waits for the disk.
+pub(crate) fn stands(ctx: &TaskCtx, key: &str, value: &bytes::Bytes) -> bool {
+    let held = || entry(ctx, key).is_some_and(|(_, held)| held.as_ref() == Some(value));
+    for _ in 0..8 {
+        if held() {
+            return true;
+        }
+        let _ = mycelium_core::ops::kv_set_over(ctx, Arc::from(key), value.clone());
+    }
+    held()
+}
+
 /// How one revoked grant stands with the re-assertion.
 #[derive(Default)]
 struct Kept {

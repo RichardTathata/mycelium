@@ -486,6 +486,38 @@ async fn a_call_cancelled_between_the_preflight_and_the_registration_is_refused(
     n.a.shutdown().await;
 }
 
+/// **Whatever stands at a call's revocation key refuses the call**, under any rule: a member that hides the cancel there refuses it itself
+/// (#1225). The first checkpoint is the one that says nothing is revoked. Seen failing first: each call ran, `plain`'s unregistered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_whose_cancel_may_be_hidden_is_refused_under_any_rule() {
+    let n = node().await;
+    let ctx = &n.a.task_ctx;
+    let mut answers = Vec::new();
+    for tool in ["slow", "plain"] {
+        for left in ["a deletion", "the first checkpoint", "anything"] {
+            let call = n.tool(tool);
+            let (framed, id, cm) = n.frame(&call, None, Cm::Honest);
+            let first = serde_json::to_vec(&cm.unwrap()["checkpoint"]).unwrap();
+            let term = format!("c{id}");
+            let key = super::gateway_authority::call_revocation_key(&n.gateway(), &term);
+            super::state_machine::write_owned_kv(ctx, &call_checkpoint_key(&n.gateway(), &term), first.clone());
+            match left {
+                "a deletion" => { mycelium_core::ops::kv_delete(ctx, Arc::from(key.as_str())); }
+                "the first checkpoint" => { super::state_machine::write_owned_kv(ctx, &key, first); }
+                _ => { super::state_machine::write_owned_kv(ctx, &key, b"x".to_vec()); }
+            }
+            answers.push((tool, left, n.send(&call, framed).await));
+        }
+    }
+    let after = (n.counts(), n.authority.running_count());
+    n.a.shutdown().await;
+    for (tool, left, answer) in answers {
+        eprintln!("{tool}, {left}");
+        assert_not_established(&answer, "barred", "something was written");
+    }
+    assert_eq!(after, ((0, 0), 0));
+}
+
 /// **N4 and exit 2, at a live call: both slots are assessed and both are registered.** A call under a client's
 /// grant (slot 1, assessed against the caller) and the gateway's `call:` mandate (slot 2, against `node:{via}`) is
 /// registered twice — `running_count` is 2 for the one call. Revoking the grant stops it, and the stop record names
@@ -684,7 +716,7 @@ async fn a_call_mandate_out_of_its_window_is_refused_by_its_cause() {
 }
 
 /// **The set of causes is closed, and so is the counter's label set** (#781's confirm round): `data.cause` and the
-/// `cause` label of `mycelium_provider_call_mandate_refusals_total` are one function, and these ten names are what
+/// `cause` label of `mycelium_provider_call_mandate_refusals_total` are one function, and these names are what
 /// §104 documents and what a caller matches. Renaming one, or adding one without listing it here and there, fails.
 /// Seen failing first with `no_call_mandate` renamed.
 #[test]
@@ -693,12 +725,12 @@ fn the_causes_of_a_call_mandate_refusal_are_a_closed_list() {
     // Exhaustive, with no wildcard: a new variant stops this compiling until it is listed here. `ALL` is not forced the same way: a variant left out of it compiles and is unpinned, so add it there too.
     for c in CallCause::ALL {
         match c {
-            CallCause::Revoked | CallCause::NoEnvelope | CallCause::NoCallMandate | CallCause::UnsignedEnvelope | CallCause::NoAuthority => {}
+            CallCause::Revoked | CallCause::Barred | CallCause::NoEnvelope | CallCause::NoCallMandate | CallCause::UnsignedEnvelope | CallCause::NoAuthority => {}
             CallCause::Malformed | CallCause::OtherEnvelope | CallCause::Refused | CallCause::NotVerified => {}
         }
     }
     let labels: Vec<&str> = CallCause::ALL.iter().map(|c| c.label()).collect();
-    assert_eq!(labels, ["revoked", "no_envelope", "no_call_mandate", "unsigned_envelope", "no_authority", "malformed", "other_envelope", "refused", "not_verified"]);
+    assert_eq!(labels, ["revoked", "barred", "no_envelope", "no_call_mandate", "unsigned_envelope", "no_authority", "malformed", "other_envelope", "refused", "not_verified"]);
 }
 
 /// **Only the node authors that answer** (F4): a bridged server's reply in its shape becomes an ordinary tool error,

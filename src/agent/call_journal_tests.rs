@@ -423,3 +423,23 @@ async fn the_file_gives_back_the_calls_that_have_not_ended() {
     drop(j.close());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// **The doctor says so where it cannot look**: behind a directory that is the node's user's alone another user sees no file, which is not the same as
+/// there being none. Seen failing first: nothing was said.
+#[cfg(unix)]
+#[test]
+fn the_doctor_says_that_it_cannot_see_the_file() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let d = test_dir(&format!("unseen-{}", crate::test_util::alloc_port()));
+    let own = d.join("calls");
+    std::fs::create_dir_all(&own).unwrap();
+    let path = own.join("issued.journal");
+    std::fs::write(&path, b"").unwrap();
+    std::fs::set_permissions(&own, std::fs::Permissions::from_mode(0o000)).unwrap();
+    // Root sees everything.
+    let sees = std::fs::read_dir(&own).is_ok();
+    let said = call_journal::finding(&path);
+    std::fs::set_permissions(&own, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let _ = std::fs::remove_dir_all(&d);
+    assert!(sees || said.as_ref().is_some_and(|s| s.contains("cannot be seen from this user")), "{said:?}");
+}

@@ -302,6 +302,9 @@ mod call_cancel_tests;
 /// The gateway's journal of the calls it issued, over restarts and through the doors.
 #[cfg(all(test, feature = "compliance"))]
 mod call_journal_tests;
+/// A cancel against a member that hides it, before and after the gateway's restart (#1225).
+#[cfg(all(test, feature = "compliance"))]
+mod call_cancel_kept_tests;
 /// B1, PR 2: the cancel-forward and its reply on the control lane.
 #[cfg(all(test, feature = "compliance"))]
 mod call_cancel_lane_tests;

@@ -270,6 +270,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   failed write, and so is every later one until a restart; the audit head journal goes on by itself once its own file is back. Before, a grant's use
   was recorded in the moved file, and no start knew of it. ***Check:*** nothing that rotates logs may move the files under
   `<base_path>/<node>/` or the evidence journal while the node runs, nor shorten them in place (`copytruncate`), which no node notices.
+- **A cancel of a call stands against what a member writes** (#1225): the gateway writes it at two keys and keeps both, and forwards what it
+  had cancelled again after a restart; a provider begins no call where anything stands at the second key. ***Check:*** `barred` is a new
+  cause beside `revoked`, and `CancelRefusal::NotStanding` a new refusal (`deprecations.md` §299).
 - **A node's journals are readable by the node's own user alone** (0600, where the platform has modes), also those an earlier start left readable by
   everyone: the evidence journal, and those of grants, keys, the audit, mandate epochs, rights, effects and knowledge. ***Check:*** whatever reads the evidence
   journal from disk, an exporter or a log shipper, has to run as the node's user.
