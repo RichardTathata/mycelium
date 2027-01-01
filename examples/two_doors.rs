@@ -120,8 +120,9 @@ async fn main() {
     let client = reqwest::Client::new();
     // ANCHOR: call
     let over_mcp = |args: Value| json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "kitchen.order", "arguments": args}});
-    let over_a2a = |text: &str| json!({"jsonrpc": "2.0", "id": 1, "method": "tasks/send", "params": {
-        "id": "order", "skillId": "kitchen/order", "message": {"role": "user", "parts": [{"type": "text", "text": text}]}}});
+    // Over A2A an order is a task with an id. A task belongs to whoever sent it first, so each order has an id of its own.
+    let over_a2a = |task: &str, text: &str| json!({"jsonrpc": "2.0", "id": 1, "method": "tasks/send", "params": {
+        "id": task, "skillId": "kitchen/order", "message": {"role": "user", "parts": [{"type": "text", "text": text}]}}});
     let post = |path: &str, token: Option<&str>, body: Value| {
         let call = client.post(format!("{base}{path}")).json(&body);
         let call = match token {
@@ -134,7 +135,7 @@ async fn main() {
 
     // A provider is called only when its promise to check the caller has arrived, a moment after its offer. So both doors
     // are open once a small order of dana's has passed through each.
-    for (path, order) in [("/mcp", over_mcp(json!({"portions": 1}))), ("/a2a", over_a2a("1 portion"))] {
+    for (path, order) in [("/mcp", over_mcp(json!({"portions": 1}))), ("/a2a", over_a2a("first", "1 portion"))] {
         let mut open = false;
         for _ in 0..100 {
             let up = client.get(format!("{base}/health")).send().await.is_ok();
@@ -164,8 +165,12 @@ async fn main() {
     }
 
     // ── the door for everybody ──────────────────────────────────────────────
-    for (who, order, want) in [(None, "30 portions", Some(DENIED)), (Some("dana"), "300 portions", Some(DENIED)), (Some("dana"), "30 portions", None)] {
-        let answer: Value = post("/a2a", who, over_a2a(order)).await.json().await.unwrap();
+    for (task, who, order, want) in [
+        ("second", None, "30 portions", Some(DENIED)),
+        ("third", Some("dana"), "300 portions", Some(DENIED)),
+        ("fourth", Some("dana"), "30 portions", None),
+    ] {
+        let answer: Value = post("/a2a", who, over_a2a(task, order)).await.json().await.unwrap();
         assert_eq!(answer["error"]["code"].as_i64(), want, "{answer}");
         if want.is_none() {
             assert!(answer.to_string().contains(&format!("ordered for {DANA}")), "the cook was told who asked: {answer}");

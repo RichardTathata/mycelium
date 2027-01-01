@@ -132,7 +132,8 @@ struct FrontDesk {
 
 impl FrontDesk {
     // ANCHOR: right
-    /// The office's right for one term: these two tools, at the cold store, for the front desk.
+    /// The office's right for one term: these two tools, at the cold store, for the front desk. The office signs one right
+    /// for a round. Were there two different ones, the store would take neither.
     fn right(&self, term: &str, epoch: u64) -> SignedMandateGrant {
         let mandate = Mandate {
             holder: PrincipalId::new(format!("node:{}", self.agent.node_id())).unwrap(),
@@ -235,16 +236,17 @@ async fn main() {
     let desk = FrontDesk { agent: Arc::clone(&front), store: cold.agent.node_id().clone(), office: office.clone(), fleet };
 
     // ── the right ends while work runs under it ─────────────────────────────
-    assert_eq!(desk.call("store.open", desk.right("shift-1", 1)).await.as_deref(), Ok("\"open\""));
+    let shift_1 = desk.right("shift-1", 1);
+    assert_eq!(desk.call("store.open", shift_1.clone()).await.as_deref(), Ok("\"open\""));
     println!("the shift   dana's front desk opens the store under the right shift-1");
     // ANCHOR: load
     // The front desk starts a watch again and again. The store runs one at a time, and the others wait behind it.
     let load = {
-        let desk = desk.clone();
+        let (desk, shift_1) = (desk.clone(), shift_1.clone());
         tokio::spawn(async move {
             loop {
-                let desk = desk.clone();
-                tokio::spawn(async move { desk.call("store.watch", desk.right("shift-1", 1)).await });
+                let (desk, shift_1) = (desk.clone(), shift_1.clone());
+                tokio::spawn(async move { desk.call("store.watch", shift_1).await });
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
         })
@@ -286,33 +288,43 @@ async fn main() {
     assert!(report.t_admit_ms.unwrap_or(0) <= SKEW_MS, "no watch begins after the end, but for the clocks' difference");
     assert_eq!((report.unconfirmed, stops.len()), (0, running), "each watch that ran was stopped, and that is confirmed");
     println!("the end     the office takes shift-1 back: {running} watch ran, and was stopped after {stopped} ms (to expect: {bound} ms at most)");
-    let refused = desk.call("store.open", desk.right("shift-1", 1)).await.expect_err("the right has ended");
+    let refused = desk.call("store.open", shift_1).await.expect_err("the right has ended");
     println!("afterwards  the same right opens nothing: {refused}");
 
     // ── a restart does not bring a right back ───────────────────────────────
-    assert_eq!(desk.call("store.open", desk.right("shift-2", 1)).await.as_deref(), Ok("\"open\""), "another right of the same round");
+    let shift_2 = desk.right("shift-2", 2);
+    assert_eq!(desk.call("store.open", shift_2.clone()).await.as_deref(), Ok("\"open\""), "the right of the second round");
     // ANCHOR: epoch
     // Whoever runs the store sets a new round. Every right that the office signed for an earlier round ends with it.
-    cold.authority.install_epoch_durably(2).await.expect("the new epoch is on the disk");
+    cold.authority.install_epoch_durably(3).await.expect("the new epoch is on the disk");
     // ANCHOR_END: epoch
-    desk.call("store.open", desk.right("shift-2", 1)).await.expect_err("a right of the round before");
+    desk.call("store.open", shift_2.clone()).await.expect_err("a right of the round before");
     cold.agent.shutdown().await;
     let cold = store(store_port, front_port, &certs, &epochs, &office).await; // configured with epoch 1 again
     *at.lock().unwrap() = Arc::clone(&cold.agent);
     say();
     let (a, b) = (Arc::clone(&front), Arc::clone(&cold.agent));
     wait_until("the two are connected again", || a.peers().contains(b.node_id()) && !b.trusted_identity_keys(a.node_id()).is_empty()).await;
-    let mut new_round = Err(String::new());
+    // The old right first: a store that has seen one of the new round would refuse it for that alone.
+    let mut refused = String::new();
     for _ in 0..50 {
-        new_round = desk.call("store.open", desk.right("shift-3", 2)).await;
+        refused = desk.call("store.open", shift_2.clone()).await.expect_err("the restart did not bring it back");
+        if refused.contains("superseded") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert!(refused.contains("superseded"), "refused for its round, and not because the store is not ready: {refused}");
+    let (shift_3, mut new_round) = (desk.right("shift-3", 3), Err(String::new()));
+    for _ in 0..50 {
+        new_round = desk.call("store.open", shift_3.clone()).await;
         if new_round.is_ok() {
             break;
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
     assert_eq!(new_round.as_deref(), Ok("\"open\""), "a right of the new round opens the store after the restart");
-    let refused = desk.call("store.open", desk.right("shift-2", 1)).await.expect_err("the restart did not bring it back");
-    println!("a restart   the store is configured with round 1 and still knows round 2: {refused}");
+    println!("a restart   the store is configured with round 1 and still knows round 3: {refused}");
 
     // ── stopped by the one who asked ────────────────────────────────────────
     let client = reqwest::Client::new();

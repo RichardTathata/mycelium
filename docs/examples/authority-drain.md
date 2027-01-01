@@ -63,7 +63,7 @@ cargo run --example authority_drain --features compliance
 the shift   dana's front desk opens the store under the right shift-1
 the end     the office takes shift-1 back: 1 watch ran, and was stopped after … ms (to expect: … ms at most)
 afterwards  the same right opens nothing: …
-a restart   the store is configured with round 1 and still knows round 2: …
+a restart   the store is configured with round 1 and still knows round 3: …
 a cancel    eli cannot stop dana's count, and dana can: …
 
 authority_drain: PASS
@@ -73,7 +73,7 @@ authority_drain: PASS
 
 **What it asserts.** The program stops with an error unless: the store opens under the right; the watch that runs when the
 right ends is stopped, and this is confirmed; no watch begins after the end, but for 100 milliseconds that two clocks may differ; the same right is refused afterwards; a right of the
-first round is refused after a restart, while one of the second round works; and eli cannot stop dana's count, and dana can.
+second round is refused after a restart, while one of the third works; and eli cannot stop dana's count, and dana can.
 
 **What is a stand-in.** The office is a key in the program, made from fixed bytes that anybody can read here. The store and
 the front desk are two nodes in one process, on loopback. The office's word reaches the store by a function call, and the
@@ -144,7 +144,8 @@ The front desk shows the right with each call, and proves that it is the one the
 
 <!-- snippet: examples/authority_drain.rs#right -->
 ```rust title="examples/authority_drain.rs"
-/// The office's right for one term: these two tools, at the cold store, for the front desk.
+/// The office's right for one term: these two tools, at the cold store, for the front desk. The office signs one right
+/// for a round. Were there two different ones, the store would take neither.
 fn right(&self, term: &str, epoch: u64) -> SignedMandateGrant {
     let mandate = Mandate {
         holder: PrincipalId::new(format!("node:{}", self.agent.node_id())).unwrap(),
@@ -189,11 +190,11 @@ A watch is running, and more of them wait behind it:
 ```rust title="examples/authority_drain.rs"
 // The front desk starts a watch again and again. The store runs one at a time, and the others wait behind it.
 let load = {
-    let desk = desk.clone();
+    let (desk, shift_1) = (desk.clone(), shift_1.clone());
     tokio::spawn(async move {
         loop {
-            let desk = desk.clone();
-            tokio::spawn(async move { desk.call("store.watch", desk.right("shift-1", 1)).await });
+            let (desk, shift_1) = (desk.clone(), shift_1.clone());
+            tokio::spawn(async move { desk.call("store.watch", shift_1).await });
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     })
@@ -275,12 +276,13 @@ and were refused before any work began.
 <a class="flow-step" id="step-4" href="#drain-flow" data-flow-step="4">▶ Show this step</a>
 
 Rights come in rounds, called epochs. Whoever runs the store sets the round, and a new one ends every right of the rounds
-before:
+before. The office signs one right for each round: of two different ones the store would take neither. Here `shift-2`
+belongs to round 2, and the store moves on to round 3:
 
 <!-- snippet: examples/authority_drain.rs#epoch -->
 ```rust title="examples/authority_drain.rs"
 // Whoever runs the store sets a new round. Every right that the office signed for an earlier round ends with it.
-cold.authority.install_epoch_durably(2).await.expect("the new epoch is on the disk");
+cold.authority.install_epoch_durably(3).await.expect("the new epoch is on the disk");
 ```
 
 The store writes the number to its disk before it takes effect. Its configuration still says round 1. At the next start the
