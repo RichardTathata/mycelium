@@ -857,6 +857,8 @@ jobs:
       # The docs page's recording (plan D20): the recorder's outcome checks, fed runs that go wrong, then a real
       # run with --record, which exits non-zero, leaving no trace, unless the run shows what the page says.
       - run: cargo test -p mycelium-blackboard --examples
+      # Twelve donations through two stages, two workers at each, and every one of them delivered once.
+      - run: scripts/example-case.sh cargo run -p mycelium-tuple-space --example redistribution
       - run: scripts/example-case.sh cargo run -p mycelium-blackboard --example microgrid_viz -- --record "$RUNNER_TEMP/microgrid.jsonl" --ticks 120
 
   effects:

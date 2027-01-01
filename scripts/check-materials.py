@@ -21,8 +21,8 @@ ROUTES = {
 }
 for deck in ('customer-pitch', 'presentation'):
     ROUTES[f'docs/publications/{deck}.html'] = ['../capabilities.md', '../../examples/README.md', '../operations/what-is-proven.md', '../operations/customer-pilot.md', 'research-guide.md']
-CHAPTERS = ['07-pipelines', '16-guardrails', '17-federation', '18-contracts-and-receipts', '19-replay-and-simulation', '20-authorising-actions', '21-mandates', '24-commitments']
-THEME_PAGES = ['sharing-state', 'events-and-scopes', 'service-calls', 'a-fleet-that-grows', 'agreeing', 'tools-and-agents', 'meaning-and-knowledge', 'sdks-and-frameworks']
+CHAPTERS = ['16-guardrails', '17-federation', '18-contracts-and-receipts', '19-replay-and-simulation', '20-authorising-actions', '21-mandates', '24-commitments']
+THEME_PAGES = ['sharing-state', 'coordinating-work', 'events-and-scopes', 'service-calls', 'a-fleet-that-grows', 'agreeing', 'tools-and-agents', 'meaning-and-knowledge', 'sdks-and-frameworks']
 ROUTES['docs/capabilities.md'] = [f'guide/{chapter}.md' for chapter in CHAPTERS] + [f'develop/{page}.md' for page in THEME_PAGES]
 ROUTES['mycelium-wasm-host/README.md'] = ['../docs/guide/tutorials/01-first-stem-fleet.md']
 STALE = ['Every action runs under explicit authority and leaves a record you can replay.',

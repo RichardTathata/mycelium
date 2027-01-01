@@ -41,7 +41,7 @@ the other hears that it is taken.
 | one leader for a group | `elect_leader_receipt` |
 | to be alone with something for a short time | `locks().with_lock` |
 | to take it now or go on without it | `locks().try_lock` |
-| each job done by one of many workers | [a queue or a board](README.md#which-way-to-share-work), not a lock |
+| each job done by one of many workers | [a queue or a board](coordinating-work.md), not a lock |
 | state that may be a moment old | [shared state](sharing-state.md) |
 | many entries in an order | [a log](logs-and-schemas.md) |
 

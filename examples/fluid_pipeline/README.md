@@ -8,7 +8,7 @@ identical workers carries the full stage repertoire and *flows* to where demand
 is: if stage C is slow, the pool masses on stage C. No static assignment, no
 rebalancing job, no configuration change — every distribution decision is made
 by a worker, not a coordinator. See the concept in
-[`docs/guide/07-pipelines.md`](../../docs/guide/07-pipelines.md) and the
+[share out work](../../docs/develop/coordinating-work.md) and the
 push→pull refinement essay [`flow_networks.html`](flow_networks.html).
 
 ## How to run

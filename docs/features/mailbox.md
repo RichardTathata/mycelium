@@ -21,7 +21,7 @@ senders.
 
 - **Use it when** a request or an event addressed to one node must not be lost because that node was briefly away,
   and must arrive in causal order.
-- **Not when** many consumers should share work: that is the [tuple space](../guide/07-pipelines.md); and not when
+- **Not when** many consumers should share work: that is the [tuple space](tuple-space.md); and not when
   missing an event is fine, where a [signal](signal-mesh.md) is cheaper.
 
 ## Turn it on

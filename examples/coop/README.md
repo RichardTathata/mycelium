@@ -105,8 +105,8 @@ artifact ones also print the `## Loads` banner.
 
 ## Patterns & pitfalls
 
-Each demo also teaches a **pitfall** — the right way vs. the anti-pattern, with the *why*. The full
-write-up is [guide chapter 14](../../docs/guide/14-patterns-and-pitfalls.md); the one-line index:
+Each demo also teaches a **pitfall** — the right way vs. the anti-pattern, with the *why*. Each has one line here, and
+[errors, tests and habits](../../docs/develop/building-on-it.md) has the general ones:
 
 | Demo | Pitfall it teaches (don't do the wrong thing) |
 |---|---|

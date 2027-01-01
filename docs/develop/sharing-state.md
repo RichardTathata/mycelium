@@ -37,7 +37,7 @@ only its freshness depends on the network.
 - **Not** when two nodes must not both win, such as one van for one job. One of the two writes would vanish and nobody
   would be told. Use [agreement](agreeing.md).
 - **Not** for an event that matters only now. Use [a signal](events-and-scopes.md).
-- **Not** for work that one worker takes from many. Use [a queue or a board](README.md#which-way-to-share-work).
+- **Not** for work that one worker takes from many. Use [a queue or a board](coordinating-work.md).
 - **Not** for large files. A key and its value together may not pass 10 MiB less 64 KiB. Send them with
   [a bulk call](../features/service-calls.md).
 
@@ -69,7 +69,7 @@ assert!(kv.get("pantry/south/shelves").is_none());
 [limit of entries](../reference/configuration.md#max_store_entries), nothing was written. If the queue to the peers was
 full, the value is in your own copy and the peers get it at a later repair. The answer never says that another node has
 the value, or that it is on disk. To ask for that, see
-[what an answer proves](../guide/18-contracts-and-receipts.md).
+[what an answer proves](what-an-answer-means.md).
 
 `set_async` and `delete_async` wait for room in the queue. Their `true` is no receipt either. To know that a value is on this
 node's disk, use `set_with_receipt`, or `set_requiring_sync`, which refuses if it cannot be.

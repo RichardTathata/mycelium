@@ -97,7 +97,7 @@ should be one leader for one part. `join_group("drivers")` is for a list that yo
 | How do I … | Page |
 |---|---|
 | start a node in my program? | [Get and start a node](../operate/get-and-start-a-node.md) |
-| keep a value on disk for certain? | [What an answer proves](../guide/18-contracts-and-receipts.md) |
+| keep a value on disk for certain? | [What an answer proves](what-an-answer-means.md) |
 | do something outside exactly once? | [A destination that recognises repeats](../features/destination-commit.md) |
 | play a rare failure again? | [Replay](../features/replay.md) |
 | decide which tools an agent may use? | [Authorising actions](../guide/20-authorising-actions.md) |
@@ -122,5 +122,5 @@ should be one leader for one part. `join_group("drivers")` is for a list that yo
 ## Reference
 
 - [The contract for integrators](../guide/building-on-mycelium.md): the dependency, the public calls, and the reserved names.
-- [Patterns and pitfalls](../guide/14-patterns-and-pitfalls.md), with the story behind each.
+- [Share out work](coordinating-work.md): queues, boards and offers, and which to use.
 - [Words and what they mean](../guide/00-concepts.md).

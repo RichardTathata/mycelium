@@ -535,5 +535,4 @@ this loop *on demand*: a `Provisioner` watches for unmet demand and installs the
 matching artifact automatically. That demo uses a node-local `InMemorySource`
 shortcut (single process); point its `catalog` at `InstallableCatalog::from_kv`
 and its `source` at a (prefetched) `MeshArtifactSource` for the cluster-wide
-version shown here — see the [patterns chapter](../guide/14-patterns-and-pitfalls.md)
-§10.
+version shown here.

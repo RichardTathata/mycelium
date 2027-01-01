@@ -105,7 +105,7 @@ each pulling from the deepest pending lane. CI runs it. That a secondary promote
 
 ## Go deeper
 
-- **Guide:** [07, pipelines](../guide/07-pipelines.md).
+- **Guide:** [share out work](../develop/coordinating-work.md).
 - **Runbook:** [companions § mycelium-tuple-space](../operations/companions.md#mycelium-tuple-space--staged-pull-pipelines)
   and [admission control](../operate/stability-and-control.md).
 - **Design:** [`design/exactly-once-effect.md`](../design/exactly-once-effect.md) on why the space does not provide one.

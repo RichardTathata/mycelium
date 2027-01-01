@@ -168,5 +168,5 @@ the entry may still get there.
 ## Reference
 
 - [Persistence](../features/persistence.md), and [every setting](../reference/configuration.md#persistence).
-- [What an answer proves](../guide/18-contracts-and-receipts.md).
+- [What an answer proves](../develop/what-an-answer-means.md).
 - [A member that goes down](../operations/cert-rotation.md): restore it, or remove it.

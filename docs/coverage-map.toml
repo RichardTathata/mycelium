@@ -15,7 +15,7 @@
 "deploy/confined-fleet/README.md" = { state = "old", fate = "kept" }
 "deploy/kubernetes/README.md" = { state = "old", fate = "kept" }
 "deploy/terraform/README.md" = { state = "old", fate = "kept" }
-"docs/README.md" = { state = "old", fate = "kept" }
+"docs/README.md" = { state = "refreshed", fate = "kept" }
 "docs/audit/README.md" = { state = "refreshed", fate = "new" }
 "docs/audit/decisions-and-evidence.md" = { state = "refreshed", fate = "new" }
 "docs/audit/declared-versus-observed.md" = { state = "refreshed", fate = "new" }
@@ -33,6 +33,7 @@
 "docs/develop/a-fleet-that-grows.md" = { state = "refreshed", fate = "new" }
 "docs/develop/agreeing.md" = { state = "refreshed", fate = "new" }
 "docs/develop/building-on-it.md" = { state = "refreshed", fate = "new" }
+"docs/develop/coordinating-work.md" = { state = "refreshed", fate = "new" }
 "docs/develop/events-and-scopes.md" = { state = "refreshed", fate = "new" }
 "docs/develop/first-hour.md" = { state = "refreshed", fate = "new" }
 "docs/develop/logs-and-schemas.md" = { state = "refreshed", fate = "new" }
@@ -42,6 +43,7 @@
 "docs/develop/service-calls.md" = { state = "refreshed", fate = "new" }
 "docs/develop/sharing-state.md" = { state = "refreshed", fate = "new" }
 "docs/develop/tools-and-agents.md" = { state = "refreshed", fate = "new" }
+"docs/develop/what-an-answer-means.md" = { state = "refreshed", fate = "new" }
 "docs/examples/battery-dispatch.md" = { state = "refreshed", fate = "new" }
 "docs/examples/bike-depots.md" = { state = "refreshed", fate = "new" }
 "docs/examples/card-feed.md" = { state = "refreshed", fate = "new" }
@@ -172,14 +174,14 @@
 "docs/guide/04-consensus.md" = { state = "refreshed", fate = "replaced", into = ["docs/develop/agreeing.md"] }
 "docs/guide/05-skills.md" = { state = "refreshed", fate = "merged", into = ["docs/develop/tools-and-agents.md"] }
 "docs/guide/06-tool-discovery.md" = { state = "refreshed", fate = "merged", into = ["docs/develop/tools-and-agents.md"] }
-"docs/guide/07-pipelines.md" = { state = "old", fate = "merged", into = ["docs/develop/coordinating-work.md"] }
+"docs/guide/07-pipelines.md" = { state = "refreshed", fate = "merged", into = ["docs/develop/coordinating-work.md"] }
 "docs/guide/08-a2a-interop.md" = { state = "refreshed", fate = "merged", into = ["docs/develop/tools-and-agents.md"] }
 "docs/guide/09-security.md" = { state = "old", fate = "split", into = ["docs/secure/security-in-one-picture.md", "docs/secure/who-is-in.md", "docs/audit/the-audit-trail.md"] }
 "docs/guide/10-language-bridges.md" = { state = "refreshed", fate = "replaced", into = ["docs/develop/sdks-and-frameworks.md"] }
 "docs/guide/11-semantic-coordination.md" = { state = "refreshed", fate = "merged", into = ["docs/develop/meaning-and-knowledge.md"] }
 "docs/guide/12-schema-lifecycle.md" = { state = "refreshed", fate = "replaced", into = ["docs/develop/logs-and-schemas.md"] }
 "docs/guide/13-cluster-topology.md" = { state = "refreshed", fate = "replaced", into = ["docs/operate/membership-and-topology.md"] }
-"docs/guide/14-patterns-and-pitfalls.md" = { state = "old", fate = "split", into = ["docs/develop/coordinating-work.md", "docs/develop/building-on-it.md"] }
+"docs/guide/14-patterns-and-pitfalls.md" = { state = "refreshed", fate = "split", into = ["docs/develop/coordinating-work.md", "docs/develop/building-on-it.md"] }
 "docs/guide/15-reasoning-and-langgraph.md" = { state = "refreshed", fate = "split", into = ["docs/develop/tools-and-agents.md", "docs/develop/sdks-and-frameworks.md"] }
 "docs/guide/16-guardrails.md" = { state = "old", fate = "replaced", into = ["docs/secure/guardrails.md"] }
 "docs/guide/17-federation.md" = { state = "old", fate = "split", into = ["docs/secure/who-is-in.md", "docs/operate/federation-in-operation.md"] }
@@ -195,7 +197,7 @@
 "docs/guide/building-on-mycelium.md" = { state = "old", fate = "kept" }
 "docs/guide/cookbook.md" = { state = "refreshed", fate = "merged", into = ["docs/develop/building-on-it.md"] }
 "docs/guide/error-handling.md" = { state = "refreshed", fate = "merged", into = ["docs/develop/building-on-it.md"] }
-"docs/guide/faq.md" = { state = "old", fate = "kept" }
+"docs/guide/faq.md" = { state = "refreshed", fate = "kept" }
 "docs/guide/installation.md" = { state = "old", fate = "kept" }
 "docs/guide/tutorials/01-first-stem-fleet.md" = { state = "old", fate = "merged", into = ["docs/examples/first-stem-fleet.md"] }
 "docs/guide/tutorials/02-code-to-declarations.md" = { state = "refreshed", fate = "merged", into = ["docs/operate/declaring-a-fleet.md"] }
@@ -318,8 +320,6 @@
 
 # Pages still to be written, and what each is about. A page leaves this list when it exists.
 [planned]
-"docs/develop/coordinating-work.md" = "queues, boards, offers, and which to use"
-"docs/develop/what-an-answer-means.md" = "receipts, and what an answer proves"
 "docs/operate/a-secured-fleet.md" = "from nothing to a running, secured fleet, in order"
 "docs/operate/upgrading.md" = "rolling a 3.x release over a running fleet"
 "docs/secure/enforcing-where-work-runs.md" = "the check at the provider"

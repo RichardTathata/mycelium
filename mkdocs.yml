@@ -95,6 +95,7 @@ nav:
       - Build on the library: docs/develop/README.md
       - Share state:
           - Share state: docs/develop/sharing-state.md
+          - What an answer means: docs/develop/what-an-answer-means.md
           - Contracts and receipts: docs/guide/18-contracts-and-receipts.md
           - Logs and schemas: docs/develop/logs-and-schemas.md
           - Errors, tests and habits: docs/develop/building-on-it.md
@@ -104,9 +105,8 @@ nav:
           - Meaning and knowledge: docs/develop/meaning-and-knowledge.md
       - Agree and share work:
           - Agreement: docs/develop/agreeing.md
-          - Pipelines: docs/guide/07-pipelines.md
+          - Share out work: docs/develop/coordinating-work.md
           - Commitments: docs/guide/24-commitments.md
-          - Patterns and pitfalls: docs/guide/14-patterns-and-pitfalls.md
       - Grow capabilities:
           - A fleet that grows: docs/develop/a-fleet-that-grows.md
           - Your first stem fleet: docs/guide/tutorials/01-first-stem-fleet.md

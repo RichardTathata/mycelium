@@ -122,7 +122,7 @@ node for it. You build it from source, with `cargo build --bin skillrunner`
 ([skills](../features/skills.md), [the manual](../reference/skillrunner.html)).
 
 If several nodes offer the same skill, an agent takes the first one it finds. It does not spread the work. For that, use
-[a queue](README.md#which-way-to-share-work).
+[a queue](coordinating-work.md).
 
 ### Open the doors to the outside
 

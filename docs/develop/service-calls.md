@@ -39,7 +39,7 @@ it today.
   [a mailbox](events-and-scopes.md#when-it-must-not-be-lost).
 - **Not** for one fixed node that everybody knows, such as the first contact of a new node. Write down its address.
 - **Not** when something must happen exactly once, unless the provider recognises a repeat. See
-  [what an answer proves](../guide/18-contracts-and-receipts.md).
+  [what an answer proves](what-an-answer-means.md).
 
 ## How
 

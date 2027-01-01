@@ -33,7 +33,7 @@ worse, reads it wrongly.
 ## When to use it, and when not
 
 - **Use a log** for a history that many write and many read: harvests, decisions, the steps of a job.
-- **Not** to hand each item to one of many workers. Use [a queue or a board](README.md#which-way-to-share-work).
+- **Not** to hand each item to one of many workers. Use [a queue or a board](coordinating-work.md).
 - **Not** without a plan to shorten it. Each entry stays in the memory of every node until you compact the log.
 - **Use a schema** as soon as two programs that are not released together read the same data.
 

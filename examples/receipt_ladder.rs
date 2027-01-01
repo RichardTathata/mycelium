@@ -198,6 +198,7 @@ async fn main() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     note(format!("the two nodes see each other: keeper={} peer={}", keeper.peers().len(), peer.peers().len()));
+    // ANCHOR: replicas
     let receipt = keeper
         .set_with_replica_sync("ladder/replicated", bytes::Bytes::from_static(b"replicated"), Duration::from_secs(3))
         .await
@@ -206,6 +207,7 @@ async fn main() {
     for n in &receipt.replica_sync.persisted_by {
         note(format!("  holds it : {n}"));
     }
+    // ANCHOR_END: replicas
     note("Rung 3 is the only rung about another machine, and it is the only one this node cannot");
     note("establish by itself: it asked, and reports what came back.");
 

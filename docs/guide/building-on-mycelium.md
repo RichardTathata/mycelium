@@ -143,7 +143,7 @@ These are the ones an integrator (or an agent generating integration code) gets 
 - **Opacity is emergent.** You don't mark a node down; nodes advertise load and peers route
   around them.
 
-Deeper: [14-patterns-and-pitfalls.md](14-patterns-and-pitfalls.md),
+Deeper: [errors, tests and habits](../develop/building-on-it.md),
 [09-security.md](09-security.md) (the gateway has no auth by default and so serves only loopback — a non-loopback `http_addr`
 with no credential refuses to start unless `gateway_allow_unauthenticated` is set; front it with
 mTLS/a proxy on untrusted networks).

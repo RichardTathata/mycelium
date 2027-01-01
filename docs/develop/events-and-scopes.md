@@ -183,7 +183,7 @@ let processor = tokio::spawn(async move {
 An event leaves the mailbox when it enters your channel. So two things can go wrong when your program crashes: events that
 waited in the channel are lost, and an event you had already handled can come again. Keep the channel short, and handle events
 in a way that bears a repeat. If not one may be lost, use [a log](logs-and-schemas.md) or
-[a queue](README.md#which-way-to-share-work). An event for a node that never comes
+[a queue](coordinating-work.md). An event for a node that never comes
 back stays in every copy of the state until somebody deletes it. [The mailbox page](../features/mailbox.md) has the rest.
 
 ## Limitations

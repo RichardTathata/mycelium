@@ -192,7 +192,7 @@ assert!(b_pct < a_pct, "concentration must fall");
 - [Operations](../operate/README.md): a node that holds most of the jobs is worth knowing about before it stops. The
   share is the metric
   [`mycelium_emergent_role_concentration_pct`](../operate/diagnosing.md#one-node-does-everything).
-- Go deeper: [patterns and pitfalls](../guide/14-patterns-and-pitfalls.md).
+- Go deeper: [share out work](../develop/coordinating-work.md#see-that-not-one-node-does-everything).
 - Another way to give out work: [six food pickups](redistribution-cn.md), where nodes offer and one is chosen.
 
 ## Tested by

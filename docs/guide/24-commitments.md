@@ -287,5 +287,5 @@ offer carries information, and not merely to make a queue feel deliberate.
 |---|---|
 | what the award's receipt actually proves | [18 · Contracts & receipts](18-contracts-and-receipts.md) |
 | why the acceptor's mandate is checked first | [21 · Mandates](21-mandates.md) |
-| the other two coordination models | [14 · Patterns & pitfalls](14-patterns-and-pitfalls.md) |
+| the other two coordination models | [Share out work](../develop/coordinating-work.md) |
 | the companion's own docs | [`mycelium-commitment`](../../mycelium-commitment/) |

@@ -65,7 +65,7 @@ its page rendered by `scripts/ops-console-render.sh`. Each browser showcase in t
 
 ## Go deeper
 
-- **Guide:** [14, patterns and pitfalls](../guide/14-patterns-and-pitfalls.md), whose entries several log lines name.
+- **Guide:** [errors, tests and habits](../develop/building-on-it.md).
 - **Runbook:** [watching the fleet](../operate/watching-the-fleet.md) and [metrics](../operations/metrics.md), the list of
   every series.
 - **Design:** no design record; the runbooks are the record.

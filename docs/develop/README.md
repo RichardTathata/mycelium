@@ -44,7 +44,8 @@ flowchart LR
 | Find a service and call it | [Service calls](service-calls.md) | [Ask one library or all of them](../examples/seed-exchange-calls.md) |
 | Let the fleet install what it lacks | [A fleet that grows](a-fleet-that-grows.md) | [A stem fleet](../examples/first-stem-fleet.md) |
 | Agree on a leader, a lock or a value | [Agreement](agreeing.md) | [Who steers the battery](../examples/battery-dispatch.md) |
-| Know what an answer proves | [Contracts and receipts](../guide/18-contracts-and-receipts.md) | [Six food pickups](../examples/redistribution-cn.md#step-4) |
+| Know what an answer means | [Answers and receipts](what-an-answer-means.md) | [Six food pickups](../examples/redistribution-cn.md#step-4) |
+| Share out work among several | [Share out work](coordinating-work.md) | [A microgrid with no dispatcher](../examples/microgrid.md) |
 | Use Python, TypeScript or a framework | [SDKs and frameworks](sdks-and-frameworks.md) | [The first hour](first-hour.md) |
 | Give agents tools, and connect agents | [Tools and agents](tools-and-agents.md) | [LangGraph](../../examples/langgraph/README.md) |
 | Keep what others say, and judge it | [Meaning and knowledge](meaning-and-knowledge.md) | [`knowledge_layer`](../../examples/knowledge_layer.rs) |
@@ -57,16 +58,12 @@ flowchart LR
 
 ## Which way to share work
 
-| The work | Use | See it |
-|---|---|---|
-| Comes in stages, and any free worker may take the next item | The tuple space | [Tuple-space examples](../../mycelium-tuple-space/examples/README.md) |
-| Is a fact that many read and one may use up | The blackboard | [A microgrid with no dispatcher](../examples/microgrid.md) |
-| Needs somebody who says "I can do this, on these terms" | The contract net | [Six food pickups](../examples/redistribution-cn.md) |
-| Is a flow through many stages, with workers that move to where it piles up | [Pipelines](../guide/07-pipelines.md) | [`fluid_pipeline`](../../examples/fluid_pipeline/README.md) |
-| Needs one owner at a time | A lock or a leader | [Agreement](agreeing.md) |
-
-[The contract net](../guide/24-commitments.md) has a page of its own, and so have the
-[mistakes that others made](../guide/14-patterns-and-pitfalls.md).
+| The work | Use |
+|---|---|
+| comes in stages, and any free worker may take the next item | [a queue](coordinating-work.md#a-queue-with-stages) |
+| should go to somebody who fits it | [a board](coordinating-work.md#a-board) |
+| needs somebody who says "I can do this, on these terms" | [offers](coordinating-work.md#offers) |
+| needs one owner at a time | [a lock or a leader](agreeing.md) |
 
 ## Lessons, in order
 
