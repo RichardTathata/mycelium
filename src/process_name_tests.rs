@@ -364,7 +364,8 @@ async fn one_way(lose: (usize, usize), record: bool) -> (Option<Duration>, Vec<u
     let unnamed = lost(IndividualDoor::Unnamed) - before;
     // What a failure is read from.
     let n = &a.task_ctx.names;
-    let story = format!("asked {}, knows {:?}; peers {:?}; doors {:?}", n.asked.load(Ordering::Relaxed), n.of(&last), nodes.iter().map(|x| x.peers().len()).collect::<Vec<_>>(),
+    let writers = nodes[1..3].iter().map(|r| r.peer_writers.pin().get(&last).map(|e| (e.connected.load(Ordering::SeqCst), e.backing_off.load(Ordering::SeqCst)))).collect::<Vec<_>>();
+    let story = format!("asked {}, knows {:?}; the relays' writers to it (connected, backing off) {writers:?}; peers {:?}; doors {:?}", n.asked.load(Ordering::Relaxed), n.of(&last), nodes.iter().map(|x| x.peers().len()).collect::<Vec<_>>(),
         nodes.iter().map(|x| crate::restarted_peer_tests::doors(x)).collect::<Vec<_>>());
     keeper.abort();
     for n in &nodes { n.task_ctx.kv_state.frame_filter.pin().remove(&1221); n.task_ctx.kv_state.frame_filter.pin().remove(&1222); }
@@ -373,14 +374,14 @@ async fn one_way(lose: (usize, usize), record: bool) -> (Option<Duration>, Vec<u
 }
 
 /// **A signal to one node that nobody waits for arrives though the question for the node's name, or its answer, is lost** (#1232's strict run): the node that
-/// holds it asks again, four times a second, and takes the record when that comes first. With no name
+/// holds it asks again, a little later each time, and takes the record when that comes first. With no name
 /// to be had they are held ten seconds and then counted, each, as `unnamed`.
 #[cfg(feature = "test-frame-filter")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
 async fn a_signal_nobody_waits_for_outlives_a_lost_question() {
     const ALL: usize = 1_000_000;
     // Each question and each answer comes by two relays.
-    let cases = [("the first question is lost", (2, 0), false), ("the first answer is lost", (0, 2), false), ("the first three of both are lost", (6, 6), false),
+    let cases = [("the first question is lost", (2, 0), false), ("the first answer is lost", (0, 2), false), ("the first two of both are lost", (4, 4), false),
         ("no question arrives and the record comes", (ALL, 0), true), ("nothing ever comes", (ALL, 0), false)];
     let runs: Vec<_> = cases.map(|(what, lose, record)| (what, tokio::spawn(one_way(lose, record)))).into_iter().collect();
     let mut wrong = Vec::new();
@@ -394,4 +395,45 @@ async fn a_signal_nobody_waits_for_outlives_a_lost_question() {
         if !right { wrong.push(format!("{what}: {took:?} {came:?} {unnamed}; {story}")); }
     }
     assert!(wrong.is_empty(), "LOST: {wrong:#?}");
+}
+
+/// **Nobody can take the room of a node's own signals** (the review of the repeat): not eighty questions of made-up senders that name no process, nor two
+/// hundred signals of its own to seventy nodes that are not there. Signals to a node that is there arrive all the same, and the questions to the others
+/// grow rare.
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn nobody_takes_the_room_of_held_signals() {
+    let (nodes, ports, keeper) = by_relays(|c| c.gossip_shards = 1).await;
+    let (a, c, last) = (&nodes[0], &nodes[3], id(ports[3]));
+    serve(c, &Arc::new(AtomicUsize::new(0)));
+    let ready = until_answered(a, &last).await;
+    let asked = || a.task_ctx.names.asked.load(Ordering::Relaxed);
+    let mut rx = c.mesh().signal_rx("t.one-way");
+    let forget = || { let _ = a.kv().delete(format!("sys/process/{last}")); a.task_ctx.names.forget(&last); };
+    let mut came = [0usize; 2];
+    for (round, came) in came.iter_mut().enumerate() {
+        if round == 0 {
+            let mut out = tokio::net::TcpStream::connect(a.node_id().to_socket_addr()).await.unwrap();
+            for p in 0..80u64 {
+                let WireMessage::Signal { ttl, nonce, to, sender, scope, kind, payload, hlc_seq, .. } = signal(a.node_id(), &id(41_000 + p as u16), 9_000 + p, 0, PROCESS_ASK, b"") else { unreachable!() };
+                send(&mut out, &WireMessage::Signal { ttl, nonce, from: 0, to, sender, scope, kind, payload, hlc_seq }).await;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        } else {
+            for p in 0..200u16 { let _ = a.mesh().emit("t.one-way", SignalScope::Individual(id(42_000 + p % 70)), Bytes::new()); tokio::time::sleep(Duration::from_millis(1)).await; }
+        }
+        forget();
+        for i in 0..10u8 { assert!(a.mesh().emit("t.one-way", SignalScope::Individual(last.clone()), vec![i])); }
+        let t = std::time::Instant::now();
+        while *came < 10 && t.elapsed() < Duration::from_secs(8) { if let Ok(Some(_)) = tokio::time::timeout(Duration::from_millis(50), rx.recv()).await { *came += 1; } }
+    }
+    let before = asked();
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let later = asked() - before;
+    let story = crate::restarted_peer_tests::doors(a);
+    keeper.abort();
+    for n in nodes { n.shutdown().await; }
+    assert!(ready, "precondition: calls by relays are answered");
+    assert_eq!(came, [10, 10], "LOST: the room was taken; {story:?}");
+    // Forty-eight places, so as many targets at most, each asked every other second by now.
+    assert!(later <= 48 * 4, "{later} questions in four seconds for nodes that are not there");
 }

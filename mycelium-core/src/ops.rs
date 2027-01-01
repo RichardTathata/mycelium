@@ -173,7 +173,7 @@ pub fn emit_signal(
 fn own_hint(ctx: &CoreCtx, scope: &SignalScope) -> ForwardHint {
     match scope {
         SignalScope::Individual(peer) if *peer != ctx.node_id => {
-            if known_process(ctx, peer).is_none() && !link_stands(ctx, peer) { ask_process(ctx, peer); }
+            if known_process(ctx, peer).is_none() && !link_stands(ctx, peer) { ask_process(ctx, peer, false); }
             ForwardHint::Own(peer.clone(), CallName::AsKnown, None)
         }
         _ => forward_hint(scope),
@@ -192,13 +192,20 @@ pub fn emit_signal_while_awaited(ctx: &CoreCtx, kind: Arc<str>, target: crate::n
 /// asked for nothing, refuses it. `process` is the [`Signal::process`] of what is answered.
 pub fn emit_answer(ctx: &CoreCtx, kind: Arc<str>, target: crate::node_id::NodeId, process: u64, payload: Bytes) -> bool {
     let scope = SignalScope::Individual(target.clone());
-    // It named no process, as no node of this version does: no question goes out for it, or a made-up sender would draw one for each frame.
-    if process == 0 { return emit_signal_hinted(ctx, kind, scope, payload, ForwardHint::Own(target, CallName::IfHeard, None), 0); }
+    if target == ctx.node_id { return emit_signal(ctx, kind, scope, payload); }
+    // It named no process, as no node of this version does: answered only if its name is known. No question goes out for it and nothing is held, or made-up
+    // senders would flood the fleet and take the room of this node's own signals.
+    let process = if process != 0 { process } else {
+        match known_process(ctx, &target) {
+            Some(known) => known,
+            None => {
+                ctx.transport_bounds.individual_drops.note(crate::bounds::IndividualDoor::Unnamed, 1, &target);
+                return false;
+            }
+        }
+    };
     emit_signal_hinted(ctx, kind, scope, payload, ForwardHint::Individual(target), process)
 }
-
-/// How often a question is repeated while a call waits for its answer: a question, or its answer, may be lost.
-pub const ASK_AGAIN_MS: u64 = 250;
 
 /// The name of `peer`'s process as far as this node knows: what it was told, or the peer's record. Under `[tls]` a record the peer did not sign is
 /// absent, and counted.
@@ -249,12 +256,12 @@ pub fn process_record(ctx: &CoreCtx) -> Bytes {
 
 /// Looks for the name of `peer`'s process once more, for a frame that is held until it is known: in its record, and by another question.
 pub fn seek_process(ctx: &CoreCtx, peer: &crate::node_id::NodeId) {
-    if known_process(ctx, peer).is_none() { ask_process(ctx, peer); }
+    if known_process(ctx, peer).is_none() { ask_process(ctx, peer, false); }
 }
 
 /// Asks `peer` which process it is, unless a question to it is open.
-pub(crate) fn ask_process(ctx: &CoreCtx, peer: &crate::node_id::NodeId) {
-    if !ctx.names.may_ask(peer, ASK_AGAIN_MS * 1_000_000) { return; }
+pub(crate) fn ask_process(ctx: &CoreCtx, peer: &crate::node_id::NodeId, waits: bool) {
+    if !ctx.names.may_ask(peer, waits) { return; }
     ctx.names.asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     emit_signal_hinted(ctx, Arc::from(crate::process::PROCESS_ASK), SignalScope::Individual(peer.clone()), Bytes::new(), ForwardHint::Individual(peer.clone()), 0);
 }
@@ -280,7 +287,7 @@ pub async fn name_for_call(ctx: &CoreCtx, peer: &crate::node_id::NodeId, wait_ms
     loop {
         let waited = u64::try_from(crate::sim_seam::mono_since(started).as_millis()).unwrap_or(u64::MAX);
         if waited >= wait_ms { return CallName::StraightOnly; }
-        ask_process(ctx, peer);
+        ask_process(ctx, peer, true);
         // The answer, the record or a link: whichever is there first is seen at the next look.
         crate::sim_seam::sleep_ms("process/name", (wait_ms - waited).clamp(1, 10)).await;
         if let Some(name) = at_once() { return name; }
@@ -361,7 +368,7 @@ pub fn emit_signal_control(
         _ => known_process(ctx, &target).unwrap_or(0),
     };
     let named = to != 0 || target == ctx.node_id;
-    if !named { ask_process(ctx, &target); }
+    if !named { ask_process(ctx, &target, true); }
     let frame = crate::codec::wire_to_bytes(&WireMessage::Signal {
         ttl: ctx.default_ttl, nonce, from: sig.process, to, sender: ctx.node_id.clone(), scope: scope.clone(),
         kind: Arc::clone(&sig.kind), payload: sig.payload, hlc_seq: None,
@@ -628,9 +635,8 @@ fn note_unqueued(ctx: &CoreCtx, kind: &str, scope: &SignalScope) {
     if let SignalScope::Individual(target) = scope
         && *target != ctx.node_id
         && !ctx.gossip_txs.is_stopping()
-        && !crate::process::about_names(kind.as_bytes())
     {
-        ctx.transport_bounds.individual_drops.note(crate::bounds::IndividualDoor::ShardFull, 1, target);
+        ctx.transport_bounds.individual_drops.note(crate::bounds::IndividualDoor::ShardFull.of(crate::process::about_names(kind.as_bytes())), 1, target);
     }
 }
 

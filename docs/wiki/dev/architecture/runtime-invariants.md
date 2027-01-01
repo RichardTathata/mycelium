@@ -700,11 +700,13 @@ setting or constant with a counter (`SystemStats`, `docs/operations/metrics.md`)
   - *A wrong name costs an answer, never a second run.* An answer to one's own question or waiting call beats the record of the process it
     replaced; of two records the later start counts; a `from` in passing fills an empty place only; an answer nobody asked for changes
     nothing. Under `[tls]` the record is signed by its node (`identity/process`), or one member could cost every call its answer.
-  - *Who holds a frame keeps the question going.* A signal nobody waits for is held by the shard until the name is there (`seek_name`, every 250 ms); its
+  - *Who holds a frame keeps the question going.* A signal nobody waits for is held by the shard until the name is there (`seek_name`); its
     emitter asks once, and that question or its answer may be lost. Look for the name at the top of the shard's loop, not in an arm of its
     `select!`: new frames come first there.
   - *Forwarding stays unconditional for every frame that names a process.* A relay ends one that names none, the third carve-out beside the frame
-    at its target and the removed member's. No question or answer about names counts as a lost frame (`process::about_names`).
+    at its target and the removed member's. A question or answer about names that is lost has a door of its own, `question`: nobody's work is lost with it.
+  - *What waits for a name has its own share of the room* (`parked::NAMELESS_MAX`, `NAMELESS_PER_TARGET`), for anything can name a node that is not there; and an
+    answer to a sender that names no process is not held at all, or one socket takes the room of a node's own signals.
   - *A frame draws no question*: a sender that names no process is answered without one, or made-up senders would flood the fleet.
 - **Whether a frame for a backing-off peer floods depends on how the writer's last try ended** (`PeerLink::found_gone`,
   `direct_route_usable!` in `src/agent/tasks.rs`). **One copy either way, never a copy beside the flood.**

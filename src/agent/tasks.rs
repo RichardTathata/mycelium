@@ -323,6 +323,7 @@ pub(super) async fn run_gossip_shard(
         if let Some(d) = idle_timeout.individual_drops.as_ref() { d.note(door, 1, target); }
     };
     let mut individual: bool;
+    let mut about_names: bool;
     let mut hand_offs: usize;
     // How many of them a writer took.
     let taken = std::cell::Cell::new(0usize);
@@ -333,7 +334,7 @@ pub(super) async fn run_gossip_shard(
     let mut learned = names.learned();
     // When the names that held signals wait for are looked for again, in monotonic nanoseconds.
     let mut seek_at: Option<u64> = None;
-    const SEEK_MS: u64 = mycelium_core::ops::ASK_AGAIN_MS;
+    const SEEK_MS: u64 = mycelium_core::process::ASK_AGAIN_NS / 1_000_000;
     // What a writer that is backing off is handed when relays carry the frame: something to redial for, which changes
     // nothing at a peer that knows this node.
     let redial = mycelium_core::codec::wire_to_bytes(&WireMessage::Ping { sender: self_id.clone(), known_peers: Vec::new() });
@@ -362,7 +363,7 @@ pub(super) async fn run_gossip_shard(
         };
         ($peer:expr) => {
             count_unhanded!();
-            if individual && !*shutdown_tx.borrow() { note_individual(IndividualDoor::WriterFull, $peer); }
+            if individual && !*shutdown_tx.borrow() { note_individual(IndividualDoor::WriterFull.of(about_names), $peer); }
         };
     }
 
@@ -393,7 +394,7 @@ pub(super) async fn run_gossip_shard(
                 }
                 mycelium_core::sim_seam::ChanVerdict::Full => {
                     dropped_frames.fetch_add(1, Ordering::Relaxed);
-                    if individual { note_individual(IndividualDoor::WriterFull, peer); }
+                    if individual { note_individual(IndividualDoor::WriterFull.of(about_names), peer); }
                     warn!("Peer writer channel full, dropping forward to {}", peer);
                 }
                 mycelium_core::sim_seam::ChanVerdict::Closed => {
@@ -416,7 +417,7 @@ pub(super) async fn run_gossip_shard(
                         }
                         mycelium_core::sim_seam::ChanVerdict::Full => {
                             dropped_frames.fetch_add(1, Ordering::Relaxed);
-                            if individual { note_individual(IndividualDoor::WriterFull, peer); }
+                            if individual { note_individual(IndividualDoor::WriterFull.of(about_names), peer); }
                             warn!("Respawned writer for {} is full; frame dropped", peer);
                         }
                         mycelium_core::sim_seam::ChanVerdict::Closed => {
@@ -514,6 +515,17 @@ pub(super) async fn run_gossip_shard(
         }};
     }
 
+    // A frame that is no longer held, by what it waited for.
+    macro_rules! note_given_up {
+        ($frame:expr) => {{
+            let f: &ParkedFrame = $frame;
+            if let Some(target) = f.target() {
+                let door = if f.nameless { IndividualDoor::Unnamed } else { IndividualDoor::NoRoute };
+                note_individual(door.of(mycelium_core::framing::about_names(&f.data)), target);
+            }
+        }};
+    }
+
     // An `Individual` frame that had no peer to go to (none was tried). This node's own waits for the forwarding set to
     // change; another node's ends here, and is counted.
     macro_rules! settle {
@@ -523,25 +535,15 @@ pub(super) async fn run_gossip_shard(
                 && target.id_hash() != $sender_hash
             {
                 if $sender_hash != self_id.id_hash() {
-                    if individual { note_individual(IndividualDoor::RelayNoRoute, target); }
-                } else if !parked.park(ParkedFrame { data: $data.clone(), sender_hash: $sender_hash, hint: $hint.clone(), name: $name, since: $since, until: $until }) {
-                    if individual { note_individual(IndividualDoor::NoRoute, target); }
+                    note_individual(IndividualDoor::RelayNoRoute.of(mycelium_core::framing::about_names(&$data)), target);
+                } else {
+                    // It waits for the name if there is a road and no name for it; else for the road.
+                    let nameless = $name == Some(CallName::AsKnown) && !targets.is_empty() && names.of(target).is_none();
+                    let f = ParkedFrame { data: $data.clone(), sender_hash: $sender_hash, hint: $hint.clone(), name: $name, nameless, since: $since, until: $until };
+                    for gone in parked.park(f, nameless) { note_given_up!(&gone); }
                 }
             }
         };
-    }
-
-    // A held frame whose time has ended, by what it waited for.
-    macro_rules! note_given_up {
-        ($frame:expr) => {{
-            let f: &ParkedFrame = $frame;
-            if let ForwardHint::Individual(target) = &f.hint
-                && !mycelium_core::framing::about_names(&f.data)
-            {
-                let nameless = matches!(f.name, Some(CallName::AsKnown | CallName::IfHeard)) && !targets.is_empty() && names.of(target).is_none();
-                note_individual(if nameless { IndividualDoor::Unnamed } else { IndividualDoor::NoRoute }, target);
-            }
-        }};
     }
 
     loop {
@@ -572,7 +574,7 @@ pub(super) async fn run_gossip_shard(
                             ForwardHint::Own(target, name, until) => (ForwardHint::Individual(target), Some(name), until),
                             hint => (hint, None, None),
                         };
-                        (ParkedFrame { data, sender_hash, hint, name, since: None, until }, held)
+                        (ParkedFrame { data, sender_hash, hint, name, nameless: false, since: None, until }, held)
                     }),
                 }
             } => {
@@ -588,7 +590,7 @@ pub(super) async fn run_gossip_shard(
                     note_given_up!(&frame);
                     continue;
                 }
-                let ParkedFrame { data, sender_hash, hint, name, since, until } = frame;
+                let ParkedFrame { data, sender_hash, hint, name, since, until, .. } = frame;
                 #[cfg(test)]
                 {
                     let pause = TEST_SHARD_PAUSE_MS.pin().get(&self_id.to_string()).copied();
@@ -605,7 +607,8 @@ pub(super) async fn run_gossip_shard(
                 #[cfg(all(test, feature = "consensus"))]
                 let _done = tally_label.as_ref().map(|(t, l)| send_tally::Done(Arc::clone(t), l.clone()));
 
-                individual = matches!(hint, ForwardHint::Individual(_)) && !mycelium_core::framing::about_names(&data);
+                individual = matches!(hint, ForwardHint::Individual(_));
+                about_names = individual && mycelium_core::framing::about_names(&data);
                 hand_offs = 0;
                 taken.set(0);
 
@@ -662,7 +665,7 @@ pub(super) async fn run_gossip_shard(
                     (Some(name), ForwardHint::Individual(target)) => match name {
                         CallName::Process(p) | CallName::Again(p) => Some(*p),
                         CallName::StraightOnly => None,
-                        CallName::AsKnown | CallName::IfHeard => names.of(target),
+                        CallName::AsKnown => names.of(target),
                     }.map(|p| mycelium_core::framing::signal_for(&data, p)),
                     _ => Some(data.clone()),
                 };
@@ -765,7 +768,7 @@ pub(super) async fn run_gossip_shard(
                                         if taken.get() == 0 {
                                             send_to_peer!(target, data);
                                         } else {
-                                            note_individual(IndividualDoor::LeftToRelays, target);
+                                            note_individual(IndividualDoor::LeftToRelays.of(about_names), target);
                                             nudge!(target);
                                         }
                                     }

@@ -13526,7 +13526,7 @@ the name of the process it is for, and any other refuses it ([service calls](../
 | both SDKs | `CalleeRestartedError`: a `TimeoutError` in Python, an error of that name in TypeScript |
 | `Signal`, `WireMessage::Signal`, `emit_request`, `emit_signal_while_awaited` | two fields more each (`process`, `named`; `from`, `to`); a parameter, `name` |
 | the caller envelope | a field, `op`, the process of the target, inside the signature |
-| `individual_frames_dropped`, door `relay_late` | gone: a relay may keep a frame until it can deliver it. A door more, `unnamed` |
+| `individual_frames_dropped`, door `relay_late` | gone: a relay may keep a frame until it can deliver it. Two doors more, `unnamed` and `question` |
 | the consensus vote and promise | a field, `asked_by`: they count only for the process of the proposer that asked |
 | `GET /stats` | `process_names`: `refused`, `turned_away`, `asked`, `records_refused`. The record `sys/process/{node}`, signed under `[tls]` as `identity/process` |
 
