@@ -1937,6 +1937,9 @@ impl GossipAgent {
         // A datagram does not prove who sent it. With [tls], who is of the fleet is known by its certificate record.
         if self.config.tls.is_some() {
             let core = Arc::clone(&self.task_ctx.core);
+            #[cfg(feature = "tls")]
+            state.set_member(move |node| core.standing_of(node, mycelium_core::sim_seam::wall_now_ms()));
+            #[cfg(not(feature = "tls"))]
             state.set_member(move |node| !core.trusted_keys(node).is_empty());
         }
         // B1, M3: a member SWIM confirms dead loses its control lane with its data writer.

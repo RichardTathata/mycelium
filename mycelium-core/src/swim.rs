@@ -92,8 +92,30 @@ type TestHook = Box<dyn Fn(&NodeId) + Send + Sync>;
 /// The most nodes on the table beyond the peers that are not known to be of the fleet.
 const MOST_CANDIDATES: usize = 1_000;
 
-/// Whether a node is of this node's fleet ([`SwimState::set_member`]).
-type MemberCheck = Box<dyn Fn(&NodeId) -> bool + Send + Sync>;
+/// What a node with `[tls]` holds of another ([`SwimState::set_member`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Standing {
+    /// Its certificate record: it is of the fleet.
+    Known,
+    /// No record yet, and it shows a certificate that would make one on the connection that this node has dialled to it.
+    Linked,
+    /// Neither.
+    Stranger,
+    /// Such a connection stands, and what it shows is not good: for another name, ended, revoked, or a removed member's.
+    Refused,
+}
+
+impl From<bool> for Standing {
+    fn from(known: bool) -> Self {
+        if known { Standing::Known } else { Standing::Stranger }
+    }
+}
+
+/// How long a peer that is listed for its connection alone stays listed once that has gone: a connection that is made again, or the record that is on its way, finds
+/// it in its place.
+const LINK_GONE_FOR: Duration = Duration::from_secs(10);
+
+type MemberCheck = Box<dyn Fn(&NodeId) -> Standing + Send + Sync>;
 
 /// Shared SWIM transport state: the UDP socket, this node's identity, a monotonic
 /// probe-sequence counter, and the table of in-flight probes awaiting an acknowledgement.
@@ -133,6 +155,8 @@ pub struct SwimState {
     /// Who is of the fleet, set once by a node with `[tls]` before the tasks start ([`SwimState::set_member`]); unset, whoever
     /// answers is.
     member: std::sync::OnceLock<MemberCheck>,
+    /// The peers listed while they are [`Standing::Linked`] only, each with the moment its connection was first found gone.
+    linked: papaya::HashMap<NodeId, Option<Instant>>,
     /// The node's control lanes (B1), set once by the agent before the tasks start
     /// ([`SwimState::set_control_lane`]): a member confirmed `Dead` loses its lane with its data writer.
     control_lane: std::sync::OnceLock<Arc<crate::control_lane::ControlLane>>,
@@ -197,6 +221,7 @@ impl SwimState {
             max_active_connections,
             removed: std::sync::OnceLock::new(),
             member: std::sync::OnceLock::new(),
+            linked: papaya::HashMap::new(),
             control_lane: std::sync::OnceLock::new(),
             health,
             removed_refused: AtomicU64::new(0),
@@ -212,16 +237,20 @@ impl SwimState {
         let _ = self.removed.set(removed);
     }
 
-    /// Who is of the fleet, for a node with `[tls]`: a node whose certificate by the fleet's CA this node holds. A datagram carries no
+    /// Who is of the fleet, for a node with `[tls]`: a node whose certificate by the fleet's CA this node holds, or is shown on a connection of its own. A datagram carries no
     /// proof of who sent it, so a member it makes known is **a candidate only**: probed, and not among `peers`, which quorums
     /// are counted from and work and state requests are sent to, until `member` says yes. Asked when SWIM finds it alive and
     /// once a period after that. Call once, before the listener and prober start; a second call is ignored.
-    pub fn set_member(&self, member: impl Fn(&NodeId) -> bool + Send + Sync + 'static) {
-        let _ = self.member.set(Box::new(member));
+    pub fn set_member<S: Into<Standing>>(&self, member: impl Fn(&NodeId) -> S + Send + Sync + 'static) {
+        let _ = self.member.set(Box::new(move |n| member(n).into()));
+    }
+
+    fn standing(&self, node: &NodeId) -> Standing {
+        self.member.get().map_or(Standing::Known, |m| m(node))
     }
 
     fn is_member(&self, node: &NodeId) -> bool {
-        self.member.get().is_none_or(|m| m(node))
+        matches!(self.standing(node), Standing::Known | Standing::Linked)
     }
 
     /// Whether `node` may be on the table: it is, or is known to be of the fleet, or there is room for one more candidate. Without this whoever can send a datagram
@@ -235,10 +264,36 @@ impl SwimState {
         if self.member.get().is_none() {
             return;
         }
+        self.judge_linked(now);
         let alive = self.lock_membership().alive_members();
         for node in alive {
             if !self.peers.pin().contains_key(&node) && self.is_member(&node) {
                 self.apply_effect(ApplyEffect::BecameAlive(node), now);
+            }
+        }
+    }
+
+    /// Look again at the peers that are listed for their connection alone. One whose record has come is a peer like any other. One that shows a certificate that is no longer good
+    /// is a candidate again at once, and its connection is closed; one whose connection has gone, after [`LINK_GONE_FOR`].
+    fn judge_linked(&self, now: Instant) {
+        let linked = self.linked.pin();
+        for (node, gone) in linked.iter() {
+            let ended = match self.standing(node) {
+                Standing::Known => { linked.remove(node); continue; }
+                Standing::Linked => { linked.insert(node.clone(), None); continue; }
+                Standing::Refused => true,
+                Standing::Stranger => {
+                    let since = gone.unwrap_or(now);
+                    if gone.is_none() { linked.insert(node.clone(), Some(since)); }
+                    crate::sim_seam::mono_span(&since, &now) >= LINK_GONE_FOR
+                }
+            };
+            if !ended { continue; }
+            linked.remove(node);
+            self.peers.pin().remove(node);
+            if self.standing(node) == Standing::Refused {
+                evict_peer_writer(&self.peer_writers, node);
+                if let Some(l) = self.control_lane.get() { l.evict(node); }
             }
         }
     }
@@ -369,6 +424,10 @@ impl SwimState {
                 if node != self.self_id && !self.refuse_removed(&node) && self.is_member(&node) {
                     #[cfg(test)]
                     if let Some(hook) = self.test_before_insert.get() { hook(&node); }
+                    // Only one that this listing adds: a peer that is listed already, as a configured one is, is not judged by its connection.
+                    if !self.peers.pin().contains_key(&node) && self.standing(&node) == Standing::Linked {
+                        self.linked.pin().insert(node.clone(), None);
+                    }
                     self.peers.pin().get_or_insert(node.clone(), now);
                     // Re-checked after the insert (#801's confirm round, C2). A removal
                     // (`membership_ops::apply`) stores the removed set, fences, then clears `peers`;
@@ -411,6 +470,7 @@ impl SwimState {
                 }
             }
             ApplyEffect::BecameDead(node) => {
+                self.linked.pin().remove(&node);
                 self.peers.pin().remove(&node);
                 evict_peer_writer(&self.peer_writers, &node);
                 if let Some(l) = self.control_lane.get() {
@@ -1161,6 +1221,50 @@ mod tests {
         assert!(a_peers.pin().is_empty(), "a member held alive changes nothing by being alive");
         a.admit_candidates(now);
         assert!(a_peers.pin().contains_key(&bid) && a.peer_list_tx.borrow().contains(&bid));
+    }
+
+    /// **A peer that is listed for its connection alone**: it stays while that stands, and for ten seconds after, so it does not come and go while its record is on its way; then
+    /// it is a candidate again. What its connection shows being no longer good ends it at once. Its record makes it a peer like any other.
+    #[tokio::test]
+    async fn a_peer_listed_for_its_connection_goes_with_it_and_not_at_once() {
+        let (a, _aid, _ash, peers) = spawn_node().await;
+        let says = Arc::new(parking_lot::Mutex::new(Standing::Linked));
+        let check = Arc::clone(&says);
+        a.set_member(move |_| *check.lock());
+        let (b, start) = (NodeId::new("127.9.9.9", 9).unwrap(), Instant::now());
+        let at = |s: u64| start + Duration::from_secs(s);
+        let listed = || peers.pin().contains_key(&b);
+        a.observe_alive(&b);
+        a.admit_candidates(at(0));
+        assert!(listed(), "its connection names it");
+        for (then, from, until) in [(Standing::Stranger, 1, 10), (Standing::Linked, 11, 40), (Standing::Stranger, 41, 50)] {
+            *says.lock() = then;
+            for s in from..=until { a.admit_candidates(at(s)); assert!(listed(), "{then:?} at {s} s"); }
+        }
+        a.admit_candidates(at(51));
+        assert!(!listed(), "ten seconds without");
+        *says.lock() = Standing::Linked;
+        a.admit_candidates(at(52));
+        assert!(listed(), "and back with the connection");
+        *says.lock() = Standing::Refused;
+        a.admit_candidates(at(53));
+        assert!(!listed(), "what it shows is no longer good: at once");
+        *says.lock() = Standing::Linked;
+        a.admit_candidates(at(54));
+        *says.lock() = Standing::Known;
+        a.admit_candidates(at(55));
+        *says.lock() = Standing::Stranger;
+        for s in 56..100 { a.admit_candidates(at(s)); }
+        assert!(listed(), "its record had come: the connection no longer matters");
+
+        // One that was listed before, as a configured peer is, is not judged by its connection.
+        let c = NodeId::new("127.9.9.8", 9).unwrap();
+        peers.pin().insert(c.clone(), at(100));
+        *says.lock() = Standing::Linked;
+        a.observe_alive(&c);
+        *says.lock() = Standing::Stranger;
+        for s in 101..120 { a.admit_candidates(at(s)); }
+        assert!(peers.pin().contains_key(&c), "listed by other means");
     }
 
     /// **Names that nobody vouches for do not fill the table**, and one of the fleet is taken when it is full.

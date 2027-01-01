@@ -20376,6 +20376,73 @@ async fn a_node_of_another_fleet_is_no_peer_though_swim_hears_it() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// **Until a peer's certificate record has come, the certificate it shows on this node's own connection to it serves**, where that names the peer and holds. So a node that joins lists its
+/// bootstrap peer at once, though no tick comes for minutes and nobody dials it. Another member that answers at an address is not listed under that name; nor is a peer whose
+/// certificate has ended, whose key is ended, or who was removed, also when that comes while the connection stands. Seen failing first: nobody was listed.
+#[cfg(feature = "tls")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_a_connection_shows_has_to_name_the_peer_and_to_hold() {
+    use mycelium_core::swim::Standing;
+    let root = std::env::temp_dir().join(format!("shown-{}", alloc_port()));
+    let node = |port: u16, peer: Option<u16>| {
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = port;
+        cfg.swim_failure_detector = true;
+        cfg.health_check_interval_secs = 600;
+        cfg.bootstrap_peers = peer.map(|p| NodeId::new("127.0.0.1", p).unwrap()).into_iter().collect();
+        let mut tls = crate::config::TlsConfig::default();
+        tls.auto_cert_dir = root.clone();
+        cfg.tls = Some(tls);
+        GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg)
+    };
+    let (pa, pb) = (alloc_port(), alloc_port());
+    let (a, b) = (node(pa, Some(pb)), node(pb, None));
+    b.start().await.unwrap();
+    // B's record is on its way for the whole of this test: something newer stands at its key, which is no record.
+    let at = crate::agent::revocation::cert_record_key(b.node_id(), &b.identity_public_key().unwrap());
+    let ahead = crate::hlc::pack(mycelium_core::sim_seam::wall_now_ms() + 3_600_000, 0);
+    let none = crate::framing::make_gossip_update_stamped(a.node_id(), 3, Arc::from(at.as_str()), Bytes::from_static(b"~"), false, ahead);
+    crate::store::apply_and_notify(&a.task_ctx.kv_state, &none);
+    a.start().await.unwrap();
+    let began = std::time::Instant::now();
+    let (bid, now) = (b.node_id().clone(), mycelium_core::sim_seam::wall_now_ms);
+    let says = |n: &NodeId, at: u64| a.task_ctx.standing_of(n, at);
+    poll_until(|| a.peers().contains(&bid), 10_000).await;
+    println!("MEASURED a joiner lists its bootstrap peer after {:?}, by {:?}", began.elapsed(), says(&bid, now()));
+    assert!(a.peers().contains(&bid), "listed for the connection: {:?}", says(&bid, now()));
+    assert_eq!(says(&bid, now()), Standing::Linked, "its record is not here");
+    assert_eq!(says(&bid, now() + 200 * 365 * 86_400_000), Standing::Refused, "its certificate has ended");
+    // The same node at an address that has another name.
+    let front = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let other = NodeId::new("127.0.0.1", front.local_addr().unwrap().port()).unwrap();
+    let through = tokio::spawn(async move {
+        while let Ok((mut s, _)) = front.accept().await {
+            tokio::spawn(async move {
+                if let Ok(mut to) = TcpStream::connect(("127.0.0.1", pb)).await { let _ = tokio::io::copy_bidirectional(&mut s, &mut to).await; }
+            });
+        }
+    });
+    a.connect_peer(other.clone());
+    poll_until(|| says(&other, now()) != Standing::Stranger, 10_000).await;
+    assert_eq!(says(&other, now()), Standing::Refused, "the certificate names another");
+    assert!(!a.peers().contains(&other));
+    // A revocation of its key came, and the connection stands.
+    let (standing, key) = (&a.task_ctx.key_standing, b.identity_public_key().unwrap());
+    let ended = mycelium_core::removal::NodeStanding { anchored: None, ended: [(key, mycelium_core::removal::KeyEnd::stolen(1))].into() };
+    standing.set(&bid, ended);
+    assert_eq!(says(&bid, now()), Standing::Refused, "a key that its node has ended");
+    standing.set(&bid, mycelium_core::removal::NodeStanding { anchored: None, ended: Default::default() });
+    assert_eq!(says(&bid, now()), Standing::Linked);
+    // It is a removed member's key now.
+    a.task_ctx.removed.remove(&NodeId::new("127.0.0.1", 1).unwrap(), [b.identity_public_key().unwrap()]);
+    assert_eq!(says(&bid, now()), Standing::Refused);
+    poll_until(|| !a.peers().contains(&bid), 10_000).await;
+    assert!(!a.peers().contains(&bid), "listed for a key that was removed");
+    through.abort();
+    for n in [&a, &b] { n.shutdown_with_timeout(Duration::from_secs(5)).await; }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// **A joiner becomes a peer of every member under `[tls]` and SWIM**, though it names the seed alone: the others learn of it from
 /// SWIM's datagrams, and take it in when its certificate record has reached them, as it does them.
 #[cfg(feature = "tls")]
@@ -20537,12 +20604,14 @@ async fn a_node_that_decides_for_others_does_not_start_without_persistence() {
         let rule = if scope == HistoryScope::EnforcementPoint { rule } else { rule.scoped(scope, "calls") };
         a.with_action_evaluator(Arc::new(ReferenceEvaluator::new("rev-memory").allow(rule)));
     }
-    let cases: [(&str, Tune, Attach, Option<&str>); 7] = [
+    let cases: &[(&str, Tune, Attach, Option<&str>)] = &[
         ("issues grants", |c| {
             c.http_port = Some(alloc_port());
             c.gateway_identity_issuer = Some("gw".into());
             c.gateway_consent_principals = vec![crate::config::GatewayConsentPrincipal::new("decider", "tty")];
         }, |_| {}, Some("gateway_consent_principals")),
+        // A build without `consensus` refuses the setting itself.
+        #[cfg(feature = "consensus")]
         ("electorate", |c| c.consensus_electorate = Some("council".into()), |_| {}, Some("consensus_electorate")),
         ("mandates", |c| {
             c.gateway_mint_call_mandates = true;
@@ -20555,7 +20624,7 @@ async fn a_node_that_decides_for_others_does_not_start_without_persistence() {
         ("tally", |_| {}, |a| limited(a, HistoryScope::FleetTally), Some("across the fleet")),
         ("own count", |_| {}, |a| limited(a, HistoryScope::EnforcementPoint), None),
     ];
-    for (name, tune, attach, says) in cases {
+    for &(name, tune, attach, says) in cases {
         for remembers in [false, true] {
             let mut cfg = GossipConfig::default();
             cfg.bind_port = alloc_port();

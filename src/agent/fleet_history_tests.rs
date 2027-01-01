@@ -159,7 +159,8 @@ async fn the_consensus_scope_admits_at_most_n_across_three_gateways_under_concur
             h.seats[0].seat
         })
         .collect();
-    assert!(!seats.is_empty() && seats.len() <= 3, "at most three of twelve concurrent calls admitted: {seats:?}");
+    let refused: Vec<String> = outcomes.iter().filter_map(|o| match o { Preflight::Refuse(r) => Some(said(r)), _ => None }).collect();
+    assert!(!seats.is_empty() && seats.len() <= 3, "at most three of twelve concurrent calls admitted: {seats:?}; refused: {refused:#?}");
     let mut distinct = seats.clone();
     distinct.sort_unstable();
     distinct.dedup();

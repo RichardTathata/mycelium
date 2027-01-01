@@ -70,9 +70,9 @@ in [`mycelium-core/src/swim.rs`](../../mycelium-core/src/swim.rs).
   A joiner's certificate comes to the others by gossip, so each lists it a little after it first hears it, at most a probe period
   after the certificate arrives (`a_joiner_that_names_the_seed_alone_becomes_a_peer_of_all`,
   `a_node_of_another_fleet_is_no_peer_though_swim_hears_it`, in [`src/lib_tests.rs`](../../src/lib_tests.rs)).
-- **With `[tls]` and SWIM on, a node that joins lists nobody until the others have a reason to write to it**: it holds their certificates only once one of them has
-  dialled it, which in a quiet fleet can take ten seconds and more. They list it within a second or two. Two nodes that start together may wait for each other's
-  certificate until a tick (`health_check_interval_secs`).
+- **Until the record of a certificate has come, the connection serves**: a node lists one that it has dialled itself and that shows there a certificate of the fleet's CA for its own name, which is neither
+  ended nor revoked nor a removed member's. So a joiner lists its bootstrap peer within a probe period, and what it writes goes out. That ends ten seconds after the connection does, and at once when the certificate is no longer
+  good (`a_peer_listed_for_its_connection_goes_with_it_and_not_at_once`, `what_a_connection_shows_has_to_name_the_peer_and_to_hold`). The other members it lists once their records have come, by its bootstrap peer's answer at a tick.
 - **A SWIM datagram does not prove who sent it**, under `[tls]` too. So with SWIM on, whoever can send to the port can
   - report a member dead. A node holds that back only if it accepted a frame of that member within `swim_suspicion_timeout_ms`, 4 s by default, so in a quiet fleet little is held back;
   - bring a member that is gone back among the peers, while its certificate is still held, and again each time it is declared dead;
