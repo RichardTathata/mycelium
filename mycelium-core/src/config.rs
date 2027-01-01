@@ -1936,6 +1936,12 @@ pub struct GossipConfig {
     /// limit, but caught by the aggregate). Set via `GOSSIP_RATE_OBSERVATION`.
     pub rate_observation_enabled: bool,
 
+    /// How often, in seconds, this node notes other nodes' audit streams in its own (`compliance`): the seq and hash it saw, and
+    /// when. **It is the stretch of a node's audit log that nobody but the node can vouch for after its key is stolen.** Default 21600,
+    /// six hours. `0`: this node writes no notes; others still note its stream. At least 600.
+    /// Set via `GOSSIP_AUDIT_WITNESS_SECS`.
+    pub audit_witness_secs: u64,
+
     /// The aggregate (summed-across-observers) inbound frame-rate threshold above which M7 throttles
     /// a sender. `0` with `rate_observation_enabled` picks a default of `8 × max_inbound_frames_per_sec`
     /// (or `8000` if that is unset). Set via `GOSSIP_RATE_AGGREGATE_THRESHOLD_FPS`.
@@ -2731,6 +2737,7 @@ impl Default for GossipConfig {
             max_bulk_payload_bytes:        DEFAULT_MAX_BULK_PAYLOAD_BYTES,
             max_inbound_frames_per_sec:    0,
             rate_observation_enabled:      false,
+            audit_witness_secs:            21_600,
             rate_aggregate_threshold_fps:  0,
             emergent_detectors_enabled:    false,
             gateway_auth_token:            None,
@@ -2909,6 +2916,9 @@ impl GossipConfig {
     /// pair. A cap of 1 (or N for N nodes behind one NAT) refuses their lanes: their control frames go by
     /// the shared path only, counted in `control_lane_connect_failed`.
     pub fn validate(&self) -> Result<(), GossipError> {
+        if (1..600).contains(&self.audit_witness_secs) {
+            return Err(GossipError::InvalidField { field: "audit_witness_secs", reason: "0, for no notes, or at least 600: a node looks at the audit streams every ten minutes".into() });
+        }
         // Identity-and-lifecycle I5: a node that verifies exchanged tokens names the client it accepts, and bounds their
         // lifetime within the ceiling.
         #[cfg(feature = "compliance")]
@@ -3609,6 +3619,7 @@ impl GossipConfig {
     ("GOSSIP_MAX_BULK_PAYLOAD_BYTES", "max_bulk_payload_bytes"),
     ("GOSSIP_MAX_INBOUND_FRAMES_PER_SEC", "max_inbound_frames_per_sec"),
     ("GOSSIP_RATE_OBSERVATION", "rate_observation_enabled"),
+    ("GOSSIP_AUDIT_WITNESS_SECS", "audit_witness_secs"),
     ("GOSSIP_RATE_AGGREGATE_THRESHOLD_FPS", "rate_aggregate_threshold_fps"),
     ("GOSSIP_EMERGENT_DETECTORS", "emergent_detectors_enabled"),
     ("GOSSIP_REQUIRE_IDENTITY_PROOFS", "require_identity_proofs"),
@@ -3877,6 +3888,9 @@ impl GossipConfig {
         }
         if let Ok(v) = env::var("GOSSIP_RATE_AGGREGATE_THRESHOLD_FPS") {
             self.rate_aggregate_threshold_fps = v.parse().map_err(GossipError::Parse)?;
+        }
+        if let Ok(v) = env::var("GOSSIP_AUDIT_WITNESS_SECS") {
+            self.audit_witness_secs = v.parse().map_err(GossipError::Parse)?;
         }
         if let Ok(v) = env::var("GOSSIP_EMERGENT_DETECTORS") {
             self.emergent_detectors_enabled = matches!(v.as_str(), "1" | "true" | "TRUE" | "yes");

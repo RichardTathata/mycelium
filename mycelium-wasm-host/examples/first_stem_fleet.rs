@@ -8,7 +8,7 @@
 //! provider stopped, the floor met again by another stem, and every walkthrough step reached in order. It reads
 //! only what the example can already observe: each stem's provisioning decisions (a `DecisionSink` tapped per
 //! stem, `StemOptions::trace`), the catalogue entries in each stem's KV, and the providers the seed resolves. The
-//! `--8<--` section comments mark the regions the docs page quotes.
+//! `ANCHOR` comments mark the regions the docs page quotes.
 use mycelium::PairKey;
 use mycelium::test_util::alloc_port;
 use mycelium::{CapFilter, Capability, GossipAgent, NodeCapabilityConfig, NodeId};
@@ -69,7 +69,7 @@ async fn main() {
     let (record_path, export_dir) = parse_args();
     let recorder = record_path.as_ref().map(|_| Arc::new(Mutex::new(flow::Recorder::new())));
     // ── the library and its librarian ───────────────────────────────────────
-    // --8<-- [start:library]
+    // ANCHOR: library
     let lib_dir = std::env::temp_dir().join(format!(
         "mycelium-first-fleet-{}-{}",
         std::process::id(),
@@ -90,11 +90,11 @@ async fn main() {
         Arc::clone(&lib) as Arc<_>,
         LibrarianConfig::new(lib_dir.join(MANIFEST_FILE), key.id(), Duration::from_millis(200)),
     );
-    // --8<-- [end:library]
+    // ANCHOR_END: library
     let publisher_hex = key.id().to_string();
 
     // ── one unit file, three stems ──────────────────────────────────────────
-    // --8<-- [start:declare]
+    // ANCHOR: declare
     let units_toml = format!(
         r#"principal = "stem"
 
@@ -114,10 +114,10 @@ ns = "demo"
 name = "echo"
 "#
     );
-    // --8<-- [end:declare]
+    // ANCHOR_END: declare
     println!("Declaration (demo key; never use in production):\n{units_toml}");
     let units = NodeCapabilityConfig::from_toml_str(&units_toml).unwrap();
-    // --8<-- [start:stems]
+    // ANCHOR: stems
     let mut opts = StemOptions::default();
     opts.source = StemSource::Mesh {
         timeout: Duration::from_secs(5),
@@ -140,19 +140,19 @@ name = "echo"
         let s = Stem::start(Arc::clone(&a), &units, stem_opts).unwrap();
         fleet.push((a, s));
     }
-    // --8<-- [end:stems]
+    // ANCHOR_END: stems
     let filter = CapFilter::new("demo", "echo");
     let watcher = recorder.as_ref().map(|r| flow::watch(Arc::clone(r), Arc::clone(&seed), filter.clone()));
     let live = |n: &Arc<GossipAgent>| n.capabilities().resolve(&filter).len();
 
-    // --8<-- [start:floor]
+    // ANCHOR: floor
     let converged = wait_until(90, || live(&seed) == 2).await;
     assert!(
         converged,
         "the fleet converges to the presence floor: {} live",
         live(&seed)
     );
-    // --8<-- [end:floor]
+    // ANCHOR_END: floor
     // A stem publishes its hosted count on its own tick, after the advertisement the seed
     // already saw — so this is waited for too, not read once.
     let hosts_of = |fleet: &Vec<(Arc<GossipAgent>, Stem)>| -> Vec<usize> {
@@ -205,7 +205,7 @@ name = "echo"
     });
     let hosting = hosts_of(&fleet);
     println!("PASS: two generic hosts installed demo/echo; one remains available");
-    // --8<-- [start:call]
+    // ANCHOR: call
     let provider = settled[0].clone();
     if let Some(r) = &recorder {
         // Take every decision made so far first, so none made before the call is stamped after it.
@@ -224,7 +224,7 @@ name = "echo"
         .await
         .unwrap();
     assert_eq!(reply.as_ref(), b"hello stem");
-    // --8<-- [end:call]
+    // ANCHOR_END: call
     if let Some(r) = &recorder {
         r.lock().unwrap().push(flow::Obs::Reply(provider));
     }
@@ -285,7 +285,7 @@ name = "echo"
     println!("PASS: observed providers map to units that declare WASM hosting");
 
     // ── stop one host: the standby brings the floor back ────────────────────
-    // --8<-- [start:stop]
+    // ANCHOR: stop
     let victim = hosting[0];
     let (dead_agent, dead_stem) = fleet.remove(victim);
     let removed = dead_agent.node_id().clone();
@@ -297,8 +297,8 @@ name = "echo"
     }
     dead_stem.stop().await;
     dead_agent.shutdown().await;
-    // --8<-- [end:stop]
-    // --8<-- [start:reheal]
+    // ANCHOR_END: stop
+    // ANCHOR: reheal
     // Recovery may happen between observations; do not require seeing a transient gap.
     let rehealed = wait_until(90, || {
         let providers = seed.capabilities().resolve(&filter);
@@ -306,7 +306,7 @@ name = "echo"
     })
     .await;
     assert!(rehealed, "the standby re-provisions: {} live", live(&seed));
-    // --8<-- [end:reheal]
+    // ANCHOR_END: reheal
     assert!(
         wait_until(30, || hosts_of(&fleet).len() == 2).await,
         "both remaining stems now host: {:?}",

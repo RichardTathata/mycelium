@@ -1494,11 +1494,16 @@ pub struct AuditTally {
     pub current_key: u64,
     pub linked_by_current_key: u64,
     pub seen_here: u64,
+    /// On the word of other nodes.
+    pub witnessed: u64,
     /// The node's own word, after its key was stolen.
     pub own_word: u64,
     /// **The lowest seq from which the node has explained a second history** ([`GossipAgent::explain_audit_branch`](super::GossipAgent::explain_audit_branch)):
     /// the stream is not one plain history from there, though it verifies.
     pub explained_branch: Option<u64>,
+    /// **This node saw the log go on to this seq, or a checkpoint of its owner says so, and that record is not here**: a member deleted the newest ones, or they have not come yet. What is here verifies
+    /// all the same.
+    pub seen_beyond: Option<u64>,
 }
 
 /// Verify `node`'s full stream: every record signed by a key of the node, linked to the one before it from genesis or a checkpoint
@@ -1525,7 +1530,7 @@ impl StreamRead {
                 _ => e,
             });
         }
-        let mut tally = AuditTally { explained_branch: judged.explained.iter().map(|b| b.seq).min(), ..Default::default() };
+        let mut tally = AuditTally { explained_branch: judged.explained.iter().map(|b| b.seq).min(), seen_beyond: judged.seen_beyond, ..Default::default() };
         for r in &judged.records {
             let seq = r.signed.record.seq;
             match r.standing {
@@ -1533,6 +1538,7 @@ impl StreamRead {
                     AuditBasis::CurrentKey => tally.current_key += 1,
                     AuditBasis::LinkedByCurrentKey => tally.linked_by_current_key += 1,
                     AuditBasis::SeenHere { .. } => tally.seen_here += 1,
+                    AuditBasis::Witnessed { .. } => tally.witnessed += 1,
                     AuditBasis::OwnWord => tally.own_word += 1,
                 },
                 AuditStanding::Unattested(why) => return Err(AuditVerifyError::Unattested { seq, why }),

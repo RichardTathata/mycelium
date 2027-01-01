@@ -2139,6 +2139,11 @@ impl AllRows {
         Self(rows_by_node(ctx))
     }
 
+    /// Every node the store has a certificate or a revocation of.
+    pub(crate) fn nodes(&self) -> impl Iterator<Item = &NodeId> {
+        self.0.keys()
+    }
+
     /// [`certificates_of`] of a node.
     pub(crate) fn certificates_of(&self, ctx: &TaskCtx, node: &NodeId) -> Vec<Arc<[u8]>> {
         certificates_in(ctx, node, self.0.get(node).unwrap_or(&NodeRows::default()))
@@ -2212,7 +2217,7 @@ pub(crate) fn own_history(ctx: &TaskCtx) -> Vec<[u8; 32]> {
         && let Some((history, proof)) = super::helpers::parse_sealed_identity(&bytes)
         && let Some((signer, sig)) = super::helpers::parse_identity_proof(proof)
         && keys.contains(&signer)
-        && crate::tls::verify_bytes(&signer, &super::helpers::identity_proof_message(history), &sig)
+        && mycelium_core::unenveloped::identity_history_is_by(&signer, history, &sig)
     {
         for k in super::helpers::parse_identity_keys(history) {
             if !keys.contains(&k) { keys.push(k); }
@@ -2241,7 +2246,7 @@ pub(crate) fn own_history_at_start(ctx: &TaskCtx, tls: &mycelium_core::tls::Node
         && let Some((history, proof)) = super::helpers::parse_sealed_identity(&bytes)
         && let Some((signer, sig)) = super::helpers::parse_identity_proof(proof)
         && keys.contains(&signer)
-        && crate::tls::verify_bytes(&signer, &super::helpers::identity_proof_message(history), &sig)
+        && mycelium_core::unenveloped::identity_history_is_by(&signer, history, &sig)
     {
         for k in super::helpers::parse_identity_keys(history) {
             if !keys.contains(&k) { keys.push(k); }

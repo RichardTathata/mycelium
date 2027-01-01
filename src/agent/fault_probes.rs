@@ -74,23 +74,19 @@ pub(crate) fn handshake(client: Arc<rustls::ClientConfig>, server: &GossipAgent)
 /// one of `as_node`'s keys can send. Lands at a peer only if the peer still trusts `sk`'s key for
 /// `as_node`.
 pub(crate) fn send_signed_as(a: &GossipAgent, as_node: &NodeId, sk: &ed25519_dalek::SigningKey, key: &str, value: Vec<u8>) {
-    use crate::framing::{canonical_sign_bytes, dispatch_gossip_try_send, kv_signing_message, make_gossip_update, ForwardHint, WireMessage};
+    use crate::framing::{dispatch_gossip_try_send, make_gossip_update, ForwardHint, WireMessage};
     let mut u = make_gossip_update(&a.node_id, a.task_ctx.default_ttl, Arc::from(key), Bytes::from(value), false, &a.task_ctx.hlc);
     u.sender = as_node.id_hash();
-    let canonical = canonical_sign_bytes(&u);
-    let sig = mycelium_core::tls::sign_bytes(sk, &kv_signing_message(&canonical));
-    let lo: [u8; 32] = sig[..32].try_into().expect("32 bytes");
-    let hi: [u8; 32] = sig[32..].try_into().expect("32 bytes");
-    let msg = WireMessage::SignedData { update: u, signer: as_node.id_hash(), signature: (lo, hi) };
+    let signature = mycelium_core::unenveloped::sign_kv_update(sk, &u);
+    let msg = WireMessage::SignedData { update: u, signer: as_node.id_hash(), signature };
     dispatch_gossip_try_send(&a.task_ctx.gossip_txs, msg, a.node_id.id_hash(), ForwardHint::All, &a.task_ctx.kv_state.dropped_frames);
 }
 
 /// A sealed identity record whose history is `history_keys` and whose proof `signer` signs — what a
 /// holder of a node's key can publish for that node.
 pub(crate) fn sealed_record(history_keys: &[[u8; 32]], signer: &ed25519_dalek::SigningKey) -> Vec<u8> {
-    use ed25519_dalek::Signer;
     let history: Vec<u8> = history_keys.iter().flatten().copied().collect();
-    let sig = signer.sign(&super::helpers::identity_proof_message(&history)).to_bytes();
+    let sig = mycelium_core::unenveloped::sign_identity_history(signer, history_keys);
     let proof = super::helpers::encode_identity_proof(&signer.verifying_key().to_bytes(), &sig);
     super::helpers::encode_sealed_identity(&history, &proof)
 }

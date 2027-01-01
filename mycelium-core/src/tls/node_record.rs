@@ -213,7 +213,7 @@ mod tests {
         let (tls, ca, ca_cert) = node("parts");
         let (_, other_ca, _) = node("parts-other");
         let made = |key: &PairKey, at: IssuedAt| imp::node_record_under(&id(), key.secret().public(), &ca_cert, &ca, at).unwrap();
-        let record = made(&pair(7), 5.into());
+        let record = made(&pair(7), crate::sim_seam::wall_now_ms().into());
         let cert = NodeRecord::parse(&record).unwrap().cert.to_vec();
         assert_eq!(verdict(&tls, &record), Ok(()), "plant");
         assert_eq!(verdict(&tls, &tls.node_record()), Ok(()), "plant: the node's own");
@@ -223,10 +223,10 @@ mod tests {
         let flipped = |at: usize| { let mut r = record.clone(); r[at] ^= 1; r };
         let end = record.len();
         let own = NodeRecord::parse(&record).unwrap().pair().unwrap();
-        let another = made(&pair(8), 5.into());
+        let another = made(&pair(8), crate::sim_seam::wall_now_ms().into());
         let another = &another[cert.len()..];
         let undated = {
-            let c = imp::generate_node_cert(&id(), pair(7).ed25519(), &(rustls::pki_types::CertificateDer::from(ca_cert.clone()), imp::CaKey::new(PairKey::parse(ca.pair.to_pem().unwrap().as_bytes()).unwrap()).unwrap()), IssuedAt { first: 6, now: 5 }).unwrap();
+            let c = imp::generate_node_cert(&id(), pair(7).ed25519(), &(rustls::pki_types::CertificateDer::from(ca_cert.clone()), imp::CaKey::new(PairKey::parse(ca.pair.to_pem().unwrap().as_bytes()).unwrap()).unwrap()), IssuedAt { first: crate::sim_seam::wall_now_ms() + 1_000, now: crate::sim_seam::wall_now_ms() }).unwrap();
             endorse(ca.pair.secret(), tls.fleet(), &c, &own).unwrap()
         };
         for (what, bytes, want) in [
@@ -242,7 +242,7 @@ mod tests {
             ("the Ed25519 half of the endorsement changed", flipped(cert.len() + ML_DSA_65_KEY + 12), E::Endorsement),
             ("the ML-DSA-65 half of the endorsement changed", flipped(end - 100), E::Endorsement),
             ("another key's endorsement", joined(&cert, another), E::Endorsement),
-            ("another certificate of the key", joined(NodeRecord::parse(&made(&pair(7), 6.into())).unwrap().cert, tail), E::Endorsement),
+            ("another certificate of the key", joined(NodeRecord::parse(&made(&pair(7), (crate::sim_seam::wall_now_ms() - 6).into())).unwrap().cert, tail), E::Endorsement),
             ("another CA's endorsement", endorse(other_ca.pair.secret(), tls.fleet(), &cert, &own).unwrap(), E::Endorsement),
             ("an endorsement for another fleet", endorse(ca.pair.secret(), crate::sig::FleetId::from_bytes([9; 32]).unwrap(), &cert, &own).unwrap(), E::Endorsement),
         ] {
@@ -272,7 +272,7 @@ mod tests {
         println!("certificate {} bytes, record {}, first frame {} (with the certificate alone {})", read.cert.len(), record.len(), frame(&record), frame(read.cert));
         each("chain alone", &|| assert!(tls.verify_member_cert(read.cert)));
         each("whole record", &|| assert!(NodeRecord::parse(&record).is_ok_and(|r| tls.verify_node_record(&r).1.is_ok())));
-        each("endorse", &|| drop(imp::node_record_under(&id(), pair(7).secret().public(), &ca_cert, &ca, 5.into()).unwrap()));
+        each("endorse", &|| drop(imp::node_record_under(&id(), pair(7).secret().public(), &ca_cert, &ca, crate::sim_seam::wall_now_ms().into()).unwrap()));
     }
 
     /// With two roots, a certificate counts by the endorsement of the CA that **issued** it, not of the other.
@@ -282,7 +282,7 @@ mod tests {
         let next = imp::generate_ca_at_generation_for_test(tls.fleet(), 1);
         let chain = |_: &[u8]| tls.cert_verifier.load_full().chain.clone();
         let both = MemberCheck::new(chain(&ca_cert), &[ca_cert.clone(), next.0.as_ref().to_vec()]);
-        let record = imp::node_record_under(&id(), pair(7).secret().public(), &ca_cert, &ca, 5.into()).unwrap();
+        let record = imp::node_record_under(&id(), pair(7).secret().public(), &ca_cert, &ca, crate::sim_seam::wall_now_ms().into()).unwrap();
         let cert = NodeRecord::parse(&record).unwrap().cert.to_vec();
         assert_eq!(both.record(&NodeRecord::parse(&record).unwrap(), tls.fleet(), crate::sim_seam::wall_now_ms()), Ok(()));
         let by_next = endorse(next.1.pair.secret(), tls.fleet(), &cert, pair(7).secret().public()).unwrap();
@@ -294,7 +294,7 @@ mod tests {
     #[test]
     fn a_known_endorsement_is_bound_to_the_keys_it_was_tried_against() {
         let (tls, ca, ca_cert) = node("known");
-        let record = imp::node_record_under(&id(), pair(7).secret().public(), &ca_cert, &ca, 5.into()).unwrap();
+        let record = imp::node_record_under(&id(), pair(7).secret().public(), &ca_cert, &ca, crate::sim_seam::wall_now_ms().into()).unwrap();
         let r = NodeRecord::parse(&record).unwrap();
         let right = MemberCheck::new(tls.cert_verifier.load().chain.clone(), std::slice::from_ref(&ca_cert));
         let mut wrong = right.clone();

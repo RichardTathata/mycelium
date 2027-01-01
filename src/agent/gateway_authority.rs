@@ -2070,7 +2070,7 @@ pub(crate) mod tests {
     /// old key is refused at the authority — **whatever order the feeds arrive in** (an older issuance fed after the
     /// newer is not written back). The same key fed as a client key for the grant's *authority* signs no checkpoint
     /// and establishes no grant: a client is never an issuer. Seen failing first, one build per plant: the set's
-    /// replacement ignoring issuance (*SUPERSEDED*: the old key, fed last, verified), and `verify_signed_by` reading
+    /// replacement ignoring issuance (*SUPERSEDED*: the old key, fed last, verified), and `verify_record_by` reading
     /// client keys (*ISSUER*: the client-signed checkpoint was accepted).
     #[test]
     fn a_client_key_proves_possession_only_and_a_superseded_one_never_returns() {

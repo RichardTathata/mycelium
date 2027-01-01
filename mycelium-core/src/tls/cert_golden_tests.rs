@@ -87,6 +87,9 @@ fn pinned(name: &str) -> Vec<u8> {
     unhex(all[name].as_str().unwrap_or_else(|| panic!("certs.json pins {name}")))
 }
 
+/// 2099-01-01, the end of every certificate among the fixtures but one.
+const ENDS_MS: u64 = 4_070_908_800_000;
+
 fn node_id() -> NodeId {
     NodeId::new("127.0.0.1", 9000).unwrap()
 }
@@ -98,7 +101,7 @@ fn each_ca_certificate_and_key_file_is_byte_for_byte_the_fixture() {
     let mut fleet: Option<FleetId> = None;
     for (name, cert_pem, key_pem, generation, [ed25519, ml_dsa]) in CAS {
         let key = CaKey::new(pair(ed25519, ml_dsa)).unwrap();
-        let made = self_signed_ca(fleet, generation, &key).unwrap();
+        let made = self_signed_ca(fleet, generation, &key, ENDS_MS).unwrap();
         assert_eq!(super::imp::cert_der_to_pem(made.as_ref()), cert_pem, "{name}: ca-cert.pem");
         assert_eq!(key.pair.to_pem().unwrap().as_str(), key_pem, "{name}: ca-key.pem");
         let read = super::fleet_profile(&der(cert_pem)).unwrap();
@@ -169,6 +172,11 @@ fn the_pinned_node_record_is_read_under_its_own_ca() {
 /// grade, the serial's edge values, and a `notAfter` before 2050 (`UTCTime`, where 2099 is `GeneralizedTime`).
 #[test]
 fn every_issued_certificate_is_byte_for_byte_the_fixture() {
+    // The dates are the fixture's, not a year: what is pinned is how a certificate is laid out.
+    super::with_not_after_for_test(ENDS_MS, every_issued_shape);
+}
+
+fn every_issued_shape() {
     let (fleet, fleet_key) = ca("fleet");
     let fleet_key = &fleet_key.issuer;
     let mut got: Vec<(String, String)> = Vec::new();

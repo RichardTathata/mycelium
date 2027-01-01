@@ -105,6 +105,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **An audit log can be checked from a file** (2026-12-27, `deprecations.md` §291): `mycelium audit evidence` writes a node's stream with its certificates, revocations and notes, and `mycelium audit
+  verify <file> --ca <ca-cert.pem>` checks it with no node and no network. The report names the CA of each signer, and says what the file does not show.
+- **Other nodes note each audit stream in their own**, every six hours (`audit_witness_secs`) or when asked (`mycelium audit note`), so that after a theft a record
+  can stand on more than the robbed node's word.
 - **`mycelium dev consent revoke`** (#1167): a person with a consent key ends a grant at the terminal, in the steps of `approve`; what is
   revoked is shown before it is signed. New: `GET /gateway/grants/issued/{request}` (`grant:read`), which serves the grant.
   `dev_consent::serve` takes `Asked::Requests { ttl_secs }` where it took `ttl_secs`.
@@ -134,6 +138,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **`mycelium authority`** (`deprecations.md` §290): an authority over a fleet makes its key offline, signs a member's removal or a policy
   over who may provide a capability into a file that a person can read, and any member carries it in. Nodes list the key
   (`membership_authorities`, `capability_authorities`). Guarantees `id.removal_authority` and `cap.provider_policy`.
+- **Breaking: a CA's commitment to its successor is signed with both of its keys** (`deprecations.md` §294), for its fleet. What 2.x wrote is refused
+  by name. **Source breaks:** `CaCommitment::sign` and its field `sig`.
 - **Breaking: a node's own key is no authority over the fleet** (§290), and a policy that no listed authority signed is read
   as absent and counted. `with_membership_authorities`, `offer_member_removal` and the `set_capability_authz` family are gone.
 - **A removal and a policy outlive a restart and a deletion from the shared store** (§290), at every node that has counted them.
@@ -199,9 +205,20 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   reads the state in a `{name}.store` advertisement, and counts no mirror.
 
 - **`cross_group_propose_receipt`** (2026-12-25): `cross_group_propose`, answering with a `CommitReceipt`.
+- **The documentation site, from `main`.** `scripts/build-docs-site.py` builds it from the repository's own Markdown:
+  Home, Start here, the journey, four theme hubs, and every reader page in one navigation, in the brand's light and dark,
+  with each link and anchor checked. `docs-site.yml` records, builds and opens every page in a browser at 360 px, and the
+  leading pages at three widths in both schemes; it publishes to GitHub Pages once that is switched on. Example pages and
+  theme pages have templates and a gate, code on a page is copied from a program CI runs (`scripts/sync-snippets.py`), and
+  `docs/coverage-map.toml` holds one row for each reader page. The diagrams' renderer draws its whole vocabulary, with a
+  page that explains it, and writes the static figure from the same scene. First page in this form: `redistribution_cn`,
+  six food pickups shared out with no dispatcher.
 
 ### Changed
 
+- **Breaking: a certificate lasts a year** (2027-01-01, `docs/guide/deprecations.md` §304): a node's, a service's and a consent key's, and never longer than the
+  fleet's CA, which lasts ten. Renew them once a year with `mycelium tls renew`; no key changes and no node restarts. A node does not start under a certificate
+  that has ended, and says whether to look at the clock or to renew. What a member signed before its certificate ended goes on counting.
 - **Breaking: a capability name that ends in `.store` is reserved** (`deprecations.md` §293, #1176) for the state of a companion's
   store: every door that advertises for a client refuses it, and no catalogue line may provide it.
 - **Breaking: knowledge records, stream heads, cohort declarations and rights heads are signed in the signing envelope**
@@ -326,6 +343,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   setting, `evidence_ack_timeout_ms` (5 000, unchanged); past it `Strict` refuses and `Lenient` proceeds, as before. A caller
   of an enforcing provider must wait longer than that, which the guide now says. The examples and templates that open a
   `Strict` journal wait 20 s.
+- **Breaking: `GossipAgent::sign_with_identity` is gone** (`deprecations.md` §309). It signed any bytes with the node's key. Sign an application's data with
+  `sign_app` and check it with `sig::verify_app`. No function of a node signs bytes it is handed any more.
 - **Breaking: a federation credential names the domain it is made for, and federated partners upgrade together**
   (`deprecations.md` §270). A credential made for one partner was accepted at any other that trusted the same origin and
   exported the same name. The destination is now in the signed bytes, and an edge refuses every name but its own
@@ -367,6 +386,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   That is how a message in the signing envelope begins, and raw signing never makes one (`deprecations.md` §267).
 - **Certificates are issued with rcgen 0.14** (0.13.2 → 0.14.12, 2026-12-26). The upgrade moved no byte of a certificate; what
   3.0 changes in one is §268's.
+- **Diagrams draw audit and evidence in pink; red is for a refusal or a failure only** (#1153): the live dashboards'
+  concept tags, and the examples' layer matrix.
 
 - **Breaking: a call to one node runs in one process of it, also over a restart** (2026-12-27, `deprecations.md` §297). A call that
   leaves by relays names the process it is for, and another refuses it; the caller hears `CalleeRestarted`, unknown as a timeout is (`504

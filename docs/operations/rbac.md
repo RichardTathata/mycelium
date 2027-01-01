@@ -261,6 +261,8 @@ holding a bearer with each route's scope can read:
 | `/gateway/kv/keys` | `kv:read` | the key **names** under the prefix asked (names, not values) — application keys and the owned namespaces whose names are listed (`grp/`, `sys/identity`, `cap/`, `consensus/` …); never a name under `grant/`, `mailbox/`, `audit/`, `sys/audit/`, `sys/audit-checkpoint/`, `sys/client-cert/`, `mandate/`, `rights/`, `sched/` or `call/`, nor one of a component's log streams (`log/cn/`, `log/wiki/`, `log/reason/` and the same three under `clog/`), which the route leaves out for every caller |
 | `/gateway/kv` | `kv:read` | the **value** of one key under `ui/` only — the `ui/viz` link — and of no other key (the layer's rule; the route itself reads application keys only) |
 | `/gateway/audit` | `audit:read` | the signed audit trail: each record's principal, action, target, outcome and detail |
+| `/gateway/audit/evidence` | `audit:read` | a node's audit stream as an evidence file, with the certificates and notes that check it |
+| `/gateway/audit/note` | `audit:write` | asks three other nodes to note this node's audit stream now; it changes nothing else |
 | `/gateway/audit/branch` | `identity:write` | says in this node's log that a second history of it was its own too, and why ([when](audit.md#two-branches)) |
 | `/gateway/tuple/overview` | `tuple:read` | the tuple space's stages, depths and roles per node |
 
@@ -344,8 +346,10 @@ agent.advertise_roles(["admin".into(), "orchestrator".into()], /* clearance L3 *
 - The claim persists at `sys/role/{node}` and anti-entropy-syncs like any KV entry;
   re-call to update.
 - Other nodes read it **verified**: `agent.roles_of(&node)` returns `Some` only if
-  the signature checks against the cluster-learned identity key. A forged write
+  a key that the node's certificate names has signed it. What another node writes there
   reads back as `None`.
+- **A node gives itself its roles.** What that leaves open, and what to use instead, is in
+  [the security guide](../guide/09-security.md#a-role-is-self-declared).
 
 Capability providers gate invocations with `authorized_callers` (empty = open):
 
@@ -402,7 +406,7 @@ endpoint as the two "promise-strength namespace violated" signals.
 | Symptom | Cause | Fix |
 |---|---|---|
 | `advertise_roles` → `InvalidField { field: "tls" }` | no `GossipConfig::tls` | enable TLS; roles require the identity key |
-| `roles_of(peer)` always `None` | peer's `sys/identity/` not yet learned, or unshared CA | confirm peering + that the CA cert is distributed |
+| `roles_of(peer)` always `None` | the peer's certificate has not arrived here, or is from another CA | confirm peering + that the CA cert is distributed |
 | every gateway request → 401 | token not in `gateway_scoped_tokens` / no `Bearer` header | check the token list and header |
 | legitimate route → 403 | scope not granted; or route is unmapped (needs `admin`) | grant the scope shown in `required_scope`, or `"*"` |
 | KV write → 403 `protected_key` / log append or compact → 403 `protected_stream` (after upgrading to 2.26.0 / 2.27.0) | the key's namespace (or the stream) is owned by the substrate or a companion; no scope, not even `"*"`, admits it | send the write through the route the response's `message` names ([deprecations.md §18–§19](../guide/deprecations.md)) |
@@ -481,12 +485,17 @@ reads the bare frame as the node's own call. Grant `mesh:write` accordingly. Pla
 without a gateway publishes `"1"` ("I verify on receive") and its bare RPCs are its own actions, as
 before.
 
+<a id="a-caller-without-a-key"></a>**A client without a key of its own is only as certain as the node that names it:** the provider does not check that this
+node is a gateway, so a member in the wrong hands can speak for a client that has shown only a token. For tool and skill calls, a client that
+signs them with [its own certificate](../features/client-certificates.md) is safe from this
+([what is proven](what-is-proven.md#key-less-principal-is-bound-to-its-gateway)).
+
 **The gateway refuses rather than impersonates.** No setting makes a door in the list above dispatch a client's call as the node.
 The cases are CI-gated (`gateway_caller_tests`, `src/agent/http/gateway_caller_tests.rs`):
 
 | Case | Where | Answer |
 |---|---|---|
-| a client-supplied (forged) context — anything in `params`, `_meta`, a `caller` block | ignored at the gateway; a forged envelope from another node fails verification at the provider | provider sees the auth layer's principal; a mesh forgery is a `CallerError` denial (MCP `-32022`) |
+| a client-supplied (forged) context — anything in `params`, `_meta`, a `caller` block | ignored at the gateway; an envelope that a node makes in another node's name fails verification at the provider | provider sees the auth layer's principal; a mesh forgery is a `CallerError` denial (MCP `-32022`) |
 | a missing context falling back to the node | the dispatch site | `-32020` / HTTP `412` `caller_context_missing` — never dispatched as the node |
 | a gateway asserting more scope than the credential holds | the auth layer | `scopes` is the intersection; `*` is never carried |
 | a provider whose promise to enforce the context the gateway does not hold — no `sys/caller-context/{provider}` marker here: not yet arrived (gossip may deliver a tool or capability first), or never (an older provider) | the gateway, before dispatch | a door that **chooses** its provider (`/mcp`, the grant door, `/a2a`, the LLM doors, the reason router's client routes) passes it over and, with none left, answers its own "no provider" (`-32601 tool not found`, `skill not found`, `404 no_provider`, with `data.reason` `provider_not_promised`), counted on `/stats` as `providers_passed_over_unpromised` by door — #802, `deprecations.md` §115; a **named** target (`/gateway/rpc/call`, `/gateway/overlay/emit_reliable`, `rpc_call_as`) is `-32021` / HTTP `412` `provider_without_caller_context`, naming the provider; `/gateway/scatter` lists such targets under `refused` |

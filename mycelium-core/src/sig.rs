@@ -75,7 +75,7 @@ use std::fmt;
 use std::marker::PhantomData;
 
 /// What every message signed here begins with, whatever the version of the format.
-/// [`is_enveloped`] is the test a function that signs raw bytes makes before it signs them.
+/// [`is_enveloped`] is the test for it.
 pub const PREFIX_FAMILY: &[u8] = b"mycelium/sig/";
 const PREFIX: &[u8; 16] = b"mycelium/sig/v3\0";
 const KEY_PREFIX: &[u8; 16] = b"mycelium/key/v3\0";
@@ -101,8 +101,8 @@ const MAX_CARRIED: usize = HEADER + 2 * ML_DSA_65_SIG;
 /// How many keys that fit the hint [`verify`] tries: the cap on a node's kept keys.
 pub const MAX_KEYS_TRIED: usize = 16;
 
-/// Does `msg` begin as a message of this module's format does? A function that signs bytes it is given refuses such a
-/// message, so that it can never produce a signature this module would accept.
+/// Does `msg` begin as a message of this module's format does? For an application that signs bytes it is given with a key of its own, which
+/// refuses such a message, so that it can never produce a signature this module would accept. This library has no such function.
 pub fn is_enveloped(msg: &[u8]) -> bool {
     msg.starts_with(PREFIX_FAMILY)
 }
@@ -811,6 +811,22 @@ impl Signature {
         let mut hint = [0; HINT];
         hint.copy_from_slice(&carried[1..HEADER]);
         Ok(Signature { suite, hint, bytes: carried[HEADER..].to_vec() })
+    }
+
+    /// The suite it says it is of.
+    pub fn suite(&self) -> Suite {
+        self.suite
+    }
+
+    /// Whether it is as long as a signature of its suite is. [`from_bytes`](Self::from_bytes) does not look, and [`verify`] does: this is
+    /// for a reader that keeps one which it does not verify.
+    pub fn is_whole(&self) -> bool {
+        match self.suite {
+            Suite::Ed25519 => self.bytes.len() == 64,
+            // DER: two numbers of up to 33 bytes.
+            Suite::P256 => (8..=72).contains(&self.bytes.len()),
+            Suite::Pair => self.bytes.len() == 64 + ML_DSA_65_SIG,
+        }
     }
 
     /// The carried bytes.

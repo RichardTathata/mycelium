@@ -3,6 +3,7 @@
 # Recorded flow traces for the docs site: CI records them at build time and never commits them
 # (docs/examples/traces/FORMAT.md). The format document beside them stays tracked.
 docs/examples/traces/*.jsonl
+docs/examples/traces/.*.tmp
 .DS_Store
 
 # Internal strategy docs (private — go-to-market, compliance, v30 integration, …)
@@ -40,3 +41,8 @@ docs/publications/**/*.pdf
 docs/publications/paper2a/main.html
 .pytest_cache/
 *.egg-info/
+
+# The documentation site: scripts/build-docs-site.py
+/.docs-stage/
+/site/
+/site-mkdocs/

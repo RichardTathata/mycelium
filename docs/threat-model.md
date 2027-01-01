@@ -32,7 +32,7 @@ here ship under the `tls` and `compliance` features unless noted.
 | **Node identity keys** | Ed25519 signing key (`tls`), on disk | Compromise lets an attacker impersonate a node: forge signed KV writes, role claims, audit records, consensus votes. |
 | **Publisher and reviewer keys** | key pairs in the publisher's and the reviewer's secret stores, on no node | A publisher's key decides what installs in the namespaces it is bound to; a reviewer's, which proposals load for real. |
 | **Audit trail** | `sys/audit/{node}/{seq}` | The tamper-evidence record. An attacker wants to edit history without detection. |
-| **Role/clearance claims** | `sys/role/{node}` | Authorization input; forging one would grant access. |
+| **Role/clearance claims** | `sys/role/{node}` | Authorization input. Nobody can forge another node's, and each node [gives itself its own](guide/09-security.md#a-role-is-self-declared). |
 | **Outbound reach** | network egress | A compromised node with open egress is the data-exfiltration vector. |
 
 The L1/L2/L3 **clearance** model (WS1) reflects that these are not uniform: an
@@ -57,10 +57,8 @@ An attacker who controls one node process (RCE, stolen host) gains:
   2.32.0 (post-360 plan row F) KV `SignedData` is signed under `mycelium.kv/update/1` too, and the
   2.32.0 allowance for bare identity proofs and consensus signatures is closed; a bare KV signature was
   accepted for one release, counted (`deprecations.md` §35), and since row F2 is refused at every
-  verifier. Role claims, audit records and revocation
-  events (`src/agent/revocation.rs`) are still
-  signed over untagged canonical bytes — a residual recorded in `docs/operations/what-is-proven.md`;
-  none can begin with another domain's tag, so the tagged verifiers stay closed to them.
+  verifier. Audit records and the end of a key are signed in the signing envelope too. **Role claims are not:** they are signed over
+  untagged canonical bytes, which cannot begin with another domain's tag, so the tagged verifiers stay closed to them.
 - **Cannot gossip a write *as another member*: a signed frame's signer must be its sender** (row F,
   #611's review). A `SignedData` frame is verified against its `signer`'s key and dropped when `signer`
   is not the update's `sender` (`kv_signer_mismatch`), so a member's own valid signature no longer
@@ -122,8 +120,9 @@ peer can inject KV entries (bounded by LWW timestamps), claim any NodeId in a
 
 *Mitigations:* `tls` makes the domain cryptographically closed — mTLS on every
 connection (cluster-CA-signed certs), so a node without the shared CA cannot
-join; signed consensus payloads and signed KV writes (`SignedData`)
-make undetected mutation require a node's private key.
+join; consensus messages and live KV writes (`SignedData`) are signed by the node that sends them. That does not make the store
+tamper-proof against a member: an entry that arrives through anti-entropy carries no author and no signature
+([Boundary A](#boundary-a--a-single-compromised-node)). Only a record that is signed in itself and checked at read resists that.
 
 *Residual:* a valid cluster member is trusted to gossip; mTLS authenticates
 *membership*, not *intent*. RBAC (WS1) constrains what a member may *assert/serve*;
@@ -138,6 +137,8 @@ A signature shows which key signed a record and not when. So a thief's records a
 |---|---|---|
 | a record or a checkpoint written with an old key, with any date | it stands only if the node's current key links it, or a reader saw it while the key was good | a reader that holds neither says `not_linked`: it does not call it forged |
 | a false history written with the stolen current key | once the key is called stolen, what no reader saw five minutes before the stated time does not stand on what was seen | until it is called stolen, it reads as the node's own; the node's word for the records of its last ten minutes (`own_word`) is worthless if the thief had the node too |
+| members that choose their names to be a stream's witnesses, and lie or say nothing | a note stands behind nothing the node's key did not sign, and makes no conflict; where fewer than three have noted, the next members do | with a key stolen from the node **and** one lying witness a forged record reads `witnessed`: the answer says how many witnesses there are, and who |
+| an evidence file with the end, a revocation or a note left out | the report says that no file can show it | a second file from another node, compared by hand |
 | a second branch beside the true one | both have support: `conflict`, and nobody chooses | a member that saw neither branch before sees one history |
 | a checkpoint that makes a node delete its records | a node prunes only to a checkpoint it made and remembers | — |
 | records an old key signed, put on top of the node's log or in the slots of its newest records, for it to link at its restart | it takes on only what its current key links, or what it wrote down that it sealed | after a crash and a new key at once, the node's own last ten minutes read `not_linked` too |
@@ -405,8 +406,9 @@ embedding process it also holds the member's key (Boundary A, once per agent).
     `verify_chain` proves that a stream is internally consistent, not that it is the stream peers first received.
     A member that saw the first history detects a second one: both have support, and the stream reads `conflict` there (`src/agent/audit_history.rs`). One that
     came later does not, and no member can show another what it saw. `sys/audit/{node}/…` is the
-    holder's own namespace, so the `sys/` tripwire does not fire. Separately, the chain proves that no record was
-    removed, not that every act was recorded. An act done off the substrate leaves no record at all.
+    holder's own namespace, so the `sys/` tripwire does not fire. Separately, the chain shows a record that was removed from
+    its middle. It does not show that the newest ones are missing: only a reader that saw them, or a copy outside the fleet, does. Nor does
+    it show that every act was recorded. An act done off the substrate leaves no record at all.
   - **A pooled map.** Boundary A's worst single-node outcome, reading the replicated twin state, is multiplied: the
     population holds the union of what reached each member, and the fabric lets members with different clearances
     share what each holds.
@@ -414,8 +416,9 @@ embedding process it also holds the member's key (Boundary A, once per agent).
     Per-partner budgets are consumer-side only (plan §6.7, the RA slice; open). *Mitigated for a declared population:
     H6, in force below.*
 - *Mitigations in force:*
-  - **Attribution.** Every act *on the substrate* is signed by a member key, and mTLS admission names the population.
-    Collusion on the substrate is attributable even where it is not preventable.
+  - **Attribution, in part.** mTLS admission names the population. Live KV writes, consensus messages, calls in an envelope and audit
+    records are signed by a member key, and so attributable even where they are not preventable. Signals, other calls and entries that
+    arrive through anti-entropy are not signed.
   - **Observability by membership.** The boundary controls acting, not receiving, so an observer member with
     `mesh:read` receives the population's coordination as it happens. This is the substrate's strongest property
     against H. It holds only for coordination that uses the substrate, and only for a reader that looks.
@@ -640,7 +643,7 @@ leader, a single writer, anything a second holder would corrupt:
 | `use_trust_slices` | optional | the electorate's member set is the vote filter; a declared slice only narrows it. Before P2 this row required identical `declare_trust` sets on every voter — node identities as the electorate's name |
 | `count_opaque_as_absent` | `false` (ignored for an electorate group) | a partition that reads as "everyone else is opaque" must not become a smaller quorum; on an electorate group the engine does not reduce the quorum for opacity |
 | membership | **fixed at genesis**; changed only by a **migration** that terminates — declare the successor naming the group, retire the group into it (closing it), complete the carry (`docs/design/consensus-electorate.md` §8.3) | the governor and the emergent watcher do not move an electorate group, and a changed roster is refused. The successor decides nothing until the retirement is visible, nothing outside the carried slots until the completion, and after it anything without the predecessor; every value possibly chosen in the retired group is carried (its manifest majority intersects every majority that chose one). A dead member lowers the group's fault tolerance for good; a lost majority stops the group and cannot migrate — size the electorate for its lifetime's failures, or migrate it while it has its majority |
-| a member that goes down | **restored with its persistence directory at its latest state, or retired onto the removal ledger — never reissued over an empty or older store** | a member's promises and acceptances are durable on its own disk (`sys/consensus-accepted/{node}/{slot}` — fsynced before the answer leaves since 2.32.0, read back by `prewarm_accepted` once at start; a peer's gossiped copy reaches the store later, not the running acceptor), **so an electorate member must configure `[persistence]`** — and is refused the electorate by name without it (`PersistenceRequired`, at every door). An acceptor under the old `NodeId` with an empty or older store could promise below what it promised and forget what it accepted, and a quorum counting it decide a **second value** — the safety break; that is **detected, not prevented**: a member of a decided electorate holding no record for its genesis is warned once, and a peer's copy of the node's own record arriving with a promise or acceptance above its memory **withholds the slot until the next start** and writes the merged record to the node's own key so that start reads it (`src/agent/acceptor_guard.rs`; the limit — the copy must arrive, and before the node answers a higher ballot — in the [design record §8.5](design/consensus-electorate.md)). The same tripwire is reachable by a forgery: a peer that writes a copy of this node's own record with a higher ballot withholds that one slot at once (liveness, one slot, within the trusted-domain model — the write is a `sys/` namespace violation, counted, and the node stops answering rather than contradicting itself). Removal is monotonic and enforced by `NodeId` at the connection, so removing first forecloses the restore ([design record §8.3](design/consensus-electorate.md#83-changing-an-electorates-members-is-not-built-in-this-release)) |
+| a member that goes down | **restored with its persistence directory at its latest state, or retired onto the removal ledger — never reissued over an empty or older store** | a member's promises and acceptances are durable on its own disk (`sys/consensus-accepted/{node}/{slot}` — fsynced before the answer leaves, read back by `prewarm_accepted` once at start; a peer's gossiped copy reaches the store later, not the running acceptor), **so an electorate member must configure `[persistence]`** — and is refused the electorate by name without it (`PersistenceRequired`, at every door). An acceptor under the old `NodeId` with an empty or older store could promise below what it promised and forget what it accepted, and a quorum counting it decide a **second value** — the safety break; that is **detected, not prevented**: a member of a decided electorate holding no record for its genesis is warned once, and a peer's copy of the node's own record arriving with a promise or acceptance above its memory **withholds the slot until the next start** and writes the merged record to the node's own key so that start reads it (`src/agent/acceptor_guard.rs`; the limit — the copy must arrive, and before the node answers a higher ballot — in the [design record §8.5](design/consensus-electorate.md)). The same tripwire is reachable by a forgery: a peer that writes a copy of this node's own record with a higher ballot withholds that one slot at once (liveness, one slot, within the trusted-domain model — the write is a `sys/` namespace violation, counted, and the node stops answering rather than contradicting itself). Removal is monotonic and enforced by `NodeId` at the connection, so removing first forecloses the restore ([design record §8.3](design/consensus-electorate.md#83-changing-an-electorates-members-is-a-migration--close-enumerate-carry-complete--and-why-it-is-safe)) |
 | a lost majority | **stops the group**; its repair is a **disaster-recovery procedure that is not built** | ordinary consensus cannot authorise its own repair — a minority cannot know what the majority decided. What it would take (an operator-forced genesis from the survivors' durable records, with the possibly-lost decisions stated) is named in [what-is-proven.md](operations/what-is-proven.md), not shipped |
 | the effect | fenced **at the resource** with the commit's token | winning is not the grant; exclusivity is enforced by refusing a stale token |
 

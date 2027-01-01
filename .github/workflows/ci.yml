@@ -55,6 +55,19 @@ jobs:
       - run: python3 scripts/test-check-no-history.py
       - run: python3 scripts/test-check-materials.py
       - run: python3 scripts/test-check-front-doors.py
+      # The documentation site, as far as it needs no package, browser or recording (docs-site.yml has the rest):
+      # every link and anchor of its pages, the code quoted on them, the pages' shape, the map of the refresh, the
+      # scenes' names, and the player, renderer and figures (Node is on the runner).
+      - run: python3 scripts/build-docs-site.py --stage-only --base HEAD^1
+      - run: python3 scripts/sync-snippets.py --check
+      - run: python3 scripts/check-example-pages.py --base HEAD^1
+      - run: python3 scripts/check-coverage-map.py --base HEAD^1 --summary
+      - run: python3 scripts/check-scene-names.py
+      - run: python3 scripts/test-check-scene-names.py
+      - run: node scripts/scene-to-mermaid.mjs --check
+      - run: node docs/assets/viz/generic.test.mjs
+      - run: node docs/assets/flow-player.test.mjs
+      - run: python3 scripts/test-docs-site-gates.py
       - run: python3 scripts/test-check-feature-pages.py
       - run: python3 scripts/check-lock-order.py
       - run: python3 scripts/test-check-lock-order.py
@@ -262,6 +275,10 @@ jobs:
       - run: cargo test --features tls,a2a,provisional-consent-grade --test '*'
       # `mycelium identity revoke` against a node: its route is there under `compliance`, which the line above lacks.
       - run: cargo test --features compliance --test cli_json --test dev_consent_cli
+      # `mycelium audit verify` with the network and the fleet's directories taken away. The runner's kernel refuses an unprivileged
+      # user namespace by default, which the test needs to have no network; with the variable set it fails where it cannot.
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: AUDIT_OFFLINE_REQUIRED=1 cargo test --features compliance --test audit_offline
       # The skillrunner binary's unit tests and the crate's doctests ran in no step until 2026-10-06 — one
       # doctest (`lock_service`'s `with_lock`) had stopped compiling. `check-test-inventory.py` found both.
       - run: cargo test --features tls,a2a,provisional-consent-grade --bins
@@ -1051,7 +1068,8 @@ jobs:
           # X4: the run's records as one chain from the id the scaffold's call carries — the permitted call and the
           # refused one, decided at the provider, each captured; the reader says what the files are.
           "$BIN" explain --correlation run-1 data/evidence.log data/decisions.jsonl | tee chain.log
-          grep -q 'journal: ' chain.log && grep -q 'trace: ' chain.log
+          grep -q 'journal: ' chain.log
+          grep -q 'trace: ' chain.log
           grep -q '\[captured\] journal decided' chain.log
           grep -q 'correlation=run-1' chain.log
           n=$(grep -c '^\[captured\]' chain.log); [ "$n" -ge 2 ] || { echo "expected at least two captured records, got $n"; exit 1; }
@@ -1213,10 +1231,15 @@ jobs:
           NODE_BIN="$CARGO_TARGET_DIR/debug/two-domains"
           trap 'bash fleet.sh stop || true; for f in data/*.log; do echo "--- $f"; tail -n 30 "$f"; done' EXIT
           bash fleet.sh setup
-          test -s exchange/foodbank-gw.pin && test -s exchange/kitchen-gw.pin && test -s exchange/kitchen.example.pub
+          sleep 1; bash fleet.sh renew | tee renew.log; test "$(grep -c ', until ' renew.log)" = 4   # the yearly step; the fleet below runs on what it made
+          test -s exchange/foodbank-gw.pin
+          test -s exchange/kitchen-gw.pin
+          test -s exchange/kitchen.example.pub
           # No node directory holds a CA key, or another node's key; every key, seed and token file is owner-only.
           for n in foodbank-gw foodbank-1 kitchen-gw kitchen-1; do
-            test "$(ls certs/$n | grep -c 'key.pem')" = 1 && ! test -e "certs/$n/ca-key.pem"
+            # An `if` each: a command behind `!`, or before `&&`, never ends the step.
+            if [ "$(ls certs/$n | grep -c 'key.pem')" != 1 ]; then echo "certs/$n holds another key than its own"; ls certs/$n; exit 1; fi
+            if [ -e "certs/$n/ca-key.pem" ]; then echo "certs/$n holds a CA's key"; exit 1; fi
           done
           for f in ca/*/ca-key.pem certs/*/*.key.pem secrets/*; do
             test "$(stat -c %a "$f")" = 600 || { echo "$f is $(stat -c %a "$f"), not 600"; exit 1; }
@@ -1279,9 +1302,11 @@ jobs:
           # The README's last lines: a wrong pin, and the kitchen's gateway refuses to talk to the partner at all.
           printf '%064d' 0 > exchange/foodbank-gw.pin && bash fleet.sh start-all
           if bash fleet.sh connect kitchen-gw | tee pin.log; then echo "connected under a wrong pin"; exit 1; fi
-          grep -q 'presented an unpinned key' pin.log && grep -q '"sent":false' pin.log
+          grep -q 'presented an unpinned key' pin.log
+          grep -q '"sent":false' pin.log
           if bash fleet.sh call kitchen-gw pantry/stock | tee pin-call.log; then echo "called under a wrong pin"; exit 1; fi
-          grep -q '"error":"link"' pin-call.log && grep -q '"sent":false' pin-call.log
+          grep -q '"error":"link"' pin-call.log
+          grep -q '"sent":false' pin-call.log
           # The README's restore: the pin from the food bank gateway's certificate, and the call goes through again.
           bash fleet.sh stop kitchen-gw && "$BIN" tls pin certs/foodbank-gw/*.cert.pem > exchange/foodbank-gw.pin
           bash fleet.sh start kitchen-gw && bash fleet.sh connect kitchen-gw && bash fleet.sh call kitchen-gw pantry/stock | grep -q '^200 '
@@ -1835,6 +1860,7 @@ jobs:
           python3 scripts/test-check-front-doors.py --list
           python3 scripts/test-check-feature-pages.py --list
           python3 scripts/test-check-no-history.py --list
+          python3 scripts/test-docs-site-gates.py --list
           python3 scripts/test-check-lock-order.py --list
           python3 scripts/test-check-identifiers.py --list
           python3 scripts/test-ci-test-coverage.py --list
@@ -1938,7 +1964,7 @@ jobs:
           python-version: '3.12'
       - run: pip install ./mycelium-py ./strands-session-mycelium cryptography httpx
       # Warnings, and the mesh's "No writer for …; frame dropped" (debug in the agent's tasks), in each node's log (#990).
-      - run: python examples/strands_fleet/run_demo.py
+      - run: echo "@@case@@ examples::strands_fleet_node" && python examples/strands_fleet/run_demo.py
         env:
           RUST_LOG: warn,mycelium::agent::tasks=debug
 
@@ -1976,7 +2002,7 @@ jobs:
       - run: ./target/debug/examples/eve_fleet_node ca-init "$RUNNER_TEMP/eve-ca"
       # RUST_LOG: warnings, and the mesh's "No writer for …; frame dropped" (debug in the agent's tasks), in each node's
       # log, which the driver prints on a failure with each node's /stats drop counters (#990).
-      - run: node examples/eve_weather/run_demo.mjs | tee "$RUNNER_TEMP/eve-fleet.log"
+      - run: echo "@@case@@ examples::eve_fleet_node" && node examples/eve_weather/run_demo.mjs | tee "$RUNNER_TEMP/eve-fleet.log"
         env:
           EVE_FLEET_CA: ${{ runner.temp }}/eve-ca
           RUST_LOG: warn,mycelium::agent::tasks=debug
@@ -2074,4 +2100,7 @@ jobs:
       # step fails too, so a missing test is reported beside the coverage finding.
       - if: success() || failure()
         run: python3 scripts/check-feature-pages.py --executed "$RUNNER_TEMP/job-logs"
+      # What an example page says a program prints is what it printed in this run.
+      - if: success() || failure()
+        run: python3 scripts/check-example-pages.py --executed "$RUNNER_TEMP/job-logs"
 
