@@ -118,8 +118,16 @@ async fn a_renewed_node_is_trusted_when_its_old_certificate_ends() {
     assert!(arrived, "and the new one is published at the start");
 }
 
+/// The session `from` holds to `to`: its writer, and how many connections that has made. `None` while it has none.
+fn session(from: &GossipAgent, to: &NodeId) -> Option<(usize, u64)> {
+    let writers = from.peer_writers.pin();
+    let e = writers.get(to).filter(|e| e.connected.load(std::sync::atomic::Ordering::Acquire))?;
+    Some((Arc::as_ptr(&e.link) as usize, e.link.connections_made()))
+}
+
 /// **A running node takes a renewed certificate without a restart**: it presents it, publishes it, and is trusted past the end of
-/// the old one, with the key it had. A file cut short, and one of another key, change nothing.
+/// the old one, with the key it had. Neither of the two sessions with its peer ends: the writers are the same, and made no second
+/// connection. A file cut short, and one of another key, change nothing.
 ///
 /// Seen failing first: nothing but a start read the file.
 #[tokio::test]
@@ -130,8 +138,11 @@ async fn a_running_node_takes_a_renewed_certificate_and_no_other() {
     let port = alloc_port();
     let node = NodeId::new("127.0.0.1", port).unwrap();
     let now = wall_now_ms();
-    let (_, n) = started(config(port, issued(&ca, &own, &node, now + HOUR), vec![ib], None)).await;
+    let (_, n) = started(config(port, issued(&ca, &own, &node, now + HOUR), vec![ib.clone()], None)).await;
     let known = within(20, || trusts(&b, &n)).await;
+    let sessions = || Some((session(&n, &ib)?, session(&b, &node)?));
+    let both = within(20, || sessions().is_some()).await;
+    let before = sessions();
     let (key, tls) = (n.identity_public_key().unwrap(), Arc::clone(n.task_ctx.tls.get().unwrap()));
     let was = tls.node_record();
     let file = own.join("node.cert.pem");
@@ -152,7 +163,6 @@ async fn a_running_node_takes_a_renewed_certificate_and_no_other() {
     std::fs::write(&file, &whole).unwrap();
     let same = renewal::take_renewed(&n.task_ctx);
     renew(&ca, &own, &node, now + 365 * DAY);
-    let peers = n.peers().len();
     renewal::round(&n.task_ctx);
     let taken = tls.node_record();
     let shown = NodeRecord::parse(&taken).map(|r| r.cert.to_vec()).ok() == Some(tls.node_cert_der());
@@ -169,18 +179,18 @@ async fn a_running_node_takes_a_renewed_certificate_and_no_other() {
     let _ = write;
     step(0);
     let wrote = within(10, || b.kv().get("renewed/write").is_some()).await;
-    let connected = n.peers().len();
+    let now_held = sessions();
     n.shutdown().await;
     b.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(known, "setup");
+    assert!(known && both, "setup: {known} {both}");
     assert!(cut.is_err() && alone.is_err() && foreign.as_ref().is_err_and(|e| e.to_string().contains("restart the node")), "{cut:?} {alone:?} {foreign:?}");
     assert!(unchanged, "CHANGED by a file it refused");
     assert_eq!(same.unwrap(), None);
     assert!(taken != was && shown, "NOT TAKEN: the renewed certificate");
     assert_eq!(tls.verifying_key_bytes(), key);
     assert!(arrived && after, "published {arrived}, trusted past the old end {after}");
-    assert!(wrote && connected == peers, "and its sessions go on: {wrote} {peers} {connected}");
+    assert!(wrote && now_held == before, "and its sessions go on: {wrote} {before:?} {now_held:?}");
     assert_eq!(again.unwrap(), None, "taken once");
     assert!(sooner.unwrap().is_none() && kept, "TAKEN: one that ends sooner");
 }
