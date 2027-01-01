@@ -10,15 +10,15 @@
 #
 # USAGE
 #   verify-release-attestation.sh files <dir> <version>
-#     <dir> must hold exactly the three tarballs, SHA256SUMS and mycelium-<version>.sigstore.json, each a regular
-#     file (not a symlink, not a directory); anything else fails, dotfiles included. Each tarball and SHA256SUMS is
+#     <dir> must hold exactly the three tarballs, seeds-lookup.wasm, SHA256SUMS and mycelium-<version>.sigstore.json, each a regular
+#     file (not a symlink, not a directory); anything else fails, dotfiles included. Each of them but the bundle is
 #     verified twice: against the attestations GitHub stores for the repository, and against the bundle the Release
 #     carries for offline checks.
 #   verify-release-attestation.sh image <bundle-file> <image>@sha256:<digest>
 #     The image, verified against GitHub's store, against the copy pushed to the registry (--bundle-from-oci) and
 #     against <bundle-file>.
 #   verify-release-attestation.sh assets <dir> <version>
-#     Run in the step that uploads, before it uploads: <dir> must hold exactly the four files and the four bundles
+#     Run in the step that uploads, before it uploads: <dir> must hold exactly the five files and the four bundles
 #     (the files' and the amd64, arm64 and index images'), each a regular file, and SHA256SUMS must match. No network.
 #
 # THE IDENTITY each verification pins (from the workflow's own environment, so a dry run pins its own ref):
@@ -54,10 +54,14 @@ exact_set() { # <dir> <name>…
   done
   shopt -u dotglob nullglob
 }
-assets_of() { # <version>: the three tarballs and SHA256SUMS
-  echo "mycelium-$1-linux-x86_64.tar.gz mycelium-$1-linux-aarch64.tar.gz mycelium-$1-macos-aarch64.tar.gz SHA256SUMS"
+assets_of() { # <version>: the three tarballs, the first example's sample component and SHA256SUMS
+  echo "mycelium-$1-linux-x86_64.tar.gz mycelium-$1-linux-aarch64.tar.gz mycelium-$1-macos-aarch64.tar.gz seeds-lookup.wasm SHA256SUMS"
 }
-sums_match() { (cd "$1" && sha256sum -c --strict SHA256SUMS) || die "SHA256SUMS does not match the tarballs"; }
+sums_match() {
+  # Every file has its line: one that has none is published with a sum nobody can check.
+  local f; for f in "$1"/*.tar.gz "$1"/*.wasm; do grep -q " [ *]${f##*/}\$" "$1/SHA256SUMS" || die "SHA256SUMS has no line for ${f##*/}"; done
+  (cd "$1" && sha256sum -c --strict SHA256SUMS) || die "SHA256SUMS does not match the files"
+}
 
 mode=${1:-}
 if [ "$mode" = --self-test ]; then
@@ -67,7 +71,8 @@ if [ "$mode" = --self-test ]; then
   mk() { # <name>: a clean upload set with matching sums
     local d="$tmp/$1"; mkdir -p "$d"
     local f; for f in linux-x86_64 linux-aarch64 macos-aarch64; do echo "$f" > "$d/mycelium-$v-$f.tar.gz"; done
-    (cd "$d" && sha256sum mycelium-*.tar.gz > SHA256SUMS)
+    echo sample > "$d/seeds-lookup.wasm"
+    (cd "$d" && sha256sum mycelium-*.tar.gz seeds-lookup.wasm > SHA256SUMS)
     for f in "" -image-amd64 -image-arm64 -image-index; do echo '{}' > "$d/mycelium-$v$f.sigstore.json"; done
     echo "$d"
   }
@@ -85,6 +90,9 @@ if [ "$mode" = --self-test ]; then
   d=$(mk missing); rm "$d/mycelium-$v-image-arm64.sigstore.json"; expect fail "a missing bundle" "$d"
   d=$(mk empty); : > "$d/mycelium-$v.sigstore.json"; expect fail "an empty bundle" "$d"
   d=$(mk tampered); echo tampered >> "$d/mycelium-$v-linux-x86_64.tar.gz"; expect fail "a tarball that does not match SHA256SUMS" "$d"
+  d=$(mk nosample); rm "$d/seeds-lookup.wasm"; expect fail "a missing sample component" "$d"
+  d=$(mk othersample); echo other > "$d/seeds-lookup.wasm"; expect fail "a sample component that does not match SHA256SUMS" "$d"
+  d=$(mk unsummed); (cd "$d" && sha256sum mycelium-*.tar.gz > SHA256SUMS); expect fail "a sample component SHA256SUMS does not name" "$d"
   echo "self-test: $ok as expected, $bad missed"
   [ "$bad" -eq 0 ]
   exit
@@ -96,7 +104,7 @@ if [ "$mode" = assets ]; then
     "mycelium-$version-image-amd64.sigstore.json" "mycelium-$version-image-arm64.sigstore.json" \
     "mycelium-$version-image-index.sigstore.json"
   sums_match "$dir"
-  echo "the upload set is exactly the four files and the four bundles"
+  echo "the upload set is exactly the five files and the four bundles"
   exit 0
 fi
 

@@ -251,9 +251,9 @@ re-triggers the workflow on the corrected ref.
 **Pushing the tag starts `.github/workflows/release.yml`** (adopter-surface X0). It refuses a tag whose version differs
 from `Cargo.toml`'s (step 4 before step 7), builds the three binaries for Linux x86_64 and aarch64 and macOS aarch64,
 smokes each Linux tarball in a clean container with no toolchain (`mycelium --version` must print the tag's version),
-**attests each tarball, `SHA256SUMS`, the image index and both per-architecture images** (GitHub artifact attestations:
+**attests each tarball, `seeds-lookup.wasm` (the first example's component, unsigned: its reader signs it), `SHA256SUMS`, the image index and both per-architecture images** (GitHub artifact attestations:
 Sigstore keyless, SLSA v1 provenance, in the public Rekor log; security-operations SO3) and **verifies every
-attestation before it attaches anything or moves `latest`**, attaches the tarballs, `SHA256SUMS` and the Sigstore
+attestation before it attaches anything or moves `latest`**, attaches the tarballs, the component, `SHA256SUMS` and the Sigstore
 bundles to the tag's Release — **creating the Release from the annotated tag's message if step 8 has not run yet** —
 and tags `ghcr.io/richardtathata/mycelium:NEW` (the image tag has no `v`), then `:latest` (only for the highest
 version, below), each by digest once the image verifies (the index first sits under a staging tag, `sha-<commit>`). It publishes only from a **push** of the
@@ -327,7 +327,7 @@ The **annotated tag message is the release body** — it was written for this, a
 release was cut, and re-summarising it later produces a second account that can drift from the
 first. Since X0 the workflow creates the Release itself when this step has not, from the same tag message, so
 running this step after the workflow answers *release already exists*; then this step is only the check that the
-assets are attached: `gh release view vNEW --json assets --jq '.assets[].name'` must list three tarballs,
+assets are attached: `gh release view vNEW --json assets --jq '.assets[].name'` must list three tarballs, `seeds-lookup.wasm`,
 `SHA256SUMS`, `mycelium-NEW.sigstore.json` and the three `mycelium-NEW-image-{amd64,arm64,index}.sigstore.json`. **The image's visibility:** a package created by a workflow's `GITHUB_TOKEN` inherits the visibility and
 permissions model of the repository the workflow runs in (GitHub's *Publishing and installing a package with GitHub
 Actions*), so the package created on v2.37.0's push is public, as this repository is; the image's

@@ -47,11 +47,11 @@ THE RULES (each failure names its rule)
                chained to it, and the script is named nowhere else; a step that verifies files or images runs only
                `set -euo pipefail`, `cp "$BUNDLE_…" "bundle/mycelium-$VERSION….sigstore.json"` and verification lines
                (no `exit`, no `if`); every `actions/attest` is followed in its job by the matching verification. The
-               files attestation's subjects are exactly the tarballs and `SHA256SUMS`; the three image attestations
+               files attestation's subjects are exactly the tarballs, `seeds-lookup.wasm` and `SHA256SUMS`; the three image attestations
                are `attest-amd64`, `attest-arm64`, `attest-index`, each of its own digest; the image verification
                names the amd64, arm64 and index digests once each, each with its own bundle, each from its own step's
                output.
-  upload       `gh release create` names no asset; `gh release upload` names exactly the three verified globs, after
+  upload       `gh release create` names no asset; `gh release upload` names exactly the four verified globs, after
                `… assets` in the same step and after the files' and every image's verification; nothing else
                publishes (gh release and imagetools only in `publish`; `buildx build` only in `linux`; a push —
                `push=true`, `--push`, `type=registry` — only in `linux`, and only by digest, with no tag).
@@ -127,7 +127,7 @@ DRY = "needs.version.outputs.dry_run == 'false'"
 # Where each condition may stand: (job, level) -> allowed `if:` values. A job or step not listed has none.
 CONDITIONS = {("publish", "job"): {DRY}, ("linux", "step"): {DRY},
               ("bundle", "step"): {"env.ATTEST == 'true'", "env.ATTEST != 'true'"}}
-UPLOADABLE = {"bundle/mycelium-*.tar.gz", "bundle/SHA256SUMS", "bundle/*.sigstore.json"}
+UPLOADABLE = {"bundle/mycelium-*.tar.gz", "bundle/seeds-lookup.wasm", "bundle/SHA256SUMS", "bundle/*.sigstore.json"}
 VERIFY = re.compile(r'^scripts/verify-release-attestation\.sh (files|image|assets) [^|;&]+$')
 FORBIDDEN = [(r"\|\|\s*(true|:)(\s|$)", "a failure swallowed by `|| true`"), (r"\bset\s+\+e\b", "`set +e`"),
              (r"\bcurl\b", "curl"), (r"\bwget\b", "wget"), (r"\bgh\s+api\b", "`gh api`"),
@@ -149,7 +149,7 @@ ANCESTRY = ["for b in $(git for-each-ref --format='%(refname)' refs/remotes/orig
 # A step that verifies files or images runs these lines and nothing else (no `exit`, no `if`, no other command).
 VERIFY_STEP_LINE = re.compile(r'^(set -euo pipefail|cp "\$BUNDLE_(PATH|AMD64|ARM64|INDEX)" '
                               r'"bundle/mycelium-\$VERSION(-image-(amd64|arm64|index))?\.sigstore\.json")$')
-FILES_SUBJECTS = ["bundle/mycelium-*.tar.gz", "bundle/SHA256SUMS"]
+FILES_SUBJECTS = ["bundle/mycelium-*.tar.gz", "bundle/seeds-lookup.wasm", "bundle/SHA256SUMS"]
 ARCHES = ("amd64", "arm64", "index")
 # The image verification: each bundle copied from its own attestation, verified against its own digest, once each.
 IMAGE_ENV = {**{f"BUNDLE_{a.upper()}": f"${{{{ steps.attest-{a}.outputs.bundle-path }}}}" for a in ARCHES},
