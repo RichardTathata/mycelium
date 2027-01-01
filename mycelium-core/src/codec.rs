@@ -248,10 +248,13 @@ pub fn encode_wire(b: &mut BytesMut, msg: &WireMessage) {
             put_len(b, entries.len());
             for e in entries { put_sync_entry(b, e); }
         }
-        WireMessage::Signal { ttl, nonce, sender, scope, kind, payload, hlc_seq } => {
+        WireMessage::Signal { ttl, nonce, from, to, sender, scope, kind, payload, hlc_seq } => {
             put_u32(b, 4);
             b.put_u8(*ttl);
             put_u64(b, *nonce);
+            // At a fixed place, so that the shard can name a frame it floods without encoding it again (`framing::SIGNAL_TO_OFFSET`).
+            put_u64(b, *from);
+            put_u64(b, *to);
             put_node_id(b, sender);
             put_scope(b, scope);
             put_str(b, kind);
@@ -310,6 +313,8 @@ pub fn decode_wire(buf: &[u8]) -> Result<WireMessage, CodecError> {
         4 => {
             let ttl = r.u8()?;
             let nonce = r.u64()?;
+            let from = r.u64()?;
+            let to = r.u64()?;
             let sender = get_node_id(&mut r)?;
             let scope = get_scope(&mut r)?;
             let kind = r.arc_str()?;
@@ -319,7 +324,7 @@ pub fn decode_wire(buf: &[u8]) -> Result<WireMessage, CodecError> {
                 1 => Some(r.u64()?),
                 _ => return Err(CodecError("invalid Option tag")),
             };
-            WireMessage::Signal { ttl, nonce, sender, scope, kind, payload, hlc_seq }
+            WireMessage::Signal { ttl, nonce, from, to, sender, scope, kind, payload, hlc_seq }
         }
         5 => {
             let update = get_update(&mut r)?;
@@ -361,13 +366,13 @@ mod tests {
                 SyncEntry { key: Arc::from("k1"), value: Bytes::from_static(b"v1"), timestamp: 5, is_tombstone: false },
                 SyncEntry { key: Arc::from("k2"), value: Bytes::new(), timestamp: 6, is_tombstone: true },
             ] },
-            WireMessage::Signal { ttl: 3, nonce: 1, sender: nid(7000), scope: SignalScope::Cluster,
+            WireMessage::Signal { ttl: 3, nonce: 1, from: 0x1122334455667788, to: 0, sender: nid(7000), scope: SignalScope::Cluster,
                 kind: Arc::from("sys.x"), payload: Bytes::from_static(b"p"), hlc_seq: None },
-            WireMessage::Signal { ttl: 4, nonce: 2, sender: nid(7000), scope: SignalScope::Group(Arc::from("g")),
+            WireMessage::Signal { ttl: 4, nonce: 2, from: 0x1122334455667788, to: 0, sender: nid(7000), scope: SignalScope::Group(Arc::from("g")),
                 kind: Arc::from("g.x"), payload: Bytes::new(), hlc_seq: Some(123) },
-            WireMessage::Signal { ttl: 5, nonce: 3, sender: nid(7000), scope: SignalScope::Individual(nid(7009)),
+            WireMessage::Signal { ttl: 5, nonce: 3, from: 0x1122334455667788, to: 0x99AABBCCDDEEFF01, sender: nid(7000), scope: SignalScope::Individual(nid(7009)),
                 kind: Arc::from("i.x"), payload: Bytes::from_static(b"zz"), hlc_seq: None },
-            WireMessage::Signal { ttl: 6, nonce: 4, sender: nid(7000),
+            WireMessage::Signal { ttl: 6, nonce: 4, from: 0x1122334455667788, to: 0, sender: nid(7000),
                 scope: SignalScope::Groups(vec![Arc::from("a"), Arc::from("b")]),
                 kind: Arc::from("gs.x"), payload: Bytes::new(), hlc_seq: Some(0) },
             WireMessage::SignedData { update: upd, signer: 7, signature: ([0xAB; 32], [0xCD; 32]) },

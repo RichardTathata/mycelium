@@ -82,7 +82,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(any(feature = "gateway", test))]
 use std::time::Duration;
 
-#[cfg(any(feature = "gateway", test))]
 use super::rpc::RpcError;
 use super::rpc::RpcRequest;
 use super::TaskCtx;
@@ -313,6 +312,9 @@ pub enum CallerError {
         /// The node the envelope was signed for.
         to: String,
     },
+    /// The call came by a relay, and the process its envelope names is not the one its frame names: this one. Dropped without an answer:
+    /// the process it was signed for may have run it.
+    OtherProcess,
     /// The client's own signature (`cs`/`cn`, identity-and-lifecycle I1) was refused: malformed, not bound to a call
     /// this provider can read, not verifying over this call, or by a key that is not the principal's current one.
     /// The code names which.
@@ -341,6 +343,7 @@ impl CallerError {
             CallerError::Stale { .. } => "stale",
             CallerError::Replayed { .. } => "replayed",
             CallerError::Misaddressed { .. } => "misaddressed",
+            CallerError::OtherProcess => "other_process",
             CallerError::ClientSignature(code) => code,
             CallerError::ClientReplayed => "client_replayed",
             CallerError::ExchangedToken(code) => code,
@@ -351,7 +354,7 @@ impl CallerError {
     /// replay in any of its shapes. A refusal sent back under a captured request's correlation nonce
     /// could reach its gateway before the real answer.
     pub fn unanswered(&self) -> bool {
-        matches!(self, CallerError::Replayed { .. } | CallerError::Misaddressed { .. } | CallerError::ClientReplayed)
+        matches!(self, CallerError::Replayed { .. } | CallerError::Misaddressed { .. } | CallerError::OtherProcess | CallerError::ClientReplayed)
     }
 }
 
@@ -369,6 +372,7 @@ impl std::fmt::Display for CallerError {
                 f,
                 "caller context {id} issued at {issued_at_ms} ms was already received (a replay inside the freshness window)"
             ),
+            CallerError::OtherProcess => write!(f, "caller context is for another process of this node"),
             CallerError::Misaddressed { to } => write!(f, "caller context is addressed to {to}, not this node (a replay)"),
             CallerError::Malformed(why) => write!(f, "caller context malformed: {why}"),
             CallerError::ViaMismatch { claimed, sender } => {
@@ -693,6 +697,16 @@ pub(crate) fn publish_caller_context_marker(ctx: &TaskCtx) {
     let _ = super::helpers::kv_set(ctx, std::sync::Arc::from(key.as_str()), Bytes::from_static(value));
 }
 
+/// Write this process's name as `sys/process/{node}` (`mycelium_core::process`): with the first peer, and again whenever the record says
+/// another name, as that of the node's last process does.
+pub(crate) fn publish_process_name(ctx: &TaskCtx) {
+    let key = format!("{}{}", crate::signal::kv_ns::PROCESS, ctx.node_id);
+    let value = mycelium_core::ops::process_record(ctx);
+    if mycelium_core::ops::kv_get(ctx, &key).as_ref() != Some(&value) {
+        let _ = super::helpers::kv_set(ctx, std::sync::Arc::from(key.as_str()), value);
+    }
+}
+
 /// Did `sender` promise an envelope on every RPC it originates (its marker is
 /// [`MARKER_PROMISES_ENVELOPES`])? For self, the local config answers.
 fn sender_promises_envelopes(ctx: &TaskCtx, sender: &NodeId) -> bool {
@@ -789,6 +803,7 @@ impl GatewayDispatchError {
     /// Short machine-readable reason for JSON bodies and metrics.
     pub fn reason(&self) -> &'static str {
         match self {
+            GatewayDispatchError::Rpc(RpcError::CalleeRestarted) => "callee_restarted",
             GatewayDispatchError::Rpc(_) => "timeout",
             GatewayDispatchError::MissingContext => "caller_context_missing",
             GatewayDispatchError::ProviderWithoutContext(_) => "provider_without_caller_context",
@@ -876,6 +891,10 @@ pub(crate) async fn gateway_rpc_call_with_mandate(
         refused("provider_without_caller_context");
         return Err(GatewayDispatchError::ProviderWithoutContext(target));
     }
+    // The name of the provider's process, asked for before the envelope that carries it is signed.
+    let begun = mycelium_core::sim_seam::mono_instant();
+    let _ = super::rpc::name_for(ctx, &target, timeout).await;
+    let timeout = timeout.saturating_sub(mycelium_core::sim_seam::mono_instant().saturating_duration_since(begun));
     // I5: an OIDC user's action carries a token exchanged for it, once per call; any other call is unchanged.
     let ot = match exchanged_token_for(ctx, caller, &kind).await {
         Ok(ot) => ot,
@@ -961,7 +980,9 @@ pub(crate) const UNKNOWN_SIGNER_RESEND_MS: [u64; 5] = [100, 200, 400, 800, 1_600
 /// the record comes with the provider's state pull. The provider refuses such a call before anything runs.
 ///
 /// **It never runs twice.** What is sent again is the same signed envelope, and a provider admits an envelope once
-/// ([`verify_received`]): a copy of a call that ran is dropped as a replay, and answered by nobody.
+/// ([`verify_received`]): a copy of a call that ran is dropped as a replay, and answered by nobody. A provider that restarts between two
+/// copies forgets that. So each copy after the first names the process it was signed for, by the straight road too, and the next process refuses it: an answer
+/// is not signed, and a relay that carried the first copy can make up the refusal that draws the second.
 ///
 /// **The first answer that is not this refusal is the call's**, to whichever copy it comes: the replies to every copy
 /// sent are heard until the call ends. So a refusal that was false costs the caller nothing. A copy that is never
@@ -1015,8 +1036,8 @@ async fn send_until_known(
         }
         let nonce = copies.register();
         let sent = tokio::select! { biased;
-            sent = super::rpc::send_request(ctx, &target, std::sync::Arc::clone(&kind), nonce, framed.clone(), left()) => sent,
-            answer = copies.first_answer() => return Ok(answer),
+            sent = super::rpc::send_request(ctx, &target, std::sync::Arc::clone(&kind), nonce, framed.clone(), left(), copies.refusal.is_some()) => sent,
+            answer = copies.first_answer() => return answer,
         };
         if !sent {
             // This copy never left, and those before it were refused: nothing ran.
@@ -1025,7 +1046,7 @@ async fn send_until_known(
         while !copies.newest_refused {
             tokio::select! { biased;
                 _ = &mut deadline => return Err(super::rpc::RpcError::Timeout),
-                answer = copies.answer() => if let Some(answer) = answer { return Ok(answer) },
+                answer = copies.answer() => if let Some(answer) = answer { return answer },
             }
         }
         let Some(wait) = waits.next().filter(|wait| *wait < left()) else {
@@ -1034,7 +1055,7 @@ async fn send_until_known(
         tracing::debug!(%target, %kind, ?wait, "the provider does not know this node's key yet: sending the call again");
         tokio::select! { biased;
             _ = sleep(wait) => {}
-            answer = copies.first_answer() => return Ok(answer),
+            answer = copies.first_answer() => return answer,
         }
     }
 }
@@ -1060,10 +1081,13 @@ impl Copies<'_> {
     }
 
     /// The next reply: `Some`, an answer that is not the refusal, to any copy; `None`, a refusal, noted.
-    async fn answer(&mut self) -> Option<Bytes> {
-        let (copy, answer) = self.replies.next().await;
+    async fn answer(&mut self) -> Option<Result<Bytes, RpcError>> {
+        let (copy, answer) = match self.replies.next().await {
+            (copy, Ok(answer)) => (copy, answer),
+            (_, Err(e)) => return Some(Err(e)),
+        };
         if !refused_for_unknown_signer(&answer) {
-            return Some(answer);
+            return Some(Ok(answer));
         }
         self.newest_refused |= copy == self.newest;
         self.refusal = Some(answer);
@@ -1071,7 +1095,7 @@ impl Copies<'_> {
     }
 
     /// The first answer that is not the refusal.
-    async fn first_answer(&mut self) -> Bytes {
+    async fn first_answer(&mut self) -> Result<Bytes, RpcError> {
         loop {
             if let Some(answer) = self.answer().await {
                 return answer;
@@ -1210,6 +1234,9 @@ struct Envelope {
     n: u64,
     /// The node the envelope is addressed to.
     o: String,
+    /// The process of it the call names if it goes by relays (`mycelium_core::process`), inside `sig`; 0 for none.
+    #[serde(default)]
+    op: u64,
     /// The gateway's signature, `call/envelope` over [`envelope_payload`], in the form a record carries it
     /// (`sig::Signature`). Absent on a mesh without identities.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1487,6 +1514,10 @@ fn frame_envelope_with_id(
         t: issued_at_ms,
         n: id,
         o: to,
+        op: match *target == ctx.node_id {
+            true => 0,
+            false => mycelium_core::ops::known_process(ctx, target).unwrap_or(0),
+        },
         sig: None,
         m: mandate.cloned(),
         r: resource.map(str::to_string),
@@ -1502,6 +1533,17 @@ fn frame_envelope_with_id(
         return None;
     }
     Some((put_frame(&env_bytes, app)?, id))
+}
+
+/// The process a framed call names, as its envelope says it; `None` for a payload with no envelope. The road reads the name here, so that the call
+/// cannot leave under another than the one signed.
+pub(crate) fn named_in(framed: &Bytes) -> Option<mycelium_core::framing::CallName> {
+    use mycelium_core::framing::CallName;
+    let Frame::Framed { envelope, .. } = split_frame(framed) else { return None };
+    #[derive(Deserialize)]
+    struct Named { #[serde(default)] op: u64 }
+    let Named { op } = serde_json::from_slice(&envelope).ok()?;
+    Some(if op == 0 { CallName::StraightOnly } else { CallName::Process(op) })
 }
 
 /// Magic ‖ u16 length, big-endian ‖ envelope ‖ application payload: what follows an RPC's nonce, and what [`split_frame`] reads.
@@ -1644,7 +1686,7 @@ fn digest(app: &[u8]) -> [u8; 32] {
 }
 
 /// **What the gateway signs**, as `call/envelope`: the principal, the gateway (`via`), the scopes (their count, then
-/// each), the issue time, the payload's SHA-256, the id, the target, the kind of call and the claimed resource (a byte, 1
+/// each), the issue time, the payload's SHA-256, the id, the target, its process, the kind of call and the claimed resource (a byte, 1
 /// where one is named, then the string, empty where none is), and the SHA-256 of [`beside`]. Integers are little-endian, `u64` but for the count; a string
 /// is its `u32` length and its bytes.
 ///
@@ -1663,6 +1705,7 @@ fn envelope_payload(env: &Envelope, kind: &str, app: &[u8]) -> Vec<u8> {
     buf.extend_from_slice(&digest(app));
     buf.extend_from_slice(&env.n.to_le_bytes());
     put_field(&mut buf, env.o.as_bytes());
+    buf.extend_from_slice(&env.op.to_le_bytes());
     put_field(&mut buf, kind.as_bytes());
     buf.push(u8::from(env.r.is_some()));
     put_field(&mut buf, env.r.as_deref().unwrap_or_default().as_bytes());
@@ -1812,6 +1855,11 @@ fn verify_at(ctx: &TaskCtx, req: &RpcRequest, now_ms: u64) -> Result<Option<Gate
         .map_err(|_| CallerError::Malformed(format!("bad via node id '{}'", env.via)))?;
     if via != *req.sender() {
         return Err(CallerError::ViaMismatch { claimed: env.via, sender: req.sender().clone() });
+    }
+    // It names this process in its frame and another inside its signature: a relay changed the frame. Before the signature is read, for a process
+    // that does not know the key yet would answer `unknown_signer`, and the caller would send the envelope again.
+    if req.0.named != 0 && env.op != req.0.named {
+        return Err(CallerError::OtherProcess);
     }
 
     #[cfg(feature = "tls")]
@@ -2326,7 +2374,7 @@ mod tests {
             scope: crate::signal::SignalScope::Individual(sender.clone()),
             payload: buf.freeze(),
             sender: sender.clone(),
-            nonce: 7,
+            nonce: 7, process: 0, named: 0
         })
     }
 
@@ -2603,7 +2651,7 @@ mod tests {
         assert_eq!(verify(&a.task_ctx, &req), Err(CallerError::BadSignature));
 
         // Unsigned envelope on an authenticated node: refused.
-        let unsigned = serde_json::to_vec(&Envelope { cm: None,
+        let unsigned = serde_json::to_vec(&Envelope { cm: None, op: 0,
             v: 1, p: "oidc:idp/mallory".into(), via: a.node_id().to_string(), s: vec![], t: 0, sig: None,
             m: None,
             r: None, n: 1, o: a.node_id().to_string(), cs: None, cn: None, ot: None, x: Default::default(),
@@ -2614,7 +2662,7 @@ mod tests {
         // Signed by a key nobody trusts for `via`: refused.
         {
             let rogue = sig::SecretKey::ed25519(&ed25519_dalek::SigningKey::from_bytes(&[5u8; 32]));
-            let mut forged = Envelope { cm: None,
+            let mut forged = Envelope { cm: None, op: 0,
                 v: 1, p: "oidc:idp/mallory".into(), via: a.node_id().to_string(), s: vec![], t: 0, sig: None,
                 m: None,
                 r: None, n: 1, o: a.node_id().to_string(), cs: None, cn: None, ot: None, x: Default::default(),
@@ -2692,7 +2740,7 @@ mod tests {
             system: "".into(), user_template: "{{input}}".into(), max_tokens: 32, temperature: 0.0, metadata: Default::default(),
         }, Arc::new(crate::EchoBackend)).await.unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        let env = serde_json::to_vec(&Envelope { cm: None,
+        let env = serde_json::to_vec(&Envelope { cm: None, op: 0,
             v: 1, p: "oidc:idp/admin".into(), via: a.node_id().to_string(), s: vec![], t: 0, sig: None,
             m: None,
             r: None, n: 1, o: a.node_id().to_string(), cs: None, cn: None, ot: None, x: Default::default(),
@@ -2904,7 +2952,7 @@ mod tests {
             let says = |k: &str| vector["states"][k].as_str().unwrap();
             let env = Envelope { cm: Some(vector["states"]["cm"].clone()), v: 1, p: says("principal").into(), via: says("gateway").into(),
                 s: serde_json::from_value(vector["states"]["scopes"].clone()).unwrap(), t: vector["states"]["issued_at_ms"].as_u64().unwrap(),
-                n: vector["states"]["id"].as_u64().unwrap(), o: says("target").into(), sig: None, m: Some(vector["states"]["m"].clone()),
+                n: vector["states"]["id"].as_u64().unwrap(), o: says("target").into(), op: vector["states"]["target_process"].as_u64().unwrap(), sig: None, m: Some(vector["states"]["m"].clone()),
                 r: vector["states"]["resource"].as_str().map(str::to_string), cs: serde_json::from_value(vector["states"]["cs"].clone()).unwrap(), cn: serde_json::from_value(vector["states"]["cn"].clone()).unwrap(),
                 ot: vector["states"]["ot"].as_str().map(str::to_string), x: Default::default() };
             let ours: String = envelope_payload(&env, says("kind"), says("application_payload").as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
@@ -2970,6 +3018,44 @@ mod tests {
         assert_eq!(own_answer, Ok(true), "its own envelope, before the record of its new key is judged");
     }
 
+    /// **The process a call names is inside its signature** (`mycelium_core::process`): one that came by a relay for this process, as its frame says, under
+    /// an envelope signed for another, or for none, is dropped without an answer; the straight road names nobody, and is not compared. The road reads
+    /// the name in the envelope, so the frame leaves under no other.
+    #[cfg(feature = "tls")]
+    #[tokio::test]
+    async fn a_relayed_call_is_run_by_the_process_its_envelope_names() {
+        use mycelium_core::framing::CallName;
+        let (a, elsewhere) = (agent(true), NodeId::new("127.0.0.1", 1).unwrap());
+        a.start().await.unwrap();
+        a.task_ctx.names.answered(&elsewhere, 77, 1);
+        let to = |node: &NodeId| frame_with_context(&a.task_ctx, node, "k", "oidc:idp/alice", &[], Bytes::from_static(b"x")).unwrap();
+        assert_eq!((named_in(&to(&elsewhere)), named_in(&to(a.node_id())), named_in(&Bytes::from_static(b"bare"))),
+            (Some(CallName::Process(77)), Some(CallName::StraightOnly), None));
+        let mine = a.task_ctx.names.mine();
+        let came = |op: u64, named: u64| {
+            let Frame::Framed { envelope, app } = split_frame(&to(a.node_id())) else { panic!("framed") };
+            let mut env: Envelope = serde_json::from_slice(&envelope).unwrap();
+            env.op = op;
+            env.sig = attest(&a.task_ctx, &env, "k", &app);
+            let mut req = request_from(a.node_id(), "k", put_frame(&serde_json::to_vec(&env).unwrap(), app).unwrap());
+            req.0.named = named;
+            verify_received(&a.task_ctx, &req).map(|_| ())
+        };
+        assert_eq!(came(mine, mine), Ok(()), "by a relay, for this process");
+        assert_eq!(came(mine ^ 1, 0), Ok(()), "straight, under an old name: the peer has restarted, and nothing else runs it");
+        for op in [mine ^ 1, 0] {
+            let refused = came(op, mine).unwrap_err();
+            assert_eq!(refused, CallerError::OtherProcess, "TWICE: a relay changed the name");
+            assert!(refused.unanswered());
+        }
+        // Changed in the envelope, it breaks the signature.
+        let edited = edit_envelope(&to(a.node_id()), |v| v["op"] = serde_json::json!(mine));
+        let mut req = request_from(a.node_id(), "k", edited);
+        req.0.named = mine;
+        assert_eq!(verify_received(&a.task_ctx, &req).map(|_| ()), Err(CallerError::BadSignature));
+        a.shutdown().await;
+    }
+
     /// **What an RPC's caller envelope puts on the wire is the bytes pinned** in `tests/fixtures/wire/13.txt`, written without
     /// this code; and what is read from them is written again as it was. Every field is in one of the three, so one that is
     /// added, renamed or moved shows here (the literal below names them all).
@@ -2978,7 +3064,7 @@ mod tests {
         let signature = mycelium_core::sig::forge::carry(mycelium_core::sig::Suite::Ed25519, [0xaa; 8], &[0xbb; 64]).to_base64();
         let bare = || Envelope {
             v: CALLER_CONTEXT_VERSION, p: "node:127.0.0.1:7000".into(), via: "127.0.0.1:7000".into(), s: vec![], t: 1_800_000_000_000,
-            n: 117_964_800_000_000_001, o: "127.0.0.1:7001".into(), sig: None, m: None, r: None, cs: None, cn: None, ot: None, cm: None,
+            n: 117_964_800_000_000_001, o: "127.0.0.1:7001".into(), op: 0, sig: None, m: None, r: None, cs: None, cn: None, ot: None, cm: None,
             x: Default::default(),
         };
         let full = Envelope {
@@ -2986,7 +3072,7 @@ mod tests {
             m: Some(serde_json::json!({"grant": {"action": "tool:pay"}})), r: Some("account/7".into()),
             cs: Some(super::super::client_sig::ClientSignature { f: "f".into(), k: "a2V5".into(), sig: "c2ln".into() }),
             cn: Some(super::super::client_sig::ClientNonce { t: 1_799_999_999_999, i: "00000000000000ff".into(), c: 3 }),
-            ot: Some("eyJ.a.b".into()), cm: Some(serde_json::json!({"seq": 1})), ..bare()
+            ot: Some("eyJ.a.b".into()), cm: Some(serde_json::json!({"seq": 1})), op: 0x99AABBCCDDEEFF01, ..bare()
         };
         let sent = [("unsigned", bare()), ("signed", Envelope { sig: Some(signature), ..bare() }), ("every-field", full)];
         let pinned = mycelium_core::wire_fixture::read(mycelium_core::wire_fixture::THIS_RELEASE, "caller-envelope/");

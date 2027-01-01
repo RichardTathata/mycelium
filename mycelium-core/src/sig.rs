@@ -368,6 +368,8 @@ registry! {
     MEMBERSHIP_REMOVAL = "membership/removal", Pair, Fleet, Configured;
     /// A node's role claim.
     IDENTITY_ROLE = "identity/role", Ed25519, Fleet, Live;
+    /// The name of a node's process.
+    IDENTITY_PROCESS = "identity/process", Ed25519, Fleet, Live;
     /// One audit record.
     AUDIT_RECORD = "audit/record", Ed25519, Fleet, History;
     /// A checkpoint of an audit stream.
