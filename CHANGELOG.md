@@ -445,6 +445,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   vote, after later restarts too. `GET /stats` says so in `votes_withheld`. To have a voter in its place, take in a new node.
 - **Unreadable files that cannot be moved aside refuse the start** (#1246). The failed move was passed over, and the next snapshot would have been
   written over the file.
+- **A cancel reaches a provider that has restarted.** It was signed for the process that the gateway knew, and sent again as the same bytes, which the provider's new process refused each time: the receipt
+  said `DeliveryUnknown` after five seconds, and a call that the new process ran went on until the cancel came by the KV. It is signed anew for the process that answers, and sent at once.
 - **A federated call that the partner does not know the end of is no longer recorded as failed** (#1226, `deprecations.md`
   §296). Every error a partner answered was `ClientError::Refused`: a provider that did not answer in time, or a call
   stopped while it ran, was recorded `failed` and answered `delivery: "refused"`, and a caller could send it again. It is
