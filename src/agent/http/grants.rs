@@ -834,7 +834,8 @@ async fn decide_grant_checked(
     if let Some(answer) = ctx.grant_decisions_spent.held(&key, now_ms)
         && !on_record
     {
-        return Err(answered_off_record(ctx, &key, answer, "already_answered").on_resource(resource));
+        let code = if answer == crate::agent::grant_spent::Answer::Revoked { "already_revoked" } else { "already_answered" };
+        return Err(answered_off_record(ctx, &key, answer, code).on_resource(resource));
     }
     // `Indeterminate` (#1078's review, L2): what refuses it is the existence of `…/issued`, bytes any member can write, or a refusal
     // that any member can sign in its own name; this node's own record of its answer (above) is `Deny`.
@@ -930,7 +931,7 @@ async fn decide_grant_checked(
                 // Sent, and written over: it is this node's answer all the same, and nothing of it is taken back.
                 Err(e) if is_superseded(&e) => {
                     set_pending_gauge(ctx, now_ms);
-                    Err(GrantRefusal::door(not_written(&e).0, not_written(&e).1, format!("the refusal is signed and was sent, and another member keeps writing over its record: whoever read it in time goes by it, and this node answers so. Elsewhere the request may read as open until it expires: {}", why(&e))))
+                    Err(GrantRefusal::door(not_written(&e).0, not_written(&e).1, format!("the refusal is signed and was sent, and another member keeps writing over its record: whoever read it in time goes by it, and this node answers so. To whom the other record came first the request reads as open until it expires: {}", why(&e))))
                 }
                 Err(e) => {
                     spent.withdraw(&key, crate::agent::grant_spent::Answer::Refused, now_ms, write_absent(&e)).await;
@@ -944,6 +945,11 @@ async fn decide_grant_checked(
         GrantDecision::Issue { ttl_secs } => {
             // Nor where something stands at the revocation key: every door would refuse the grant.
             if grant_revocations::is_barred(ctx, &key) {
+                // This node's own, which it does not remember answering with: its own word, and nobody else's doing.
+                if grant_revocations::revocation_of(ctx, &key, &ctx.node_id).is_some() {
+                    ae_record_execution(ctx, &preflight, super::action_evaluator::Execution::None).await;
+                    return Err(GrantRefusal::door(StatusCode::CONFLICT, "already_revoked", format!("{key} was revoked by this node: its signed revocation stands at {}", grant_revocations::revocation_key(&key))));
+                }
                 ctx.grant_decision_refusals.note("revocation_key_taken");
                 ae_record_execution(ctx, &preflight, super::action_evaluator::Execution::None).await;
                 return Err(GrantRefusal::door(StatusCode::CONFLICT, "revocation_key_taken", format!("{}: {}, so no door would admit a call under it. Have the agent ask again", grant_revocations::revocation_key(&key), super::gateway_authority::GRANT_BARRED)));
@@ -1572,8 +1578,9 @@ async fn revoke_grant_checked(ctx: &Arc<TaskCtx>, caller: Option<&ResolvedPrinci
         }
         None => Arc::new(issued_here(ctx, &key, &holder_principal)?),
     };
-    // Refused only where this node's signed revocation stands whole, at both its keys, as every reader takes it.
-    if grant_revocations::stands_whole(ctx, &key) {
+    // Refused only where this node's signed revocation stands whole, at both its keys, as every reader takes it, and its disk did not fail to
+    // take it the last time.
+    if grant_revocations::stands_whole(ctx, &key) && !spent.is_unestablished(&grant_revocations::revocation_key(&key)) {
         let refusal = GrantRefusal::authority(StatusCode::CONFLICT, "already_revoked", format!("{key} was already revoked"), super::action_evaluator::Verdict::Deny);
         // A grant issued before the binding names a node holder, whose own node ran the tool — as the resource is
         // derived below (#1078's review, round 2).
@@ -1632,7 +1639,9 @@ async fn revoke_grant_checked(ctx: &Arc<TaskCtx>, caller: Option<&ResolvedPrinci
     // provider, through `…/checkpoint`; the memory adds almost nothing to it — a re-issue is already
     // refused by the issue's own answer and by the verified sequence-2 checkpoint. So a journal that will not take it is
     // counted (`revocation_journal_failures`) and the records are written all the same; the answer is the KV write's.
-    if let Err(e) = spent.record(&key, revoked, held_until(ctx, relayed, &[grant.mandate.valid_until_ms]), now_ms).await {
+    let recorded = spent.record(&key, revoked, held_until(ctx, relayed, &[grant.mandate.valid_until_ms]), now_ms).await;
+    let journaled = recorded.is_ok();
+    if let Err(e) = recorded {
         spent.revocation_journal_failures.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         spent.hold_revoked(&key, held_until(ctx, relayed, &[grant.mandate.valid_until_ms]), now_ms, now_ms);
         tracing::warn!(key, error = %e, "a revocation was not recorded in this node's decision journal; its records are written all the same");
@@ -1649,9 +1658,8 @@ async fn revoke_grant_checked(ctx: &Arc<TaskCtx>, caller: Option<&ResolvedPrinci
     // Both records on disk and in the store as this node wrote them, or the route refuses by name (external review
     // 2026-10-31, R3 — the sibling of the use marker: a `200` with `local_durability: failed` was answered before, and a restart that kept only the WAL
     // re-armed the grant for the rest of its window). The in-memory revocation above already stands for this
-    // process — work under the grant is refused here until a restart. Repairing the writer records nothing by
-    // itself: **any** restart before the revoke is retried re-arms the grant, so the supervisor owes a retry, once
-    // `/health` no longer reports `wal_refusing_appends`. `503` because the refusal is the node's state, not the
+    // process, and the node writes the records to the store and to the others whatever the disk does. Repairing the writer puts
+    // nothing on the log by itself, so the supervisor owes a retry, once `/health` no longer reports `wal_refusing_appends`. `503` because the refusal is the node's state, not the
     // request's, and a retry is the answer.
     // At its live-entry cap the store takes no value at a key that had none. A deletion it always takes, and at the revocation key that refuses
     // too. The grant has ended everywhere once one of the two is signed; the answer says what stands at each.
@@ -1677,19 +1685,15 @@ async fn revoke_grant_checked(ctx: &Arc<TaskCtx>, caller: Option<&ResolvedPrinci
     ae_record_execution(ctx, &preflight, if written.is_ok() { super::action_evaluator::Execution::Completed } else { super::action_evaluator::Execution::Failed }).await;
     match written {
         Ok(receipt) => {
+            spent.note_taken_back(&own_key);
             #[cfg(feature = "metrics")]
             metrics::counter!("mycelium_grants_revoked_total").increment(1);
             Ok(GrantOutcome { receipt })
         }
         Err(e) => {
-            // Forgotten where the disk did not take it, journaled only when the write cannot reach the disk (I7-S, PR 2). Not where the
-            // records are written again while the grant stands: another member wrote over one, or there was no room for either.
+            // Forgotten in no case: whoever asked wants the grant ended, and the node writes the records again while it stands.
             if matches!(e, ReceiptError::StoreFull { .. }) {
                 return Err(GrantRefusal::door(not_written(&e).0, not_written(&e).1, format!("this node has ended the grant and stopped work under it here, but its store has no room for the signed revocation. It wrote a deletion at {own_key} instead, on which every door it reaches refuses a new call; work under way elsewhere goes on. It writes the signed one when there is room: {e}")));
-            }
-            // Nor where the one at its own key was written and sent, and the disk failed after it.
-            if !is_superseded(&e) && grant_revocations::revocation_of(ctx, &key, &ctx.node_id).is_none() {
-                spent.withdraw(&key, revoked, now_ms, write_absent(&e)).await;
             }
             if is_superseded(&e) {
                 let at_doors = if grant_revocations::is_barred(ctx, &key) {
@@ -1699,11 +1703,16 @@ async fn revoke_grant_checked(ctx: &Arc<TaskCtx>, caller: Option<&ResolvedPrinci
                 };
                 return Err(GrantRefusal::door(not_written(&e).0, not_written(&e).1, format!("this node has ended the grant and stopped work under it here, and writes the revocation again while the grant stands; for now {}. {at_doors}", why(&e))));
             }
-            // The disk failed between the two records.
-            if grant_revocations::revocation_of(ctx, &key, &ctx.node_id).is_some() {
-                return Err(GrantRefusal::door(not_written(&e).0, not_written(&e).1, format!("the signed revocation stands at {own_key}, and every door it reaches refuses the grant; the grant's checkpoint is not known to be on this node's disk. Retry once the WAL writer is repaired: {e}")));
-            }
-            Err(GrantRefusal::door(not_written(&e).0, not_written(&e).1, format!("revocation not recorded durably — it stands in this process only, no other node hears of it, and any restart before this revoke is retried re-arms the grant; retry once the WAL writer is repaired: {e}")))
+            // The disk did not take it. A revocation is not taken back for that: the records go to the store and to the others now, as the
+            // node writes them again in any case while the grant stands. And it is asked for again until the disk has them.
+            grant_revocations::write_again(ctx, &key, revoked_at_ms);
+            spent.note_unestablished(own_key, now_ms);
+            let after_a_restart = if journaled {
+                "This node's decision journal has the revocation, so a restart does not forget it"
+            } else {
+                "Nor did this node's decision journal take it, so a restart before then may forget it here"
+            };
+            Err(GrantRefusal::door(not_written(&e).0, not_written(&e).1, format!("revocation not recorded durably: this node has ended the grant, stopped work under it here and sent the revocation to the others, but the log on its disk did not take it. {after_a_restart}. Retry once the WAL writer is repaired: {}", why(&e))))
         }
     }
 }
@@ -1732,6 +1741,8 @@ async fn write_record_durable(tc: &Arc<TaskCtx>, key: String, value: Vec<u8>) ->
         let r = mycelium_core::ops::kv_set_requiring_sync(tc, op, attempt, Arc::from(key.as_str()), Bytes::from(value), None).await?;
         json!({ "ok": true, "key": key, "operation_id": r.operation_id.to_string(), "local_durability": r.local_durability.tag() })
     };
+    #[cfg(all(test, feature = "compliance"))]
+    test_hold_read_back(&tc.node_id, &at).await;
     let stands = || mycelium_core::ops::kv_get(tc, &at).is_some_and(|held| held == bytes);
     for _ in 0..8 {
         if stands() {
@@ -1833,6 +1844,22 @@ pub(crate) fn hold_issue_after_checkpoint(node: &crate::node_id::NodeId) -> toki
     let (tx, rx) = tokio::sync::watch::channel(());
     TEST_HOLD_ISSUE.pin().insert(node.to_string(), rx);
     tx
+}
+
+/// Hold the record at `key` between its write at `node` and its reading back, until the sender is dropped.
+#[cfg(all(test, feature = "compliance"))]
+pub(crate) fn hold_before_read_back(node: &crate::node_id::NodeId, key: &str) -> tokio::sync::watch::Sender<()> {
+    let (tx, rx) = tokio::sync::watch::channel(());
+    TEST_HOLD_ISSUE.pin().insert(format!("{node} {key}"), rx);
+    tx
+}
+
+#[cfg(all(test, feature = "compliance"))]
+async fn test_hold_read_back(node: &crate::node_id::NodeId, key: &str) {
+    let held = TEST_HOLD_ISSUE.pin().get(&format!("{node} {key}")).cloned();
+    if let Some(mut held) = held {
+        while held.changed().await.is_ok() {}
+    }
 }
 
 #[cfg(all(test, feature = "compliance"))]
