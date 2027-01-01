@@ -82,7 +82,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(any(feature = "gateway", test))]
 use std::time::Duration;
 
-#[cfg(any(feature = "gateway", test))]
 use super::rpc::RpcError;
 use super::rpc::RpcRequest;
 use super::TaskCtx;

@@ -82,7 +82,6 @@ use tokio::sync::oneshot;
 use tracing::warn;
 
 use super::TaskCtx;
-#[cfg(feature = "gateway")]
 use super::rpc::PendingReply;
 
 // ── Ticket ────────────────────────────────────────────────────────────────────
@@ -834,7 +833,7 @@ impl rustls::client::danger::ServerCertVerifier for BulkServerVerifier {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::emit_signal;
+    use crate::agent::helpers::emit_signal;
     use crate::signal::SignalScope;
     use crate::{GossipAgent, GossipConfig, NodeId};
     use bytes::Bytes;
