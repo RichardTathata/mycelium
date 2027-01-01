@@ -349,7 +349,7 @@ pub enum CancelRefusal {
         /// Why the disk refused the revoking checkpoint.
         error: String,
     },
-    /// The cancel is on disk and was forwarded, and the gossip KV does not hold it as this gateway wrote it: another member keeps writing
+    /// The cancel is made and was forwarded, on disk where this node has one, and the gossip KV does not hold it as this gateway wrote it: another member keeps writing
     /// over it, or the store has no room. This gateway writes it again while the call's window stands; a provider that the forward
     /// does not reach hears of it then.
     NotStanding,
@@ -366,7 +366,7 @@ impl std::fmt::Display for CancelRefusal {
                 "the cancel could not be recorded on disk: it is held in memory only, here and at the provider it was forwarded to, which answered {}: {error}",
                 class.label()
             ),
-            Self::NotStanding => f.write_str("the cancel is on this node's disk and was forwarded to the call's provider, but the gossip store does not hold it as this node wrote it: another member keeps writing over it, or the store has no room; it is written again while the call's window stands"),
+            Self::NotStanding => f.write_str("the cancel is made and was forwarded to the call's provider, but the gossip store does not hold it as this node wrote it: another member keeps writing over it, or the store has no room; it is written again while the call's window stands"),
         }
     }
 }

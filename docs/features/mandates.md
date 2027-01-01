@@ -112,14 +112,19 @@ work.
   - An entry that the disk took too late to be answered is refused, and its call is not sent, but it is on the disk. After a restart its id
     means that call, which nobody runs, and no longer the earlier call of the same id.
 - **No member can hide a cancel from a provider for long** ([`call_cancel_kept_tests.rs`](../../src/agent/call_cancel_kept_tests.rs)).
-  The gateway writes the signed revocation at two keys, over the call's checkpoint and at `call/{gateway}/{term}/revoked`. Whatever stands at the
+  The gateway writes the signed revocation at two keys, over the call's checkpoint and at `call/{gateway}/{term}/revoked-{tag}`. Whatever stands at the
   second refuses a call that has not begun, a deletion too, under any rule (cause `barred`). A call that runs is stopped by the gateway's signature
   alone. The gateway writes both again while the call's window lasts: at once, then after 1 s, 2 s, 4 s and so on to 30 s, however often a member writes.
-  - `cancel_call` answers `NotStanding`, and A2A `-32603`, where the cancel is on disk and forwarded and the KV does not hold it: the
-    store has no room, or a member keeps writing. It is written again.
+  - `cancel_call` answers `NotStanding`, and A2A `-32603`, where the cancel is made and forwarded and the KV does not hold it: the
+    store has no room, or a member keeps writing. Asked again it says so again. It is written again meanwhile.
   - A gateway without `[persistence]`, or whose journal cannot be read, does this only until it stops. While the gateway is down nothing is written
     or forwarded again: a member can hide a cancel that has not reached the provider, and the call runs to the end of its window.
-  - Any member can end a call that has not begun, by writing at its second key.
+  - The `tag` is a hash of the signature on the call's mandate. No record says it, so nobody can write there for a call to come. The gateway and the
+    provider know it, and a node that relays the call: that one can end the call, if its write reaches the provider before the call does.
+  - Without its journal a restarted gateway does not know the tag: it writes the cancel over the checkpoint alone, or also at the second key where an
+    earlier cancel of its own stands there.
+  - After a restart the cancels made before go out at once, 64 waiting for an answer at a time. For a call that had finished the answer
+    is `Forgotten`: a repeated cancel cannot tell a finished call from a stopped one.
   Tests: [`src/agent/call_journal_tests.rs`](../../src/agent/call_journal_tests.rs).
 - **An unanswered cancel-forward is sent again** (identity-and-lifecycle §9 O13, the maintainer's decision of
   2026-11-22): the forward is a best-effort signal on the gateway's outbound queues, which drop a frame when full, so

@@ -13543,16 +13543,17 @@ A member could hide the cancel of a call by writing the call's first checkpoint 
 keeps both: [how](../features/mandates.md).
 
 **A change of behaviour under every rule.** A provider refuses a call where anything stands at the second key, also under a rule that is not
-`cancellable`. Under such a rule a call whose `call:` mandate does not establish for another reason still runs.
+`cancellable`. That a write by somebody else than the gateway can keep a call from beginning is new: a value the gateway did not sign used to
+count as absent, and the call ran. Only who has seen the mandate knows the key: the gateway, the provider and a node that relays the call. Under such a rule a call whose `call:` mandate does not establish for another reason still runs.
 
 | Before | Now |
 |---|---|
-| a cancel at `call/{gateway}/{term}/checkpoint` | there and at `call/{gateway}/{term}/revoked`; anything at the second refuses a call that has not begun |
+| a cancel at `call/{gateway}/{term}/checkpoint` | there and at `call/{gateway}/{term}/revoked-{tag}`, the tag a hash of the signature on the call's mandate; anything at the second refuses a call that has not begun |
 | `data.cause` of a refused `call:` mandate, and the label of `mycelium_provider_call_mandate_refusals_total`: nine names | `barred` beside them: the call may have been cancelled, and did not run, whatever its rule |
-| `cancel_call` answered with a receipt where the KV did not take the cancel | `CancelRefusal::NotStanding`; A2A `-32603` |
+| `cancel_call` answered with a receipt where the KV did not take the cancel, and without `[persistence]` that it was not on disk | `CancelRefusal::NotStanding`, each time it is asked; A2A `-32603` |
 | `ExecutionAuthority::assess_call(…, read_local: FnOnce(&str) -> Option<Bytes>)` | `Fn(&str) -> Option<Option<Bytes>>`, called for both keys: `None` where nothing was ever written, `Some(None)` for a deletion |
 | `call_checkpoints_reasserted` counts calls | it counts records, two for a cancel |
-| a restarted gateway forwarded a cancel only when asked | it forwards what it cancelled before, once after each restart |
+| a restarted gateway forwarded a cancel only when asked | it forwards what it cancelled before, at once after each restart; for a call that had finished the answer is `Forgotten` |
 
 **Will the compiler tell me?** Yes for `assess_call`. No for the names: `CancelRefusal` is `non_exhaustive`.
 

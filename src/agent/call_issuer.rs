@@ -50,7 +50,7 @@
 //! gateway's own signed act, true when it is signed; only the gateway's promise that it is *on disk* waits for the
 //! disk.
 //!
-//! **A cancel is written twice** (#1225), over the checkpoint and at `…/revoked`, where whatever stands refuses a call that has not begun; and
+//! **A cancel is written twice** (#1225), over the checkpoint and at `…/revoked-{tag}`, a key nobody can guess beforehand ([`CallTag`]), where whatever stands refuses a call that has not begun; and
 //! it is answered as made only once it was read back ([`write_cancel`]).
 //!
 //! **The gateway re-asserts its checkpoint** (#775's review, H1): it watches its own `call/{self}/` keys, and when one
@@ -73,7 +73,7 @@ use std::sync::Arc;
 use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 
-use super::gateway_authority::{arguments_digest, call_checkpoint_key, call_revocation_key, holds_call_checkpoints, grant_holder_from_segment, grant_holder_segment, mandate_operation, possession_request, PresentedCallMandate, CALL_KEY_PREFIX};
+use super::gateway_authority::{arguments_digest, call_checkpoint_key, call_revocation_key, holds_call_checkpoints, is_call_revocation, CallTag, grant_holder_from_segment, grant_holder_segment, mandate_operation, possession_request, PresentedCallMandate, CALL_KEY_PREFIX};
 use super::gateway_caller::node_principal;
 use super::TaskCtx;
 use mycelium_core::sig;
@@ -205,6 +205,9 @@ pub(crate) struct Issued {
     /// The provider the call was sent to — where the cancel-forward goes (I4, PR 3). `None` for a term this process
     /// learned from the KV after a restart without the journal, so its cancel reaches the provider only by the KV.
     target: Option<NodeId>,
+    /// What tells the call's revocation key. `None` for a call this process knows from the KV alone, which does not say it: its cancel is
+    /// written over the checkpoint, and at the other key only where an earlier one of this gateway's stands there.
+    tag: Option<CallTag>,
 }
 
 /// The gateway's state for the calls it mints, on `TaskCtx`. A papaya map, so it adds no lock.
@@ -274,6 +277,7 @@ pub(crate) struct Minted {
     pub(crate) cm: serde_json::Value,
     pub(crate) term: String,
     target: NodeId,
+    tag: CallTag,
     checkpoint: Vec<u8>,
     window: Vec<u8>,
     at_ms: u64,
@@ -302,7 +306,7 @@ fn sign_window(ctx: &TaskCtx, window: CallWindow) -> Option<Vec<u8>> {
 /// Test hook: hold `term` as issued until `until_ms`, as a mint does, with no record written.
 #[cfg(all(test, feature = "compliance"))]
 pub(crate) fn test_hold_issued(ctx: &TaskCtx, term: &str, until_ms: u64) {
-    ctx.call_issuer.issued.pin().insert(term.to_string(), Issued { seq: 1, at_ms: 0, revoked: false, until_ms, durable_seq: 1, target: None });
+    ctx.call_issuer.issued.pin().insert(term.to_string(), Issued { seq: 1, at_ms: 0, revoked: false, until_ms, durable_seq: 1, target: None, tag: None });
 }
 
 /// Test hook: `term` forgotten, as a restart forgets every call this gateway held; what is in the KV stays.
@@ -356,8 +360,9 @@ pub(crate) fn mint(ctx: &TaskCtx, kind: &str, payload: &[u8], claim: Option<&str
     let checkpoint = serde_json::to_vec(&first).ok()?;
     let window = CallWindow { gateway: gateway.as_str().to_string(), term: term.clone(), valid_until_ms: until_ms };
     let window = sign_window(ctx, window)?;
+    let tag = CallTag::of(&grant);
     let cm = serde_json::to_value(PresentedCallMandate::new(grant, &proof, first)).ok()?;
-    Some(Minted { cm, term, target: target.clone(), checkpoint, window, at_ms: now_ms, until_ms })
+    Some(Minted { cm, term, target: target.clone(), tag, checkpoint, window, at_ms: now_ms, until_ms })
 }
 
 /// A record on disk — the WAL's required-sync write, fsynced before it is applied or gossiped — or why not. A node
@@ -365,6 +370,15 @@ pub(crate) fn mint(ctx: &TaskCtx, kind: &str, payload: &[u8], claim: Option<&str
 /// back** (#1225): its callers go on from the record being there, a mint to find its call again, a cancel to be heard.
 pub(super) async fn write_durable(ctx: &TaskCtx, key: String, value: Vec<u8>) -> Result<(), mycelium_core::receipt::ReceiptError> {
     let (at, bytes) = (key.clone(), Bytes::from(value.clone()));
+    write_once(ctx, key, value).await?;
+    if super::grant_revocations::stands(ctx, &at, &bytes) {
+        return Ok(());
+    }
+    Err(mycelium_core::receipt::ReceiptError::DurabilityNotEstablished { persistence_configured: ctx.wal.get().is_some(), reason: format!("another member keeps writing over {at}") })
+}
+
+/// [`write_durable`]'s write, not read back.
+async fn write_once(ctx: &TaskCtx, key: String, value: Vec<u8>) -> Result<(), mycelium_core::receipt::ReceiptError> {
     let op = mycelium_core::receipt::OperationId::generate(&ctx.node_id);
     let attempt = mycelium_core::receipt::AttemptId::fresh(&op);
     let key: Arc<str> = Arc::from(key.as_str());
@@ -373,33 +387,38 @@ pub(super) async fn write_durable(ctx: &TaskCtx, key: String, value: Vec<u8>) ->
     } else {
         mycelium_core::ops::kv_set_with_receipt(ctx, op, attempt, key, Bytes::from(value), None).await
     };
-    written?;
-    if super::grant_revocations::stands(ctx, &at, &bytes) {
-        return Ok(());
-    }
-    Err(mycelium_core::receipt::ReceiptError::DurabilityNotEstablished { persistence_configured: ctx.wal.get().is_some(), reason: format!("another member keeps writing over {at}") })
+    written.map(|_| ())
 }
 
-/// The two keys a call's checkpoints stand at: its revocation's, and the checkpoint's.
-fn keys_of(ctx: &TaskCtx, term: &str) -> [String; 2] {
-    let gateway = node_principal(&ctx.node_id);
-    [call_revocation_key(&gateway, term), call_checkpoint_key(&gateway, term)]
-}
-
-/// The newest checkpoint of `term` in the KV, at either key, that this gateway signed under its present key.
-fn newest_checkpoint(ctx: &TaskCtx, term: &str) -> Option<RevocationCheckpoint> {
+/// Where the newest checkpoint of `term` in the KV stands, at whichever key, that this gateway signed under its present key. For a call this process
+/// does not hold whole: it reads every key of the call.
+fn newest_checkpoint(ctx: &TaskCtx, term: &str) -> Option<(RevocationCheckpoint, Option<CallTag>)> {
     let (fleet, members) = (super::fleet_of(ctx)?, record_keys(ctx));
-    keys_of(ctx, term).iter().filter_map(|key| verified_checkpoint(fleet, key, &mycelium_core::ops::kv_get(ctx, key)?, &members)).max_by_key(|c| c.seq)
+    let of_call = format!("{CALL_KEY_PREFIX}{}/{term}/", grant_holder_segment(&node_principal(&ctx.node_id)));
+    crate::store::scan_kv_prefix(&ctx.kv_state, &of_call)
+        .into_iter()
+        .filter_map(|(key, bytes)| {
+            let tag = key.rsplit_once("/revoked-").and_then(|(_, tag)| CallTag::from_hex(tag));
+            holds_call_checkpoints(&key).then(|| verified_checkpoint(fleet, &key, &bytes, &members))?.map(|c| (c, tag))
+        })
+        .max_by_key(|(c, tag)| (c.seq, tag.is_some()))
+}
+
+/// The key of the revocation of `term`, where this process holds the call and what tells the key.
+pub(crate) fn revocation_key(ctx: &TaskCtx, term: &str) -> Option<String> {
+    let tag = ctx.call_issuer.issued.pin().get(term)?.tag?;
+    Some(call_revocation_key(&node_principal(&ctx.node_id), term, &tag))
 }
 
 /// **Write a cancel at both its keys and read it back.** `true`: the signed one stands at one of them, and something at the revocation
-/// key: then no provider they reach begins the call. Where the store has no room for a value at the revocation key, a deletion is written there,
+/// key, where this process knows that: then no provider they reach begins the call. Where the store has no room for a value at the revocation key, a deletion is written there,
 /// which a store always takes and which refuses a new call as well.
 fn write_cancel(ctx: &TaskCtx, term: &str, signed: &Bytes) -> bool {
-    let keys = keys_of(ctx, term);
-    let stand = keys.each_ref().map(|key| super::grant_revocations::stands(ctx, key, signed));
-    bar_without_room(ctx, &keys[0]);
-    stand.contains(&true) && super::grant_revocations::entry(ctx, &keys[0]).is_some()
+    let over_first = super::grant_revocations::stands(ctx, &call_checkpoint_key(&node_principal(&ctx.node_id), term), signed);
+    let Some(own) = revocation_key(ctx, term) else { return over_first };
+    let at_own = super::grant_revocations::stands(ctx, &own, signed);
+    bar_without_room(ctx, &own);
+    (over_first || at_own) && super::grant_revocations::entry(ctx, &own).is_some()
 }
 
 /// A deletion at the revocation key, where nothing stands.
@@ -435,7 +454,7 @@ pub(crate) async fn record(ctx: &TaskCtx, minted: Minted) -> Result<(), mycelium
     let journal = &ctx.call_issuer.journal;
     if journal.is_open() {
         let handle = super::call_cancel::door_handle();
-        journal.issued(&minted.term, &minted.target, minted.at_ms, minted.until_ms, handle.as_ref()).await.map_err(|e| {
+        journal.issued(&minted.term, &minted.target, minted.tag, minted.at_ms, minted.until_ms, handle.as_ref()).await.map_err(|e| {
             mycelium_core::receipt::ReceiptError::DurabilityNotEstablished { persistence_configured: true, reason: e.to_string() }
         })?;
         write_again(ctx, cp_key, minted.checkpoint)?;
@@ -448,7 +467,7 @@ pub(crate) async fn record(ctx: &TaskCtx, minted: Minted) -> Result<(), mycelium
     test_hooks::note_record_latency(&ctx.node_id, started.elapsed());
     ctx.call_issuer.issued.pin().insert(
         minted.term,
-        Issued { seq: 1, at_ms: minted.at_ms, revoked: false, until_ms: minted.until_ms, durable_seq: 1, target: Some(minted.target) },
+        Issued { seq: 1, at_ms: minted.at_ms, revoked: false, until_ms: minted.until_ms, durable_seq: 1, target: Some(minted.target), tag: Some(minted.tag) },
     );
     ctx.call_issuer.mints.fetch_add(1, Ordering::Relaxed);
     #[cfg(feature = "metrics")]
@@ -466,7 +485,7 @@ pub(crate) enum RevokeRefusal {
     /// The revoking checkpoint is not on disk. It is signed and stands in this process — offered to its own
     /// authority, and forwarded to the provider where a cancel door sent it (§9 O10) — but no restart keeps it.
     NotDurable(String),
-    /// It is on disk, signed and forwarded, and the KV does not hold it as this gateway wrote it (#1225): another member keeps writing
+    /// It is made, on disk where this node has one, and the KV does not hold it as this gateway wrote it (#1225): another member keeps writing
     /// over it, or the store has no room. The gateway writes it again while the call's window stands.
     NotStanding,
 }
@@ -534,19 +553,20 @@ pub(crate) fn begin_revoke(ctx: &TaskCtx, term: &str) -> Result<PendingRevoke, R
             // of that checkpoint can have, as the collector reads it.
             let until_ms = match (&window, &held) {
                 (Some(w), _) => w.valid_until_ms,
-                (None, Some(c)) => c.issued_at_ms.saturating_add(GRANT_TTL_CAP_SECS * 1_000),
+                (None, Some((c, _))) => c.issued_at_ms.saturating_add(GRANT_TTL_CAP_SECS * 1_000),
                 (None, None) => return Err(RevokeRefusal::UnknownTerm),
             };
             let issued = Issued {
-                seq: held.as_ref().map_or(1, |c| c.seq),
-                at_ms: held.as_ref().map_or(0, |c| c.issued_at_ms),
-                revoked: held.as_ref().is_some_and(|c| c.revoked.iter().any(|t| t.as_str() == term)),
+                seq: held.as_ref().map_or(1, |(c, _)| c.seq),
+                at_ms: held.as_ref().map_or(0, |(c, _)| c.issued_at_ms),
+                revoked: held.as_ref().is_some_and(|(c, _)| c.revoked.iter().any(|t| t.as_str() == term)),
                 until_ms,
                 // What the KV holds after a restart may have come back by gossip from a copy this gateway never
                 // fsynced: nothing is taken as on disk until this process writes it.
                 durable_seq: 0,
                 // The KV does not say it: this cancel reaches the provider by the KV only.
                 target: None,
+                tag: held.as_ref().and_then(|(_, tag)| *tag),
             };
             // Held from here, so what this process writes durably is remembered (and re-asserted).
             let _ = ctx.call_issuer.issued.pin().try_insert(term.to_string(), issued.clone());
@@ -556,7 +576,7 @@ pub(crate) fn begin_revoke(ctx: &TaskCtx, term: &str) -> Result<PendingRevoke, R
     let now = ctx.hlc.decision_now_ms();
     // Only a checkpoint signed under this node's present key can stand at the last number, and there is none after it.
     let Some(seq) = issued.seq.checked_add(1) else { return Err(RevokeRefusal::NotDurable("the call's checkpoint has the last sequence number there is".into())) };
-    let next = Issued { seq, at_ms: now, revoked: true, until_ms: issued.until_ms, durable_seq: issued.durable_seq, target: issued.target.clone() };
+    let next = Issued { seq, at_ms: now, revoked: true, until_ms: issued.until_ms, durable_seq: issued.durable_seq, target: issued.target.clone(), tag: issued.tag };
     // Held as issued **before** the write: the re-assertion compares the KV with what it holds, so it must never
     // hold the first checkpoint while the revoking one is in the KV — it would write the first back over it.
     let won = !issued.revoked
@@ -582,11 +602,14 @@ pub(crate) fn begin_revoke(ctx: &TaskCtx, term: &str) -> Result<PendingRevoke, R
 }
 
 /// **The revoke's second step: the revoking checkpoint on disk** — an entry of the gateway's journal, synced, and then the KV
-/// record, applied and gossiped only once that sync returns; without the journal, the WAL's required-sync write of the record. `Ok(true)`: written now; `Ok(false)`: this process had written it
-/// durably already. `Err(NotDurable)`: not on disk — it stands in memory, here and wherever it was forwarded.
+/// records, applied and gossiped only once that sync returns; without the journal, the WAL's required-sync write of the one over the first
+/// checkpoint. `Ok(true)`: written now; `Ok(false)`: this process had written it durably already. Both only with the cancel read back from
+/// the KV (`Err(NotStanding)` otherwise), however often it is asked. `Err(NotDurable)`: not on disk — it stands in memory, here and wherever it was forwarded.
 pub(crate) async fn finish_revoke(ctx: &TaskCtx, pending: &PendingRevoke) -> Result<bool, RevokeRefusal> {
+    let bytes = Bytes::from(serde_json::to_vec(&pending.checkpoint).map_err(|e| RevokeRefusal::NotDurable(e.to_string()))?);
+    let stands = |written| if write_cancel(ctx, &pending.term, &bytes) { Ok(written) } else { Err(RevokeRefusal::NotStanding) };
     if pending.on_disk {
-        return Ok(false);
+        return stands(false);
     }
     #[cfg(test)]
     test_hooks::before_revoke_write(&ctx.node_id).await;
@@ -594,7 +617,6 @@ pub(crate) async fn finish_revoke(ctx: &TaskCtx, pending: &PendingRevoke) -> Res
     if test_hooks::refuse_revoke_write(&ctx.node_id) {
         return Err(RevokeRefusal::NotDurable("refused by a test hook".into()));
     }
-    let bytes = serde_json::to_vec(&pending.checkpoint).map_err(|e| RevokeRefusal::NotDurable(e.to_string()))?;
     let journal = &ctx.call_issuer.journal;
     if journal.is_open() {
         let at_ms = pending.checkpoint.checkpoint.issued_at_ms;
@@ -602,19 +624,24 @@ pub(crate) async fn finish_revoke(ctx: &TaskCtx, pending: &PendingRevoke) -> Res
     } else {
         // Over the first checkpoint, which the store takes at its cap too; the other key follows, and after a restart one of them is enough.
         let cp_key = call_checkpoint_key(&node_principal(&ctx.node_id), &pending.term);
-        if let Err(e) = write_durable(ctx, cp_key, bytes.clone()).await {
-            // No room for it: what refuses a call that has not begun is written all the same.
-            if matches!(e, mycelium_core::receipt::ReceiptError::StoreFull { .. }) {
-                bar_without_room(ctx, &keys_of(ctx, &pending.term)[0]);
+        match write_once(ctx, cp_key, bytes.to_vec()).await {
+            Ok(()) => {}
+            // No room, which is no fault of a disk: both keys are tried below, and one of them takes a deletion. A node that has a disk does not say
+            // that the cancel is on it.
+            Err(mycelium_core::receipt::ReceiptError::StoreFull { .. }) if ctx.wal.get().is_none() => {}
+            Err(e) => {
+                if matches!(e, mycelium_core::receipt::ReceiptError::StoreFull { .. }) {
+                    let _ = write_cancel(ctx, &pending.term, &bytes);
+                }
+                return Err(RevokeRefusal::NotDurable(e.to_string()));
             }
-            return Err(RevokeRefusal::NotDurable(e.to_string()));
         }
     }
     let written = pending.seq;
     ctx.call_issuer.issued.pin().update(pending.term.clone(), move |i| Issued { durable_seq: i.durable_seq.max(written), ..i.clone() });
     #[cfg(feature = "metrics")]
     metrics::counter!("mycelium_gateway_calls_cancelled_total").increment(1);
-    if write_cancel(ctx, &pending.term, &Bytes::from(bytes)) { Ok(true) } else { Err(RevokeRefusal::NotStanding) }
+    stands(true)
 }
 
 /// What [`look_at`] found of a call's checkpoint records.
@@ -641,21 +668,24 @@ fn look_at(ctx: &TaskCtx, term: &str) -> Found {
     }
     let Some(fleet) = super::fleet_of(ctx) else { return Found::Right };
     let Some(ours) = sign_checkpoint(ctx, term, issued.seq, issued.at_ms, issued.revoked).and_then(|s| serde_json::to_vec(&s).ok()).map(Bytes::from) else { return Found::Right };
-    let keys = keys_of(ctx, term);
+    let over_first = call_checkpoint_key(&node_principal(&ctx.node_id), term);
+    // A call that is not cancelled has nothing at its revocation key that this gateway wrote.
+    let own = issued.tag.filter(|_| issued.revoked).map(|tag| call_revocation_key(&node_principal(&ctx.node_id), term, &tag));
     // A checkpoint of this gateway's own at or past the sequence it holds is never written over.
     let right_at = |key: &String| {
         let held = mycelium_core::ops::kv_get(ctx, key);
         held.as_ref() == Some(&ours) || held.and_then(|b| verified_checkpoint(fleet, key, &b, &record_keys(ctx))).is_some_and(|c| c.seq >= issued.seq)
     };
-    // A call that is not cancelled has nothing at its revocation key that this gateway wrote.
-    let right = [!issued.revoked || right_at(&keys[0]), right_at(&keys[1])];
-    if right == [true, true] {
+    let (own_right, first_right) = (own.as_ref().is_none_or(right_at), right_at(&over_first));
+    if own_right && first_right {
         return Found::Right;
     }
-    tracing::warn!(key = %keys[1], "the call: checkpoint in the KV is not the one this gateway signs now: written over, or signed before its key was replaced; writing it again");
-    let written = super::grant_revocations::put_right(ctx, &keys, right, &ours);
-    if issued.revoked {
-        bar_without_room(ctx, &keys[0]);
+    tracing::warn!(key = %over_first, "the call: checkpoint in the KV is not the one this gateway signs now: written over, or signed before its key was replaced; writing it again");
+    let mut written = super::grant_revocations::put_right(ctx, &[over_first], [first_right], &ours);
+    if let Some(own) = own {
+        let own = [own];
+        written += super::grant_revocations::put_right(ctx, &own, [own_right], &ours);
+        bar_without_room(ctx, &own[0]);
     }
     // ER43's review, M2: counted, and answered as written, only when the store took it.
     if written == 0 {
@@ -681,7 +711,7 @@ pub(crate) fn restore(ctx: &TaskCtx, path: &std::path::Path) {
         }
         ctx.call_issuer.journal.restored.fetch_add(1, Ordering::Relaxed);
         let (seq, at_ms) = c.revoked.unwrap_or((1, c.at_ms));
-        issued.insert(c.term, Issued { seq, at_ms, revoked: c.revoked.is_some(), until_ms: c.until_ms, durable_seq: seq, target: Some(c.target) });
+        issued.insert(c.term, Issued { seq, at_ms, revoked: c.revoked.is_some(), until_ms: c.until_ms, durable_seq: seq, target: Some(c.target), tag: Some(c.tag) });
     }
 }
 
@@ -730,7 +760,7 @@ async fn forward_again(ctx: &Arc<TaskCtx>, term: &str, asking: &Arc<tokio::sync:
 /// present key alone, and only if its sequence is higher; else the gateway would go on from the first, and write it over the cancel when
 /// a member touches the key.
 async fn take_newer(ctx: &TaskCtx, term: &str) {
-    let Some(c) = newest_checkpoint(ctx, term) else { return };
+    let Some((c, _)) = newest_checkpoint(ctx, term) else { return };
     let revoked = c.revoked.iter().any(|t| t.as_str() == term);
     let until_ms = {
         let issued = ctx.call_issuer.issued.pin();
@@ -879,8 +909,8 @@ pub(crate) async fn collect(ctx: &Arc<TaskCtx>, now_ms: u64) -> Collected {
         let floor_of = |until_ms: u64| until_ms.saturating_add(skew2).saturating_add(drain_ms);
         let floor = match held.or_else(|| leaf("window").and_then(|(k, b, _)| verified_window(ctx, k, b)).map(|w| w.valid_until_ms)) {
             Some(until_ms) => Some(floor_of(until_ms)),
-            None => ["checkpoint", "revoked"].iter()
-                .find_map(|name| leaf(name).and_then(|(k, b, _)| verified_checkpoint(fleet?, k, b, &members)))
+            None => leaf("checkpoint").into_iter().chain(records.iter().filter(|(k, _, _)| is_call_revocation(k)))
+                .find_map(|(k, b, _)| verified_checkpoint(fleet?, k, b, &members))
                 .map(|c| floor_of(c.issued_at_ms.saturating_add(GRANT_TTL_CAP_SECS * 1_000))),
         };
         let Some(floor) = floor else {

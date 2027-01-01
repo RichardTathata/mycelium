@@ -497,9 +497,10 @@ async fn a_call_whose_cancel_may_be_hidden_is_refused_under_any_rule() {
         for left in ["a deletion", "the first checkpoint", "anything"] {
             let call = n.tool(tool);
             let (framed, id, cm) = n.frame(&call, None, Cm::Honest);
-            let first = serde_json::to_vec(&cm.unwrap()["checkpoint"]).unwrap();
+            let cm: super::gateway_authority::PresentedCallMandate = serde_json::from_value(cm.unwrap()).unwrap();
+            let first = serde_json::to_vec(&cm.checkpoint).unwrap();
             let term = format!("c{id}");
-            let key = super::gateway_authority::call_revocation_key(&n.gateway(), &term);
+            let key = super::gateway_authority::call_revocation_key(&n.gateway(), &term, &super::gateway_authority::CallTag::of(&cm.grant));
             super::state_machine::write_owned_kv(ctx, &call_checkpoint_key(&n.gateway(), &term), first.clone());
             match left {
                 "a deletion" => { mycelium_core::ops::kv_delete(ctx, Arc::from(key.as_str())); }

@@ -17,6 +17,7 @@
 //!
 //! **Trimming** ([`CallJournal::trim`]): at the start and with each collection, once the file holds twice the entries it needs.
 
+use super::gateway_authority::CallTag;
 use super::grant_journals::{decode, encode};
 use super::journal::{Journal, JournalError, KeepRecord, RewriteOutcome};
 use crate::node_id::NodeId;
@@ -71,6 +72,8 @@ enum Entry {
     Issued {
         term: String,
         target: String,
+        /// What tells the key its cancel is written at ([`CallTag`]): the mandate's signature, which is in no record.
+        tag: String,
         at_ms: u64,
         until_ms: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -85,6 +88,7 @@ enum Entry {
 pub(crate) struct Kept {
     pub(crate) term: String,
     pub(crate) target: NodeId,
+    pub(crate) tag: CallTag,
     pub(crate) at_ms: u64,
     pub(crate) until_ms: u64,
     /// The revoking checkpoint's sequence and time, if it was cancelled.
@@ -137,12 +141,12 @@ fn read(path: &Path, now_ms: u64, past: u64) -> std::io::Result<Read> {
     for bytes in records {
         match decode::<Entry>(&bytes) {
             Some(Entry::Salt { salt: s }) => salt = B64.decode(s).ok().filter(|s| s.len() == 32),
-            Some(Entry::Issued { term, target, at_ms, until_ms, handle }) => match target.parse() {
-                Ok(target) => {
+            Some(Entry::Issued { term, target, tag, at_ms, until_ms, handle }) => match (target.parse(), CallTag::from_hex(&tag)) {
+                (Ok(target), Some(tag)) => {
                     let digest = handle.and_then(|h| B64.decode(h).ok()).and_then(|h| h.try_into().ok());
-                    calls.insert(term.clone(), (Kept { term, target, at_ms, until_ms, revoked: None }, digest));
+                    calls.insert(term.clone(), (Kept { term, target, tag, at_ms, until_ms, revoked: None }, digest));
                 }
-                Err(_) => undecoded += 1,
+                _ => undecoded += 1,
             },
             Some(Entry::Revoked { term, seq, at_ms, .. }) => {
                 if let Some((call, _)) = calls.get_mut(&term) {
@@ -245,7 +249,7 @@ impl CallJournal {
 
     /// **The call of `term` is about to be sent to `target`**: on disk when this returns `Ok`. From then on `handle` names this call, and not
     /// one of an earlier process. Not before: a call that is refused leaves the earlier one its name.
-    pub(crate) async fn issued(&self, term: &str, target: &NodeId, at_ms: u64, until_ms: u64, handle: Option<&CallHandle>) -> Result<(), JournalError> {
+    pub(crate) async fn issued(&self, term: &str, target: &NodeId, tag: CallTag, at_ms: u64, until_ms: u64, handle: Option<&CallHandle>) -> Result<(), JournalError> {
         let Some(open) = self.open.load_full() else { return Err(JournalError::Closed) };
         Self::in_time(&open, async {
             let salt = open
@@ -256,7 +260,7 @@ impl CallJournal {
                 })
                 .await?;
             let digest = handle.map(|h| B64.encode(h.digest(salt)));
-            self.append(&open, &Entry::Issued { term: term.to_string(), target: target.to_string(), at_ms, until_ms, handle: digest }).await
+            self.append(&open, &Entry::Issued { term: term.to_string(), target: target.to_string(), tag: tag.to_hex(), at_ms, until_ms, handle: digest }).await
         })
         .await?;
         if let Some(handle) = handle {

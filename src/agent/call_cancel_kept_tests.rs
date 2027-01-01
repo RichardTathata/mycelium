@@ -3,7 +3,7 @@
 use super::call_cancel::test_hooks::SUPPRESS_FORWARD;
 use super::call_issuer::{self, RevokeRefusal};
 use super::call_mint_tests::{node, pair_on_own_runtimes, released, test_dir, until, Opts, N};
-use super::gateway_authority::{call_checkpoint_key, call_revocation_key};
+use super::gateway_authority::{call_checkpoint_key, call_revocation_key, CallTag};
 use crate::node_id::NodeId;
 use bytes::Bytes;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -40,7 +40,7 @@ async fn a_running_call_is_stopped_while_a_member_keeps_hiding_its_cancel() {
     let answered = tokio::spawn(async move { g2.client_call("slow").await });
     p.running(1).await;
     let term = g.ctx().call_issuer.issued_terms().pop().unwrap();
-    let (at, own) = (call_checkpoint_key(&g.gateway(), &term), call_revocation_key(&g.gateway(), &term));
+    let (at, own) = (call_checkpoint_key(&g.gateway(), &term), call_issuer::revocation_key(g.ctx(), &term).unwrap());
     assert!(until(|| p.kv(&at).is_some(), Duration::from_secs(20)).await);
     let first = p.kv(&at).unwrap();
     SUPPRESS_FORWARD.pin().insert(g.a.node_id().to_string(), ());
@@ -82,7 +82,7 @@ async fn a_cancel_made_before_a_restart_is_forwarded_and_written_again_after_it(
     let answered = tokio::spawn(async move { g2.client_call("slow").await });
     p.running(1).await;
     let (term, me) = (g.ctx().call_issuer.issued_terms().pop().unwrap(), g.a.node_id().clone());
-    let (at, own) = (call_checkpoint_key(&g.gateway(), &term), call_revocation_key(&g.gateway(), &term));
+    let (at, own) = (call_checkpoint_key(&g.gateway(), &term), call_issuer::revocation_key(g.ctx(), &term).unwrap());
     assert!(until(|| p.kv(&at).is_some(), Duration::from_secs(20)).await);
     let first = p.kv(&at).unwrap();
     // At the provider alone, and newer than what the gateway is about to write.
@@ -112,7 +112,7 @@ async fn a_cancel_made_before_a_restart_is_forwarded_and_written_again_after_it(
 
 /// **A cancel is answered as made only where it stands.** With no room in the store its value takes the place of the first checkpoint, and a deletion
 /// stands at the key of its own, which refuses a new call as well. With the first checkpoint deleted too there is room for neither, and
-/// the cancel says so, with the call barred: `NotStanding` with the gateway's journal, `NotDurable` without. Both are written when there is room, and the collector takes them with the window. Seen failing first: the
+/// the cancel says so, with the call barred. Both are written when there is room, and the collector takes them with the window. Seen failing first: the
 /// second was answered as made.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_cancel_without_room_bars_the_call_and_says_what_does_not_stand() {
@@ -126,7 +126,7 @@ async fn a_cancel_without_room(persist: bool) {
     let n = node(Opts { mint: true, tools: true, persist, cap: CAP, ..Opts::default() }).await;
     let me = n.a.node_id().clone();
     let terms = [n.framed(&me, "quick").await.1, n.framed(&me, "quick").await.1];
-    let keys = terms.each_ref().map(|t| (call_checkpoint_key(&n.gateway(), t), call_revocation_key(&n.gateway(), t)));
+    let keys = terms.each_ref().map(|t| (call_checkpoint_key(&n.gateway(), t), call_issuer::revocation_key(n.ctx(), t).unwrap()));
     let live = n.ctx().kv_state.live_count.swap(CAP, Ordering::SeqCst);
     let first = call_issuer::revoke_call(n.ctx(), &terms[0]).await;
     let (signed, barred) = (seq_at(&n, &keys[0].0), super::grant_revocations::entry(n.ctx(), &keys[0].1).map(|(_, v)| v.is_none()));
@@ -141,9 +141,61 @@ async fn a_cancel_without_room(persist: bool) {
     n.a.shutdown().await;
     cleared(&[&n.dir]);
     assert_eq!((first, signed, barred), (Ok(true), Some(2), Some(true)));
-    assert!(barred_too && if persist { second == Err(RevokeRefusal::NotStanding) } else { matches!(second, Err(RevokeRefusal::NotDurable(_))) }, "{persist}: {second:?}, {barred_too}");
+    assert_eq!((second, barred_too), (Err(RevokeRefusal::NotStanding), true), "persist {persist}");
     assert!(whole, "both are written when there is room");
     assert_eq!((collected, left), (6, 0));
+}
+
+/// **Every cancel of a call says whether it stands, the second as the first**, with the gateway's journal and without `[persistence]`: a member holds the
+/// records by the latest stamp there is, which nothing is written over. With the revocation's key free the cancel stands there. Seen failing first:
+/// asked again it was answered as made, with neither record there; and without `[persistence]` the first answer was that no disk took it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cancel_asked_again_says_again_what_does_not_stand() {
+    for (persist, both) in [(true, false), (true, true), (false, false), (false, true)] {
+        let n = node(Opts { mint: true, tools: true, persist, ..Opts::default() }).await;
+        let (_framed, term) = n.framed(&n.a.node_id().clone(), "quick").await;
+        let own = call_issuer::revocation_key(n.ctx(), &term).unwrap();
+        let ahead = crate::hlc::physical_ms(u64::MAX) - n.now();
+        for (key, value) in [(call_checkpoint_key(&n.gateway(), &term), Some(Bytes::from_static(b"~"))), (own.clone(), None)].into_iter().take(1 + usize::from(both)) {
+            member_writes(&n, &key, value.as_ref(), ahead);
+            // And the last counter of that millisecond.
+            let member = NodeId::new("127.0.0.1", 1).unwrap();
+            let update = crate::framing::make_gossip_update_stamped(&member, 5, Arc::from(key), value.clone().unwrap_or_default(), value.is_none(), u64::MAX);
+            crate::store::apply_and_notify(&n.ctx().kv_state, &update);
+        }
+        let answers = [call_issuer::revoke_call(n.ctx(), &term).await, call_issuer::revoke_call(n.ctx(), &term).await];
+        let at_own = seq_at(&n, &own);
+        n.a.shutdown().await;
+        cleared(&[&n.dir]);
+        if both {
+            assert_eq!(answers, [Err(RevokeRefusal::NotStanding), Err(RevokeRefusal::NotStanding)], "persist {persist}");
+        } else {
+            assert_eq!((answers, at_own), ([Ok(true), Ok(false)], Some(2)), "persist {persist}");
+        }
+    }
+}
+
+/// **Nobody bars a call by its id**, which is the gateway's next clock tick and can be guessed: what tells the key is in the mandate alone, not in
+/// the KV. Seen failing first, by the reviewer: 6,000 deletions for ids to come barred the next 20 calls of 20.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_is_not_barred_by_who_guesses_its_id() {
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, ..Opts::default() }).await;
+    let (framed, term) = g.framed(p.a.node_id(), "quick").await;
+    let guessed = call_revocation_key(&g.gateway(), &term, &CallTag::from_hex(&"00".repeat(16)).unwrap());
+    let plain = guessed.rsplit_once('-').unwrap().0.to_string();
+    for key in [&guessed, &plain] {
+        member_writes(&p, key, None, 0);
+    }
+    let own = call_issuer::revocation_key(g.ctx(), &term).unwrap();
+    let told = own.rsplit_once('-').unwrap().1.to_string();
+    let in_kv = |n: &N| crate::store::scan_kv_prefix(&n.ctx().kv_state, "").iter().any(|(k, v)| k.contains(&told) || String::from_utf8_lossy(v).contains(&told));
+    let (known_g, known_p) = (in_kv(&g), in_kv(&p));
+    let answer = g.send(p.a.node_id(), framed).await;
+    g.a.shutdown().await;
+    p.a.shutdown().await;
+    cleared(&[&g.dir, &p.dir, &cert_dir]);
+    assert!(answer["error"].is_null() && !answer["result"].is_null(), "{answer}");
+    assert_eq!((known_g, known_p), (false, false), "the KV does not say what tells the key");
 }
 
 /// **A record that is answered as written is the one that stands**, also where a member's is stamped ahead of this node's clock, in every writer whose caller
@@ -181,7 +233,7 @@ async fn the_gateway_writes_a_cancel_again_at_a_slowing_pace() {
     let written = call_issuer::test_hooks::written_again_in_an_hour(n.ctx(), &term, || {
         writes.set(writes.get() + 1);
         member_writes(&n, &call_checkpoint_key(&n.gateway(), &term), Some(&Bytes::from_static(b"{}")), writes.get());
-        member_writes(&n, &call_revocation_key(&n.gateway(), &term), None, writes.get());
+        member_writes(&n, &call_issuer::revocation_key(n.ctx(), &term).unwrap(), None, writes.get());
     }).await;
     cleared(&[&n.dir]);
     assert!((230..=260).contains(&written), "{written}");
