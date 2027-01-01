@@ -86,9 +86,9 @@ deleted, a new node finds the entry, fetches the bytes and runs the component.
 **What is a stand-in.** The route tool is a test component that gives back what it is sent, so no route is worked out.
 The nodes run in one process, each with its own port. The publisher's key is made from a fixed number.
 
-**What was in force.** The nodes talk over TLS, with certificates made for this run. The installer trusts one
-publisher, and that publisher may provide only the two names that the program lists. Components run inside a WebAssembly
-sandbox.
+**What was in force.** The nodes talk over TLS, with certificates made for this run. The co-op's programs are built with
+the library's `tls` feature, which is not in its default build. The installer trusts one publisher, and that publisher
+may provide only the two names that the program lists. Components run inside a WebAssembly sandbox.
 
 **What it does not exercise.**
 

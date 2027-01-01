@@ -99,7 +99,7 @@ Somebody who has not read the handover journal is not ready.
 handed from one to the other directly. The keys are made from fixed numbers.
 
 **What was in force.** Two rules: at most two terms in a row, and at most three in all. The revoked key is put into the
-program's own list of keys by hand.
+program's own list of keys by hand. The records are signed, and signatures are in a build with the `tls` feature only.
 
 **What it does not exercise.**
 

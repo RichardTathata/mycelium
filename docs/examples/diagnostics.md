@@ -78,8 +78,9 @@ answer includes something to do.
 **What is a stand-in.** Two depots run, in one process. The four members of the pool do not: the program writes four
 entries that say they are in it. So the run shows that a mismatch is found, and not how one comes about.
 
-**What was in force.** The nodes talk over TLS, with certificates made for this run. No depot tries to bring the pool
-back to its size: that part of a node is not started here.
+**What was in force.** The nodes talk over TLS, with certificates made for this run. The co-op's programs are built with
+the library's `tls` feature, which is not in its default build. No depot tries to bring the pool back to its size: that
+part of a node is not started here.
 
 **What it does not exercise.**
 
