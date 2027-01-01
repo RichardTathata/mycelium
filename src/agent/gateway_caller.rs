@@ -245,7 +245,8 @@ impl UnnamedGateways {
 }
 
 /// The calls this node refused for who calls, by [`CallerError::code`]: `GET /stats` `calls_refused_by_caller`. Each name is one of this
-/// program's own, never a text from the frame, so a member adds none.
+/// program's own, never a text from the frame, so a member adds none. A loop of an application's own is counted where it calls
+/// `receive_gateway_caller`, and not for what it reads of the request later.
 #[derive(Default)]
 pub(crate) struct CallerRefusals(papaya::HashMap<&'static str, std::sync::atomic::AtomicU64>);
 
