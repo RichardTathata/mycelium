@@ -16,6 +16,7 @@ CASES = ['baseline', 'example-baseline',
          # text the gate must not read as a source or a fault (each a positive baseline)
          'fenced-unit-heading', 'fenced-page-heading', 'external-link', 'descriptor-in-test-file',
          'nested-test-module', 'turn-on-name-without-file', 'crate-linked', 'glob-workspace-member', 'descriptor-in-comment',
+         'example-by-its-name',
          # (a) the sources and the registry
          'unmapped-concept', 'glossary-row-without-anchor', 'glossary-row-tight', 'glossary-row-indented', 'parser-guard-glossary',
          'glossary-bold-row-short', 'glossary-bold-row-with-text', 'glossary-bold-row-italic-no-link',
@@ -36,7 +37,7 @@ CASES = ['baseline', 'example-baseline',
          # (d) links
          'dead-anchor', 'dead-glossary-anchor', 'dead-link', 'reference-style-link', 'titled-link', 'a-href',
          # (e) code items
-         'absent-fn', 'absent-qualifier', 'dead-code-item-link', 'in-code-without-item',
+         'absent-fn', 'library-file-by-its-name', 'absent-qualifier', 'dead-code-item-link', 'in-code-without-item',
          # (f) configuration fields
          'missing-config-row', 'parser-guard-fields',
          # P4: a link names one entry and points at its anchor; the hand-kept rows carry theirs
@@ -412,6 +413,10 @@ fails('an <a href>', {FLEET: [('\n## Go deeper\n', '\nSee also <a href="../guide
 # (e)
 case('absent-fn')
 fails('no fn, struct, enum, trait, const, type or static at_least', {FLEET: [('[`Rule::at_most`]', '[`Rule::at_least`]')]})
+case('library-file-by-its-name')
+fails('static action_evaluator is in', {FLEET: [('\n## Go deeper\n', '\nSee also [`action_evaluator`](../../src/agent/action_evaluator.rs).\n\n## Go deeper\n')]})
+case('example-by-its-name')
+passes({FLEET: [('\n## Go deeper\n', '\nSee also [`federation_node`](../../examples/federation_node.rs).\n\n## Go deeper\n')]})
 case('absent-qualifier')
 fails('no struct, enum, trait or type NoSuchRule', {FLEET: [('[`Rule::scoped`]', '[`NoSuchRule::scoped`]')]})
 case('dead-code-item-link')
@@ -638,7 +643,7 @@ case('parser-guard-front-page')
 fails('no "## The pages" section', {'docs/features/README.md': [('\n## The pages\n', '\n## Pages\n')]})
 
 settle()
-POSITIVE = {'baseline', 'example-baseline', 'executed-baseline', 'bin-test-executed', 'fenced-unit-heading', 'fenced-page-heading',
+POSITIVE = {'baseline', 'example-by-its-name', 'example-baseline', 'executed-baseline', 'bin-test-executed', 'fenced-unit-heading', 'fenced-page-heading',
             'glob-workspace-member', 'descriptor-in-comment',
             'external-link', 'descriptor-in-test-file', 'nested-test-module', 'turn-on-name-without-file',
             'crate-linked'}

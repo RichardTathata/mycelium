@@ -271,6 +271,7 @@ async fn a_need_nobody_meets_is_visible() {
     // ANCHOR_END: demand
 }
 
+#[cfg(feature = "consensus")]
 #[tokio::test]
 async fn one_holder_works_under_a_lock() -> Result<(), Box<dyn std::error::Error>> {
     let agent = node();
@@ -294,6 +295,7 @@ async fn one_holder_works_under_a_lock() -> Result<(), Box<dyn std::error::Error
     Ok(())
 }
 
+#[cfg(feature = "consensus")]
 #[tokio::test]
 async fn a_value_is_agreed() -> Result<(), Box<dyn std::error::Error>> {
     let agent = node();
