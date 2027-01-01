@@ -1,0 +1,27 @@
+{"format":"mycelium-flow-trace","version":2,"source":"authored","title":"A pool keeps its size, and nobody picks who is in it","descr":"Five depots could work in a pool. The coordinator publishes how many the pool should have: two or three. Depots leave and join by themselves until the number fits, also after members stop.","patterns":["P3","P4","P11"],"anchors":["src/agent/membership_governor.rs","src/capability.rs","src/agent/emergent_groups.rs","examples/coop/src/bin/elastic_intent.rs"],"example":"elastic_intent","crate":"mycelium-coop-examples","concepts":[{"tag":"IV","name":"capability group","gloss":"who is in it follows from what a node offers"},{"tag":"I","name":"intent","gloss":"a wish that every node holds, and that runs out"}],"run":"cargo run -p mycelium-coop-examples --bin elastic_intent","duration_ms":13170,"components":[{"id":"o","kind":"node","label":"coop-operator","layer":"IV","x":0.5,"y":0.16,"x2":0.5,"y2":0.14},{"id":"d0","kind":"provider","label":"depot-0","layer":"IV","x":0.12,"y":0.7,"x2":0.12,"y2":0.66},{"id":"d1","kind":"provider","label":"depot-1","layer":"IV","x":0.31,"y":0.7,"x2":0.31,"y2":0.66},{"id":"d2","kind":"provider","label":"depot-2","layer":"IV","x":0.5,"y":0.7,"x2":0.5,"y2":0.66},{"id":"d3","kind":"provider","label":"depot-3","layer":"IV","x":0.69,"y":0.7,"x2":0.69,"y2":0.66},{"id":"d4","kind":"provider","label":"depot-4","layer":"IV","x":0.88,"y":0.7,"x2":0.88,"y2":0.66}],"groups":[{"id":"pool","label":"rush-pool","layer":"IV","members":["d0","d1","d2","d3","d4"],"decorations":[{"deco":"floor","name":"rush-pool","floor":2,"ceiling":3,"count":5}]}],"edges":[{"id":"d0-o","from":"d0","to":"o"},{"id":"d2-o","from":"d2","to":"o"},{"id":"d4-o","from":"d4","to":"o"},{"id":"o-d1","from":"o","to":"d1"},{"id":"o-d3","from":"o","to":"d3"}],"steps":[{"n":1,"label":"five could do it","t":0,"at":"d2","alt":"Five depots each offer to help in the morning rush (rush/worker). The pool is described by what a member must offer, and not by a list of names, so all five may be in it."},{"n":2,"label":"how many","t":2540,"at":"o","alt":"The coordinator publishes a wish: at least two depots in the pool and at most three. It names nobody. The wish travels to every depot as sys/govern/membership/{group}."},{"n":3,"label":"some step out","t":5320,"at":"d0","alt":"Each depot looks at the number of members and decides for itself whether to go, with a throw of the dice. Two leave (membership.governed: leave), and the pool has three."},{"n":4,"label":"members stop","t":8470,"at":"d3","alt":"Two members stop. One is left, and that is fewer than the two that are wanted."},{"n":5,"label":"another steps in","t":10820,"at":"d1","alt":"A depot outside the pool sees that there are too few and joins (membership.governed: join). The pool has two again, and nobody was asked."}]}
+{"t":0,"seq":1,"ev":"step","n":1}
+{"t":150,"seq":2,"ev":"msg","kind":"gossip","from":"d0","to":"o","label":"cap/{node_id}/rush/worker"}
+{"t":270,"seq":3,"ev":"msg","kind":"gossip","from":"d2","to":"o","label":"cap/{node_id}/rush/worker"}
+{"t":390,"seq":4,"ev":"msg","kind":"gossip","from":"d4","to":"o","label":"cap/{node_id}/rush/worker"}
+{"t":2540,"seq":5,"ev":"step","n":2}
+{"t":2690,"seq":6,"ev":"msg","kind":"gossip","from":"o","to":"d0","label":"sys/govern/membership/{group}"}
+{"t":2810,"seq":7,"ev":"msg","kind":"gossip","from":"o","to":"d1","label":"sys/govern/membership/{group}"}
+{"t":2930,"seq":8,"ev":"msg","kind":"gossip","from":"o","to":"d2","label":"sys/govern/membership/{group}"}
+{"t":3050,"seq":9,"ev":"msg","kind":"gossip","from":"o","to":"d3","label":"sys/govern/membership/{group}"}
+{"t":3170,"seq":10,"ev":"msg","kind":"gossip","from":"o","to":"d4","label":"sys/govern/membership/{group}"}
+{"t":5320,"seq":11,"ev":"step","n":3}
+{"t":5470,"seq":12,"ev":"state","on":"d0","set":{"elected":false},"rule":"membership.governed","reason":"leave"}
+{"t":5970,"seq":13,"ev":"state","on":"pool","set":{"members":["d1","d2","d3","d4"]}}
+{"t":5970,"seq":14,"ev":"state","on":"pool","deco":"floor","set":{"count":4}}
+{"t":6570,"seq":15,"ev":"state","on":"d1","set":{"elected":false},"rule":"membership.governed","reason":"leave"}
+{"t":7070,"seq":16,"ev":"state","on":"pool","set":{"members":["d2","d3","d4"]}}
+{"t":7070,"seq":17,"ev":"state","on":"pool","deco":"floor","set":{"count":3}}
+{"t":8470,"seq":18,"ev":"step","n":4}
+{"t":8620,"seq":19,"ev":"state","on":"d3","set":{"dead":true}}
+{"t":8920,"seq":20,"ev":"state","on":"d4","set":{"dead":true}}
+{"t":9420,"seq":21,"ev":"state","on":"pool","set":{"members":["d2"]}}
+{"t":9420,"seq":22,"ev":"state","on":"pool","deco":"floor","set":{"count":1}}
+{"t":10820,"seq":23,"ev":"step","n":5}
+{"t":11270,"seq":24,"ev":"state","on":"d1","set":{"elected":true},"rule":"membership.governed","reason":"join"}
+{"t":11770,"seq":25,"ev":"state","on":"pool","set":{"members":["d1","d2"]}}
+{"t":11770,"seq":26,"ev":"state","on":"pool","deco":"floor","set":{"count":2}}

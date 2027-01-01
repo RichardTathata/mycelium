@@ -124,12 +124,14 @@ pass "A2A routes and management dashboard coexist"
 # Exercises the tool-call loop (the mock 400s if any tool result is sent as
 # a non-string content — the Ollama coercion regression) and the tasks/send
 # timeout path.
+# ANCHOR: ask
 RESP=$(curl -sf -X POST "$GATEWAY/a2a" -H 'Content-Type: application/json' \
     --max-time 150 -d '{
       "jsonrpc":"2.0","id":1,"method":"tasks/send",
       "params":{"skillId":"llm/orchestrator","message":{"role":"user","parts":[
         {"type":"text","text":"{\"topic\":\"ci smoke topic\",\"style\":\"technical\"}"}]}}}') \
     || fail "tasks/send transport failure"
+# ANCHOR_END: ask
 RESP="$RESP" python3 - <<'PYEOF' || exit 1
 import json, os
 body = json.loads(os.environ["RESP"])

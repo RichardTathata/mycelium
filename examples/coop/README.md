@@ -133,20 +133,8 @@ diagram, walks through its code, and says what it does not show.
 
 ### 03 — `elastic_intent`
 
-```bash
-cargo run -p mycelium-coop-examples --bin elastic_intent
-```
-
-An operator declares "keep `rush-pool` in `[2, 3]` depots" by publishing an evaporating
-`MembershipIntent` (soft-state, **not** a command). Five candidate depots run a `MembershipGovernor`
-and **self-elect** so the pool holds a *subset* in the band — no controller picks who. Then: (2) the
-operator goes offline and the band still holds (the intent persists in gossip within its TTL); (3) a
-pool member is killed and the governors self-heal the count back to `MIN`.
-
-**Philosophy beat:** *management = intent + local reconcile*. There is no privileged controller —
-just an evaporating desired-state and nodes that reconcile locally. The litmus *"if management
-vanishes, does the cluster keep working?"* is shown by killing the operator. (Requires the governor
-to own a group under intent — see #56 / the emergent-defers-to-governor fix.)
+[Keep two or three depots on the morning rush](../../docs/examples/elastic-intent.md) shows this run as a moving
+diagram, walks through its code, and says what it does not show.
 
 ### 04 — `provisioning` ⭐ (the flagship)
 
@@ -297,30 +285,8 @@ synthesizers would each grab fragments of one donation's partial set, which need
 
 ### 11 — `catalog`
 
-```bash
-cargo run -p mycelium-coop-examples --features wasm --bin catalog
-```
-
-The **cluster-wide artifact catalogue**, end to end — the real path that demo 04's node-local
-`InMemorySource` shortcut stands in for, with no build-time embedding and no hardcoded providers.
-CI (plain code, no node) reads the component **from disk at runtime**, stores it in a durable
-**library** (`FsLibrarySource` directory + **signed manifest** — publisher keys never
-touch a node). A `librarian` node takes the role (`spawn_librarian`): serves the library's bytes,
-advertises `artifact/librarian`, and syncs manifest → `installable/` catalogue. An `installer`
-**discovers** the entry via `InstallableCatalog::from_kv` (no registry server — the catalogue
-*is* the gossip store), **verifies provenance**, pulls via `MeshArtifactSource::resolving` (the
-holder is *discovered through the capability ring*), provisions the WASM component, serves
-`route/optimize` — and **re-serves its verified cache** as a peer holder. A `caller` invokes it.
-Then the librarian is killed **and the library directory deleted** — the origin tier is gone —
-and a `late` node joins, still finds the catalogue entry (ordinary KV), and installs **from the
-installer's cache**: same hash, same verify, holders are interchangeable.
-
-**Philosophy beat:** the catalogue is not a server you deploy — it's gossiped KV, so it's as
-available as the cluster. The library is an **origin tier, never a mandatory read path**: content
-addressing makes every holder (librarian or peer cache) equally verifiable, so losing the origin
-pauses nothing that any live holder can serve. Full operator + developer guide:
-[operations/artifacts.md](../../docs/operations/artifacts.md); design record:
-[design/artifact-library.md](../../docs/design/artifact-library.md).
+[Install a tool after the library it came from is gone](../../docs/examples/catalog.md) shows this run as a moving
+diagram, walks through its code, and says what it does not show.
 
 ### 12 — `diagnostics`
 

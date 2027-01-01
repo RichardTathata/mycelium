@@ -44,10 +44,10 @@ is a minimal manifest.
 
 ## See it work
 
-The [example index](../../examples/README.md#the-capability-matrix) lists
-[`community`](../../examples/README.md#the-capability-matrix): orchestrator, researcher, verifier and writer skills that
-compose by name; CI runs it against a deterministic mock model in its demo-smoke job, whose assertions guard four
-regressions a live run once found.
+[Let one agent ask two others for help, by name](../examples/community.md) shows it as a moving
+diagram and walks through the code of [`community`](../../examples/README.md#the-capability-matrix), which CI
+runs on every change.
+In CI the model is a stand-in.
 
 ## What it guarantees, and what it does not
 
