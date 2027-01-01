@@ -40,14 +40,16 @@ nothing that it cannot verify, and writes over nothing.
 
 ### What the check says
 
-`GET /gateway/audit` has a `verify_error` for each log. It names the first number that does not fit.
+`GET /gateway/audit` has a `verify_error` for each log. It names the first number that does not fit. **Treat it as an incident,** unless it is one of the
+two below that only say what this reader does not know, or you removed the old part of this log yourself.
 
 | It says | It is | Do |
 |---|---|---|
 | `BadSignature`, `BrokenLink`, `SequenceGap`, `WrongOwner` | a record was changed, taken out, or put there by somebody else | an incident. Compare with the copy outside |
 | `UnknownSigner` | this reader does not know the node's key yet | wait until the two have met, or look whether they have the same CA |
 | `Unattested`, with `SignerUnknown` | the certificate is under a CA that this node does not know | ask a node that was there while that CA was in use, or check a file and give `--ca` twice |
-| `Unattested`, with another reason | a record does not stand | read [what it rests on](the-audit-trail.md#ask-each-record-what-it-rests-on) |
+| `Unattested`, with `NotSigned` | a record was changed or forged | an incident |
+| `Unattested`, with another reason | a record does not stand, for example after its key was called stolen | an incident, until you know why. Read [what it rests on](the-audit-trail.md#ask-each-record-what-it-rests-on) |
 | `Conflict` | there are two histories from that number on | [find the cause](#two-histories) |
 
 After a new CA, a node that joins later cannot check what was signed under the old one. So before you drop an old CA, let every
@@ -66,6 +68,11 @@ Any member can delete records. What is then left still fits together, so look fo
 Shortly after a start, `seen_beyond` can show for a moment, until the log has arrived. If it stays longer than a minute, treat it as
 an incident.
 
+### Another node saw something else
+
+A note with `agrees: false` and `missing: false` says that this member saw **another** record under the same number. Either the log was replaced after that, or the
+member does not tell the truth. It is an incident in both cases: compare with the other notes, and with the copy outside.
+
 ### Two histories
 
 A reader does not choose between them. From that number on, every record is `conflict`.
@@ -77,11 +84,11 @@ A reader does not choose between them. From that number on, every record is `con
 | a restart without `[persistence]`, before the log had come back | the second history begins at a restart | `[persistence]` |
 | somebody has the node's key | none of the above | [replace the key](../operations/cert-rotation.md) and call the old one stolen |
 
-If you know the cause and it is harmless, the node can say so in its own log. Ask the reader that reports it for its
-`conflict_points`, and give each point with the reason:
+If you know the cause and it is harmless, the node can say so in its own log. Ask **each** reader that reports it for its
+`conflict_points`, since they can have seen different ones, and give every point with the reason. `HASH` is its `content_hash`, all 64 characters:
 
 ```bash
-mycelium audit branch --seq 4 --hash 9f86… --reason "older backup put back on 27 December"
+mycelium audit branch --seq 4 --hash "$HASH" --reason "older backup put back on 27 December"
 ```
 
 This needs the right `identity:write`. It hides nothing: the second history and your reason stay in the log for good, and the check
@@ -95,12 +102,12 @@ of an evidence file ends with 3 and not with 0.
 | `audit_streams_in_conflict` above 0 | this node sees two histories of some log | as above |
 | `audit_held_slots`, `audit_unverified_records` above 0 | in the node's own log there is something that is not its record, or a deleted one | an incident. Look at the place, and compare with the copy outside |
 | `audit_linked_across_gap` above 0 | a record follows one that is no longer there | the same |
-| `audit_streams_full` above 0 | a log is in more than eight pieces | look at that log |
+| `audit_streams_full` above 0 | a log is in more than eight pieces: records were deleted, or somebody with the node's key has planted some | look at that log. In the second case the node needs a new key |
 | `governance_unaudited` rises | the log refused records | [`max_store_entries`](../reference/configuration.md#max_store_entries) is reached, or the details are too long |
 | `audit_waiting_dropped` above 0 | the node started without `[persistence]` and had to record more than it can hold until its log had come | give it `[persistence]` |
 | `audit_sink_unmirrored` rises | the copy outside did not get some records | [send those again](export-retention-erasure.md#send-each-record-outside) |
 | `audit_head_journal_stalled` is true | the disk has not answered three times in a row | look at the disk. No restart is needed |
-| `audit_head_journal_failed` is true | the disk refused | the same. The node goes on by itself when the disk takes writes again, and names the records to send again |
+| `audit_head_journal_failed` is true | the disk refused | first copy `audit/head.journal` from the node's directory if you want to look at it: the node replaces it and keeps no copy. Then look at the disk. The node goes on by itself when the disk takes writes again, and names the records to send again. **Not if the volume was away:** then it stays so until the volume is back, and if that has another device number, until a restart |
 
 ### When the node does not start
 

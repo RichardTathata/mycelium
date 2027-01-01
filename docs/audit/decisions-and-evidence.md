@@ -7,7 +7,7 @@ theme: audit
 ```mermaid
 flowchart LR
   accTitle: Two records of a decision
-  accDescr: A rule of yours decides a call. The decision is written to the node's own disk before the work starts. A short entry with its hash goes into the log that all nodes hold. What the node decides by itself, such as whether to install a component, goes into a separate trace that may lose entries.
+  accDescr: A rule of yours decides a call. Under the profile Strict, the decision is written to the node's own disk before the work starts. A short entry with its hash goes into the log that all nodes hold. What the node decides by itself, such as whether to install a component, goes into a separate trace that may lose entries.
   C["a call"] --> R{"your rule"}
   R -->|"written first"| J["evidence journal<br/>on this node's disk"]
   J -->|"who, what, and its hash"| L["audit log,<br/>at every node"]
@@ -22,7 +22,7 @@ A node keeps two kinds of record about decisions, and they are good for differen
 | | The evidence journal | The decision trace |
 |---|---|---|
 | Holds | what **your rule** said to a call: who, what, on which version of the rule, and what became of it | what **the node itself** chose: to install, to take a job, to turn a signal away |
-| Can entries be missing? | not of a call that was let through | yes, when its memory is full. It counts them |
+| Can entries be missing? | not of a call that was let through, under the profile `Strict` | yes, when its memory is full. It counts them |
 | Use it | as evidence | to understand |
 
 ## Why it matters
@@ -86,7 +86,7 @@ the full record. What the call was about is not in it, because that log goes to 
 from the node that wrote it:
 
 ```bash
-curl -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:8300/gateway/records/evidence/$HASH"
+curl -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:8300/gateway/records/evidence/$HASH"      # needs the right audit:read
 ```
 
 Check it yourself: decode `record_b64`, take its SHA-256, and compare. The answer also says where the log of the node points to this
@@ -99,10 +99,10 @@ If it is not there, the answer says what the node can rule out: never written, o
 Refusals do not wait for the disk, so that nobody can stop the others by asking for what is forbidden. Some can therefore be
 missing:
 
-- more than 600 refusals of one caller in a minute ([`evidence_refusals_per_minute`](../reference/configuration.md)), or more than 32
+- more than 600 refusals of one caller in a minute at a gateway ([`evidence_refusals_per_minute`](../reference/configuration.md)), or more than 32
   that wait for the disk at once. They are counted in `evidence_refusals_not_recorded` on `/stats`. Whose they were is in
-  `GET /gateway/audit`, until the node restarts;
-- up to 32 refusals that were answered just before a crash. Nothing shows those.
+  `GET /gateway/audit`, for a day after the last one, or until the node restarts;
+- up to 32 refusals that were answered just before a crash, or before a stop that ran out of time. Nothing shows those.
 
 Read those numbers beside every export.
 

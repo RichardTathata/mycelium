@@ -47,7 +47,7 @@ Over HTTP and in the SDKs, a receipt has the field `local_durability`, with one 
 | `on_disk` | forced to the disk, and the disk said yes | it is there |
 | `buffered` | the operating system has it, the disk perhaps not | it may be gone. It survives if only the program crashed |
 | `not_configured` | this node keeps nothing on a disk | gone here, unless other nodes have it |
-| `failed` | the disk did not take it | unknown: a part may have been written, and can come back at a restart |
+| `failed` | the disk did not take it, or the node could not write to its log at all | unknown: a part may have been written, and can come back at a restart |
 | `unknown` | the disk had not answered in time | unknown: it may have been written after that |
 
 **`failed` and `unknown` do not say that nothing was stored.** They say that nobody can promise it was.
@@ -57,12 +57,13 @@ check it is worth nothing.
 
 ### Read the answer of other nodes
 
-`ReplicaSync` has two lists: `persisted_by` and `missing`. A node in `missing` did not answer in time. It may have the record all the
-same. Do not count it as one that refused.
+`ReplicaSync` has two lists: `persisted_by` and `missing`. A node in `missing` has not shown that the record is on its disk. Perhaps it did not
+answer in time, and has it all the same. Perhaps it said that it has not got it, or that it keeps nothing on a disk. The list does not say which.
 
 ### Read silence
 
-No call in this library ever answers "nothing happened" when it does not know. It says `DeliveryUnknown`, and names how far it had come.
+No call in this library ever answers "nothing happened" when it does not know. A receipt says `DeliveryUnknown`, and names how far it had come. A call to
+another node says `Timeout`, and means the same.
 So in a report, a lost answer is **not** a failed action. To find out, the program asks again with the same operation id.
 
 ### Look for the operation id

@@ -60,9 +60,11 @@ Choose a store in which nothing can be changed afterwards, and which people who 
 The log grows, and every node holds all logs. To remove the old part, a node first signs a checkpoint: up to here it was whole. Then the
 rest can still be checked.
 
-1. See that the receiver has everything up to now: `audit_sink_unmirrored` has not risen.
-2. `agent.audit_checkpoint()?` signs a checkpoint at the newest record.
-3. `agent.audit_prune_to_checkpoint()` removes what lies before it, and returns how many records that were.
+1. `agent.audit_checkpoint()?` signs a checkpoint at the newest record, and returns its number.
+2. Look into your archive: every record up to that number must be there, without a gap. **Do not go by `audit_sink_unmirrored` alone.** Thousands
+   of records can still be on their way, and if your receiver crashes, that is not counted.
+3. Only then, `agent.audit_prune_to_checkpoint()` removes what lies before the checkpoint, and returns how many records that were. **This is for
+   good.** What is not in the archive then is gone.
 
 Do this from your program, once a day for example. **Each node does it for its own log,** and only up to a checkpoint that it made itself
 and remembers. After a new key, or a restart without `[persistence]`, make a new one first. Otherwise nothing is removed, and the call
@@ -100,8 +102,9 @@ To delete, destroy the key. From then on no copy can be read: not in the shared 
 the node that was switched off. The bytes are still there, and say nothing.
 
 **What you keep the keys in decides everything.** `SubjectKeyRegistry` holds them in memory, which is enough for a trial: after a restart
-they are gone, and the data with them. For real use, keep the keys in a key service (KMS), hand them over with `install_key`, and delete
-them there. It must also delete them from its own backups. A backup that holds the data **and** the key undoes the deletion.
+they are gone, and the data with them. For real use, keep the keys in a key service (KMS), and hand them over with `install_key`. To
+delete, do both: delete the key in the service, **and call `destroy` in every program that was given it.** A running program has the key in memory and
+goes on reading. The service must also delete the key from its own backups. A backup that holds the data **and** the key undoes the deletion.
 
 ### Know where the data must not go
 
@@ -109,8 +112,9 @@ Destroying the key does not help where the text stands in plain words:
 
 - the details of an audit record, or a name in a [run's id](one-run-across-nodes.md);
 - a log file, or a label of a metric;
-- a wiki. `Wiki::erase_page` takes a page out of the store. If the store is a git repository, or is mirrored to one, the history keeps it.
-  Delete the mirror everywhere, and have it written anew. A wiki that lives in git itself is only for what may be public for ever
+- a wiki. `Wiki::erase_page`, called at the node of the curator, takes a page out of the store. If the store is a git repository, or is mirrored to one,
+  the history keeps it. So erase the page first, then delete the mirror and every copy that it was pushed to, and then have it written anew with
+  `GitMirror::rebuild()`. A wiki that lives in git itself is only for what may be public for ever
   ([the wiki](../operations/companions.md));
 - an evidence file, or an archive, that somebody already has.
 
