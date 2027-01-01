@@ -49,7 +49,7 @@ const pathOf = (url: string) => {
 
 // ── Whole-second timeouts ─────────────────────────────────────────────────────
 
-const OK_TAKE = { id: 1, payload_b64: "" };
+const OK_TAKE = { id: "00000000000000000000000000000001.0", payload_b64: "" };
 
 test.each([[0.3, 1], [2.2, 3], [5, 5], [0, 0]])("tuple take(%p) parks for %p whole seconds", async (given, sent) => {
   stub(OK_TAKE);
@@ -232,4 +232,19 @@ test.each(["advertiseCapability.intervalSecs", "advertiseCapability.leaseSecs",
   const err = await caught(() => call(new MyceliumAgent("127.0.0.1", 1, 1000), 0));
   expect(String(err?.message)).toContain(option);
   expect(seen).toEqual([]);
+});
+
+// ── A tuple's id ──────────────────────────────────────────────────────────────
+
+test("a tuple's id is a string, handed on as the gateway gave it", async () => {
+  const [at, next] = ["0199f0a1b2c3d4e5f60718293a4b5c6d.0", "0199f0a1b2c3d4e5f60718293a4b5c6d.1"];
+  stub({ id: at, payload_b64: "", next_id: next });
+  const ts = new TupleSpace("127.0.0.1", 1);
+  expect(await ts.put("s", new Uint8Array())).toBe(at);
+  expect(await ts.putKeyed("s", "k", new Uint8Array())).toBe(at);
+  const [taken] = await ts.take("s");
+  expect(taken).toBe(at);
+  expect(await ts.complete(taken, "t", new Uint8Array())).toBe(next);
+  await ts.ack(next);
+  expect(seen.slice(-2).map((s) => s.body.id)).toEqual([at, next]);
 });

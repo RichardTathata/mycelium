@@ -288,3 +288,23 @@ def test_a_zero_timer_period_is_refused_locally(port, verb):
     with pytest.raises(ValueError, match=field):
         call(MyceliumAgent("127.0.0.1", port), 0)
     assert _Stub.seen == []
+
+
+# ── A tuple's id ─────────────────────────────────────────────────────────────
+
+def test_a_tuples_id_is_a_string_handed_on_as_the_gateway_gave_it(port):
+    at, after = "0199f0a1b2c3d4e5f60718293a4b5c6d.0", "0199f0a1b2c3d4e5f60718293a4b5c6d.1"
+    _Stub.reply.update(id=at, next_id=after)
+
+    async def run() -> None:
+        ts = TupleSpace("127.0.0.1", port)
+        assert await ts.put("s", b"") == at
+        assert await ts.put_keyed("s", "k", b"") == at
+        taken, _ = await ts.take("s")
+        assert taken == at
+        assert await ts.complete(taken, "t", b"") == after
+        assert _last_body()["id"] == at
+        await ts.ack(after)
+        assert _last_body()["id"] == after
+
+    asyncio.run(run())
