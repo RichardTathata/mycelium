@@ -125,13 +125,13 @@ impl LockService {
                 Ok(guard) => {
                     let guard = if guard.left() < ttl / 2 { renewed(&consensus, &mut acquiring, guard, ttl, remaining()).await } else { guard };
                     if guard.is_expired() {
-                        return Err(ConsistencyError::Timeout { ballots_tried: 0 }); // released, with `guard`
+                        return Err(ConsistencyError::ExpiredBeforeGrant); // released, with `guard`
                     }
                     acquiring.granted();
                     return Ok(guard);
                 }
-                // Held elsewhere, or contended with nobody decided (#882) — try again, up to the deadline.
-                Err(refused) if refused.contended || matches!(refused.error, ConsistencyError::Superseded) => {
+                // Held elsewhere, contended with nobody decided (#882), or won too late — try again, up to the deadline.
+                Err(refused) if refused.contended || matches!(refused.error, ConsistencyError::Superseded | ConsistencyError::ExpiredBeforeGrant) => {
                     let nap = backoff.min(remaining());
                     if nap.is_zero() {
                         return Err(refused.error);

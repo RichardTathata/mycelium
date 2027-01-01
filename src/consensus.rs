@@ -977,6 +977,16 @@ pub(crate) async fn live_decision_told(ctx: &TaskCtx, slot: &str, told: Option<[
     }
 }
 
+/// Whether `slot`'s top decision is this node's own, of `value`, and its lease has run out: the caller won, too late to be told so
+/// ([`ConsistencyError::ExpiredBeforeGrant`](crate::ConsistencyError::ExpiredBeforeGrant)). It is released then: by a clock that is behind this one it still holds.
+pub(crate) fn won_too_late(ctx: &TaskCtx, slot: &str, value: &Bytes) -> bool {
+    let now = mycelium_core::sim_seam::wall_now_ms();
+    let crate::consensus_life::SlotView::Top(top) = crate::consensus_life::read_slot(&ctx.kv_state, slot, now) else { return false };
+    let late = top.env.proposer == ctx.node_id && top.value.as_ref() == Some(value) && top.env.expires_at_ms().is_some_and(|end| now > end);
+    if late { release_envelope_try(ctx, slot, &top.env); }
+    late
+}
+
 /// The longest term a deadline is counted for: a caller can ask for `Duration::MAX`, and that instant cannot be computed.
 const LEASE_TERM_MAX: Duration = Duration::from_secs(366 * 24 * 3600);
 

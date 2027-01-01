@@ -269,6 +269,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A node whose clock is wrong gets no lease.** Each acceptor says with its promise what time it has (`PrepareAckTerm.at_ms`, wire 13), and a proposer whose clock is not within
   `max_clock_drift_ms` of a quorum's proposes nothing of its own: `ConsensusResult::ClockApart`, HTTP 503 `clock_apart`. Before, a 5 s lock taken by a node whose clock was a year ahead was
   held for a year.
+- **A lock or a leadership that was won after its own lease had run out is told so**: `ConsistencyError::ExpiredBeforeGrant`, HTTP 409 `expired_before_grant` with a `detail`, and the
+  slot is released. Before, the answer was `Superseded`, "decided for another value", though nobody else had asked (a lock whose lease ended in the last moment: `Timeout`).
+  `LockService::lock` tries again within its wait.
 - **An entry that is stamped far ahead is not applied**: more than twice `max_clock_drift_ms` ahead of the receiver's clock, ten minutes by default. Before, one
   write from a clock that was a year ahead held its key for a year, and a node whose clock had leapt for seconds was lost to the fleet, its capabilities with it.
   The frame is passed on and counted (`/stats` `kv_stamps_refused`, `clock_behind_fleet`; `mycelium_kv_stamps_refused_total`). What a node finds on its own disk

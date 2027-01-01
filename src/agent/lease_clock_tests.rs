@@ -142,6 +142,89 @@ async fn a_renewal_from_a_wrong_clock_is_refused_and_the_old_lease_stands() {
     assert!(next.is_some(), "and ends");
 }
 
+/// The two others stand still, and answer `n`'s call when its lease of 1 s has run out.
+fn frozen(nodes: &[Node]) {
+    for n in &nodes[1..] { n.rt.spawn(async { std::thread::sleep(Duration::from_millis(2_500)) }); }
+}
+
+/// **Who wins after the lease has run out is told that, and the slot is free**: by a clock two minutes behind too, where the lease has not ended. A lock, a lock that is waited
+/// for, and a leadership. Another's lock is `Superseded` as before. Seen failing first: `Superseded`, though nobody else had asked, and then the other waited.
+#[tokio::test]
+async fn a_lease_that_ran_out_before_the_answer_is_told_so_and_frees_the_slot() {
+    let (nodes, _listening) = fleet(3).await;
+    for n in &nodes { n.on(|a| a.mesh().join_group("g")).await; }
+    let met = within!(20, nodes.iter().all(|n| n.a.mesh().group_members("g").len() == 3)).is_some();
+    nodes[1].clock(-2 * MINUTE).await;
+    frozen(&nodes);
+    let late = lock(&nodes[0], "l", 1).await;
+    let next = lock(&nodes[1], "l", 30).await;
+    let taken = lock(&nodes[0], "l", 1).await;
+    frozen(&nodes);
+    let a = Arc::clone(&nodes[0].a);
+    let waited = nodes[0].rt.spawn(async move { a.consensus().locks().lock("w", Duration::from_secs(1), Duration::from_secs(20)).await.map(|_| ()) }).await.unwrap();
+    frozen(&nodes);
+    let a = Arc::clone(&nodes[0].a);
+    let leader = nodes[0].rt.spawn(async move { a.consensus().elect_leader_with("g", LeaderTerm::Lease(Duration::from_secs(1))).await.map(|l| l.leader) }).await.unwrap();
+    let (late, next, taken) = (late.map(|_| ()), next.map(|_| ()), taken.map(|_| ()));
+    stop(nodes).await;
+    assert!(met);
+    assert!(matches!(late, Err(ConsistencyError::ExpiredBeforeGrant)), "{late:?}");
+    assert!(next.is_ok(), "nobody holds it: {next:?}");
+    assert!(matches!(taken, Err(ConsistencyError::Superseded)), "{taken:?}");
+    assert!(waited.is_ok(), "it tries again: {waited:?}");
+    assert!(matches!(leader, Err(ConsistencyError::ExpiredBeforeGrant)), "{leader:?}");
+}
+
+/// **Only a decision of one's own whose lease has run out is "won too late"**: one that still holds is not, and is not released by the question; nor is one that was released.
+#[tokio::test]
+async fn a_lease_that_still_holds_or_was_released_is_not_won_too_late() {
+    let (nodes, _listening) = fleet(1).await;
+    let n = &nodes[0];
+    n.on(|a| a.mesh().join_group("g")).await;
+    let a = Arc::clone(&n.a);
+    let (held, still, released, after) = n.rt.spawn(async move {
+        let me = bytes::Bytes::from(a.node_id().to_string().into_bytes());
+        let late = || crate::consensus::won_too_late(&a.task_ctx, "leader/g", &me);
+        a.consensus().elect_leader_with("g", LeaderTerm::Lease(Duration::from_secs(60))).await.unwrap();
+        let held = late();
+        let still = crate::consensus::live_decision(&a.task_ctx.kv_state, "leader/g").is_some();
+        let released = a.consensus().release_leadership("g").await;
+        (held, still, released, late())
+    }).await.unwrap();
+    stop(nodes).await;
+    assert!(!held && still, "asking changed it: {held} {still}");
+    assert!(released && !after, "{released} {after}");
+}
+
+/// The same at the gateway's two doors: **409 `expired_before_grant`**. Seen failing first: `superseded`.
+#[cfg(feature = "gateway")]
+#[tokio::test]
+async fn the_gateway_says_that_a_lease_ran_out_before_the_answer() {
+    let ports: Vec<u16> = (0..4).map(|_| alloc_port()).collect();
+    let (mut nodes, mut listeners) = (Vec::new(), Vec::new());
+    for i in 0..3 {
+        let mut cfg = config(ports[i], &ports[..i], None);
+        if i == 0 { cfg.http_port = Some(ports[3]); cfg.gateway_auth_token = Some("t".into()); }
+        let node = Node::start(cfg, 0).await;
+        listeners.push(node.on(|a| a.consensus().start_consensus_listener(crate::ConsensusConfig::default())).await);
+        node.on(|a| a.mesh().join_group("g")).await;
+        nodes.push(node);
+    }
+    let met = within!(20, nodes.iter().all(|n| n.a.peers().len() == 2 && n.a.mesh().group_members("g").len() == 3)).is_some();
+    let mut said = Vec::new();
+    for (path, body) in [("lock/acquire", serde_json::json!({"name": "l", "ttl_secs": 1})), ("elect", serde_json::json!({"group": "g", "ttl_secs": 1}))] {
+        frozen(&nodes);
+        let r = reqwest::Client::new().post(format!("http://127.0.0.1:{}/gateway/overlay/{path}", ports[3])).header("authorization", "Bearer t").json(&body).send().await.unwrap();
+        said.push((r.status().as_u16(), r.json::<serde_json::Value>().await.unwrap()));
+    }
+    stop(nodes).await;
+    assert!(met);
+    for (status, body) in &said {
+        assert_eq!((*status, body["error"].as_str()), (409, Some("expired_before_grant")), "{said:?}");
+        assert!(body["detail"].as_str().is_some_and(|d| d.contains("longer lease")), "{body}");
+    }
+}
+
 /// **An electorate is founded also with one member whose clock is wrong**, for it takes every member; and a value that another node proposed goes on through such a
 /// node. Then no lease is decided in it by that member, and by the others one is.
 #[cfg(feature = "tls")]

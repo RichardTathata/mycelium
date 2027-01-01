@@ -607,7 +607,7 @@ impl ConsensusHandle {
     /// One try. While others try for the same free lock it lets the one that is ahead finish, for at most 1 s in all.
     ///
     /// Returns [`ConsistencyError::Superseded`] if another holder won the lock (or a live lease is
-    /// held elsewhere). #164: the pre-2026-07-10 implementation returned on the *local* optimistic
+    /// held elsewhere), and [`ConsistencyError::ExpiredBeforeGrant`] if this call won it after `ttl` had already passed. #164: the pre-2026-07-10 implementation returned on the *local* optimistic
     /// commit (no mutual exclusion under a race) and its release tombstoned the wrong key (locks
     /// were permanently unreleasable) — both fixed here via the converged-holder discipline (#151).
     #[tracing::instrument(level = "debug", skip(self), fields(node = %self.ctx.node_id))]
@@ -793,6 +793,7 @@ impl ConsensusHandle {
                     Some(l) if l.leader == self.ctx.node_id => Ok(Leadership { basis: LeadershipBasis::Decided, ..l }),
                     // Someone else's did: we are reporting what we see, not what we decided.
                     Some(l) => Ok(l),
+                    None if crate::consensus::won_too_late(&self.ctx, &slot, &value) => Err(ConsistencyError::ExpiredBeforeGrant),
                     None => Err(ConsistencyError::Superseded),
                 }
             }
@@ -923,6 +924,9 @@ impl Acquiring {
         }
     }
 
+    /// The value is this acquire's alone, so a decision of it that has lapsed is nobody else's.
+    fn won_too_late(&self) -> bool { crate::consensus::won_too_late(&self.ctx, &self.slot, &self.value) }
+
     /// The monotonic instant by which the holder of `env` must stop. **The lease is the decided envelope's**, and a later
     /// try's phase 1 may have adopted and committed an earlier try's: so it is counted from the try that built it, and never
     /// runs past the lease's end on the clock its readers judge it by.
@@ -934,13 +938,14 @@ impl Acquiring {
     /// After a lock's proposal committed: the guard, if the decision is ours (row A). Polls (bounded by the old fixed
     /// second, through the replay seam's `lock/converge` stream) until this node's top decision record for the slot is a live
     /// decision of this acquire; the token is the decision's; the monotonic deadline is [`deadline`](Self::deadline), and
-    /// a guard is never issued past it (review finding 4) — `Timeout` then, and the decision is released.
+    /// a guard is never issued past it (review finding 4) — `ExpiredBeforeGrant` then, and the decision is released.
     pub(crate) async fn guard_after_commit(&self, started: std::time::Instant, ttl: Duration) -> Result<LockGuard, ConsistencyError> {
         const BUDGET_MS: u64 = 1000;
         const STEP_MS:   u64 = 25;
         let mut waited = 0;
         let env = loop {
             if let Some(env) = self.decided() { break env; }
+            if self.won_too_late() { return Err(ConsistencyError::ExpiredBeforeGrant); }
             if waited >= BUDGET_MS { return Err(ConsistencyError::Superseded); }
             mycelium_core::sim_seam::sleep_ms("lock/converge", STEP_MS).await;
             waited += STEP_MS;
@@ -955,7 +960,7 @@ impl Acquiring {
         };
         if guard.is_expired() {
             drop(guard);
-            return Err(ConsistencyError::Timeout { ballots_tried: 0 });
+            return Err(ConsistencyError::ExpiredBeforeGrant);
         }
         Ok(guard)
     }
@@ -1005,6 +1010,7 @@ impl Acquiring {
                     }
                     return None; // a live decision that is not this try's: polling will not change it
                 }
+            if self.won_too_late() { return Some(Err(ConsistencyError::ExpiredBeforeGrant)); }
             if waited >= BUDGET_MS { return None; }
             mycelium_core::sim_seam::sleep_ms("lock/converge", STEP_MS).await;
             waited += STEP_MS;
