@@ -553,7 +553,7 @@ gateway client reaches of a slot's value; a member is not bound by them. Tests:
 **`/a2a` calls only what its agent card lists (2.27.0 — #550).** The agent card
 listed every advertised capability as a skill, so an external agent was offered the fleet's plumbing — provisioning
 tiers (`{ns}/loading`, `{ns}/installable`), `prov-shed/*` marks, `llm-meta/*`, `artifact/librarian`,
-`reason/blob-cache`, the companions' election and role marks (`.primary`/`.secondary`/`.candidate`/`.curator`) — none
+`reason/blob-cache`, the companions' election and role marks (`.primary`/`.secondary`/`.candidate`/`.curator`, and `.store`, which the advertise doors refuse too: `capability::reserved_capability`) — none
 of which answers `skill.invoke`, and **prompt skills** (`register_prompt_skill`: `mycelium-reason`'s `llm/{model}`, a
 stem's `[[serve]]`), which answer `llm.invoke`. Worse, `tasks/send` resolved an id the card left out and dispatched
 `skill.invoke` there, where a co-hosted receiver could run under the guessed name. One predicate now serves both
@@ -826,7 +826,7 @@ beyond consent: a "newest wins" fold is only as good as what a node has read; a 
 fresh node needs an anchor outside the KV — here the operator's own configuration.** It binds the grade, not the key.
 **Where a grade may be read from, and how it reaches the evaluator** (#810's review). The verified statement is the
 node-local evidence journal's `signed_decision.signed_with`, which also names the certificate the grade was read from
-(`certificate_issued_ms`, `certificate_sha256`). The copy on a `grant/…/refused` or `…/revoked` record is unsigned and
+(`certificate_issued_ms`, `certificate_sha256`). The copy on a `grant/…/refused` record is unsigned and
 member-writable — never audit from it — and an issue's record carries none. The verified decision travels from
 `http/grants.rs` to the preflight as a typed value with private fields (`VerifiedDecision`), built in one place: **no
 enforcement point reads a grade, or a signed decision, from `params`**, so a companion door cannot assert one by

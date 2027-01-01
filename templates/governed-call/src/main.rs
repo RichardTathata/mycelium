@@ -67,7 +67,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let answer = answer?;
     println!("skill demo/greeting answered: {answer}");
 
-    std::fs::write("data/decisions.jsonl", trace.to_jsonl())?;
+    mycelium::owner_only::write("data/decisions.jsonl".as_ref(), trace.to_jsonl().as_bytes())?;
     println!("decision trace: data/decisions.jsonl ({} records); evidence journal: data/evidence.log", trace.snapshot().len());
     b.shutdown().await;
     a.shutdown().await;

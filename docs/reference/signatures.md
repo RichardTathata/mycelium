@@ -146,6 +146,7 @@ fleet does not compile.
 | `grant/decision-service` | Ed25519 | fleet |
 | `grant/decision-consent` | P-256 | fleet |
 | `grant/use` | Ed25519 | fleet |
+| `grant/refusal` | Ed25519 | fleet |
 | `mandate/grant` | Ed25519 | fleet |
 | `mandate/possession` | Ed25519 | fleet |
 | `mandate/checkpoint` | Ed25519 | fleet |
@@ -204,6 +205,18 @@ The encoded message, whose bytes `tests/fixtures/wire/13.txt` pins for each kind
 signer's address and the signature. The reader allows the keys it trusts for the signer, and refuses a vote, a promise or a
 proposal whose signer is not the node it names. The bytes hold no scope and no time, so a member can send a genuine message
 again ([ledger](../operations/what-is-proven.md#signed-consensus-frame-replay)).
+
+### What an audit payload holds
+
+The record or the checkpoint in the fixed-width encoding: little-endian integers, a string or a list with its length first as 8 bytes, a hash as its 32 bytes.
+
+| Domain | Payload, in order |
+|---|---|
+| `audit/record` | the node · seq (8) · HLC time (8) · principal · action · target · outcome · detail, if any · the hash of the record before it (32) |
+| `audit/checkpoint` | the node · seq (8) · the hash of the record below it (32) · HLC time (8) · the root of the node's revocation list (32) · how many revocations are under it (8) |
+
+A record's hash is SHA-256 of its payload, without the signature. **A good signature on a record says which key signed it, and not when**
+([what a reader is told](../operations/audit.md#3-verifying-evidence)).
 
 ### What an AgentFacts payload holds
 
@@ -331,8 +344,9 @@ verify under a key the reader trusts for the node its key names is read as absen
 |---|---|
 | `call/window` | `text` the gateway, as `node:{id}` · `text` the term · `u64` the end of the window (ms) |
 | `grant/use` | one byte, `1` for a use and `2` for a release · `text` the grant, `{holder}/{term}` as the record's key names it · `text` the door, `gateway` or `provider` · `text` the door's node · `text` the use · `u64` made at (ms) · `u64` the end of the grant's window (ms) |
+| `grant/refusal` | `text` the request, `{holder}/{request}` as the record's key names it · `text` the node that answered · `text` the principal that refused · `text` the reason · `u64` made at (ms) |
 
-The reader compares the gateway and the term, or the grant and the door, with the record's key, and allows the keys it trusts
+The reader compares the gateway and the term, the grant and the door, or the request, with the record's key, and allows the keys it trusts
 for the node the record names. A window that fails is absent. A use record that fails reads as a use.
 
 ## What a mandate signs

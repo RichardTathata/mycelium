@@ -786,8 +786,8 @@ except FederationError as e:
         retry_later()
 ```
 
-`e.delivery` is `none` · `refused` · `completed` · `unknown`, and `e.sent` says whether any byte
-reached the partner. `repeatable=True` on `call` states that *your* effect tolerates being run
+`e.delivery` is `none` · `refused` · `completed` · `unknown`, and `e.sent` is false only
+when no byte can have reached the partner. `unknown` is a gateway that went silent, or a partner that does not know itself. `repeatable=True` on `call` states that *your* effect tolerates being run
 twice — it is the only thing that lets a silent gateway be retried elsewhere, and it defaults to
 `False`.
 

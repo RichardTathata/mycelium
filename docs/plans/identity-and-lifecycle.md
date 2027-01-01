@@ -460,7 +460,8 @@ How it is built is under *Engineering defaults* below.
   landing there is caught by the sweep (bound 1).
 - **D-4. No durable window table.** The KV is the restart record. A provider that crashes before the revoking checkpoint
   reaches its WAL stops a re-presented call within bound 1, once the revocation is re-delivered. This is stated, not
-  closed.
+  closed. **For the gateway it no longer holds** (2026-12-27, #1207): a gateway under `[persistence]` keeps the calls it issued in a
+  journal of its own, `calls/issued.journal`, and cancels them after a restart. The provider still keeps no window table.
 - **D-5. A retention floor for both key families.** A record is never collected while its mandate could still be
   presented: for `call:`, until `valid_until_ms` + 2·skew + `max_drain_secs`; for `grant/`, until `valid_until_ms` +
   2·skew. The floor holds whatever retention is configured, and `validate()` refuses a `grant_retention_secs` below the
@@ -2171,12 +2172,21 @@ the *Delivered by* blocks above; this is the index, checked against the tree (`g
     `the_worst_case_envelope_fits_the_cap_and_its_bytes_are_stated` (CI), `call_soak_tests.rs`; the room left for `ot`
     under the 8 KiB cap beside everything else, whatever the signatures' bytes: **5 609 B**.
 
-#### I4a · Sign the grant request, `consumed`, `revoked` and `refused` records, then let each owner collect its own — *follow-up of I4, agreed with the maintainer 2026-11-15 — **not buildable until written***
+#### I4a · Sign the grant request, `consumed` and `refused` records, then let each owner collect its own — *follow-up of I4, agreed with the maintainer 2026-11-15 — **not buildable until written***
 
 *Why:* I4's collector is owner-only (the maintainer's decision of 2026-11-15: each agent's retention is a promise about
-its own records), so it deletes only what its owner signed. Four `grant/` records are unsigned, and so nothing
+its own records), so it deletes only what its owner signed. Three `grant/` records are unsigned, and so nothing
 collects them today; the [owner-signed inventory](../wiki/dev/owner-signed-records.md#grants-mandates-and-cancellation)
-records each as *Does not hold* (the request, `consumed`, `revoked`), or *Outside: availability* (`refused`).
+records each as *Does not hold* (the request, `consumed`), or *Outside: availability* (`refused`).
+
+*Delivered of this row (2026-12-27, #1167):* **`revoked` is signed by the issuing node**, the grant's checkpoint at sequence 2 at a key of its own, kept there
+by that node, and shown to nobody on another's word; anything else there refuses at the doors. Its collector removes it with the grant's other
+records. Evidence in the inventory's row. **`refused` is signed by the node that answered** (#1222, `grant/refusal`), read by the
+owner-signed rule at every reader, and collected by its owner; with no window for unsigned ones, since 3.0 reads no 2.x data. *Not
+delivered:* the request and `consumed` are unsigned as before, and
+[what a member can do with each](../features/grants.md#what-it-guarantees-and-what-it-does-not) is on the feature page. A member
+who removes or writes over `issued` prevents no revocation at a node that remembers issuing the grant (#1219).
+
 What nothing collects today, the C3 bound of #794's round-2 review, as `deprecations.md` §110 states it: unsigned
 `grant/` records, legacy markers, records whose owner does not run the collector, and a departed gateway's `call/`
 pairs.
@@ -2186,8 +2196,8 @@ The row's promises, to be written into a buildable row:
    writer): the request, by its writer —
    the agent's own node for a node holder (`state_machine.rs`, `transition_invoking`), the gateway that received
    `POST /gateway/grants/request` for a client holder (`gw_grant_request`); `consumed`, by the agent that commits the
-   grant (`state_machine.rs`, the commit that writes it); `revoked` and `refused`, by the issuing gateway
-   (`revoke_grant`, `decide_grant`). Read by the owner-signed rule: verified at read, a failed record
+   grant (`state_machine.rs`, the commit that writes it); `refused`, by the issuing gateway
+   (`decide_grant`). Read by the owner-signed rule: verified at read, a failed record
    read as absent and counted, absence failing closed, and a forged-record test.
 2. **Once signed, each owner's collector deletes its own expired records.** The holder's `expired` answer then needs
    only the minimal record this row names, not the whole request.
@@ -4261,8 +4271,11 @@ Items found while building a row that the row does not own. Each names its home,
       node's own `append_try` writes (`deprecations.md` §207; round 1 of #948's review).
     - **Not built here:** O12; `PEER_WRITE_STALL_DEFAULT_MS`'s re-measurement (its follow-up, above); PR 1's not-built
       item (the fault sweep through the writer).
-- **O12 · The evidence and identity journals sync one record at a time, on a runtime worker** *(open; a row of its
-  own by the maintainer's decision of 2026-11-21, from O11's scoping; **wave 1b**; not built)*. `src/agent/journal.rs`'s
+- **O12 · The evidence and identity journals sync one record at a time, on a runtime worker** *(a row of its
+  own by the maintainer's decision of 2026-11-21, from O11's scoping; **both halves built**: the disk off the runtime's workers
+  (#1160), and one sync for what waits together (2026-12-27, `gather` and `Writer::append_all` in `src/agent/journal.rs`;
+  measured on [what-is-proven](../operations/what-is-proven.md#journal-group-commit)). **Open:** isolating the answer tail, and
+  exit 17's bound)*. As it was found: `src/agent/journal.rs`'s
   writer — the evidence journal, the identity journals (`identity/client-certs`, `identity/revocations`), the
   grant-use ledger, the rights ledger, the effects ledger, `knowledge/durable.rs` and the mandate epochs — writes
   and `fdatasync`s each record before the next, with blocking `std::fs` calls inside `tokio::spawn`, so every sync

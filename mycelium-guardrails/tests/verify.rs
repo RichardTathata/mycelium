@@ -131,7 +131,7 @@ async fn prove_denials_reconstructs_the_sealed_denial() {
         poll_until(
             || {
                 let p = prove_denials(&provider, provider.node_id(), Some(&no_id));
-                p.chain_verified && !p.denials.is_empty()
+                p.chain.is_some() && !p.denials.is_empty()
             },
             Duration::from_secs(20),
         )
@@ -139,7 +139,7 @@ async fn prove_denials_reconstructs_the_sealed_denial() {
         "the provider's verified chain carries the sealed denial"
     );
     let proof = prove_denials(&provider, provider.node_id(), Some(&no_id));
-    assert!(proof.chain_verified, "the chain verifies");
+    assert!(proof.chain.is_some(), "the chain verifies");
     assert_eq!(&proof.provider, provider.node_id());
     assert!(proof.verify_error.is_none());
     assert!(!proof.denials.is_empty(), "the denial is sealed");
@@ -154,7 +154,7 @@ async fn prove_denials_reconstructs_the_sealed_denial() {
         poll_until(
             || {
                 let p = prove_denials(&observer, provider.node_id(), Some(&no_id));
-                p.chain_verified && !p.denials.is_empty()
+                p.chain.is_some() && !p.denials.is_empty()
             },
             Duration::from_secs(20),
         )
@@ -164,7 +164,7 @@ async fn prove_denials_reconstructs_the_sealed_denial() {
 
     // Negative: the authorized caller was never denied — an empty proof (still a verified chain).
     let none = prove_denials(&provider, provider.node_id(), Some(&ok_id));
-    assert!(none.chain_verified, "the chain still verifies");
+    assert!(none.chain.is_some(), "the chain still verifies");
     assert!(none.denials.is_empty(), "the authorized caller has no sealed denial");
 
     for a in agents {

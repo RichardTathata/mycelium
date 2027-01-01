@@ -702,6 +702,7 @@ const CLASSIFIED: &[(&str, Class)] = &[
     ("sys.explain", Class::Refused), ("sys.replica-sync.v1", Class::Refused),
     // I4, PR 3a: a gateway's cancel of a call it sent, to the provider; accepted only from the term's issuer.
     ("sys.call-cancel.v1", Class::Refused),
+    ("sys.audit-head.v1", Class::Refused),
     // The names of a node's processes: the reader takes both, for no handler.
     ("sys.process-ask.v1", Class::Refused), ("sys.process-is.v1", Class::Refused),
     // The bulk transport: its ticket's nonce is the credential for the staged payload.

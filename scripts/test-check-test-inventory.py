@@ -7,6 +7,7 @@ Run: python3 scripts/test-check-test-inventory.py   (copies the tracked tree to 
 """
 from __future__ import annotations
 
+import concurrent.futures
 import importlib.util
 import os
 import re
@@ -145,6 +146,9 @@ EXPECT = {
     "a step only on schedule": (regex(CI, r"^(\s*)- run: " + re.escape(CORE_TLS),
                                       r"\1- if: github.event_name == 'schedule'\n\1  run: " + CORE_TLS),
                                 "mycelium-core/src/erasure.rs"),
+    "a job only for a change of pages": (edit(CI, "    name: Loom (concurrency model-check)\n",
+                                              "    name: Loom (concurrency model-check)\n    if: needs.changes.outputs.code == 'false'\n"),
+                                         "loom-spike"),
     "a job only on schedule": (edit(CI, "    name: Loom (concurrency model-check)\n",
                                     "    name: Loom (concurrency model-check)\n    if: github.event_name == 'schedule'\n"),
                                "loom-spike"),
@@ -251,6 +255,23 @@ def case(name: str) -> None:
     print(f"@@case@@ {SUITE}::{name}", flush=True)
 
 
+def run_case(pristine: str, name: str) -> tuple[list[str], bool]:
+    """One mutation in a copy of its own: what to print, and whether the check caught it."""
+    mutate, expect = (MUTATIONS[name], None) if name in MUTATIONS else EXPECT[name]
+    with tempfile.TemporaryDirectory(dir=os.path.dirname(pristine)) as base:
+        d = os.path.join(base, "m")
+        shutil.copytree(pristine, d, symlinks=True)
+        mutate(d)
+        missing = inv.check(d, os.path.join(d, ".github", "workflows"))
+    ok = bool(missing) and (expect is None or any(expect in m for m in missing))
+    verdict = "caught" if ok else ("WRONG" if missing else "MISSED")
+    shown = next((m for m in missing if expect and expect in m), missing[0] if missing else "")
+    out = [f"{verdict:7} {name}" + (f"  ({shown[:100]})" if missing else "")]
+    if missing and not ok:
+        out.append(f"        expected a line containing {expect!r}; got {missing[:3]}")
+    return out, ok
+
+
 def main() -> int:
     if sys.argv[1:] == ["--list"]:
         names = case_names()
@@ -268,22 +289,16 @@ def main() -> int:
             print("control: the unmutated tree fails the check")
             return 1
         print("control: ok")
-        cases = {n: (m, None) for n, m in MUTATIONS.items()} | EXPECT
-        for name, (mutate, expect) in cases.items():
-            case(slug(name))
-            d = os.path.join(base, "m")
-            shutil.copytree(pristine, d, symlinks=True)
-            mutate(d)
-            missing = inv.check(d, os.path.join(d, ".github", "workflows"))
-            ok = bool(missing) and (expect is None or any(expect in m for m in missing))
-            verdict = "caught" if ok else ("WRONG" if missing else "MISSED")
-            shown = next((m for m in missing if expect and expect in m), missing[0] if missing else "")
-            print(f"{verdict:7} {name}" + (f"  ({shown[:100]})" if missing else ""))
-            if not ok:
-                failures.append(name)
-                if missing and expect:
-                    print(f"        expected a line containing {expect!r}; got {missing[:3]}")
-            shutil.rmtree(d)
+        # Each case is a copy of the tree and a run of the check, and none reads another's: as many at once as there are processors.
+        # A case is reported once its run is back, so one that did not run is not said to have.
+        with concurrent.futures.ProcessPoolExecutor() as pool:
+            runs = {name: pool.submit(run_case, pristine, name) for name in [*MUTATIONS, *EXPECT]}
+            for name, run in runs.items():
+                lines, ok = run.result()
+                case(slug(name))
+                print("\n".join(lines))
+                if not ok:
+                    failures.append(name)
     if failures:
         print(f"{len(failures)} case(s) the inventory check got wrong: {failures}")
         return 1

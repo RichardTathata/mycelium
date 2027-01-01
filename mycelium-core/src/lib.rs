@@ -63,6 +63,7 @@ pub mod process;
 pub mod rate;
 pub mod receipt;
 pub mod outbound;
+pub mod owner_only;
 pub mod removal;
 pub mod schema_handle;
 pub mod seen;

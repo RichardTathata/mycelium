@@ -72,7 +72,7 @@ pub(super) async fn gw_federation_connect(
             "exports": exports,
         }))
         .into_response(),
-        Err(e) => super::federation_http::call_refusal(&e, None),
+        Err(e) => super::federation_http::call_refusal(&e),
     }
 }
 
@@ -150,7 +150,7 @@ pub(super) async fn gw_federation_call(
     // delivery, a refusal that may follow a failover — leaves it spent.
     #[cfg(all(feature = "gateway", feature = "tls"))]
     if let Err(e) = &outcome
-        && let Some(reason) = super::federation_http::refused_before_any_send(e, repeatability)
+        && let Some(reason) = super::federation_http::refused_before_any_send(e)
         && release_unspent_grant_claim(&ctx.agent_ctx, &preflight).await
     {
         tracing::debug!(domain, export, reason, "refused before sending: the grant's use at this door is released");
@@ -162,12 +162,12 @@ pub(super) async fn gw_federation_call(
     // negative we did not establish.
     #[cfg(all(feature = "gateway", feature = "tls"))]
     {
-        let observed = super::federation_http::federated_execution(&outcome, repeatability);
+        let observed = super::federation_http::federated_execution(&outcome);
         ae_record_execution(&ctx.agent_ctx, &preflight, observed).await;
     }
 
     match outcome {
         Ok(reply) => Json(json!({ "reply": reply, "sent": true, "delivery": "completed" })).into_response(),
-        Err(e) => super::federation_http::call_refusal(&e, Some(repeatability)),
+        Err(e) => super::federation_http::call_refusal(&e),
     }
 }

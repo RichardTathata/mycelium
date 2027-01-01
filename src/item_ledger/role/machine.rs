@@ -4,7 +4,7 @@ use super::claim::{Act, Claim, Knows, LEASE_BYTES, Lease, Refusal, Reply, Reques
 use super::copy::{Copy, Pace, Told, Went, ends, that_hold};
 use super::list::{LIST_IDS, List};
 use super::peers::Peers;
-use super::sight::LAPSE_LOOKS;
+use super::sight::{LAPSE_LOOKS, view_counts_ms};
 use super::status::{Behind, Counters, Status, Warning};
 use crate::NodeId;
 use crate::election::{FirstLook, RivalWatch};
@@ -16,24 +16,31 @@ use std::time::Duration;
 /// the first exchange with the first peer, which brings the others' advertisements, and each such start waits for it. It is
 /// the floor that the first election's settling has too.
 pub const FIRST_HEARING_MS: u64 = 2_000;
-/// A store that fills serves after this many looks without progress, whoever is missing.
-pub const FILL_LOOKS: u64 = 10;
-/// And one that has a history of its own after this many in all, though it is still given something: it can serve, and what it
+// Two kinds of limits. **In looks:** what counts is how many times an advertisement was not renewed, or was seen. A shorter look
+// makes these shorter, which is what it is for. **In milliseconds:** how long a store may take to do something, or how often a
+// question that costs something is asked. A shorter look does not change these.
+
+/// A store that fills serves after this long without progress, whoever is missing.
+pub const FILL_MS: u64 = 100_000;
+/// And one that has a history of its own after this long in all, though it is still given something: it can serve, and what it
 /// is given then comes while it does.
-pub const FILL_TOTAL_LOOKS: u64 = 30;
-/// A primary that is not seen for this many looks in a row is gone; one that was never seen may only be late.
+pub const FILL_TOTAL_MS: u64 = 300_000;
+/// A primary that is not seen for this many looks in a row is gone.
 pub const GONE_LOOKS: u32 = 2;
-pub const NEVER_SEEN_LOOKS: u32 = 10;
+/// One that was never seen may only be late: how long a mirror waits for the first one.
+pub const NEVER_SEEN_MS: u64 = 100_000;
 /// A mirror that sees a better one waits this much longer before it takes the role.
 pub const BETTER_MIRROR_LOOKS: u32 = 2;
-/// A mirror compares digests every this many looks.
-pub const COMPARE_LOOKS: u64 = 3;
+/// A store that stops goes on with the mirrors that have answered when others have not for this long.
+pub const STOP_WAITS_MS: u64 = 700;
+/// How often a mirror compares digests.
+pub const COMPARE_MS: u64 = 30_000;
 /// Differences in a row before a pass. A store under work differs at any one moment.
 pub const DIFFERENCES: u32 = 4;
 /// The most differences in a row that a mirror asks for, once passes did not bring it into step.
 pub const MOST_DIFFERENCES: u32 = 32;
-/// A primary whose log refuses changes for this many looks lets a mirror take over.
-pub const REFUSED_LOOKS: u32 = 3;
+/// A primary whose log refuses changes for this long lets a mirror take over.
+pub const REFUSED_MS: u64 = 30_000;
 /// How often the last leases are sent before a node that gives way goes on without an answer, and how many looks it waits in
 /// all: while it does, nobody may be serving.
 const LEAVE_TRIES: u32 = 3;
@@ -42,8 +49,8 @@ const LEAVE_LOOKS: u64 = 2;
 pub const TELL_LOOKS: u32 = 3;
 /// How many stores a mirror remembers to have taken in whole.
 const KNOWS: usize = 4;
-/// A node that is not heard for this many looks counts for nothing: four compares.
-pub const SILENT_LOOKS: u64 = 4 * COMPARE_LOOKS;
+/// A node that is not heard for this long counts for nothing: four compares.
+pub const SILENT_MS: u64 = 4 * COMPARE_MS;
 
 /// What the operator asked this node to be.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,6 +75,8 @@ pub struct RoleConfig {
     pub look_ms: u64,
     /// How long to wait for an answer at first.
     pub wait_ms: u64,
+    /// **1, but in a test**, which cannot wait for minutes: every limit that is a time is divided by it.
+    pub hurry: u64,
     pub limits: Limits,
     /// The damaged file that the operator accepts as lost, by the name it was kept under (`damaged-<16 digits>`). The next
     /// damage has another name, so a setting that was left on accepts nothing new.
@@ -85,6 +94,7 @@ impl RoleConfig {
             start_empty: false,
             look_ms,
             wait_ms: look_ms.clamp(1_000, 5_000),
+            hurry: 1,
             limits: Limits::default(),
             accept_incomplete: None,
         }
@@ -132,6 +142,8 @@ pub enum Input<B> {
     Changed(Vec<ItemId>),
     /// The new term is drawn.
     Drawn,
+    /// This store stops: callers are shut out for good, and no write of theirs is under way. See [`Machine::has_left`].
+    Stop,
 }
 
 /// What a node sees of the others. [`Sight`](super::Sight) makes it.
@@ -206,9 +218,9 @@ struct Fill {
 
 impl Fill {
     /// When it opens, whoever is missing.
-    fn limit_ms(&self, look_ms: u64) -> u64 {
-        let given = self.progress_ms + FILL_LOOKS * look_ms;
-        if self.history { given.min(self.since_ms + FILL_TOTAL_LOOKS * look_ms) } else { given }
+    fn limit_ms(&self, hurry: u64) -> u64 {
+        let given = self.progress_ms + FILL_MS / hurry;
+        if self.history { given.min(self.since_ms + FILL_TOTAL_MS / hurry) } else { given }
     }
 }
 
@@ -297,12 +309,15 @@ struct Telling {
 /// - **Look before serving.** A configured node with a history listens for its first peer, [`FIRST_HEARING_MS`] at most. An
 ///   `Auto` node waits for a view that holds still.
 /// - **Fill before serving.** A node that takes the role sees who is there. If one of them may know more, it serves only when
-///   each has ended a pass with its present term and has said so once more when asked; or after [`FILL_LOOKS`] in which nothing
+///   each has ended a pass with its present term and has said so once more when asked; or after [`FILL_MS`] in which nothing
 ///   new came, and then it names who is missing. It tells them at once, so that this takes the time of the messages and not of
 ///   looks. **Also with a history:** a log that is some seconds old offers what was finished since. Then there is a limit in all
-///   too, [`FILL_TOTAL_LOOKS`]. It keeps its term when it starts to serve: another would void those passes. A mirror that has
+///   too, [`FILL_TOTAL_MS`]. It keeps its term when it starts to serve: another would void those passes. A mirror that has
 ///   not taken in the primary it followed waits for that one too.
 /// - **One whose log refuses leaves the role** to one that lost nothing, holds something and can take in work, if it sees one.
+/// - **One that stops says so, and asks a mirror to serve.** It sends what they lack and every lease first. The one it asks holds
+///   all of it, and takes the role at once. If none does, it asks nobody: they take over after [`GONE_LOOKS`], as after a death,
+///   and until then it may be back with what they lack.
 /// - **A store that lost part of its log does not serve.** One that lost nothing and holds something does not follow it, but
 ///   takes the role, and the damaged one follows that one and brings what it has left. Until there is such a one it waits,
 ///   and only the operator can say otherwise. Who serves names what it cannot make up for ([`Status::lost_at`]).
@@ -355,14 +370,35 @@ pub struct Machine<B> {
     said_to_me: Peers<(Claim, u64)>,
     /// The others that serve and should give way to this node, and for how many looks they have been seen.
     lower: Peers<u32>,
-    /// The highest term heard of each other node, and at which look. What is below it is of an earlier life, and late. **Forgotten
-    /// after [`SILENT_LOOKS`]:** a node without a log whose clock was set back draws a lower term for its present life.
+    /// The highest term heard of each other node, and at which look. What is below it is of an earlier life, and late. **But a
+    /// node without a log whose clock was set back draws a lower term for its present life:** see [`Machine::writes_again`]. And it is
+    /// forgotten after [`SILENT_MS`].
     terms: Peers<(Term, u64)>,
+    /// Advertisements with a lower term, and how often they had been written when they were first seen so.
+    doubted: Peers<(Term, u64)>,
     watch: RivalWatch,
     blind: bool,
     counters: Counters,
     since_ms: u64,
     said: Option<(Claim, Doors)>,
+    stop: Stop,
+    /// When it last looked, by the steady clock and by the wall's.
+    looked_at: Option<(u64, u64)>,
+    /// Lives that said they have left. Their advertisements may still be about.
+    gone: Peers<Term>,
+}
+
+/// How far a store that stops has got.
+#[derive(Debug)]
+enum Stop {
+    No,
+    /// Its mirrors are being sent what they lack.
+    Drain { since_ms: u64 },
+    /// They are being told what is out with workers.
+    Leases { since_ms: u64 },
+    /// They have been told that it leaves. The calls that wait for an answer, with the one that was asked to serve; and who was
+    /// asked before and could not.
+    Said { calls: Vec<u64>, heir: Option<(u64, NodeId)>, not: Vec<NodeId> },
 }
 
 impl<B: Body> Machine<B> {
@@ -395,6 +431,7 @@ impl<B: Body> Machine<B> {
             lost_at: Vec::new(),
             advertised: Peers::default(),
             terms: Peers::default(),
+            doubted: Peers::default(),
             said_to_me: Peers::default(),
             lower: Peers::default(),
             watch: RivalWatch::default(),
@@ -402,6 +439,9 @@ impl<B: Body> Machine<B> {
             counters: Counters::default(),
             since_ms: now_ms,
             said: None,
+            stop: Stop::No,
+            looked_at: None,
+            gone: Peers::default(),
         }
     }
 
@@ -417,8 +457,11 @@ impl<B: Body> Machine<B> {
                 self.landed(None, None); // of a mirror: written as the doors shut
                 self.list(here, ids, None, &mut out);
             }
+            Input::Stop => self.stop = Stop::Drain { since_ms: here.now_ms },
             Input::Drawn => {
-                if matches!(&self.role, Role::Mirror(f) if f.drawing) {
+                if self.stops() {
+                    self.follow(here, None, &mut out); // the role is not for one that leaves
+                } else if matches!(&self.role, Role::Mirror(f) if f.drawing) {
                     // one may have come into sight meanwhile
                     match self.leader(here) {
                         Some((node, _)) => self.follow(here, Some(node), &mut out),
@@ -434,6 +477,7 @@ impl<B: Body> Machine<B> {
             out.push(Effect::MadeWhole); // again, should the log refuse it now
         }
         self.send_lists(here, &mut out);
+        self.stop_on(here, &mut out);
         let said = (self.claim(here), self.doors());
         let same = |a: &Claim, b: &Claim| (a.stand, a.term, a.accepts, a.empty, &a.follows, a.ended, a.whole, &a.knows) == (b.stand, b.term, b.accepts, b.empty, &b.follows, b.ended, b.whole, &b.knows);
         if self.said.as_ref().is_none_or(|s| s.1 != said.1) {
@@ -491,6 +535,11 @@ impl<B: Body> Machine<B> {
         }
     }
 
+    /// How many changes its mirrors have yet to be sent or to answer.
+    pub fn unsent(&self) -> usize {
+        if self.stand() == Stand::Serving { self.lists.iter().map(|(_, l)| l.len()).sum() } else { 0 }
+    }
+
     /// When the driver should look again though a look is not due: the end of the first hearing.
     pub fn look_at_ms(&self) -> Option<u64> {
         if let Role::Hearing { since_ms } = self.role { Some(since_ms + FIRST_HEARING_MS) } else { None }
@@ -505,7 +554,7 @@ impl<B: Body> Machine<B> {
         Status {
             stand: self.stand(),
             since_ms: self.since_ms,
-            limit_at_ms: if let Role::Filling(f) = &self.role { self.hurt.is_none().then_some(f.limit_ms(self.config.look_ms)) } else { None },
+            limit_at_ms: if let Role::Filling(f) = &self.role { self.hurt.is_none().then_some(f.limit_ms(self.config.hurry)) } else { None },
             expected: self.view.iter().filter(|(n, _)| waiting_for.contains(n)).map(|(_, c)| c.held).sum(),
             waiting_for,
             held: here.ledger.live_len() as u64,
@@ -540,12 +589,17 @@ impl<B: Body> Machine<B> {
         let Look { others, sees_itself, .. } = &look;
         self.looks += 1;
         let looks_now = self.looks;
+        self.wake_up(here);
         self.view.clear();
-        self.terms.retain(|_, (_, heard)| looks_now - *heard <= SILENT_LOOKS);
+        let silent = self.looks_in(SILENT_MS);
+        self.terms.retain(|_, (_, heard)| looks_now - *heard <= silent);
         let me = self.config.node.clone();
-        for (node, claim, _) in others.iter().filter(|(n, ..)| *n != me && may(n, Act::Claim)) {
-            if self.is_of_an_earlier_life(node, claim) {
+        for (node, claim, writes) in others.iter().filter(|(n, ..)| *n != me && may(n, Act::Claim)) {
+            if self.is_of_an_earlier_life(node, claim) && !self.writes_again(node, claim, *writes) {
                 continue;
+            }
+            if claim.term.is_some() && self.gone.get(node) == claim.term.as_ref() {
+                continue; // it has said that it leaves
             }
             self.view.set(node, claim.clone());
             self.advertised.set(node, self.looks);
@@ -560,8 +614,8 @@ impl<B: Body> Machine<B> {
         }
         self.tell_on(here, out);
         self.forget_what_is_over();
-        self.lists.retain(|_, l| looks - l.heard <= SILENT_LOOKS);
-        self.compared.retain(|_, heard| looks - *heard <= SILENT_LOOKS);
+        self.lists.retain(|_, l| looks - l.heard <= silent);
+        self.compared.retain(|_, heard| looks - *heard <= silent);
         if !sees_itself {
             // Its own advertisement is missing, or is of an earlier life: write it again. Until it is there, that it sees
             // nobody does not mean that nobody is there, so it takes no role. It keeps the one it has.
@@ -572,6 +626,9 @@ impl<B: Body> Machine<B> {
             }
         }
         self.blind = !*sees_itself;
+        if self.stops() {
+            return; // it takes no role, and gives none up but by leaving
+        }
         let nobody_leads = !self.view.iter().any(|(_, c)| matches!(c.stand, Stand::Serving | Stand::Filling));
         if self.blind && nobody_leads && !matches!(self.role, Role::Serving { .. }) {
             return;
@@ -585,6 +642,22 @@ impl<B: Body> Machine<B> {
         }
     }
 
+    /// A look that is later than an advertisement counts: the process was stopped, or its machine slept. A mirror may serve by now, and
+    /// may have finished what this store would hand out. So a primary goes back to where a start is: it makes one pass over those
+    /// in sight before it opens again. Its term stays, and with it the passes that have ended. **Both clocks are asked:** the steady
+    /// one may stand still while a machine sleeps, and one that is set forward costs a pass.
+    fn wake_up(&mut self, here: &Here<'_, B>) {
+        let counts = view_counts_ms(self.config.look_ms);
+        let before = self.looked_at.replace((here.now_ms, here.wall_ms));
+        let late = before.is_some_and(|(now, wall)| here.now_ms - now > counts || here.wall_ms.saturating_sub(wall) > counts);
+        if late && !self.stops() && matches!(self.role, Role::Serving { way: Way::None | Way::Asking { .. } | Way::Copying(_) | Way::Again { .. }, .. }) {
+            self.counters.woke_late += 1;
+            self.since_ms = here.now_ms;
+            self.compared.clear();
+            self.role = Role::Filling(Fill { since_ms: here.now_ms, progress_ms: here.now_ms, history: !here.ledger.is_empty(), first: None, asked: Peers::default() });
+        }
+    }
+
     fn is_of_an_earlier_life(&mut self, node: &NodeId, claim: &Claim) -> bool {
         let Some(term) = claim.term else { return false };
         let looks = self.looks;
@@ -592,6 +665,24 @@ impl<B: Body> Machine<B> {
             Some((highest, _)) if term < *highest => true,
             _ => {
                 self.terms.set(node, (term, looks));
+                false
+            }
+        }
+    }
+
+    /// Its advertisement has a term below one that was heard of it. Written again since it was first seen so, it is of a life that goes
+    /// on: the node's clock was set back.
+    fn writes_again(&mut self, node: &NodeId, claim: &Claim, writes: u64) -> bool {
+        let Some(term) = claim.term else { return false };
+        match self.doubted.get(node) {
+            Some((t, before)) if *t == term && writes > *before => {
+                self.doubted.remove(node);
+                self.terms.set(node, (term, self.looks));
+                true
+            }
+            Some((t, _)) if *t == term => false,
+            _ => {
+                self.doubted.set(node, (term, writes));
                 false
             }
         }
@@ -688,6 +779,9 @@ impl<B: Body> Machine<B> {
     }
 
     fn serve(&mut self, here: &Here<'_, B>, out: &mut Vec<Effect<B>>) {
+        if self.stops() {
+            return; // it was told so while it filled
+        }
         self.role = Role::Serving { way: Way::None, refused: 0 };
         self.since_ms = here.now_ms;
         self.lower.clear();
@@ -735,7 +829,7 @@ impl<B: Body> Machine<B> {
         }
         let seen: Vec<NodeId> = self.view.iter().map(|(n, _)| n.clone()).collect();
         let Role::Filling(fill) = &mut self.role else { return };
-        let late = here.now_ms >= fill.limit_ms(self.config.look_ms);
+        let late = here.now_ms >= fill.limit_ms(self.config.hurry);
         let silent: Vec<NodeId> = fill.asked.iter().filter(|(_, a)| !a.1).map(|(n, _)| n.clone()).collect();
         fill.asked.clear(); // the answers to an earlier look's question are of an earlier view
         if let Some(first) = &mut fill.first {
@@ -859,12 +953,11 @@ impl<B: Body> Machine<B> {
             .filter(|(n, c)| stands_before(&self.config.ring, (n, c), (&self.config.node, &mine)))
             .map(|(n, _)| n.clone());
         let healthy = self.view.iter().any(|(_, c)| c.stand == Stand::Serving && c.accepts);
-        // one that holds all of it by now: nothing more can change here, and its list is through
-        let through = self.view.iter().filter(|(n, _)| self.lists.get(n).is_some_and(|l| l.len() == 0));
-        let heir = first(&self.config.ring, through, |c| c.stand == Stand::Mirror && c.accepts && c.holds_all_of(&node, term)).map(|(n, c)| (n.clone(), c.term));
+        let heir = self.heir(term, &[]);
+        let refused_looks = self.looks_in(REFUSED_MS);
         let Role::Serving { way, refused } = &mut self.role else { return };
         *refused = if here.log_accepts { 0 } else { *refused + 1 };
-        if *refused >= REFUSED_LOOKS && !healthy && matches!(way, Way::None) && let Some((heir, life)) = heir {
+        if u64::from(*refused) >= refused_looks && !healthy && matches!(way, Way::None) && let Some((heir, life)) = heir {
             // It cannot take in work. A mirror can that holds all it holds: that one takes the role when it sees nobody serve.
             self.counters.stepped_down += 1;
             out.push(Effect::Warn(Warning::SteppedDown { for_node: heir.clone() }));
@@ -954,6 +1047,7 @@ impl<B: Body> Machine<B> {
         let looks = self.looks;
         // passed over by `leader`: it is there, and will not serve
         let damaged = self.best(Stand::Filling).is_some();
+        let never_seen = self.looks_in(NEVER_SEEN_MS) as u32;
         let leaves_it = !here.log_accepts && !self.that_can_serve(here).is_empty();
         let Role::Mirror(f) = &mut self.role else { return };
         if f.drawing {
@@ -964,15 +1058,9 @@ impl<B: Body> Machine<B> {
             f.seen_one |= damaged;
             // out of sight is not gone: ask it, and an answer counts
             let ask = f.of.is_some() && matches!(f.phase, Phase::Idle);
-            let enough = if f.seen_one { GONE_LOOKS } else { NEVER_SEEN_LOOKS } + if better { BETTER_MIRROR_LOOKS } else { 0 };
+            let enough = if f.seen_one { GONE_LOOKS } else { never_seen } + if better { BETTER_MIRROR_LOOKS } else { 0 };
             if f.missing >= enough && !leaves_it {
-                f.drawing = true;
-                let of = f.of.clone();
-                self.lacks = of.filter(|of| !self.knew(of));
-                let Role::Mirror(f) = &mut self.role else { return };
-                f.phase = Phase::Idle;
-                self.counters.promoted += 1;
-                out.push(Effect::NewTerm);
+                self.take_the_role(out);
             } else if ask {
                 self.ask_primary(here, out);
             }
@@ -1012,11 +1100,12 @@ impl<B: Body> Machine<B> {
     /// Ask the primary what it is, and to list what changes for this node. That begins a pass, or compares.
     fn ask_primary(&mut self, here: &Here<'_, B>, out: &mut Vec<Effect<B>>) {
         let claim = self.claim(here);
+        let compare = self.looks_in(COMPARE_MS);
         let Role::Mirror(f) = &mut self.role else { return };
         let Some(to) = f.of.clone() else { return };
         self.next += 1;
         f.phase = Phase::Asking(self.next);
-        f.compare_at = self.looks + COMPARE_LOOKS;
+        f.compare_at = self.looks + compare;
         out.push(Effect::Send { call: self.next, to, request: Request::State { claim, list: true }, wait_ms: self.config.wait_ms });
     }
 
@@ -1088,7 +1177,7 @@ impl<B: Body> Machine<B> {
                 // each direction by itself: a log that refuses stops only what would be written to it
                 f.ended = f.term.filter(|_| copy.gave && !f.foreign);
                 f.needs_pass = !(copy.gave && copy.took) || f.foreign;
-                f.due_ms = if f.foreign { 0 } else { here.now_ms + f.took_ms.max(COMPARE_LOOKS * self.config.look_ms) };
+                f.due_ms = if f.foreign { 0 } else { here.now_ms + f.took_ms.max(COMPARE_MS / self.config.hurry) };
                 f.took = copy.took;
                 self.remember(&copy);
                 self.ask_primary(here, out); // and so tell it
@@ -1270,6 +1359,9 @@ impl<B: Body> Machine<B> {
     // ── messages ──
 
     fn replied(&mut self, here: &Here<'_, B>, id: u64, reply: Option<Reply<B>>, out: &mut Vec<Effect<B>>) {
+        if matches!(&self.stop, Stop::Said { calls, .. } if calls.contains(&id)) {
+            return self.heard_it_leaves(here, id, reply, out);
+        }
         if let Some(i) = self.telling.iter().position(|t| t.call == Some(id)) {
             let t = &mut self.telling[i];
             t.call = None;
@@ -1407,6 +1499,8 @@ impl<B: Body> Machine<B> {
                 }
                 out.push(Effect::Answer { token, reply: Reply::State { claim: self.claim(here), list: number } });
             }
+            Request::Leaves { .. } if !may(&from, Act::Claim) => out.push(no(Refusal::NotAllowed)),
+            Request::Leaves { of, you } => self.it_leaves(here, token, &from, of, you, out),
             Request::Compare { .. } if !may(&from, Act::Compare) => out.push(no(Refusal::NotAllowed)),
             Request::Compare { .. } if !primary => out.push(no(Refusal::NotMine(self.stand()))),
             Request::Compare { ask, leases } => match here.ledger.answer(&ask, &here.judge(), &self.config.limits) {
@@ -1451,6 +1545,132 @@ impl<B: Body> Machine<B> {
         self.writing.insert(self.next, (ids_of(&changes), from.0, from.1));
         self.owed.insert(self.next, Owed { token, reply, leases });
         out.push(Effect::Write { write: self.next, changes });
+    }
+
+    /// The best mirror that holds all that this store holds by now, once nothing more can change here: its list is through.
+    fn heir(&self, term: Term, not: &[NodeId]) -> Option<(NodeId, Option<Term>)> {
+        let through = self.view.iter().filter(|(n, _)| !not.contains(n) && self.lists.get(n).is_some_and(|l| l.len() == 0));
+        first(&self.config.ring, through, |c| c.stand == Stand::Mirror && c.accepts && c.holds_all_of(&self.config.node, term)).map(|(n, c)| (n.clone(), c.term))
+    }
+
+    // ── a store that stops ──
+
+    /// How many looks there are in a time, at least one.
+    fn looks_in(&self, ms: u64) -> u64 {
+        (ms / self.config.hurry).div_ceil(self.config.look_ms.max(1)).max(1)
+    }
+
+    fn stops(&self) -> bool {
+        !matches!(self.stop, Stop::No)
+    }
+
+    /// It has sent all it had to, and may withdraw. Only a store that serves has something to say as it leaves: nobody waits
+    /// for a mirror.
+    pub fn has_left(&self) -> bool {
+        self.stand() != Stand::Serving || matches!(&self.stop, Stop::Said { calls, .. } if calls.is_empty())
+    }
+
+    /// The changes, then the leases, then the last message. One that does not answer holds up the others for a while, and not
+    /// for the whole time that a stop may take.
+    fn stop_on(&mut self, here: &Here<'_, B>, out: &mut Vec<Effect<B>>) {
+        if self.stand() != Stand::Serving {
+            return;
+        }
+        if let Stop::Drain { since_ms } = self.stop {
+            if self.unsent() > 0 && here.now_ms < since_ms + STOP_WAITS_MS {
+                return;
+            }
+            let mut left: Vec<ItemRef> = here.leases.running().into_iter().map(|l| l.0).collect();
+            left.sort_unstable();
+            for (to, list) in self.lists.iter().filter(|(_, l)| l.len() == 0) {
+                self.telling.push(Telling { to: to.clone(), life: list.to, call: None, tries: 0, left: left.iter().copied().collect(), carries: 0, behind: BTreeSet::new() });
+            }
+            self.tell_on(here, out);
+            self.stop = Stop::Leases { since_ms: here.now_ms };
+        }
+        if let Stop::Leases { since_ms } = self.stop {
+            if !self.telling.is_empty() && here.now_ms < since_ms + STOP_WAITS_MS {
+                return;
+            }
+            // Beside another that serves nobody has to take the role. One that has not been told of every lease does not get it.
+            let mut not: Vec<NodeId> = self.telling.iter().map(|t| t.to.clone()).collect();
+            if self.best(Stand::Serving).is_some() {
+                not.extend(self.lists.iter().map(|(n, _)| n.clone()));
+            }
+            let heir = self.heir(here.ids.term(), &not).map(|h| h.0);
+            self.stop = Stop::Said { calls: Vec::new(), heir: None, not };
+            let all: Vec<NodeId> = self.lists.iter().map(|(n, _)| n.clone()).collect();
+            for to in all {
+                let you = Some(&to) == heir.as_ref();
+                self.say_it_leaves(here, to, you, out);
+            }
+        }
+    }
+
+    fn say_it_leaves(&mut self, here: &Here<'_, B>, to: NodeId, you: bool, out: &mut Vec<Effect<B>>) {
+        let Stop::Said { calls, heir, .. } = &mut self.stop else { return };
+        self.next += 1;
+        calls.push(self.next);
+        if you {
+            *heir = Some((self.next, to.clone()));
+        }
+        out.push(Effect::Send { call: self.next, to, request: Request::Leaves { of: here.ids.term(), you }, wait_ms: self.config.wait_ms });
+    }
+
+    /// The answer to the last message. One that cannot serve says so, and the next one is asked. **Of one that does not answer
+    /// nobody knows whether it serves by now:** then no other is asked, and they count looks as after a death.
+    fn heard_it_leaves(&mut self, here: &Here<'_, B>, call: u64, reply: Option<Reply<B>>, out: &mut Vec<Effect<B>>) {
+        let Stop::Said { calls, heir, not } = &mut self.stop else { return };
+        calls.retain(|c| *c != call);
+        if let (Some((_, node)), Some(Reply::No(_))) = (heir.take_if(|h| h.0 == call), reply) {
+            not.push(node);
+            let not = not.clone();
+            if let Some((next, _)) = self.heir(here.ids.term(), &not) {
+                self.say_it_leaves(here, next, true, out);
+            }
+        }
+    }
+
+    /// The store of `from` says that it leaves: its doors are shut for good in the life `of`. `you`: it asks this node to serve.
+    /// Whether it does so is this node's own decision, by what it holds itself.
+    fn it_leaves(&mut self, here: &Here<'_, B>, token: u64, from: &NodeId, of: Term, you: bool, out: &mut Vec<Effect<B>>) {
+        self.gone.set(from, of);
+        let same_life = |c: Option<&Claim>| c.is_none_or(|c| c.term == Some(of));
+        if same_life(self.view.get(from)) {
+            self.view.remove(from);
+            self.said_to_me.remove(from);
+        }
+        let leads = self.leader(here);
+        let holds_all = self.knows.iter().any(|k| k.node == *from && k.term == Some(of));
+        let yes = match &self.role {
+            _ if self.stops() || !here.log_accepts || self.hurt.is_some() => false,
+            Role::Serving { .. } | Role::Filling(_) => true, // it does already: the message came twice
+            Role::Mirror(f) => f.drawing || (holds_all && !f.foreign && f.of.as_ref() == Some(from) && f.term == Some(of) && leads.is_none()),
+            _ => false,
+        };
+        let reply = if you && !yes { Reply::No(Refusal::NotMine(self.stand())) } else { Reply::State { claim: self.claim(here), list: None } };
+        out.push(Effect::Answer { token, reply });
+        if you && yes {
+            self.take_the_role(out);
+        } else if let (Some((node, _)), Role::Mirror(f)) = (leads, &self.role)
+            && !f.drawing
+            && f.of.as_ref() == Some(from)
+        {
+            self.follow(here, Some(node), out); // the one that serves now was faster than this message
+        }
+    }
+
+    /// A mirror whose primary is gone: it draws a term, and begins with it.
+    fn take_the_role(&mut self, out: &mut Vec<Effect<B>>) {
+        let Role::Mirror(f) = &mut self.role else { return };
+        if std::mem::replace(&mut f.drawing, true) {
+            return;
+        }
+        f.phase = Phase::Idle;
+        let of = f.of.clone();
+        self.lacks = of.filter(|of| !self.knew(of));
+        self.counters.promoted += 1;
+        out.push(Effect::NewTerm);
     }
 
     /// The writes that a copy asked for: what they change goes on the lists for others when they are made.

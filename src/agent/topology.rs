@@ -95,6 +95,26 @@ impl GossipAgent {
         }
     }
 
+    /// Ask each bootstrap peer for its state now. With SWIM on a starting node asks nobody before its first health tick,
+    /// which waits for up to half an interval, so that nodes that start together do not all ask one seed at once. A companion's
+    /// store cannot wait for that: it has to know who serves before it does. A peer answers only a node that it knows, so a
+    /// `Ping` goes first, on the same connection.
+    pub(crate) fn ask_bootstrap_for_state(&self) {
+        let backoff = std::time::Duration::from_secs(self.task_ctx.hot.reconnect_backoff_secs(self.config.reconnect_backoff_secs));
+        let timing = mycelium_core::writer::WriterTiming::from_config(&self.config).counting_bounds(&self.task_ctx.transport_bounds);
+        let (depth, dropped) = (self.task_ctx.hot.writer_depth(), &self.kv_state.dropped_frames);
+        let (tls, unsent) = (self.task_ctx.tls.get().cloned(), self.task_ctx.gossip_txs.unsent());
+        let hello = mycelium_core::codec::wire_to_bytes(&crate::framing::WireMessage::Ping { sender: self.node_id.clone(), known_peers: Vec::new() });
+        let digest = crate::store::store_bucket_hashes(&self.kv_state);
+        for peer in self.config.bootstrap_peers.iter().filter(|p| **p != self.node_id) {
+            let writer = mycelium_core::writer::get_or_spawn_writer(peer, &self.peer_writers, depth, backoff, &timing, &self.shutdown_tx, dropped, tls.clone(), unsent);
+            if let Some(tx) = writer {
+                let _ = tx.try_send_counted("writer/hello", hello.clone());
+                mycelium_core::writer::request_state(peer, &self.peer_writers, depth, backoff, &timing, &self.shutdown_tx, &self.node_id, &self.kv_state.hash_acc, dropped, digest.clone(), tls.clone(), unsent);
+            }
+        }
+    }
+
     /// Drop a direct-route pin previously set by [`connect_peer`](Self::connect_peer). The peer
     /// reverts to normal forwarding-target eligibility (flood-relay when not active).
     pub fn disconnect_peer(&self, peer: &crate::node_id::NodeId) {

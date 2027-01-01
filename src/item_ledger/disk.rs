@@ -3,7 +3,7 @@
 //! The real one goes through the replay seam for every effect made while a store runs (`sim_seam::fs_blocking`). What is done
 //! once, while a store is opened, does not: a recording begins from the files as they are.
 
-use crate::sim_seam;
+use crate::{owner_only, sim_seam};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write as _};
 use std::path::PathBuf;
@@ -45,7 +45,7 @@ struct RealFile {
 
 impl RealDisk {
     fn file(&self, name: &str, options: &mut OpenOptions) -> io::Result<Arc<dyn DiskFile>> {
-        let file = options.read(true).append(true).open(self.dir.join(name))?;
+        let file = owner_only::open(options.read(true).append(true), &self.dir.join(name))?;
         Ok(Arc::new(RealFile { file, stream: format!("{}/{name}", self.stream) }))
     }
 }
@@ -60,7 +60,7 @@ impl Disk for RealDisk {
         sim_seam::fs_blocking(&self.stream, "create", name.as_bytes(), false, || {
             let file = self.dir.join(name);
             // `truncate` does not go with `append`
-            File::create(&file)?;
+            owner_only::create(&file)?;
             made = Some(self.file(name, &mut OpenOptions::new())?);
             Ok(())
         })?;
@@ -116,5 +116,27 @@ impl DiskFile for RealFile {
 
     fn cut(&self, len: u64) -> io::Result<()> {
         sim_seam::fs_blocking(&self.stream, "set_len", &len.to_le_bytes(), false, || self.file.set_len(len))
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// A log's file is its user's alone to read. Seen failing first: 0644.
+    #[test]
+    fn a_logs_file_is_its_users_alone_to_read() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let dir = std::env::temp_dir().join(format!("ledger-modes-{}", std::process::id()));
+        owner_only::create_dir_all(&dir).unwrap();
+        let disk = RealDisk { dir: dir.clone(), stream: "test/modes".into() };
+        drop(disk.create("a").unwrap());
+        let made = mode(&dir.join("a"));
+        std::fs::set_permissions(dir.join("a"), std::fs::Permissions::from_mode(0o644)).unwrap();
+        drop(disk.open("a").unwrap());
+        let opened = mode(&dir.join("a"));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!((made, opened), (0o600, 0o600));
     }
 }

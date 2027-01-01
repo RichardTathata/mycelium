@@ -271,6 +271,24 @@ pub(super) fn scan_prefix_kv_with_ts(kv_state: &crate::store::KvState, prefix: &
     out
 }
 
+/// Every node's entries in `namespace` whose name `of` picks, as they stand in this node's view: fresh or not, by whom, the key,
+/// and the stamp. For a reader that judges freshness itself.
+pub(crate) fn entries_of(kv_state: &crate::store::KvState, namespace: &str, of: impl Fn(&str) -> bool) -> Vec<(NodeId, Arc<str>, Option<Capability>, u64)> {
+    let store = kv_state.store.pin();
+    let index = kv_state.prefix_index.pin();
+    let Some(bucket) = index.get("cap") else { return Vec::new() };
+    let bucket = bucket.pin();
+    let entries = bucket.iter().filter(|(key, _)| key.rsplit_once('/').is_some_and(|(_, name)| of(name)));
+    entries
+        .filter_map(|(key, _)| {
+            let (node, ns, n) = parse_cap_key("cap/", key)?;
+            let entry = store.get(key.as_ref())?;
+            let cap = decode_cap_entry(entry.data.as_ref()?).map(|e| e.capability);
+            (*ns == *namespace && of(&n)).then_some((node, Arc::clone(key), cap, entry.timestamp))
+        })
+        .collect()
+}
+
 fn scan_prefix_kv_with_ts_unordered(kv_state: &crate::store::KvState, prefix: &str) -> Vec<(Arc<str>, Bytes, u64)> {
     let store_guard = kv_state.store.pin();
     let idx_guard   = kv_state.prefix_index.pin();

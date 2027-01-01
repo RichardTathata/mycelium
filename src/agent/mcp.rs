@@ -412,6 +412,13 @@ where
             "id": rpc_req["id"],
             "result": {"content": [{"type": "text", "text": val.to_string()}]},
         }),
+        // Stopped while it ran: named, as the bridged loop names it, so that the caller's gateway does not record a failure.
+        #[cfg(all(feature = "gateway", feature = "tls"))]
+        Err(msg) if admission.is_lapsed() => json!({
+            "jsonrpc": "2.0",
+            "id": rpc_req["id"],
+            "error": {"code": -32603, "message": msg, "data": {"reason": "cancelled"}},
+        }),
         Err(msg) => json!({
             "jsonrpc": "2.0",
             "id": rpc_req["id"],
