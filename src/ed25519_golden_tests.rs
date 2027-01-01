@@ -5,7 +5,7 @@
 //! (`tests/fixtures/{cs,decision,possession}/vector.json`) pin the client signature, the grant decision and the
 //! possession proof; this file pins a role
 //! claim. Each record also verifies through its own reader. **Not pinned here, record by record:** the KV update
-//! (`mycelium_core::framing`), `CaCommitment::sign`, the revocation records, the identity proof, the OIDC exchange, the
+//! (`mycelium_core::framing`), the identity proof, the OIDC exchange, the
 //! grant records. They sign through the same `sign_bytes` /
 //! `Signer::sign`, which the core's vectors pin. **Not here at all:** the federation's records, AgentFacts, the contract
 //! net's, the knowledge layer's, the audit log's and the rights ledger's head, signed in the envelope (`mycelium_core::sig`), whose vectors are `tests/fixtures/sig-v3/`.

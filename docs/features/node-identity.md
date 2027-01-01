@@ -111,7 +111,7 @@ which needs two processes and lives in the Docker suites.
   are re-judged before their next frame and closed when the new roots refuse the peer (`sessions_closed_by_roots`).
 - **A CA commits to its successor, and a node pins that** (plan row I2, PR 2b-1; `deprecations.md` §120): on the
   issuer's host `mycelium tls commit --ca-dir <dir> --successor <dir>` mints the successor CA and writes
-  `ca-commit.pem`, the old CA's signature over its successor — once. An operator copies that file into a node's
+  `ca-commit.pem`, the signature of the old CA's two keys over its successor — once. An operator copies that file into a node's
   certificate directory; the node assesses it against the root it trusts, pins it under its own `succession/`
   (durably, before it goes on) and from then on refuses a second commitment from that CA, counting each
   (`ca_commitment_conflict`); a file it cannot read as a commitment, or one a trusted CA did not sign, refuses the

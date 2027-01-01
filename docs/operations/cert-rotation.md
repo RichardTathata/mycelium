@@ -564,7 +564,7 @@ new CA and a restart of every node. What this release changes, and an operator s
   ```bash
   mycelium tls commit --ca-dir ./fleet-ca --successor ./fleet-ca-2
   ```
-  mints the successor CA into `./fleet-ca-2`, with new keys and the same fleet id, and writes `./fleet-ca/ca-commit.pem`, signed with the old CA's key. A CA
+  mints the successor CA into `./fleet-ca-2`, with new keys and the same fleet id, and writes `./fleet-ca/ca-commit.pem`, signed with the old CA's two keys. A CA
   commits **once**; a second run is refused. Copy `ca-commit.pem` — that one file, never a `ca-key.pem` — into each
   node's certificate directory (`[tls] auto_cert_dir`). At its next start a node checks the commitment against the
   root it trusts, **pins it** under `auto_cert_dir/succession/` — one file per committing CA,

@@ -17,8 +17,7 @@
 4 mycelium-core/src/framing.rs mycelium_core::tls::verify_bytes
 1 mycelium-core/src/tls.rs ed25519_dalek::Signer::sign
 1 mycelium-core/src/tls.rs ed25519_dalek::VerifyingKey::verify_strict
-6 mycelium-core/src/tls.rs mycelium_core::tls::sign_bytes  # the sixth is a test: a CA commitment in the form that exists, to show a kept ML-DSA half is refused
-1 mycelium-core/src/tls.rs mycelium_core::tls::verify_bytes
+1 mycelium-core/src/tls.rs mycelium_core::sig::forge::Forged::sign  # tests only: a commitment one key signed, to show it is refused
 1 mycelium-core/src/tls/cert_golden_tests.rs mycelium_core::tls::sign_bytes  # signs an edited CA certificate again, to show its marker is refused
 1 mycelium-core/src/tls/fleet_profile.rs mycelium_core::tls::verify_bytes  # a CA certificate's signature by its own key: X.509's form, not the envelope's
 3 mycelium-py/src/mycelium/_pool.py .verify  # an HTTP client's TLS setting, not a signature

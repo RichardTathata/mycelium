@@ -32,9 +32,9 @@ use std::sync::Arc;
 /// KV namespace of the commitments nodes publish for detection: `sys/ca-commit/{node}/{predecessor-hex}`.
 pub const CA_COMMIT_PREFIX: &str = "sys/ca-commit/";
 
-/// A copy larger than this is not a commitment (one is under 2 KiB) and is skipped unread: any admitted member can
+/// A copy larger than this is not a commitment (one is about 8 KB) and is skipped unread: any admitted member can
 /// write a value of megabytes under the prefix, and the scan must not hash it.
-const MAX_COPY_BYTES: usize = 4_096;
+const MAX_COPY_BYTES: usize = 16_384;
 /// Copies read in one scan; the rest are left for the next scans and the scan says how many
 /// (`ca_commitment_scan_skipped`). Each scan starts where the last one stopped, in key order and wrapping, so with `n`
 /// readable copies every one is read within `ceil(n / MAX_COPIES_PER_SCAN)` consecutive scans.
@@ -42,6 +42,8 @@ const MAX_COPIES_PER_SCAN: usize = 1_024;
 /// Distinct unverified copies counted in a process's life. Past it a further distinct one is **not counted** (and
 /// nothing is ever counted twice): the counter then reads "at least this many".
 const NOTED_UNVERIFIED_MAX: usize = 1_024;
+/// Copies remembered as bad. Past it a further one is read again at each scan that comes to it.
+const KNOWN_BAD_MAX: usize = 8 * MAX_COPIES_PER_SCAN;
 /// Distinct conflicting commitments counted in a process's life; past it, as above. Each needs the CA's own key.
 const NOTED_CONFLICTS_MAX: usize = 64;
 
@@ -74,6 +76,12 @@ pub(crate) struct CommitmentState {
     pub(crate) scan_skipped: AtomicU64,
     /// Digests of the copies' bytes already counted as unverified (bounded, never cleared).
     unverified_noted: papaya::HashSet<[u8; 32]>,
+    /// Copies found not to be a commitment of a CA this node trusts, by the digest of the whole value, with the digest of the roots
+    /// that was found under: not read again while those are the same. At most [`KNOWN_BAD_MAX`].
+    known_bad: papaya::HashMap<[u8; 32], [u8; 32]>,
+    /// Test only: copies that were read and checked.
+    #[cfg(test)]
+    pub(crate) checked: AtomicU64,
     /// Digests of the conflicting commitments already counted (bounded, never cleared).
     conflict_noted: papaya::HashSet<[u8; 32]>,
 }
@@ -208,11 +216,13 @@ pub(crate) fn scan(ctx: &TaskCtx) {
     let state = &ctx.ca_commitment;
     let pins = state.pinned();
     let roots = tls.roots_der();
+    let under = mycelium_core::tls::sha256(&roots.iter().map(|r| mycelium_core::tls::sha256(r)).collect::<Vec<_>>().concat());
     // In key order (`scan_kv_prefix` sorts), so the cursor means the same copies from scan to scan.
     let all = mycelium_core::store::scan_kv_prefix(&ctx.kv_state, CA_COMMIT_PREFIX);
     let oversize = all.iter().filter(|(_, bytes)| bytes.len() > MAX_COPY_BYTES).count();
     let mut copies: Vec<_> = all.into_iter().filter(|(_, bytes)| bytes.len() <= MAX_COPY_BYTES).collect();
     let mut skipped = oversize as u64;
+    let all_read = copies.len() <= MAX_COPIES_PER_SCAN;
     if copies.len() > MAX_COPIES_PER_SCAN {
         let n = copies.len();
         let start = state.scan_cursor.fetch_add(MAX_COPIES_PER_SCAN, Ordering::Relaxed) % n;
@@ -220,7 +230,15 @@ pub(crate) fn scan(ctx: &TaskCtx) {
         copies.truncate(MAX_COPIES_PER_SCAN);
         skipped += (n - MAX_COPIES_PER_SCAN) as u64;
     }
+    // One value under many names is checked once in a scan, and a bad one not again while the roots are the same.
+    let (mut seen, known_bad) = (std::collections::HashSet::new(), state.known_bad.pin());
     for (path, bytes) in copies {
+        let digest = mycelium_core::tls::sha256(&bytes);
+        if !seen.insert(digest) || known_bad.get(&digest) == Some(&under) {
+            continue;
+        }
+        #[cfg(test)]
+        state.checked.fetch_add(1, Ordering::Relaxed);
         let copy = std::str::from_utf8(&bytes).ok().and_then(|pem| CaCommitment::from_pem(pem).ok());
         if let Some(c) = &copy
             && pins.iter().any(|p| p.digest() == c.digest())
@@ -229,7 +247,10 @@ pub(crate) fn scan(ctx: &TaskCtx) {
         }
         match copy.filter(|c| c.verify(&roots).is_ok()) {
             None => {
-                if state.unverified_once(mycelium_core::tls::sha256(&bytes)) {
+                if known_bad.len() < KNOWN_BAD_MAX || known_bad.contains_key(&digest) {
+                    known_bad.insert(digest, under);
+                }
+                if state.unverified_once(digest) {
                     tracing::warn!(key = %path, "CA succession: a commitment in the KV is not one a root this node trusts signed; read as absent");
                 }
             }
@@ -244,6 +265,13 @@ pub(crate) fn scan(ctx: &TaskCtx) {
                     );
                 }
             }
+        }
+    }
+    // What is gone from the store goes from the memory, where the scan saw all there is.
+    if all_read {
+        let gone: Vec<[u8; 32]> = known_bad.keys().filter(|d| !seen.contains(*d)).copied().collect();
+        for digest in gone {
+            known_bad.remove(&digest);
         }
     }
     let before = state.scan_skipped.swap(skipped, Ordering::AcqRel);
