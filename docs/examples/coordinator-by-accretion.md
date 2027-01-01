@@ -65,7 +65,9 @@ You need a Rust toolchain (the repository pins it in `rust-toolchain.toml`). Fro
 cargo run --example coordinator_by_accretion
 ```
 
-**You should see** this first part, and after it a few lines that say what the run does not claim:
+**You should see** this first part, and after it a few lines that say what the run does not claim. The program calls a job
+a ring, and the second rule rendezvous. P2 and P6 are two of the checks that a node runs on its fleet: whether jobs change
+hands too often, and whether a job has nobody. Neither notices that one node has all of them.
 
 <!-- output: examples::coordinator_by_accretion -->
 ```text
@@ -89,9 +91,6 @@ Three nodes, all equally capable, each running every companion:
    → 2 distinct holder(s); concentration 66%
    ✓ the same candidates, spread — because the ring name participates in the order
 ```
-
-P2 and P6 are two of the checks a node runs on its fleet: whether jobs change hands too often, and whether a job has
-nobody. Neither notices that one node has all of them.
 
 ## What this run shows, and what it does not
 

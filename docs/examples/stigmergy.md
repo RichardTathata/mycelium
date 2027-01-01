@@ -24,7 +24,7 @@ In this example you will:
 
 - start three depots that each offer to take in food;
 - fill the queue of one of them and see it mark itself as busy;
-- see the dispatcher pass it over, from what it already holds;
+- see the dispatcher pass it over, without a question: each node has its own copy of what all nodes share;
 - empty the queue and see the depot come back by itself.
 
 <div class="flow-player" id="depots-flow"

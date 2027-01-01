@@ -23,7 +23,7 @@ In this example you will:
 - appoint a curator in the same repository that holds the minutes;
 - refuse somebody who writes before being appointed;
 - appoint a successor who has read what the one before left;
-- refuse the old curator, who does not know yet, and see that nothing was changed.
+- refuse the old curator, who does not know yet, and see that the page was not changed.
 
 <div class="flow-player" id="curator-flow"
      data-flow-renderer="generic"
@@ -91,6 +91,12 @@ machine.
 - **Limitation:** two curators who write at the same moment. The run does one thing after the other; that git checks and
   writes in one transaction is what keeps them apart
   ([the fence, in the guide](../guide/21-mandates.md#the-fence-is-one-transaction-not-two-operations)).
+- **Limitation:** a program that does not ask for the check. It is an option of each writer. Whoever opens the same
+  repository without it, or uses `git` directly, writes without being checked
+  ([mandates: what this does not establish](../guide/21-mandates.md#what-this-does-not-establish)).
+- **Limitation:** a refused text that was confidential. The page and the history do not change, but `git` has stored the
+  text as a loose object before the refusal, and keeps it until it cleans up
+  ([the wiki](../features/wiki-substrate.md)).
 - **Limitation:** who may appoint. Anybody who can write to the repository can move the reference
   ([mandates: what this does not establish](../guide/21-mandates.md#what-this-does-not-establish)).
 - **Limitation:** a copy of the repository on another machine. The same check goes along when changes are sent there, and
@@ -102,7 +108,8 @@ machine.
 
 <a class="flow-step" id="step-1" href="#curator-flow" data-flow-step="1">▶ Show this step</a>
 
-An appointment is a reference in the wiki's own repository. It points at a commit, and its name says what it is for.
+An appointment is a reference in the wiki's own repository: a name that points at one commit, as a branch does. To
+appoint somebody else is to let the name point at another commit.
 
 <!-- snippet: mycelium-wiki/examples/curator_handover.rs#appoint -->
 ```rust title="mycelium-wiki/examples/curator_handover.rs"
@@ -182,7 +189,7 @@ let revoked = e.as_mandate_revoked().expect("refused as a revocation, not as a c
 ```
 
 The refusal is not the one you get when somebody else has changed the page first. Then you would read it again and
-retry. Here it never helps to retry. And nothing is left behind:
+retry. Here it never helps to retry. And the page and its history are what they were:
 
 <!-- snippet: mycelium-wiki/examples/curator_handover.rs#nothing-left -->
 ```rust title="mycelium-wiki/examples/curator_handover.rs"

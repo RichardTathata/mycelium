@@ -16,7 +16,8 @@ The kitchen's buying agent runs as several copies in Riverside. Copies start and
 card: a small document that says what the agent is and what it may call. Somebody who keeps an eye on all agents wants to
 know which card this one runs under.
 
-They cannot fetch it, because there is no fixed address to fetch it from. So the fleet sends it. Each copy reports the
+That somebody is outside the fleet: a tool in which people approve agents and keep their cards. It cannot fetch the card,
+because there is no fixed address to fetch it from. So the fleet sends it. Each copy reports the
 card, and the fleet signs the reports.
 
 In this example you will:
@@ -78,8 +79,8 @@ copy that is named twice.
 such a report. The names of the three copies are written in the program. Nothing is sent. The key is one that anybody
 can read in the source.
 
-**What was in force.** The two card formats of the receiver this was written for, and its limit of 64 KiB for one report.
-One format is an A2A card, the other an AgentFacts document with more fields.
+**What was in force.** The rules of one such tool, for which the program was written: 64 KiB for one report, and two
+formats, because agents come with either. One is an A2A card, the other an AgentFacts document with more fields.
 
 **What it does not exercise.**
 

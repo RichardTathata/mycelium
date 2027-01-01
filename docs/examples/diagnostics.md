@@ -85,8 +85,9 @@ back to its size: that part of a node is not started here.
 
 - **Limitation:** a repair. The answer is advice, and nothing is done about it
   ([keep two or three depots on the morning rush](elastic-intent.md) shows nodes that act).
-- **Limitation:** a node that is cut off. It answers from what it holds, which may be old. The answer then says that its
-  view is uncertain ([diagnostics](../operations/diagnostics.md)).
+- **Limitation:** a node that is cut off. It answers from what it holds, which may be old. The answer may say that it sees
+  only part of the fleet, and after a while it may no longer say so. Ask a second node and compare
+  ([diagnostics](../operations/diagnostics.md)).
 - **Limitation:** entries that are wrong. Any member can write that a node is in a pool, and the answer counts what is
   written ([groups and governed
   membership](../features/governed-membership.md#what-it-guarantees-and-what-it-does-not)).
@@ -158,7 +159,8 @@ assert!(f.cause.contains(&format!("[{CAP_MIN}, {CAP_MAX}]")) && f.cause.contains
 
 ## What to try next
 
-- Set `CAP_MAX` to 4. Nothing is wrong any more, and the run stops where it waits for the conflict.
+- Set `CAP_MAX` to 4. Nothing is wrong any more. The run waits 25 seconds for a conflict, prints the box, and stops at the
+  assertion after it.
 - Ask `a` instead of `b`. The answer is about the same pool, because both depots hold the same entries.
 
 ## Where this matters

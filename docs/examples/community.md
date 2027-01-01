@@ -87,8 +87,8 @@ To read a real article, install [Ollama](https://ollama.com), fetch the model `l
 ## What this run shows, and what it does not
 
 **What it asserts.** The script stops with an error unless each of these holds. All four skills are visible to the
-orchestrator, with a description of what they take and give. The list that the orchestrator shows to clients names all
-four. A request for an article comes back completed, with the article in it. All four programs stop when they are told
+orchestrator, and so are eight descriptions of what they take and give. The list that the orchestrator shows to clients
+names all four, and says for the orchestrator which fields a request has. A request for an article comes back completed, with the article in it. All four programs stop when they are told
 to.
 
 **What is a stand-in.** The model is a small Python program. It always asks for the researcher first and then for the
@@ -104,8 +104,12 @@ skill takes at once, and lets anybody call it.
   ([skills: what it is](../features/skills.md#what-it-is)).
 - **Limitation:** two skills that offer the same thing. The orchestrator takes one that it finds and does not share the
   work out between them ([skills: when to use it, and when not](../features/skills.md#when-to-use-it-and-when-not)).
-- **Limitation:** who may call a skill. `skillrunner` cannot yet be given a password for its HTTP side, or rules to check
-  a call against ([skills: what it guarantees, and what it does not](../features/skills.md#what-it-guarantees-and-what-it-does-not)).
+- **Limitation:** who may call a skill. The files have a list for it, `authorized_callers`. **In the build on this page
+  nobody checks that list**, whatever you write into it: the check is only in a build with the `compliance` feature.
+  Nor can `skillrunner` be given a password for its HTTP side, or rules to check a call against
+  ([skills: what it guarantees, and what it does not](../features/skills.md#what-it-guarantees-and-what-it-does-not)).
+- **Limitation:** a tool that fails. The error goes back to the model as text, and the model may still write an article.
+  The task then comes back as completed ([skills: what it is](../features/skills.md#what-it-is)).
 
 ## Walkthrough
 
@@ -131,7 +135,8 @@ the file starts a node that offers the skill until it is stopped.
 
 <a class="flow-step" id="step-2" href="#skills-flow" data-flow-step="2">▶ Show this step</a>
 
-The orchestrator has an HTTP side. Any client that speaks A2A can send it a task:
+The orchestrator has an HTTP side. It speaks A2A, a protocol with which agents of different makers call each other. Any
+client that knows it can send a task:
 
 <!-- snippet: examples/community/ci_smoke.sh#ask -->
 ```bash title="examples/community/ci_smoke.sh"
@@ -176,7 +181,7 @@ nobody called it, because it is not in the list of tools.
 - Put `"llm/verifier"` into the orchestrator's list of tools, and tell the prompt to have the article checked before it
   is returned. You need a real model for this: the stand-in asks for the first two only.
 - Write a skill of your own. Copy `examples/skills/hello.skill.toml`, change the name and the prompt, give it a port
-  that is free and `127.0.0.1:7950` as a peer, and start it with `skillrunner --skill` while the demo runs.
+  that is free (the file has 7950, which the orchestrator uses) and `127.0.0.1:7950` as a peer, and start it with `skillrunner --skill` while the demo runs.
 - Call one skill from a small Rust program, `examples/invoke_skill.rs`. `examples/community/invoke.sh` uses it when the
   Python package is not installed.
 

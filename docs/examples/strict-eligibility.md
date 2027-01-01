@@ -62,7 +62,9 @@ You need a Rust toolchain (the repository pins it in `rust-toolchain.toml`). Fro
 cargo run --example strict_eligibility --features tls
 ```
 
-**You should see** seven numbered parts. Here are parts 2 and 3, and the beginning of part 4, shortened at `…`:
+**You should see** seven numbered parts. Here are parts 2 and 3, and the beginning of part 4, shortened at `…`.
+The line that begins with `coverage` says how much of the history the node can vouch for. Here it is one term, and not
+back to the first:
 
 <!-- output: examples::strict_eligibility -->
 ```text

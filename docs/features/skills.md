@@ -33,6 +33,8 @@ is a minimal manifest.
   (the prompt, `tools`, and `[skill.llm]` with the endpoint and model)
   ([guide 5 § Reference — SkillRunner](../guide/05-skills.md#reference--skillrunner)).
 - Call it from any node with `rpc_call(provider, "skill.invoke", …)` after resolving its capability, or through `/a2a`.
+- `[capability.policy] authorized_callers`: who may call the skill; an empty list is everybody. The node that is called
+  checks it **only in a build with `compliance`**; in any other build the list is read and not enforced there.
 - `[capability.policy] max_concurrent`: the calls this node runs at once; omitted, **no limit**; `0` or a value above
   tokio's `Semaphore::MAX_PERMITS` is refused when the manifest loads, naming the field, and the limit is built before
   the skill is advertised (engineering review ER48; `validate_refuses_a_max_concurrent_of_zero_or_past_the_limit`,
