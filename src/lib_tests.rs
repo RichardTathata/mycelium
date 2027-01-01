@@ -378,6 +378,10 @@ fn spawn_handler_on(
         #[cfg(all(feature = "gateway", feature = "tls"))]
         grant_refusal_verdicts: Default::default(),
         #[cfg(all(feature = "gateway", feature = "tls"))]
+        grant_requests_unverified: Default::default(),
+        #[cfg(all(feature = "gateway", feature = "tls"))]
+        grant_request_verdicts: Default::default(),
+        #[cfg(all(feature = "gateway", feature = "tls"))]
         grant_decision_refusals: Default::default(),
         #[cfg(all(feature = "gateway", feature = "tls"))]
         refusal_rate: Default::default(),
@@ -1908,7 +1912,7 @@ async fn the_origins_own_echo_is_not_counted() {
 
 /// A TLS identity for a handler test, generated into its own directory.
 #[cfg(feature = "tls")]
-fn test_tls_identity(tag: &str, node: &NodeId) -> (Arc<crate::tls::NodeTls>, std::path::PathBuf) {
+pub(crate) fn test_tls_identity(tag: &str, node: &NodeId) -> (Arc<crate::tls::NodeTls>, std::path::PathBuf) {
     let dir = std::env::temp_dir().join(format!("myc-{tag}-{}-{}", node.to_socket_addr().port(), std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let mut cfg = crate::config::TlsConfig::default();
@@ -6068,6 +6072,10 @@ async fn test_subscribe_notified_via_gossip() {
         grant_refusals_unverified: Default::default(),
         #[cfg(all(feature = "gateway", feature = "tls"))]
         grant_refusal_verdicts: Default::default(),
+        #[cfg(all(feature = "gateway", feature = "tls"))]
+        grant_requests_unverified: Default::default(),
+        #[cfg(all(feature = "gateway", feature = "tls"))]
+        grant_request_verdicts: Default::default(),
         #[cfg(all(feature = "gateway", feature = "tls"))]
         grant_decision_refusals: Default::default(),
         #[cfg(all(feature = "gateway", feature = "tls"))]

@@ -1210,10 +1210,10 @@ async fn only_the_issuers_revocation_stops_work_under_way() {
         said.push(call.await.unwrap());
         sm.transition(ExecutionState::Idle).await.ok();
     }
-    let taken = format!("grant/{agent}/r-taken");
-    let record = serde_json::json!({"schema": "mycelium.grant-request/1", "request": "r-taken", "agent": agent, "node": a.node_id().to_string(), "tool": "deploy", "operation": "tools/call",
-        "resource": format!("tool:deploy@{}", a.node_id()), "arguments": {}, "arguments_digest": crate::agent::action_evaluator::hex32(&crate::arguments_digest(&serde_json::json!({}))), "requested_at_ms": 1, "expires_at_ms": u64::MAX / 2});
-    assert!(a.kv().set(taken.clone(), bytes::Bytes::from(serde_json::to_vec(&record).unwrap())) && a.kv().set(format!("{taken}/revoked"), bytes::Bytes::from_static(b"{}")));
+    let record = serde_json::json!({"schema": "mycelium.grant-request/1", "node": a.node_id().to_string(), "tool": "deploy", "operation": "tools/call",
+        "resource": format!("tool:deploy@{}", a.node_id()), "arguments": {}, "arguments_digest": crate::agent::action_evaluator::hex32(&crate::arguments_digest(&serde_json::json!({}))), "requested_at_ms": 1, "expires_at_ms": 4_000_000_000_000u64});
+    let taken = crate::agent::grant_requests::write_for_test(&a.task_ctx, 1, record).unwrap();
+    assert!(a.kv().set(format!("{taken}/revoked"), bytes::Bytes::from_static(b"{}")));
     crate::agent::grant_test_signer::past_the_start_fence(http_port);
     let issue = supervisor(http_port, "alice-secret", reqwest::Method::POST, &format!("/gateway/{}", taken.replacen("grant/", "grants/", 1)), Some(serde_json::json!({"decision": "issue"}))).await;
     a.shutdown().await;
@@ -1221,6 +1221,56 @@ async fn only_the_issuers_revocation_stops_work_under_way() {
     assert!(said[1].is_err(), "the issuer's did not: {:?}", said[1]);
     assert_eq!(ran.load(Ordering::SeqCst), 1);
     assert_eq!((issue.0, issue.1["error"].as_str()), (409, Some("revocation_key_taken")), "{}", issue.1);
+}
+
+/// **An agent keeps its request in the store while it waits**: a member writes over it three times and removes it once, and each time
+/// the agent writes the same request again, at once the first time and then after 1, 2 and 4 seconds at most; the supervisor's issue on it
+/// lets the call run. Left overwritten to the end, the agent is told so when its window ends. Seen failing first: the request stayed
+/// overwritten, and the agent waited its window out without a word of it.
+#[tokio::test]
+async fn an_agent_writes_its_request_again_over_what_a_member_put_there() {
+    let http_port = alloc_port();
+    let (a, _journal, _ran) = node_with(http_port, Opts::default()).await;
+    let agent = crate::agent::gateway_caller::node_principal(a.node_id());
+    let args = serde_json::json!({"env": "prod"});
+    let wait = |window_ms: u64| {
+        let (sm, args) = (a.agent_state_machine(policy(window_ms)), args.clone());
+        tokio::spawn(async move {
+            sm.transition(ExecutionState::Planning).await.unwrap();
+            sm.transition_invoking("deploy", &args).await
+        })
+    };
+    let asked = |a: &GossipAgent| crate::agent::grant_requests::open(&a.task_ctx, "grant/", a.task_ctx.hlc.decision_now_ms()).into_iter().next();
+    let waiting = wait(30_000);
+    assert!(until(|| asked(&a).is_some(), Duration::from_secs(5)).await);
+    let (key, record) = asked(&a).unwrap();
+    for n in 0..4 {
+        assert!(if n == 3 { a.kv().delete(key.to_string()) } else { a.kv().set(key.to_string(), bytes::Bytes::from_static(b"{}")) });
+        assert!(until(|| asked(&a).is_some_and(|(_, r)| r == record), Duration::from_secs(7)).await, "written again, time {n}");
+    }
+    let request = issue_pending(Arc::clone(&a), http_port, agent).await;
+    let granted = waiting.await.unwrap();
+    // Another call, whose request is never left alone.
+    let args = serde_json::json!({"env": "staging"});
+    let sm = a.agent_state_machine(policy(2_500));
+    sm.transition(ExecutionState::Planning).await.unwrap();
+    let (a2, stop) = (Arc::clone(&a), Arc::new(std::sync::atomic::AtomicBool::new(false)));
+    let stopped = Arc::clone(&stop);
+    let member = tokio::spawn(async move {
+        while !stopped.load(Ordering::SeqCst) {
+            for (k, _) in crate::agent::grant_requests::open(&a2.task_ctx, "grant/", a2.task_ctx.hlc.decision_now_ms()) {
+                assert!(a2.kv().set(k.to_string(), bytes::Bytes::from_static(b"{}")));
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    });
+    let told = sm.transition_invoking("deploy", &args).await;
+    stop.store(true, Ordering::SeqCst);
+    member.await.unwrap();
+    a.shutdown().await;
+    assert!(matches!(granted, Ok(Some(_))) && key.ends_with(&request), "{granted:?}");
+    let told = told.unwrap_err().to_string();
+    assert!(told.contains("another member wrote over the request, and this node wrote it again 2 times"), "{told}");
 }
 
 /// **A restarted agent re-waits on its pending request; an expired one asks again** (the row's rev 0.4 exit). The
@@ -1435,6 +1485,13 @@ async fn a_streamed_a2a_task_waiting_for_a_grant_reports_input_required_with_the
         assert_eq!(before, after, "the stream says nothing of it");
         let last = after.rsplit("\"state\":\"").next().and_then(|rest| rest.split('"').next());
         assert_eq!(last, Some("input-required"), "the task waits, and that is the last the stream said: {after}");
+        // Then a member writes over the request, and the agent writes it again: the task waits on, and says so.
+        assert!(a2.kv().set(key.clone(), bytes::Bytes::from_static(b"{}")));
+        assert!(until(|| crate::agent::grant_requests::at(&a2.task_ctx, &key).is_some(), Duration::from_secs(5)).await, "the agent writes its request again");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let after = streamed.lock().unwrap().clone();
+        let last = after.rsplit("\"state\":\"").next().and_then(|rest| rest.split('"').next());
+        assert_eq!(last, Some("input-required"), "the task still waits: {after}");
         issue_pending(a2, http_port, principal2).await
     });
     let mut stream = reqwest::Client::new()
@@ -2093,7 +2150,7 @@ async fn the_agents_wait_does_not_reuse_a_request_asked_before_i3() {
     let old = key.rsplit('/').next().unwrap().to_string();
     let mut record: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     record["arguments_digest"] = serde_json::json!(legacy);
-    assert!(a.kv().set(key.to_string(), bytes::Bytes::from(serde_json::to_vec(&record).unwrap())));
+    assert!(a.kv().set(key.to_string(), crate::agent::grant_requests::resigned(&a.task_ctx, &record)));
     drop(sm);
     let sm = a.agent_state_machine(policy(30_000));
     sm.transition(ExecutionState::Planning).await.unwrap();

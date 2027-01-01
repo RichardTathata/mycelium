@@ -24,25 +24,15 @@ fn refused(status: StatusCode, error: &str, detail: impl Into<String>) -> axum::
     (status, Json(json!({ "ok": false, "error": error, "detail": detail.into() }))).into_response()
 }
 
-/// Every request record under `grant/` whose `…/issued` is absent, that no refusal answers and whose expiry is ahead.
+/// A request as the lists serve it: with its key.
+fn keyed((key, mut record): (Arc<str>, serde_json::Value)) -> serde_json::Value {
+    record["key"] = json!(key.as_ref());
+    record
+}
+
+/// Every request under `grant/` that the node that asked signed, whose `…/issued` is absent, that no refusal answers and whose expiry is ahead.
 fn pending(ctx: &TaskCtx, now_ms: u64) -> Vec<serde_json::Value> {
-    let entries = crate::store::scan_kv_prefix(&ctx.kv_state, "grant/");
-    let answered: std::collections::HashSet<String> = entries
-        .iter()
-        .filter_map(|(k, _)| k.strip_suffix("/issued").map(str::to_string))
-        .collect();
-    let mut out: Vec<serde_json::Value> = entries
-        .iter()
-        .filter(|(k, _)| k.matches('/').count() == 2 && !answered.contains(k.as_ref()))
-        .filter_map(|(k, v)| {
-            let mut rec: serde_json::Value = serde_json::from_slice(v).ok()?;
-            // The signature last: a refusal of a request that is over anyway is not verified at every read.
-            (rec["expires_at_ms"].as_u64()? > now_ms && !grant_refusals::stands(ctx, k, now_ms)).then(|| {
-                rec["key"] = json!(k.as_ref());
-                rec
-            })
-        })
-        .collect();
+    let mut out: Vec<serde_json::Value> = grant_requests::open(ctx, "grant/", now_ms).into_iter().map(keyed).collect();
     out.sort_by_key(|r| r["requested_at_ms"].as_u64().unwrap_or(0));
     out
 }
@@ -790,25 +780,15 @@ async fn decide_grant_checked(
     let key = format!("grant/{segment}/{request}");
     // Before the answer is read, held until it is written (#754's review, finding 1).
     let _claim = DecisionClaim::take(ctx, &key)?;
-    let Some(bytes) = mycelium_core::ops::kv_get(ctx, &key) else {
-        return Err(GrantRefusal::door(StatusCode::NOT_FOUND, "unknown_request", format!("no grant request at {key}")));
-    };
-    let rec: serde_json::Value = match serde_json::from_slice(&bytes) {
-        Ok(v) => v,
-        Err(e) => return Err(GrantRefusal::authority(StatusCode::CONFLICT, "unreadable_request", format!("{key}: {e}"), super::action_evaluator::Verdict::Indeterminate)),
+    let Some(rec) = grant_requests::at(ctx, &key) else {
+        return Err(GrantRefusal::door(StatusCode::NOT_FOUND, "unknown_request", format!("no grant request at {key} that the node that asked signed")));
     };
     let now_ms = ctx.hlc.decision_now_ms();
     let (Some(tool), Some(digest), Some(resource)) = (rec["tool"].as_str(), rec["arguments_digest"].as_str(), rec["resource"].as_str()) else {
         return Err(GrantRefusal::authority(StatusCode::CONFLICT, "unreadable_request", format!("{key} lacks tool, arguments_digest or resource"), super::action_evaluator::Verdict::Indeterminate));
     };
-    // The record against itself (I7-S; the owner-signed rule's check of a body against its path), for every decision.
+    // The record against itself (I7-S), for every decision; its request and its holder against the path are `grant_requests::at`'s.
     let disagrees = |field: &str, why: String| Err(GrantRefusal::authority(StatusCode::CONFLICT, "unreadable_request", format!("{key}: the record's {field} {why}"), super::action_evaluator::Verdict::Indeterminate));
-    if rec["request"].as_str() != Some(request) {
-        return disagrees("request", format!("is {}, not the path's {request}", rec["request"]));
-    }
-    if rec["agent"].as_str() != Some(holder_principal.as_str()) {
-        return disagrees("agent", format!("is {}, not the path's {holder_principal}", rec["agent"]));
-    }
     let Some(node) = rec["node"].as_str() else {
         return disagrees("node", "is absent: the resource cannot be checked against it".into());
     };
@@ -849,7 +829,7 @@ async fn decide_grant_checked(
         return Err(GrantRefusal::authority(StatusCode::GONE, "expired", format!("{key} expired at {} by the decision's own block; the agent has refused the call", named.request_expires_at_ms), super::action_evaluator::Verdict::Deny).on_resource(resource));
     }
     if rec["expires_at_ms"].as_u64().is_none_or(|e| e <= now_ms) {
-        // `Indeterminate` (#1078's review, L2): the expiry is the request record's, which is unsigned.
+        // `Indeterminate` (#1078's review, L2): the expiry is the request's, as the node that asked says.
         return Err(GrantRefusal::authority(StatusCode::GONE, "expired", format!("{key} expired; the agent has refused the call"), super::action_evaluator::Verdict::Indeterminate).on_resource(resource));
     }
     let request_expires_ms = rec["expires_at_ms"].as_u64().unwrap_or(0);
@@ -1252,14 +1232,7 @@ pub(super) async fn gw_grant_request(
     let prefix = format!("grant/{segment}/");
     let digest = super::action_evaluator::hex32(&super::gateway_authority::arguments_digest(&body.arguments));
     // The caller's standing requests: unanswered and unexpired. One for the same tool and digest is the answer.
-    let entries = crate::store::scan_kv_prefix(&tc.kv_state, &prefix);
-    let answered: std::collections::HashSet<&str> = entries.iter().filter_map(|(k, _)| k.strip_suffix("/issued")).collect();
-    let standing: Vec<serde_json::Value> = entries
-        .iter()
-        .filter(|(k, _)| k.strip_prefix(prefix.as_str()).is_some_and(|rest| !rest.contains('/')) && !answered.contains(k.as_ref()))
-        .filter_map(|(k, v)| serde_json::from_slice::<serde_json::Value>(v).ok().map(|mut r| { r["key"] = json!(k.as_ref()); r }))
-        .filter(|r| r["expires_at_ms"].as_u64().is_some_and(|e| e > now_ms) && !grant_refusals::stands(tc, r["key"].as_str().unwrap_or_default(), now_ms))
-        .collect();
+    let standing: Vec<serde_json::Value> = grant_requests::open(tc, &prefix, now_ms).into_iter().map(keyed).collect();
     // The RFC 8785 digest only: a request asked before identity-and-lifecycle I3 recorded the legacy form and was the
     // same request for I3's window (`deprecations.md` §93); since §9 O5 it is not (§241). The answer names the digest
     // the grant will bind.
@@ -1281,7 +1254,7 @@ pub(super) async fn gw_grant_request(
     let window_ms = body.window_secs.unwrap_or(60).clamp(1, 600) * 1_000;
     // The id names the writer: two gateways serving one client tick their own clocks, and the key does not name them.
     // It ends with this start's tag (#1068, PR 1): an id no earlier process minted, nor had a decision signed for.
-    let request = format!("{:016x}-{}-{}", tc.grant_decisions_spent.mint_tick(&tc.hlc), tc.node_id, tc.grant_decisions_spent.start_tag());
+    let request = grant_requests::id(tc.grant_decisions_spent.mint_tick(&tc.hlc), &tc.node_id, &tc.grant_decisions_spent.start_tag());
     let key = format!("{prefix}{request}");
     let record = super::super::state_machine::grant_request_record(tc, &super::super::state_machine::GrantRequestFacts {
         request: &request,
@@ -1295,12 +1268,15 @@ pub(super) async fn gw_grant_request(
         now_ms,
         expires_at_ms: now_ms + window_ms,
     });
+    let Some(signed) = grant_requests::signed(tc, record.clone()) else {
+        return refused(StatusCode::FORBIDDEN, "no_identity", "a node signs what it asks for, and this one has no identity ([tls])");
+    };
     // Remembered before the write (#1068, PR 1), so a decision racing the write's answer finds it; forgotten if the
     // write fails.
     if let Some(shown) = crate::agent::grant_decision::Shown::from_record(&record) {
         tc.grant_decisions_spent.note_minted(&key, shown, now_ms);
     }
-    match write_record_durable(tc, key.clone(), record.to_string().into_bytes()).await {
+    match write_record_durable(tc, key.clone(), signed).await {
         Ok(_) => {
             super::super::state_machine::count_grant_requested(tc, now_ms);
             audit_request(tc, &principal, &key, &record);
@@ -1344,9 +1320,7 @@ pub(super) async fn gw_grant_request_status(
     }
     let key = format!("grant/{}/{request}", super::gateway_authority::grant_holder_segment(&principal));
     let read = |suffix: &str| mycelium_core::ops::kv_get(tc, &format!("{key}{suffix}")).and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
-    let Some(rec) = read("") else {
-        return refused(StatusCode::NOT_FOUND, "unknown_request", format!("no grant request of yours at {request}"));
-    };
+    let rec = grant_requests::at(tc, &key);
     let now_ms = tc.hlc.decision_now_ms();
     // The grant its issuer signed for this request, or none: another request's, or one its named issuer did not sign, is read as
     // absent and counted (the owner-signed rule). So is a revocation that is not that issuer's.
@@ -1371,10 +1345,11 @@ pub(super) async fn gw_grant_request_status(
         json!({ "ok": true, "state": "refused", "refusal": { "request": request, "node": tc.node_id.to_string() } })
     } else if let Some((g, _)) = issued {
         json!({ "ok": true, "state": "issued", "grant": g })
-    } else if rec["expires_at_ms"].as_u64().is_none_or(|e| e <= now_ms) {
-        json!({ "ok": true, "state": "expired", "request": rec })
+    } else if let Some(rec) = rec {
+        let state = if rec["expires_at_ms"].as_u64().is_none_or(|e| e <= now_ms) { "expired" } else { "pending" };
+        json!({ "ok": true, "state": state, "request": rec })
     } else {
-        json!({ "ok": true, "state": "pending", "request": rec })
+        return refused(StatusCode::NOT_FOUND, "unknown_request", format!("no grant request of yours at {request}: never asked, collected, or another member wrote over it. Ask again"));
     };
     Json(body).into_response()
 }
@@ -1392,7 +1367,7 @@ pub(super) async fn gw_grant_request_status(
 /// - `unreadable`: something at `…/issued` that is none of these;
 /// - `refused` (as the node that answered signed it, or as this node remembers), `expired`, `pending`: no grant was issued.
 ///
-/// `grant` is the signed grant; `arguments` is the request record's, unsigned.
+/// `grant` is the signed grant; `arguments` is the request's, as the node that asked signed it.
 pub(super) async fn gw_grants_issued(State(ctx): State<Arc<HttpCtx>>, Path(request): Path<String>) -> axum::response::Response {
     if request.is_empty() || request.contains('/') {
         return refused(StatusCode::BAD_REQUEST, "bad_request", "request is one key segment");
@@ -1415,7 +1390,7 @@ pub(super) async fn gw_grants_issued(State(ctx): State<Arc<HttpCtx>>, Path(reque
 /// One row of [`gw_grants_issued`]; `None` where the key holds neither a request nor an answer.
 fn issued_row(ctx: &TaskCtx, key: &str, now_ms: u64) -> Option<serde_json::Value> {
     let read = |suffix: &str| mycelium_core::ops::kv_get(ctx, &format!("{key}{suffix}"));
-    let record = read("").and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+    let record = grant_requests::at(ctx, key);
     let ours = ctx.grant_decisions_spent.issued(key, now_ms);
     if ours.is_none() && read("/issued").is_none() {
         let state = match &record {
@@ -2217,11 +2192,14 @@ mod shutdown_tests {
     /// un-raced the task stayed parked and the bound expired.
     #[tokio::test]
     async fn a_full_grants_stream_ends_at_shutdown() {
-        let agent = GossipAgent::new(NodeId::new("127.0.0.1", alloc_port()).unwrap(), GossipConfig::default());
+        let node = NodeId::new("127.0.0.1", alloc_port()).unwrap();
+        let (tls, dir) = crate::lib_tests::test_tls_identity("full-grants-stream", &node);
+        let agent = GossipAgent::new(node, GossipConfig::default());
+        assert!(agent.task_ctx.tls.set(tls).is_ok());
+        let _ = std::fs::remove_dir_all(dir);
         let far = agent.task_ctx.hlc.decision_now_ms() + 3_600_000;
-        for r in ["r1", "r2"] {
-            let rec = serde_json::json!({ "expires_at_ms": far, "requested_at_ms": 1 }).to_string();
-            assert!(agent.kv().set(format!("grant/n/{r}"), rec.into_bytes()));
+        for tick in [1, 2] {
+            assert!(super::grant_requests::write_for_test(&agent.task_ctx, tick, serde_json::json!({ "expires_at_ms": far, "requested_at_ms": 1 })).is_some());
         }
         let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
         let (mut out, task) = super::grants_stream(Arc::clone(&agent.task_ctx), shutdown_rx, 1);

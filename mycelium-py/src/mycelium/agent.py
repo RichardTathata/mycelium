@@ -1000,7 +1000,8 @@ class MyceliumAgent:
 
     def grants_pending(self) -> list:
         """``GET /gateway/grants/pending`` (``grant:read``): the agents' open grant requests on this node, oldest
-        first — each a dict with ``key`` (``grant/{agent}/{request}``), ``agent``, ``request``, ``tool``,
+        first — each a dict with ``key`` (``grant/{agent}/{request}``), ``agent``, ``request``, ``asked_by`` (the node
+        that asked, ``node:{id}``: the gateway lists a request only if this node signed it), ``tool``,
         ``arguments_digest`` and the rendering a human approves, ``policy_revision``, ``requested_at_ms`` and
         ``expires_at_ms``. A request answered or expired is not listed.
         """

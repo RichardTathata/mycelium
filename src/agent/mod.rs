@@ -78,6 +78,9 @@ pub(crate) mod grant_revocations;
 /// A grant request's refusal, signed by the node that answered (#1222).
 #[cfg(all(feature = "gateway", feature = "tls"))]
 pub(crate) mod grant_refusals;
+/// A grant request, signed by the node that asked.
+#[cfg(all(feature = "gateway", feature = "tls"))]
+pub(crate) mod grant_requests;
 #[cfg(all(feature = "gateway", feature = "tls"))]
 pub(crate) mod call_journal;
 /// Identity-and-lifecycle I7-S, PR 2: the addressed node's own record of the answers it gave to grant requests — the
@@ -1581,7 +1584,13 @@ pub(crate) struct TaskCtx {
     pub(crate) grant_refusals_unverified: std::sync::atomic::AtomicU64,
     /// Which refusals were verified, by request, and on what ([`grant_refusals::at`]). Lock-free, no lock row.
     #[cfg(all(feature = "gateway", feature = "tls"))]
-    pub(crate) grant_refusal_verdicts: papaya::HashMap<String, grant_refusals::Verdict>,
+    pub(crate) grant_refusal_verdicts: grant_refusals::Verdicts,
+    /// Reads of a grant request that found a record its node may not ask, or did not sign.
+    #[cfg(all(feature = "gateway", feature = "tls"))]
+    pub(crate) grant_requests_unverified: std::sync::atomic::AtomicU64,
+    /// Which requests were verified, by key, and on what. Lock-free, no lock row.
+    #[cfg(all(feature = "gateway", feature = "tls"))]
+    pub(crate) grant_request_verdicts: grant_refusals::Verdicts,
     /// Grant decisions refused on authority grounds before the evaluator ran, by code (#911): each also recorded.
     #[cfg(all(feature = "gateway", feature = "tls"))]
     pub(crate) grant_decision_refusals: grant_decision::DecisionRefusals,
@@ -2358,6 +2367,10 @@ impl GossipAgent {
             grant_refusals_unverified: Default::default(),
             #[cfg(all(feature = "gateway", feature = "tls"))]
             grant_refusal_verdicts: Default::default(),
+            #[cfg(all(feature = "gateway", feature = "tls"))]
+            grant_requests_unverified: Default::default(),
+            #[cfg(all(feature = "gateway", feature = "tls"))]
+            grant_request_verdicts: Default::default(),
             #[cfg(all(feature = "gateway", feature = "tls"))]
             grant_decision_refusals: Default::default(),
             #[cfg(all(feature = "gateway", feature = "tls"))]
