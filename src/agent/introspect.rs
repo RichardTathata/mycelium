@@ -257,6 +257,8 @@ impl GossipAgent {
                 self.task_ctx.transport_bounds.gateway_open.load(Ordering::Relaxed),
             inbound_frames_stalled:
                 self.task_ctx.transport_bounds.inbound_frames_stalled.load(Ordering::Relaxed),
+            inbound_call_links_closed:
+                self.task_ctx.transport_bounds.inbound_links.asked_to_leave.load(Ordering::Relaxed),
             inbound_per_source_refused:
                 self.task_ctx.transport_bounds.per_source_refused.load(Ordering::Relaxed),
             outbound_stalls:

@@ -664,7 +664,7 @@ fn respond(ctx: &TaskCtx, request: &RpcRequest, result_bytes: Bytes, lane: bool)
         );
         return;
     }
-    mycelium_core::ops::emit_answer(ctx, Arc::from(signal_kind::RPC_RESULT), request.0.sender.clone(), request.0.process, buf.freeze());
+    mycelium_core::ops::emit_reply(ctx, Arc::from(signal_kind::RPC_RESULT), request.0.sender.clone(), request.0.process, buf.freeze());
 }
 
 /// Core `rpc_call` logic operating on [`TaskCtx`] directly — **the node's own action**.

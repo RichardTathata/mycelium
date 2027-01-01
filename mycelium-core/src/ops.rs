@@ -191,6 +191,18 @@ pub fn emit_signal_while_awaited(ctx: &CoreCtx, kind: Arc<str>, target: crate::n
 /// [`emit_signal`] to one node, **for the process that sent what this answers**: a reply, a vote, a promise. Its next process, which
 /// asked for nothing, refuses it. `process` is the [`Signal::process`] of what is answered.
 pub fn emit_answer(ctx: &CoreCtx, kind: Arc<str>, target: crate::node_id::NodeId, process: u64, payload: Bytes) -> bool {
+    let hint = ForwardHint::Individual(target.clone());
+    emit_back(ctx, kind, target, process, payload, hint)
+}
+
+/// [`emit_answer`] for the reply to a request: a link may be opened to the caller for it ([`ForwardHint::Reply`]). Not for a vote, or every voter of
+/// a large fleet would dial the proposer.
+pub fn emit_reply(ctx: &CoreCtx, kind: Arc<str>, target: crate::node_id::NodeId, process: u64, payload: Bytes) -> bool {
+    let hint = ForwardHint::Reply(target.clone());
+    emit_back(ctx, kind, target, process, payload, hint)
+}
+
+fn emit_back(ctx: &CoreCtx, kind: Arc<str>, target: crate::node_id::NodeId, process: u64, payload: Bytes, hint: ForwardHint) -> bool {
     let scope = SignalScope::Individual(target.clone());
     if target == ctx.node_id { return emit_signal(ctx, kind, scope, payload); }
     // It named no process, as no node of this version does: answered only if its name is known. No question goes out for it and nothing is held, or made-up
@@ -204,7 +216,7 @@ pub fn emit_answer(ctx: &CoreCtx, kind: Arc<str>, target: crate::node_id::NodeId
             }
         }
     };
-    emit_signal_hinted(ctx, kind, scope, payload, ForwardHint::Individual(target), process)
+    emit_signal_hinted(ctx, kind, scope, payload, hint, process)
 }
 
 /// The name of `peer`'s process as far as this node knows: what it was told, or the peer's record. Under `[tls]` a record the peer did not sign is

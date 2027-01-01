@@ -1378,7 +1378,9 @@ pub struct GossipConfig {
     /// Initial TTL applied to locally-originated gossip messages.
     /// Each hop decrements this by one; a message with TTL 1 is not forwarded.
     pub default_ttl: u8,
-    /// Maximum number of concurrent inbound TCP connections. A connection past it is refused. The
+    /// Maximum number of concurrent inbound TCP connections. A connection past it is refused. When the last eighth of it is
+    /// taken (one slot at least), the connection idle longest among those that carried nothing but calls to this node is
+    /// closed, so that callers cannot keep its members out (`crate::bounds::InboundLinks`). The
     /// accept path is bounded against **silent and slow** connections (`handshake_timeout_ms`,
     /// `inbound_idle_timeout_secs`, `peer_read_stall_timeout_ms`, `peer_min_rate_bytes_per_sec`); a
     /// connection that **keeps talking** holds its slot — on a plaintext mesh an attacker can hold the
