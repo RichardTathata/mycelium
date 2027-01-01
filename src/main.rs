@@ -72,12 +72,14 @@ fn main() -> Result<(), Box<dyn Error>> {
     // WARN: its fleet's nodes would otherwise print every start-up block over the report.
     let command = std::env::args().nth(1);
     let (doctor, test) = (command.as_deref() == Some("doctor"), command.as_deref() == Some("test"));
+    // `audit` prints a document or the evidence file itself, which a log line would break: `verify` refuses such a file.
+    let audit = command.as_deref() == Some("audit");
     // `explain`, `declare` and `tls` with `--format json` (identity-and-lifecycle N3): stdout is the document, so the
     // logs go to stderr there too.
     let json_out = matches!(command.as_deref(), Some("explain" | "declare" | "tls" | "identity" | "authority")) && asks_for_json(&std::env::args().collect::<Vec<_>>());
     let default = if test { tracing::Level::WARN } else { tracing::Level::INFO };
     let logs = tracing_subscriber::fmt().with_env_filter(log_filter(default, std::env::var("RUST_LOG").ok().as_deref()));
-    if doctor || test || json_out { logs.with_writer(std::io::stderr).init(); } else { logs.init(); }
+    if doctor || test || audit || json_out { logs.with_writer(std::io::stderr).init(); } else { logs.init(); }
 
     // `mycelium wire-check <units-dir> …` — the offline check over a directory of unit files
     // (docs/plans/design-time-tooling.md §4). A pure function over declarations; it starts no
