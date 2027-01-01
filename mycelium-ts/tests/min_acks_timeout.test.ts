@@ -1,6 +1,6 @@
 /** `setWithMinAcks` outlives the node's own waits: it is given the ack wait it asked for and ten seconds more. */
 
-import { MyceliumAgent, TooFewReplicasError } from "../src";
+import { MyceliumAgent, TooFewReplicasError, WriteSupersededError } from "../src";
 
 const realFetch = globalThis.fetch;
 const realTimeout = AbortSignal.timeout;
@@ -25,4 +25,12 @@ test("too few replicas is said apart from a timeout", async () => {
   expect(thrown).toMatchObject({ name: "TooFewReplicasError", acksReceived: 1, unknownPeers: 2, peersWithoutPersistence: 2 });
   error = "timeout";
   await expect(agent.setWithMinAcks("k", Buffer.from("v"), 3)).rejects.toMatchObject({ name: "TimeoutError", acksReceived: 1 });
+});
+
+test("a write that finds a newer value has an error of its own", async () => {
+  const said = { ok: false, error: "superseded", application: "superseded", acks_received: 0, detail: "a newer value stands at the key" };
+  globalThis.fetch = (async () => new Response(JSON.stringify(said))) as typeof fetch;
+  const thrown = await new MyceliumAgent("127.0.0.1", 1, 2_000).setWithMinAcks("k", Buffer.from("v"), 1).catch((e: unknown) => e);
+  expect(thrown).toBeInstanceOf(WriteSupersededError);
+  expect(thrown).toMatchObject({ name: "WriteSupersededError", application: "superseded", message: "a newer value stands at the key" });
 });

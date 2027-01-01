@@ -342,8 +342,20 @@ export class SupersededError extends Error {
 }
 
 /**
- * `setWithMinAcks` asked for more peers than the node knows that could hold the write on disk. Not a timeout: waiting longer does not
- * help, a peer that joins, or `[persistence]` on one that has none, does. The write **was made**, stands at the node and is gossiped on, so do
+ * `setWithMinAcks` found a newer value at the key, so its write is not the one that is read. Not a timeout, and nobody was asked. Sending the same
+ * again helps only if this value is still wanted: read the key first. `application` is `"superseded"`. {@link SupersededError} is another matter, a
+ * consensus slot decided for another value.
+ */
+export class WriteSupersededError extends Error {
+  constructor(detail = "a newer value stands at the key", public readonly application = "superseded") {
+    super(detail);
+    this.name = "WriteSupersededError";
+  }
+}
+
+/**
+ * `setWithMinAcks` asked for more peers than the node knows that could hold the write on disk. Not a timeout, so catch it beside
+ * that one: waiting longer in this call does not help, a peer that joins, or `[persistence]` on one that has none, does. The write **was made**, stands at the node and is gossiped on, so do
  * not send it again. `acksReceived` peers hold it; `unknownPeers` did not say so, and of those `peersWithoutPersistence` said that they keep nothing.
  */
 export class TooFewReplicasError extends Error {
@@ -986,7 +998,8 @@ export class MyceliumAgent {
    * Peers that do not answer are unknown, never "did not persist" — a timeout is not evidence the
    * write failed, and the write is applied and gossiped either way.
    * Returns how many had confirmed when it returned, at least `minAcks`. Throws `TimeoutError` on timeout, and a
-   * {@link TooFewReplicasError} after about a second where fewer peers than `minAcks` are known that could confirm.
+   * {@link TooFewReplicasError} after about a second where fewer peers than `minAcks` are known that could confirm; a
+   * {@link WriteSupersededError} at once where a newer value stood at the key already.
    */
   async setWithMinAcks(
     key: string,
@@ -1003,7 +1016,11 @@ export class MyceliumAgent {
       timeout_secs: timeoutSecs,
     }, { key }, (timeoutSecs + 10) * 1000) as {
       ok: boolean; acks_received: number; error?: string; unknown_peers?: number; peers_without_persistence?: number;
+      application?: string; detail?: string;
     };
+    if (data.error === "superseded") {
+      throw new WriteSupersededError(data.detail, data.application);
+    }
     if (data.error === "too_few_replicas") {
       throw new TooFewReplicasError(minAcks, data.acks_received, data.unknown_peers ?? 0, data.peers_without_persistence ?? 0);
     }

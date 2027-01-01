@@ -18,7 +18,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `mycelium doctor` on each node before the upgrade.
 - **Breaking: a write with `min_acks` is answered at the Nth peer** (2027-01-01, `deprecations.md` §308). `POST /gateway/kv/quorum` and both SDKs' verb
   no longer wait for a dead peer, or for one without `[persistence]`, once enough others hold the write; and where too few could, they say so
-  after a second: `too_few_replicas`, `TooFewReplicasError`, which is no `TimeoutError`. ***Check:*** what your callers do with the timeout's error.
+  after a second: `too_few_replicas`, `TooFewReplicasError`, which is no `TimeoutError`. A write that finds a newer value at its key is not `ok` any more: `superseded`, `WriteSupersededError`. ***Check:*** what your callers do with the timeout's error.
 - **The plain items 2.x deprecated** (`deprecations.md` §260): `system_propose` and the `"system"` scope, `KvQuorumExt` /
   `set_with_min_acks`, `kv_require_signed_frames`, `publish_field`, `signed_agent_facts`, `provision_for`,
   `resolve_trusted`, `artifact_router`, `unbound_installs`, `ApprovalTimedOut`, and the unused

@@ -73,7 +73,7 @@
 use bytes::{BufMut, Bytes, BytesMut};
 use mycelium_core::receipt::{content_hash, ReplicaSync};
 use mycelium_core::NodeId;
-use std::{collections::HashSet, sync::Arc, time::Duration};
+use std::{collections::{HashMap, HashSet}, sync::Arc, time::Duration};
 
 use super::TaskCtx;
 
@@ -271,7 +271,8 @@ pub(crate) async fn ask(ctx: &Arc<TaskCtx>, query: Query, deadline: Duration, en
     let payload = encode_query(&query);
     let mut persisted_by: Vec<NodeId> = Vec::new();
     let mut without: HashSet<NodeId> = HashSet::new();
-    let mut asked: HashSet<NodeId> = HashSet::new();
+    // Whom a question is open to, by its task.
+    let mut asked: HashMap<tokio::task::Id, NodeId> = HashMap::new();
     let mut too_few_since: Option<Duration> = None;
     // Dropped with this call, and the questions still open with it.
     let mut answers = tokio::task::JoinSet::new();
@@ -296,14 +297,16 @@ pub(crate) async fn ask(ctx: &Arc<TaskCtx>, query: Query, deadline: Duration, en
         }
 
         for peer in missing {
-            if (enough.is_some() && without.contains(&peer)) || !asked.insert(peer.clone()) {
+            if (enough.is_some() && without.contains(&peer)) || asked.values().any(|p| *p == peer) {
                 continue;
             }
             let (ctx, payload, per_peer) = (Arc::clone(ctx), payload.clone(), PER_PEER_TIMEOUT.min(remaining));
-            answers.spawn(async move {
-                let reply = super::rpc::rpc_call_ctx(&ctx, peer.clone(), Arc::from(RPC_KIND), payload, per_peer).await;
-                (peer, reply.ok().and_then(|b| decode_answer(&b)))
+            let to = peer.clone();
+            let task = answers.spawn(async move {
+                let reply = super::rpc::rpc_call_ctx(&ctx, to.clone(), Arc::from(RPC_KIND), payload, per_peer).await;
+                (to, reply.ok().and_then(|b| decode_answer(&b)))
             });
+            asked.insert(task.id(), peer);
         }
 
         // A peer that has not answered `Persisted` is very often one the write has not reached
@@ -316,27 +319,28 @@ pub(crate) async fn ask(ctx: &Arc<TaskCtx>, query: Query, deadline: Duration, en
         loop {
             let answered = tokio::select! {
                 _ = &mut next_round => break,
-                Some(answered) = answers.join_next() => answered,
+                Some(answered) = answers.join_next_with_id() => answered,
             };
             match answered {
-                Ok((peer, Some(Answer::Persisted))) => {
+                Ok((_, (peer, Some(Answer::Persisted)))) => {
                     persisted_by.push(peer);
                     // The caller's number, or perhaps everybody: looked at above.
                     if enough.map_or(answers.is_empty(), |n| persisted_by.len() >= n) {
                         break;
                     }
                 }
-                Ok((peer, answer)) => {
+                Ok((task, (peer, answer))) => {
                     if answer == Some(Answer::NotConfigured) {
-                        without.insert(peer.clone());
+                        without.insert(peer);
                     }
-                    again.push(peer);
+                    again.push(task);
                 }
-                Err(_) => {}
+                // Its question failed in this node: the peer is asked again.
+                Err(e) => again.push(e.id()),
             }
         }
-        for peer in again {
-            asked.remove(&peer);
+        for task in again {
+            asked.remove(&task);
         }
     }
 }

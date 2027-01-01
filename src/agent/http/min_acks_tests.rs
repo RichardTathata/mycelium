@@ -63,7 +63,8 @@ async fn a_write_with_min_acks_is_answered_when_so_many_hold_it_or_cannot() {
     assert!(took < SOON, "{took:?}");
     let mut asked = 0;
     while questions.try_recv().is_ok() { asked += 1; }
-    assert_eq!(asked, 1, "a peer that has no log is asked once, not at every round");
+    // Twice, if the first question overtook the write: then it was answered `NotHeld`, and asked again.
+    assert!((1..=2).contains(&asked), "a peer that has no log is asked once, not at every round: {asked} times");
 
     assert!(said["detail"].as_str().unwrap().starts_with("the write stands at this node"), "{said}");
 
@@ -86,6 +87,30 @@ async fn a_write_with_min_acks_is_answered_when_so_many_hold_it_or_cannot() {
     assert!(questions.try_recv().is_err(), "nobody is asked");
 
     for agent in [a, b, c, bare] { agent.shutdown().await; }
+}
+
+/// **A write that finds a newer value at its key is not `ok`, at any `min_acks`, and nobody is asked.** The peer has not heard of the newer value, so it
+/// would say that it holds this one. Seen failing first: `{"ok": true, "acks_received": 1, "application": "superseded"}`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_that_finds_a_newer_value_is_not_ok() {
+    let (a, http) = node(false, None).await;
+    let (b, _) = node(true, Some(&a)).await;
+    let mut questions = b.mesh().signal_rx(crate::agent::replica_sync::RPC_KIND);
+    for min_acks in [0, 1, 9] {
+        // Written by a node whose clock is a minute ahead of every stamp this one has seen.
+        let ahead = a.task_ctx.hlc.current() + crate::hlc::pack(60_000, 0);
+        let key = format!("app/{min_acks}/{WAIT}");
+        let newer = mycelium_core::framing::make_gossip_update_stamped(b.node_id(), 1, key.as_str().into(), bytes::Bytes::from_static(b"newer"), false, ahead);
+        crate::store::apply_and_notify(&a.task_ctx.kv_state, &newer);
+        let (said, took) = write(http, min_acks, WAIT).await;
+        assert_eq!((&said["ok"], &said["error"], &said["application"], &said["acks_received"]), (&json!(false), &json!("superseded"), &json!("superseded"), &json!(0)), "{said}");
+        assert!(said["detail"].as_str().unwrap().starts_with("a newer value stands at the key"), "{said}");
+        assert!(took < SOON, "{took:?}");
+        assert_eq!(a.kv().get(&key).as_deref(), Some(&b"newer"[..]));
+    }
+    assert!(questions.try_recv().is_err(), "nobody is asked");
+    a.shutdown().await;
+    b.shutdown().await;
 }
 
 /// More than the fleet has. A node that has just started knows nobody yet, so the first look does not decide.

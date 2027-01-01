@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from mycelium import KvReceipt, MyceliumAgent, TooFewReplicasError
+from mycelium import KvReceipt, MyceliumAgent, TooFewReplicasError, WriteSupersededError
 
 
 class _Stub(BaseHTTPRequestHandler):
@@ -105,3 +105,12 @@ def test_too_few_replicas_is_said_apart_from_a_timeout(port):
         _Stub.reply = {**said, "error": "timeout"}
         with pytest.raises(TimeoutError):
             agent.set_with_min_acks("k", b"v", min_acks=3)
+
+
+def test_a_write_that_finds_a_newer_value_has_an_error_of_its_own(port):
+    """It is not ``ok``, and no wait or peer would help, so neither of the other two errors may catch it."""
+    _Stub.reply = {"ok": False, "error": "superseded", "application": "superseded", "acks_received": 0, "detail": "a newer value stands at the key"}
+    with MyceliumAgent("127.0.0.1", port) as agent, pytest.raises(WriteSupersededError) as e:
+        agent.set_with_min_acks("k", b"v", min_acks=1)
+    assert not isinstance(e.value, (TimeoutError, TooFewReplicasError))
+    assert (str(e.value), e.value.application) == ("a newer value stands at the key", "superseded")

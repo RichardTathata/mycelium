@@ -102,10 +102,22 @@ class CalleeRestartedError(TimeoutError):
     """
 
 
+class WriteSupersededError(RuntimeError):
+    """:meth:`MyceliumAgent.set_with_min_acks` found a newer value at the key, so its write is not the one that is read.
+
+    Not a :class:`TimeoutError`, and nobody was asked. Sending the same again helps only if this value is still wanted: read the key first.
+    ``application`` is ``"superseded"``. :class:`SupersededError` is another matter, a consensus slot decided for another value.
+    """
+
+    def __init__(self, detail: str = "a newer value stands at the key", application: str = "superseded") -> None:
+        super().__init__(detail)
+        self.application = application
+
+
 class TooFewReplicasError(RuntimeError):
     """:meth:`MyceliumAgent.set_with_min_acks` asked for more peers than the node knows that could hold the write on disk.
 
-    Not a :class:`TimeoutError`: waiting longer does not help, a peer that joins, or ``[persistence]`` on one that has none, does. The
+    Not a :class:`TimeoutError`, so catch it beside that one: waiting longer in this call does not help, a peer that joins, or ``[persistence]`` on one that has none, does. The
     write **was made**, stands at the node and is gossiped on, so do not send it again. ``acks_received`` peers hold it; ``unknown_peers`` did not say so, and of those
     ``peers_without_persistence`` said that they keep nothing.
     """
@@ -1510,6 +1522,7 @@ class MyceliumAgent:
         Raises:
             TimeoutError: When fewer than ``min_acks`` peers confirmed in time.
             TooFewReplicasError: When the node knows fewer than ``min_acks`` peers that could.
+            WriteSupersededError: When a newer value stood at the key already; then nobody is asked.
             ProtectedKeyError: When ``key`` is in an owned namespace, as for :meth:`set`.
         """
         import base64
@@ -1527,6 +1540,8 @@ class MyceliumAgent:
             data = resp.json()
             if data.get("ok"):
                 return int(data["acks_received"])
+            if data.get("error") == "superseded":
+                raise WriteSupersededError(data.get("detail", "a newer value stands at the key"), data.get("application", "superseded"))
             if data.get("error") == "too_few_replicas":
                 raise TooFewReplicasError(min_acks, *(int(data.get(k, 0)) for k in
                                                       ("acks_received", "unknown_peers", "peers_without_persistence")))

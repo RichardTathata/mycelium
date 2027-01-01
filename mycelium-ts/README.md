@@ -362,8 +362,10 @@ A key in a namespace the substrate or a companion owns — `sys/`, `grp/`, `cap/
 Write `value` and wait for peer acknowledgements. The gateway **asks** each peer whether it holds the operation, and answers as soon as `minAcks` do: the count is peers whose store holds this exact write and whose WAL `fdatasync` returned `Ok`. Peers that do not answer are reported as **unknown**, never as "did not persist" — a timeout is not evidence the write failed.
 With `minAcks: 0` it is an ordinary local write and returns `0`. Returns how many peers had confirmed
 when it returned, at least `minAcks`. Throws `TimeoutError` on timeout, and after about a second `TooFewReplicasError` where the node knows fewer
-than `minAcks` peers that could confirm: the others keep nothing, or are not there. Waiting does not help then. **In both cases the write
+than `minAcks` peers that could confirm: the others keep nothing, or are not there. Waiting longer in this call does not help then, and it is no `TimeoutError`: catch it as well. **In both cases the write
 was made**: it stands at the node and is gossiped on. Do not send it again.
+Throws `WriteSupersededError` at once where a newer value stood at the key already: then this write is not the one that is read, and
+sending the same again helps only if this value is still wanted.
 
 ```typescript
 const n = await agent.setWithMinAcks("config/endpoint", Buffer.from("https://api.v2/"), 2);
@@ -847,6 +849,7 @@ answer to a write is an `Error` naming the method, path, status and response bod
 | `ProtectedStreamError` (0.2.2; reads since 0.2.10) | `403 protected_stream` — a log stream under `cn/`, `wiki/`, `reason/` | `append`, `compactLog`; `scanLog`, `subscribeLog`, `subscribeLogGroup` (thrown before any entry) | `stream`, `status` |
 | `ProtectedSlotError` (0.2.10) | `403 protected_slot` — a consensus slot in a family a component or one of the substrate's own verbs proposes in (`cn/`, `clog/`, `electorate/`, `ae-seat/`, `capauthz/`, `lock/`, `leader/`, `consistent/`) | `crossGroupPropose` (thrown before anything is proposed) | `slot`, `status` |
 | `TooFewReplicasError` | `too_few_replicas` — the node knows fewer peers than `minAcks` that could hold the write on disk; the write was made, do not send it again | `setWithMinAcks` |
+| `WriteSupersededError` | `superseded` from a write with `minAcks` — a newer value stood at the key already; nobody was asked | `setWithMinAcks` |
 | `SupersededError` (0.2.4) | `409 superseded` — the slot was decided for another value (a concurrent writer, holder or leader won) | `consistentSet`, `crossGroupPropose`, `distributedLock`, `electLeader` | `status` |
 
 ```typescript

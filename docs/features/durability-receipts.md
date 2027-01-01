@@ -38,7 +38,7 @@ depends on [persistence](persistence.md) and its sync mode.
   timeout, so one dead peer costs the whole of it: choose a timeout the caller can wait each time.
 - `POST /gateway/kv/quorum` (`set_with_min_acks`, `setWithMinAcks`): rung 3 for a number of peers. It answers when `min_acks` of them hold
   the write on disk, and waits for no other. Where fewer are known that could, because the rest have no `[persistence]` or there are not so many, it
-  says `too_few_replicas` after a second and not `timeout` at the end; the write stands either way (`src/agent/http/min_acks_tests.rs`).
+  says `too_few_replicas` after a second and not `timeout` at the end; the write stands either way. A write that found a newer value at its key is not `ok`: `superseded`, at once (`src/agent/http/min_acks_tests.rs`).
 - [`persistence`](../reference/configuration.md#persistence): without it rung 2 is `NotConfigured`.
 - [`wal_ack_timeout_ms`](../reference/configuration.md#wal_ack_timeout_ms) (5 s) and
   [`gossip_room_timeout_ms`](../reference/configuration.md#gossip_room_timeout_ms) (2 s): how long a write waits for its own

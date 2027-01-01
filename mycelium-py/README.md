@@ -460,8 +460,10 @@ A key in a namespace the substrate or a companion owns — `sys/`, `grp/`, `cap/
 Write `value` and wait for peer acknowledgements. The gateway **asks** each peer whether it holds the operation, and answers as soon as `min_acks` do: the count is peers whose store holds this exact write and whose WAL `fdatasync` returned `Ok`. Peers that do not answer are reported as **unknown**, never as "did not persist" — a timeout is not evidence the write failed.
 With `min_acks=0` it is an ordinary local write and returns `0`. Returns how many peers had confirmed
 when it returned, at least `min_acks`. Raises `TimeoutError` on timeout, and after about a second `TooFewReplicasError` where the node knows fewer
-than `min_acks` peers that could confirm: the others keep nothing, or are not there. Waiting does not help then.
+than `min_acks` peers that could confirm: the others keep nothing, or are not there. Waiting longer in this call does not help then, and it is no `TimeoutError`: catch it as well.
 **In both cases the write was made**: it stands at the node and is gossiped on. Do not send it again.
+Raises `WriteSupersededError` at once where a newer value stood at the key already: then this write is not the one that is read, and
+sending the same again helps only if this value is still wanted.
 
 ```python
 # Wait for 2 peers to confirm before continuing.
@@ -862,6 +864,7 @@ these codes) stays an `httpx.HTTPStatusError`.
 | `ProtectedStreamError` (since 0.2.7; reads since 0.2.16) | `403 protected_stream` — a log stream under `cn/`, `wiki/`, `reason/` | `append`, `compact_log`; `scan_log`, `subscribe_log`, `subscribe_log_group` (raised before any entry) | `.stream`, `.message`, `.response` |
 | `ProtectedSlotError` (since 0.2.16) | `403 protected_slot` — a consensus slot in a family a component or one of the substrate's own verbs proposes in (`cn/`, `clog/`, `electorate/`, `ae-seat/`, `capauthz/`, `lock/`, `leader/`, `consistent/`) | `cross_group_propose` (raised before anything is proposed) | `.slot`, `.message`, `.response` |
 | `TooFewReplicasError` | `too_few_replicas` — the node knows fewer peers than `min_acks` that could hold the write on disk; the write was made, do not send it again | `set_with_min_acks` |
+| `WriteSupersededError` | `superseded` from a write with `min_acks` — a newer value stood at the key already; nobody was asked | `set_with_min_acks` |
 | `SupersededError` (since 0.2.8) | `409 superseded` — the slot was decided for another value (a concurrent writer, holder or leader won) | `consistent_set`, `cross_group_propose`, `distributed_lock`, `elect_leader` | `.response` |
 
 `ProtectedKeyError` and `ProtectedStreamError` are also `httpx.HTTPStatusError`s — what these verbs
