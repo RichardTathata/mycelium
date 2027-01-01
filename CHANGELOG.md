@@ -516,6 +516,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the state `barred`. A grant record that another member wrote over is no longer answered as written (`503 superseded`).
 - **A streamed A2A task that waits for a grant says so to the end** (2027-01-01). One whose agent asked within its first 100 ms was reported
   `input-required` and then `working`, while it still waited; one answered in that time was reported `working` twice.
+- **A grant request is signed by the node that asked.** Any member could ask in another agent's or a client's name, and change a request
+  that a supervisor was reading. Now only an agent's own node asks for it, and only a node that may speak for a client asks for the client.
+  Supervisors see which node asked, `asked_by`, in the lists, the stream and `mycelium dev`'s prompt, which also says what it did not check itself. An agent
+  writes its request again when another member wrote over it. New in `/stats`: `grant_requests_unverified`. A list of `gateways` has to name the
+  gateways whose clients' requests are answered here. A node without `[tls]` asks for no grant.
 - **A refusal of a grant request is signed by the node that answered** (#1222, §295), as `grant/refusal`. Any member could write one, which stopped
   the waiting agent and made the request unanswerable. An agent now goes only by the nodes it takes grants from. New in `/stats`:
   `grant_refusals_unverified`; the stream's `grant_answered` names the `node`.

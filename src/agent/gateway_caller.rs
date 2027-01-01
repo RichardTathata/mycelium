@@ -161,6 +161,14 @@ fn unnamed_gateways_refused(ctx: &TaskCtx) -> bool {
     ctx.config.gateways.is_some()
 }
 
+/// May `node` say that `principal` asked for something? The rule of a call, for a record that `node` signed.
+#[cfg(all(feature = "gateway", feature = "tls"))]
+pub(crate) fn may_speak_for(ctx: &TaskCtx, node: &NodeId, principal: &str) -> bool {
+    !of_another_node(node, principal)
+        && token_issuer_node(principal).is_none_or(|of| of == *node)
+        && !(unnamed_gateways_refused(ctx) && from_no_named_gateway(ctx, node, principal))
+}
+
 /// What a node says at its start, and `mycelium doctor` before it, that is given no gateways: whose word it takes for a client's name.
 pub(crate) fn no_gateways_named(ctx: &TaskCtx) -> Option<String> {
     (ctx.config.gateways.is_none() && ctx.config.tls.is_some()).then(|| {

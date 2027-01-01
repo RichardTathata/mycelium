@@ -1145,7 +1145,7 @@ async fn each_owner_collects_only_its_own_grant_records_and_the_holder_reads_exp
         let base = format!("grant/{}/{request}", grant_holder_segment(holder));
         let request_record = serde_json::json!({"schema": "mycelium.grant-request/1", "request": request, "agent": holder, "tool": "deploy", "requested_at_ms": now, "expires_at_ms": now.saturating_sub(1)});
         for (k, v) in [
-            (base.clone(), request_record.to_string().into_bytes()),
+            (base.clone(), super::grant_requests::signed(ctx, request_record).unwrap()),
             (format!("{base}/issued"), serde_json::to_vec(&g).unwrap()),
             (format!("{base}/checkpoint"), sign_checkpoint(signer, request)),
             (format!("{base}/consumed"), b"{}".to_vec()),
@@ -1154,7 +1154,8 @@ async fn each_owner_collects_only_its_own_grant_records_and_the_holder_reads_exp
         }
         base
     };
-    let genuine = write_grant("r1", &key);
+    let r1 = super::grant_requests::id(1, n.a.node_id(), "r1");
+    let genuine = write_grant(&r1, &key);
     let forged = write_grant("r2", &other);
     // The doors: this node's own marker; another door's, signed by its node; a forged one that names this node.
     let marker = |base: &str, point: &str| format!("{base}/used/{point}");
@@ -1194,7 +1195,7 @@ async fn each_owner_collects_only_its_own_grant_records_and_the_holder_reads_exp
     }
     assert_eq!(call_issuer::collect(ctx, u64::MAX / 2).await.grant_records, 0, "and never collected here");
     // The holder's status route answers the request it kept: expired, not unknown.
-    let resp = reqwest::Client::new().get(format!("http://127.0.0.1:{}/gateway/grants/request/r1", n.http_port)).bearer_auth("alice-secret").send().await.unwrap();
+    let resp = reqwest::Client::new().get(format!("http://127.0.0.1:{}/gateway/grants/request/{r1}", n.http_port)).bearer_auth("alice-secret").send().await.unwrap();
     let status = resp.status().as_u16();
     let v: serde_json::Value = resp.json().await.unwrap();
     assert_eq!((status, v["state"].as_str()), (200, Some("expired")), "{v}");

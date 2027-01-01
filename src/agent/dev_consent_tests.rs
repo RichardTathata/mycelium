@@ -249,7 +249,7 @@ async fn dev_signs_nothing_when_the_record_changed_under_the_prompt() {
             let other = serde_json::json!({"city": "Paris"});
             row["arguments_digest"] = crate::arguments_digest(&other).iter().map(|b| format!("{b:02x}")).collect::<String>().into();
             row["arguments"] = other;
-            assert!(a.kv().set(key, bytes::Bytes::from(serde_json::to_vec(&row).unwrap())), "a member rewrites the request record");
+            assert!(a.kv().set(key, crate::agent::grant_requests::resigned(&a.task_ctx, &row)), "the gateway asks something else under the same id");
         }
     }));
     let changed = tokio::time::timeout(Duration::from_secs(30), dc::answer_one(&gw, &enrolment, &mut approver, &requests[0], 600)).await.expect("bounded");
@@ -343,7 +343,7 @@ async fn dev_names_what_it_showed_and_a_rewrite_after_its_second_read_is_refused
     let other = serde_json::json!({"city": "Paris"});
     row["arguments_digest"] = crate::agent::action_evaluator::hex32(&crate::arguments_digest(&other)).into();
     row["arguments"] = other;
-    assert!(a.kv().set(record.key.clone(), bytes::Bytes::from(serde_json::to_vec(&row).unwrap())), "a member rewrites the record after dev's second read");
+    assert!(a.kv().set(record.key.clone(), crate::agent::grant_requests::resigned(&a.task_ctx, &row)), "the gateway changes the record after dev's second read");
     let rewritten = gw.decide(&record, &serde_json::json!({"decision": "issue", "ttl_secs": 600, "signed": signed})).await.expect("sent");
     let unnamed = crate::SignedDecision { shown: None, ..signed.clone() };
     let missing = verified(&a, &unnamed, &requests[1]);
@@ -383,7 +383,7 @@ async fn dev_refuses_a_request_recorded_under_the_legacy_digest() {
     let key = asked["key"].as_str().unwrap().to_string();
     let mut record: serde_json::Value = serde_json::from_slice(&mycelium_core::ops::kv_get(&a.task_ctx, &key).unwrap()).unwrap();
     record["arguments_digest"] = legacy.clone().into();
-    assert!(a.kv().set(key.clone(), bytes::Bytes::from(serde_json::to_vec(&record).unwrap())), "the record as a pre-I3 gateway wrote it");
+    assert!(a.kv().set(key.clone(), crate::agent::grant_requests::resigned(&a.task_ctx, &record)), "the record as a pre-I3 gateway wrote it");
     let gw = gateway(http_port);
     let mut approver = Scripted::answering([Approval::Approve]);
     let answer = tokio::time::timeout(Duration::from_secs(30), dc::answer_one(&gw, &enrolment, &mut approver, asked["request"].as_str().unwrap(), 600)).await.expect("bounded");
