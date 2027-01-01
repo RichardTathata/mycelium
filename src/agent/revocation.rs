@@ -2120,6 +2120,7 @@ impl AllRows {
     }
 }
 
+#[cfg(feature = "compliance")]
 fn certificates_in(ctx: &TaskCtx, node: &NodeId, rows: &NodeRows) -> Vec<Arc<[u8]>> {
     let ledger = &ctx.identity_ledger;
     let mut found: Vec<Arc<[u8]>> = rows.certificates.iter().map(|(_, der)| der.to_vec().into()).collect();

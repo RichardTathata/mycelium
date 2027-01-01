@@ -189,6 +189,18 @@ async fn a_failed_append_poisons_the_writer_until_a_reopen_repairs_the_file() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// Until whoever had the journal at `path` has let go of it: its writer does so a moment after its last answer.
+#[cfg(feature = "compliance")]
+async fn released(path: &Path) {
+    for _ in 0..400 {
+        if acquire_ownership(path).is_ok() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("nobody let go of {}", path.display());
+}
+
 /// **A journal started anew holds what it is given and nothing of the old file** (#1088), not even a whole frame that reads
 /// back: after a failed fsync such a frame may not be on the disk. The file is replaced only once the new one is synced; while
 /// another handle owns the journal, or the new file cannot be written, the old one stays as it was.
@@ -210,6 +222,7 @@ async fn a_journal_started_anew_holds_what_it_is_given_and_nothing_of_the_old_fi
     let owned = anew(&[b"one"], Hooks::default()).err().expect("the old handle owns it");
     assert_eq!((owned.kind(), std::fs::read(&path).unwrap()), (std::io::ErrorKind::WouldBlock, before.clone()));
     drop(old);
+    released(&path).await;
     let in_the_way = compact_path(&path);
     std::fs::create_dir_all(in_the_way.join("x")).unwrap();
     assert!(anew(&[b"one"], Hooks::default()).is_err(), "the new file cannot be written");
@@ -271,6 +284,7 @@ async fn a_journal_starts_anew_after_a_compaction_that_failed_past_its_rename() 
     old.rewrite(Box::new(|r: &[u8]| r != b"one")).await.unwrap_err();
     let which = Arc::clone(old.which());
     drop(old);
+    released(&path).await;
     let anew = Journal::open_anew(&path, "test/journal", &[b"two".to_vec()], Hooks::default(), &true.into(), &which).map(drop);
     let _ = std::fs::remove_dir_all(&d);
     assert!(anew.is_ok(), "{anew:?}");
@@ -298,16 +312,23 @@ async fn whatever_wrote_a_journal_it_reads_back() {
     j.append(b"lost".to_vec()).await.unwrap_err();
     let which = Arc::clone(j.which());
     drop(j);
+    released(&path).await;
     let anew = |records: &[&[u8]]| Journal::open_anew(&path, "test/journal", &records.iter().map(|r| r.to_vec()).collect::<Vec<_>>(), Hooks::default(), &true.into(), &which).unwrap();
     drop(anew(&[b"three"]));
+    released(&path).await;
     holds("anew after a failed append", &[b"three"]);
+    released(&path).await;
     let j = anew(&[b"three"]);
     j.append(b"four".to_vec()).await.unwrap();
     assert!(matches!(j.rewrite(Box::new(|r: &[u8]| r != b"three")).await, Ok(RewriteOutcome::Done(_))));
     drop(j);
+    released(&path).await;
     holds("a compaction", &[b"four"]);
+    released(&path).await;
     drop(anew(&[b"four", b"five"]));
+    released(&path).await;
     holds("anew after a compaction", &[b"four", b"five"]);
+    released(&path).await;
     let _ = std::fs::remove_dir_all(&d);
 }
 
