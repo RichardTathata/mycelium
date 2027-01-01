@@ -1088,6 +1088,9 @@ Markdown under `docs/` or in the root, or `mkdocs.yml`, added or changed in plac
 file, and a diff that cannot be read. A push to main and the weekly run always run everything. `test-coverage` is left out with the tests, and only
 then: with no answer from `changes` it runs and fails.
 
+**Build caches are written on main only**, and a pull request reads main's. Jobs that build the same dependencies share one (`shared-key`: `test`, `node`,
+`companions`), which the job with the most of them writes: a cache for each job came to about 14 GB, and GitHub keeps 10 for a repository.
+
 **What it does not see:** a path that code builds from pieces (`"guide/" + name`). A directory whose files are read that way belongs in
 `READ_DIRS`. Main's run is the net behind it.
 
