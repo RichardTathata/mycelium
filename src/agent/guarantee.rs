@@ -758,7 +758,8 @@ fn in_gateway_build(
 }
 fn always(_: &TaskCtx) -> Option<&'static str> { None }
 
-/// What speaks of single sign-on, on a node that has none.
+/// What speaks of single sign-on, on a node that has none. No waiver: without an identity provider nobody can come in by one, so nothing that the
+/// three promise can be broken. A setting whose absence leaves a door open is `not_configured`, whoever left it out.
 fn sso_role(_ctx: &TaskCtx) -> Option<&'static str> {
     #[cfg(feature = "compliance")]
     if _ctx.config.oidc.is_none() { return Some("no `[oidc]`: nobody signs on through an identity provider here"); }
