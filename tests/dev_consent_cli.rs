@@ -922,6 +922,9 @@ fn enrol_takes_the_fleet_from_the_issuers_file_or_a_ca_directory_and_from_no_gat
 /// certificate, approve two requests of a client at the terminal, revoke one of the grants there, and the node's tool answers
 /// the client under the other and refuses the revoked one. What does not hold a grant is said by name: nothing under the id, and
 /// a grant that is revoked already. The gateway is this library's node, not the stub, and an answer is typed by the helper.
+///
+/// With `compliance`, which a gateway with named tokens needs: CI runs this file in that build too.
+#[cfg(feature = "compliance")]
 #[test]
 fn the_binary_revokes_a_grant_at_a_node_and_the_tool_refuses_it() {
     use mycelium::config::{AuthorityConfig, GatewayConsentPrincipal, GatewayNamedToken, GossipConfig, PersistenceConfig, TlsConfig};
