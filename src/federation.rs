@@ -52,7 +52,7 @@ pub mod session;
 pub mod edge;
 // What a partner's answer says about whether a call ran.
 #[cfg(all(feature = "gateway", feature = "tls"))]
-mod answer;
+pub(crate) mod answer;
 // The transport's consumer side (item 2 PR 8): link, resolver and pool driven by HTTP.
 #[cfg(all(feature = "gateway", feature = "tls"))]
 pub mod client;

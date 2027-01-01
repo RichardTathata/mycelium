@@ -69,7 +69,7 @@ pub enum ClientError {
     /// gateway had gone silent. As little a negative as [`CallOutcome::DeliveryUnknown`].
     OutcomeUnknown { status: u16, code: Option<i64>, message: String, attempted_via: Vec<String> },
     /// A reply arrived but was not the shape of an A2A task.
-    Transport(String),
+    Transport { message: String, attempted_via: Vec<String> },
     /// The catalogue arrived but is not one this client will rely on: unsigned, forged, from
     /// another time, for another domain, or filtered for someone else (item 2 PR 10a).
     Catalogue(CatalogRefusal),
@@ -142,7 +142,7 @@ impl std::fmt::Display for ClientError {
             Self::OutcomeUnknown { status, code, message, attempted_via } => {
                 write!(f, "outcome unknown ({status}, {code:?}): {message} (tried: {})", attempted_via.join(", "))
             }
-            Self::Transport(s) => write!(f, "transport: {s}"),
+            Self::Transport { message, .. } => write!(f, "transport: {message}"),
             Self::Catalogue(r) => write!(f, "catalogue: {r}"),
             Self::Tls(r) => write!(f, "tls: {r}"),
             Self::Principal(why) => write!(f, "principal: {why}"),
@@ -621,7 +621,7 @@ impl FederationClient {
             let body = match resp.text().await {
                 Ok(b) => b,
                 Err(e) => {
-                    passed_over(1, ClientError::Transport(e.to_string()));
+                    passed_over(1, ClientError::Transport { message: e.to_string(), attempted_via: vec![gw.id.clone()] });
                     continue;
                 }
             };
@@ -636,7 +636,7 @@ impl FederationClient {
             let reply: CatalogReply = match serde_json::from_str(&body) {
                 Ok(r) => r,
                 Err(e) => {
-                    passed_over(1, ClientError::Transport(format!("catalogue reply: {e}")));
+                    passed_over(1, ClientError::Transport { message: format!("catalogue reply: {e}"), attempted_via: vec![gw.id.clone()] });
                     continue;
                 }
             };
@@ -676,7 +676,7 @@ impl FederationClient {
             s.last_catalogue = Some(reply.exports.clone());
             return Ok(reply.exports);
         }
-        Err(worst.map_or_else(|| ClientError::Transport("no gateway configured".to_string()), |(_, why)| why))
+        Err(worst.map_or_else(|| ClientError::Transport { message: "no gateway configured".to_string(), attempted_via: Vec::new() }, |(_, why)| why))
     }
 
     /// Mark the link down: discovery is forgotten, and the next call is refused with no HTTP until
@@ -799,11 +799,12 @@ impl FederationClient {
             let status = resp.status().as_u16();
             let value: serde_json::Value = match resp.text().await {
                 Ok(t) => serde_json::from_str(&t).unwrap_or(serde_json::Value::String(t)),
-                Err(e) => return Err(ClientError::Transport(e.to_string())),
+                Err(e) => return Err(ClientError::Transport { message: e.to_string(), attempted_via: attempted }),
             };
             if status != 200 {
                 let message = value.get("error").and_then(|e| e.as_str()).map(str::to_owned).unwrap_or_else(|| value.to_string());
-                return Err(not_a_result(status, None, None, message, attempted));
+                let reason = value.get("reason").and_then(|r| r.as_str());
+                return Err(not_a_result(status, None, reason, message, attempted));
             }
             if let Some(err) = value.get("error") {
                 let code = err.get("code").and_then(|c| c.as_i64());
@@ -814,7 +815,7 @@ impl FederationClient {
             return value["result"]["artifacts"][0]["parts"][0]["text"]
                 .as_str()
                 .map(str::to_owned)
-                .ok_or_else(|| ClientError::Transport(format!("reply is not an A2A task: {value}")));
+                .ok_or_else(|| ClientError::Transport { message: format!("reply is not an A2A task: {value}"), attempted_via: attempted });
         }
     }
 

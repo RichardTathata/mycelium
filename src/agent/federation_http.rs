@@ -22,16 +22,16 @@
 //!
 //! - **`sent`** — a byte **may have reached** the partner; `false` only when none can have. A
 //!   local refusal before any request could cross (link down, export not in a fresh catalogue, no
-//!   slot, a pin mismatch or an egress refusal at an at-most-once call) is `false`, and saying so
-//!   is what lets an at-most-once caller retry without reasoning about our internals. A repeatable
-//!   call's pin mismatch or egress refusal may follow a failover from a gateway that went silent,
-//!   so it is `true` (deprecations §181). `delivery` names the rung.
+//!   slot, a pin mismatch or an egress refusal at the first gateway tried) is `false`, and saying so
+//!   is what lets an at-most-once caller retry without reasoning about our internals. After a failover
+//!   a pin mismatch or an egress refusal is `true`: the gateway before it may have run the call. `delivery` names the rung.
 //! - **`delivery`** — `none`, `refused`, `completed` or **`unknown`**. `unknown` is not an error
 //!   dressed up: it is the hot invariant (*a timeout is `DeliveryUnknown`, never a negative*)
 //!   carried to an SDK, and a caller that treats it as failure will double-run effects.
 
 use super::gateway_caller::{federation_principal, ResolvedPrincipal};
 use crate::agent::TaskCtx;
+use crate::federation::answer::EdgeRefusal;
 use crate::federation::client::{ClientError, FederationClient};
 use crate::federation::edge::{now_ms, FederationEdge, PresentedCall, CATALOG_PATH, HEADER_FEDERATED_CALL};
 use crate::federation::gateway::CallOutcome;
@@ -61,30 +61,36 @@ fn refuse(status: StatusCode, message: impl Into<String>) -> Response {
     (status, Json(json!({ "error": message.into() }))).into_response()
 }
 
+/// A refusal of the edge's own, made before a door reads the request. Its `reason` is what tells the calling domain that
+/// nothing ran.
+fn refuse_at_edge(status: StatusCode, why: EdgeRefusal, message: impl Into<String>) -> Response {
+    (status, Json(json!({ "error": message.into(), "reason": why.code() }))).into_response()
+}
+
 /// Read and authenticate the credential header. `Ok(None)`: no header. `Err`: a response that
 /// refuses the request — the header was present and could not be accepted.
 pub(crate) fn authenticate_presented(ctx: &TaskCtx, headers: &HeaderMap) -> Result<Option<FederatedIdentity>, Box<Response>> {
     let raw = match headers.get(HEADER_FEDERATED_CALL) {
         None => None,
-        Some(v) => Some(v.to_str().map_err(|_| Box::new(refuse(StatusCode::BAD_REQUEST, "federation credential header is not ASCII")))?),
+        Some(v) => Some(v.to_str().map_err(|_| Box::new(refuse_at_edge(StatusCode::BAD_REQUEST, EdgeRefusal::CredentialMalformed, "federation credential header is not ASCII")))?),
     };
     let presented = match PresentedCall::from_header_value(raw) {
         Ok(None) => return Ok(None),
         Ok(Some(p)) => p,
-        Err(e) => return Err(Box::new(refuse(StatusCode::BAD_REQUEST, e))),
+        Err(e) => return Err(Box::new(refuse_at_edge(StatusCode::BAD_REQUEST, EdgeRefusal::CredentialMalformed, e))),
     };
     if headers.contains_key(header::AUTHORIZATION) {
-        return Err(Box::new(refuse(StatusCode::BAD_REQUEST, "present a bearer or a federation credential, not both")));
+        return Err(Box::new(refuse_at_edge(StatusCode::BAD_REQUEST, EdgeRefusal::CredentialMalformed, "present a bearer or a federation credential, not both")));
     }
     let Some(edge) = ctx.federation_edge.get() else {
-        return Err(Box::new(refuse(StatusCode::UNAUTHORIZED, "federation is not enabled at this gateway")));
+        return Err(Box::new(refuse_at_edge(StatusCode::UNAUTHORIZED, EdgeRefusal::CredentialRefused, "federation is not enabled at this gateway")));
     };
     match edge.authenticate(&presented, now_ms()) {
         Ok(credential) => Ok(Some(FederatedIdentity {
             principal: federation_principal(credential.origin_domain.as_str(), &credential.principal),
             presented,
         })),
-        Err(refusal) => Err(Box::new(refuse(StatusCode::UNAUTHORIZED, format!("federation credential refused: {refusal}")))),
+        Err(refusal) => Err(Box::new(refuse_at_edge(StatusCode::UNAUTHORIZED, EdgeRefusal::CredentialRefused, format!("federation credential refused: {refusal}")))),
     }
 }
 
@@ -101,7 +107,7 @@ pub(crate) async fn federation_auth(ctx: Arc<TaskCtx>, mut request: Request, nex
             insert_identity(&mut request, identity);
             next.run(request).await
         }
-        Ok(None) => refuse(StatusCode::UNAUTHORIZED, "a federation credential is required"),
+        Ok(None) => refuse_at_edge(StatusCode::UNAUTHORIZED, EdgeRefusal::CredentialRequired, "a federation credential is required"),
         Err(response) => *response,
     }
 }
@@ -112,11 +118,11 @@ async fn catalog_handler(
     identity: Option<Extension<FederatedIdentity>>,
 ) -> Response {
     let Some(Extension(identity)) = identity else {
-        return refuse(StatusCode::UNAUTHORIZED, "a federation credential is required");
+        return refuse_at_edge(StatusCode::UNAUTHORIZED, EdgeRefusal::CredentialRequired, "a federation credential is required");
     };
     let answer = match edge.catalog_for(&identity.presented, now_ms()) {
         Ok(reply) => Json(reply).into_response(),
-        Err(refusal) => refuse(StatusCode::FORBIDDEN, format!("catalogue refused: {refusal}")),
+        Err(refusal) => refuse_at_edge(StatusCode::FORBIDDEN, EdgeRefusal::CatalogueRefused, format!("catalogue refused: {refusal}")),
     };
     // One partner's answer to one request: a cache in between would serve it to the next, who refuses it.
     ([(header::CACHE_CONTROL, "no-store")], answer).into_response()
@@ -270,12 +276,13 @@ pub(crate) fn call_refusal(e: &ClientError) -> Response {
         ClientError::Outcome(CallOutcome::DeliveryUnknown { .. }) => (StatusCode::GATEWAY_TIMEOUT, "delivery-unknown", true, "unknown"),
         // A reply arrived and could not be read: the partner ran something. Reporting this as a
         // clean failure would be the overclaim item 1 exists to remove.
-        ClientError::Transport(_) => (StatusCode::BAD_GATEWAY, "transport", true, "unknown"),
+        ClientError::Transport { .. } => (StatusCode::BAD_GATEWAY, "transport", true, "unknown"),
         ClientError::Outcome(_) => (StatusCode::BAD_GATEWAY, "outcome", true, "unknown"),
     };
     let mut body = json!({ "error": kind, "detail": e.to_string(), "sent": sent, "delivery": delivery });
     if let ClientError::Outcome(CallOutcome::DeliveryUnknown { attempted_via, .. })
     | ClientError::OutcomeUnknown { attempted_via, .. }
+    | ClientError::Transport { attempted_via, .. }
     | ClientError::Egress { attempted_via, .. }
     | ClientError::Tls(crate::federation::client::TlsRefusal::PinMismatch { attempted_via, .. }) = e
     {

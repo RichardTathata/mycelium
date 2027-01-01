@@ -1,7 +1,7 @@
 //! **Whether a partner's answer says that a call did not run.**
 //!
-//! A partner answers a federated call at its `/a2a` door with a JSON-RPC error, or its auth layer with an HTTP status. Some
-//! of them are refusals, made before anything ran. Others say that the partner itself does not know: its provider did not
+//! A partner answers a federated call at its `/a2a` door with a JSON-RPC error, or at its auth layer with an HTTP status and
+//! a reason. Some of them are refusals, made before anything ran. Others say that the partner itself does not know: its provider did not
 //! answer in time, or stopped a call that was running. A caller that takes the second for the first sends a call again that
 //! may have run. So one table holds every code, and what is not in it is unknown.
 
@@ -51,13 +51,38 @@ const REASONS: &[&str] = &[
     "replay_undecidable", // it may have been
 ];
 
-/// The HTTP statuses that a gateway, or a proxy before it, answers without passing the call on.
-const STATUSES: &[u16] = &[400, 401, 403, 404, 405, 413, 429];
+/// Why the federation edge refuses a request before its door reads it: the `reason` in the body, beside the sentence. A
+/// status alone is no refusal, as a proxy answers a bare 403, 413 or 429 too, and may have passed the call on first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EdgeRefusal {
+    /// The credential does not parse, or stands beside a bearer.
+    CredentialMalformed,
+    /// No credential, where one is required.
+    CredentialRequired,
+    /// The edge does not accept the credential, or there is no edge here.
+    CredentialRefused,
+    /// The catalogue is not for this caller.
+    CatalogueRefused,
+}
 
-/// What `status`, and the JSON-RPC `code` and `data.reason` under a 200, say about the call.
+impl EdgeRefusal {
+    const ALL: [Self; 4] = [Self::CredentialMalformed, Self::CredentialRequired, Self::CredentialRefused, Self::CatalogueRefused];
+
+    /// The `reason` in the body.
+    pub(crate) fn code(self) -> &'static str {
+        match self {
+            Self::CredentialMalformed => "federation_credential_malformed",
+            Self::CredentialRequired => "federation_credential_required",
+            Self::CredentialRefused => "federation_credential_refused",
+            Self::CatalogueRefused => "federation_catalogue_refused",
+        }
+    }
+}
+
+/// What an answer says about the call: under a 200 its JSON-RPC `code` and `data.reason`, else the `reason` in its body.
 pub(crate) fn partner_says(status: u16, code: Option<i64>, reason: Option<&str>) -> PartnerSays {
     if status != 200 {
-        return if STATUSES.contains(&status) { Refused } else { Unknown };
+        return if EdgeRefusal::ALL.iter().any(|r| reason == Some(r.code())) { Refused } else { Unknown };
     }
     if reason.is_some_and(|r| REASONS.contains(&r)) {
         return Unknown;
@@ -114,7 +139,14 @@ mod tests {
             (200, Some(-32099), None, Unknown),
             (200, Some(1), None, Unknown),
             (200, None, None, Unknown),
-            (401, None, None, Refused),
+            (200, Some(-32003), Some("already_answered"), Refused),
+            (401, None, Some("federation_credential_refused"), Refused),
+            (400, None, Some("federation_credential_malformed"), Refused),
+            (401, None, None, Unknown),
+            (403, None, None, Unknown),
+            (413, None, None, Unknown),
+            (429, None, None, Unknown),
+            (403, None, Some("blocked"), Unknown),
             (500, None, None, Unknown),
             (502, None, None, Unknown),
             (503, None, None, Unknown),

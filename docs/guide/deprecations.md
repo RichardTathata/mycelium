@@ -233,7 +233,7 @@ the notice.
 | 284 | code that uses `mycelium-commitment`; **a declarer that announces again when it starts**; **a node that signs or checks commitments without `[tls]`**; a tool that parses `cn/` records | 3.0.0 | keep the `Announcement`, the `Close` and the `Award` over a restart, and put them back; give the node a `[tls]` identity; pass the announcement you hold; announce again what 2.x left open | **Yes** for Rust; **no** for a declarer that loses its offers to a new deadline, nor for the node without `[tls]`, which is refused by name at the first signature ([§284](#284-commitment-records-are-signed-in-the-signing-envelope-for-one-fleet-300)) |
 | 286 | code that builds a `Leadership` or matches all its fields; a leader that counts its term from its own call; a client of `GET /gateway/overlay/log/group/subscribe` | 3.0.0 | lead until `Leadership::deadline`; reconnect when the stream ends | the literal only ([§286](#286-a-leadership-says-when-its-lease-ends-300)) |
 | 288 | an alert or a dashboard on the reading `legacy` of `GET /stats` `grant_use` or `mycelium_grant_use_reads_total`, or on `GET /stats` `grant_markers_without_window` | 3.0.0 | remove it; watch `unverifiable` | **No** — the names are no longer there ([§288](#288-the-reading-legacy-of-a-grants-use-marker-and-the-counter-of-markers-without-a-window-are-gone-300)) |
-| 296 | Rust code that matches `ClientError` or builds `ClientError::Egress` or `TlsRefusal::PinMismatch`; a caller of `POST /gateway/federation/call` that reads `delivery` or `error`; an alert on federated calls recorded `failed` | 3.0.0 | treat `outcome-unknown` as a call that may have run ([§296](#296-a-partners-answer-that-does-not-know-is-unknown-not-a-refusal-300)) | the two variants only |
+| 296 | Rust code that matches `ClientError` or builds `ClientError::Egress`, `ClientError::Transport` or `TlsRefusal::PinMismatch`; a caller of `POST /gateway/federation/call` that reads `delivery` or `error`; an alert on federated calls recorded `failed` | 3.0.0 | treat `outcome-unknown` as a call that may have run ([§296](#296-a-partners-answer-that-does-not-know-is-unknown-not-a-refusal-300)) | the three variants only |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -13443,9 +13443,9 @@ reason `cancelled`.
 
 | The partner's answer | Before | Now |
 |---|---|---|
-| a code its door gives before it dispatches; HTTP 400, 401, 403, 404, 405, 413, 429 | `Refused` | the same |
+| a code its door gives before it dispatches; an HTTP status with the edge's own `reason` in the body | `Refused` | the same |
 | `-32603`, `-32000`, `-32002`; the reason `cancelled`, `replayed` or `replay_undecidable` | `Refused` | `OutcomeUnknown` |
-| any other code or status, a proxy's 502 for one | `Refused` | `OutcomeUnknown` |
+| any other code or status, a proxy's 403, 413, 429 or 502 say | `Refused` | `OutcomeUnknown` |
 | a refusal by a second gateway, after the first went silent (`repeatable` calls) | `Refused` | `OutcomeUnknown` |
 
 `OutcomeUnknown` is recorded `unknown`, and `POST /gateway/federation/call` answers it HTTP 502, as before, with
@@ -13453,15 +13453,23 @@ reason `cancelled`.
 `attempted_via`. Python raises `DeliveryUnknown`, TypeScript `DeliveryUnknownError`. An answer to a catalogue request is not
 affected: no call was sent.
 
-**An egress refusal and a pin mismatch carry `attempted_via`** (#880). With one gateway tried they answer `sent: false`,
+**The edge's own refusals carry a `reason`**, beside `error`: `federation_credential_malformed`, `_required` or `_refused`, and
+`federation_catalogue_refused`. A proxy can answer the same status after it has passed the call on, and only the reason tells
+the two apart.
+
+**An egress refusal, a pin mismatch and an unreadable reply carry `attempted_via`** (#880). With one gateway tried the first two answer `sent: false`,
 `delivery: "none"`, are recorded `none` and give a grant's use back, for a `repeatable` call too; that one was answered `unknown`
 since 2.41.0. After a failover they are `unknown`, as before.
 
 **A skill stopped while it runs is answered `cancelled`.** A `skill.invoke` whose authority lapsed before its reply (a cancel,
 or the caller's mandate) was answered the skill's own text, `stopped: authority lapsed` say, and read as a completed task with
 that text, at `/a2a`, in a stream and across domains. The node now sends the refusal `cancelled` in its place: `-32003` with
-that reason at `/a2a`, recorded `unknown`. A skill that finished its work just after the lapse is answered so too, and its result is lost
-to the caller. Replies of other kinds go out as before.
+that reason at `/a2a`. A skill that finished its work just after the lapse is answered so too, and its result is lost
+to the caller. The same holds for `mcp.invoke` and `llm.invoke` served by an application's own `rpc_rx`. Replies of other kinds go
+out as before.
+
+**A stopped call is recorded `unknown`, no longer `failed`**, at `/a2a`, `/mcp`, the LLM doors and a companion's door, and a native
+tool's `-32603` for it carries `data.reason` `cancelled`.
 
 **What you do.**
 
@@ -13470,7 +13478,7 @@ to the caller. Replies of other kinds go out as before.
 - A client without an SDK: do not send a call again that is answered `delivery: "unknown"`, unless it may run twice.
 - An alert on `failed` for federated calls: count `unknown` beside it.
 
-**Will the compiler tell me?** For a literal or a full pattern of `Egress` or `PinMismatch`, yes. For `OutcomeUnknown`, no:
+**Will the compiler tell me?** For a literal or a full pattern of `Egress`, `Transport` or `PinMismatch`, yes. For `OutcomeUnknown`, no:
 `ClientError` is `#[non_exhaustive]`.
 
 - ***Check:*** `cargo test --lib --features tls,a2a,compliance -- federation_call_tests federation::answer`.

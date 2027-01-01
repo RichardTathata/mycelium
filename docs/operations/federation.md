@@ -428,8 +428,12 @@ ordinary failures and retried.
 
 An `error` of `outcome-unknown` is a partner that answered without knowing whether the call ran: `partner_status` and
 `partner_code` say what it answered. Its log and its evidence say more. Which answers are refusals is one table,
-`src/federation/answer.rs`: an HTTP 400, 401, 403, 404, 405, 413 or 429, and the JSON-RPC codes a door answers before it
-dispatches. Everything else is unknown, a proxy's 502 included. `attempted_via` names the gateways tried, in order.
+`src/federation/answer.rs`: an HTTP status whose body holds the edge's own `reason` (`federation_credential_refused`, say),
+and the JSON-RPC codes a door answers before it dispatches. Everything else is unknown, a proxy's bare 403, 413, 429 or 502
+included. `attempted_via` names the gateways tried, in order.
+
+**Not covered: a balancer that sends the call again.** If it passes the POST to a second gateway after the first timed out, the
+second answers for itself. The first may have run the call, and nothing in the answer says so. Set it not to retry a POST.
 
 ## Starting under `secure-multi-domain`
 

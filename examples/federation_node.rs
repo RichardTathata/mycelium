@@ -517,7 +517,7 @@ fn client_error(e: &ClientError) -> Value {
         ClientError::Outcome(_) => "outcome",
         ClientError::Refused { .. } => "refused",
         ClientError::OutcomeUnknown { .. } => "outcome-unknown",
-        ClientError::Transport(_) => "transport",
+        ClientError::Transport { .. } => "transport",
         ClientError::Catalogue(_) => "catalogue",
         ClientError::Tls(_) => "tls",
         // `ClientError` is `#[non_exhaustive]`, and this arm fails **closed**: an unrecognised

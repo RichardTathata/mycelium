@@ -169,3 +169,64 @@ async fn a_refusal_after_a_silent_gateway_is_unknown() {
     assert!(matches!(&second, Err(ClientError::OutcomeUnknown { code: Some(-32003), attempted_via, .. }) if attempted_via == &["silent", "gw"]), "{second:?}");
     assert_eq!(answered.as_deref(), Ok("done"));
 }
+
+/// **A status is a refusal only where the edge says so itself.** A proxy before the partner's gateway passes the call on, and
+/// answers a status of its own: the call ran. The edge's own refusal, of a caller it does not trust, is one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_proxys_status_is_no_refusal() {
+    use axum::{body::Bytes, extract::Request, response::IntoResponse};
+    let port = alloc_port();
+    let reached = Arc::new(AtomicUsize::new(0));
+    let (alpha, _ad) = partner(port, Arc::clone(&reached)).await;
+    let mut got = Vec::new();
+    for (status, body) in [(403u16, "blocked"), (413, ""), (429, r#"{"error":"slow down","reason":"rate_limited"}"#), (502, ""), (504, "")] {
+        let app = axum::Router::new().fallback(move |request: Request| async move {
+            let (parts, incoming) = request.into_parts();
+            let incoming: Bytes = axum::body::to_bytes(incoming, usize::MAX).await.unwrap();
+            let up = reqwest::Client::new().request(parts.method, format!("http://127.0.0.1:{port}{}", parts.uri)).headers(parts.headers).body(incoming);
+            let answer = up.send().await.unwrap().bytes().await.unwrap();
+            if parts.uri.path() == "/a2a" {
+                return (axum::http::StatusCode::from_u16(status).unwrap(), body).into_response();
+            }
+            answer.into_response()
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = caller(&[("proxy", listener.local_addr().unwrap().port())]);
+        let serving = tokio::spawn(async move { axum::serve(listener, app).await });
+        client.connect().await.unwrap();
+        got.push((status, client.call("demo/work", "work", Repeatability::AtMostOnce).await));
+        serving.abort();
+    }
+    // A caller whose key the partner does not trust.
+    let trust = PartnerTrust::new(domain("alpha.example"), key(8).verifying_key().to_bytes());
+    let endpoint = GatewayEndpoint { id: "gw".into(), base_url: format!("http://127.0.0.1:{port}") };
+    let stranger = FederationClient::new(domain("beta.example"), "svc", key(9), trust, vec![endpoint], 1, Duration::from_secs(30)).unwrap();
+    let refused = stranger.connect().await;
+    alpha.shutdown().await;
+    assert_eq!(reached.load(Ordering::SeqCst), got.len(), "every call ran");
+    for (status, answer) in got {
+        assert!(matches!(&answer, Err(ClientError::OutcomeUnknown { status: s, .. }) if *s == status), "{status}: {answer:?}");
+    }
+    assert!(matches!(&refused, Err(ClientError::Refused { status: 401, .. })), "{refused:?}");
+}
+
+/// **An egress refusal after a failover names the gateway that went silent.**
+#[tokio::test]
+async fn an_egress_refusal_after_a_failover_names_the_gateway_before_it() {
+    let port = alloc_port();
+    let (alpha, _ad) = partner(port, Arc::default()).await;
+    let trust = PartnerTrust::new(domain("alpha.example"), key(8).verifying_key().to_bytes());
+    let endpoints = vec![
+        GatewayEndpoint { id: "silent".into(), base_url: format!("http://127.0.0.1:{}", alloc_port()) },
+        GatewayEndpoint { id: "gw".into(), base_url: format!("http://localhost:{port}") },
+    ];
+    let client = Arc::new(FederationClient::new(domain("beta.example"), "svc", key(7), trust, endpoints, 1, Duration::from_secs(30)).unwrap());
+    client.connect().await.unwrap();
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = alloc_port();
+    cfg.egress.allow_hosts = vec!["127.0.0.1".into()];
+    let _policy = GossipAgent::new(NodeId::new("127.0.0.1", cfg.bind_port).unwrap(), cfg).with_federation_clients([Arc::clone(&client)]);
+    let refused = client.call("demo/work", "work", Repeatability::Repeatable).await;
+    alpha.shutdown().await;
+    assert!(matches!(&refused, Err(ClientError::Egress { gateway, attempted_via, .. }) if gateway == "gw" && attempted_via == &["silent", "gw"]), "{refused:?}");
+}

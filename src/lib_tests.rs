@@ -14800,7 +14800,7 @@ mod federation_transport {
             let as_expected = match &answer {
                 Err(ClientError::Catalogue(CatalogRefusal::Unsigned)) => says == "catalogue",
                 Err(ClientError::Refused { status: 401, message, .. }) => says == "refused" && message == "not trusted",
-                Err(ClientError::Transport(_)) => says == "transport",
+                Err(ClientError::Transport { .. }) => says == "transport",
                 _ => false,
             };
             if !as_expected || client.link_state() != LinkState::Down {
@@ -15851,6 +15851,50 @@ mod federation_transport {
         crate::federation::pinning::ed25519_spki_sha256(&key)
     }
 
+
+    /// **A pin mismatch after a failover is no word on the gateway before it.** The first gateway runs the call and never
+    /// answers; the second presents a key that is not pinned.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_pin_mismatch_after_a_failover_names_the_gateway_that_may_have_run_the_call() {
+        let (alpha, beta) = (DomainId::new("alpha.example").unwrap(), DomainId::new("beta.example").unwrap());
+        let (beta_sk, beta_vk) = keypair(21);
+        let (alpha_sk, alpha_vk) = keypair(22);
+        let edge = Arc::new(FederationEdge::new(
+            alpha.clone(),
+            alpha_sk,
+            ["demo/whoami"],
+            DomainPolicy { domain: alpha.clone(), revision: 1, grants: vec![(beta.clone(), "demo/whoami".into())] },
+            TrustBundle::trusting([(beta.clone(), beta_vk)]),
+            CallPolicy::default(),
+        ));
+        let (gw1, http1, dir1) = https_gateway("silent", Arc::clone(&edge)).await;
+        let (gw2, http2, dir2) = https_gateway("unpinned", Arc::clone(&edge)).await;
+        let mut bundle = TrustBundle::trusting([(alpha.clone(), alpha_vk)]);
+        bundle.pin_tls(&alpha, pin_of(&gw1));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let _reg = gw1.capabilities().advertise_capability(whoami(), Duration::from_secs(5));
+        let mut rx = gw1.service().rpc_rx("skill.invoke");
+        let n = Arc::clone(&calls);
+        tokio::spawn(async move { while rx.recv().await.is_some() { n.fetch_add(1, Ordering::SeqCst); } });
+        let cap_key = format!("cap/{}/demo/whoami", gw1.node_id());
+        poll_until(|| gw1.kv().get(&cap_key).is_some(), 5_000).await;
+        let ep = |id: &str, port: u16| GatewayEndpoint { id: id.into(), base_url: format!("https://127.0.0.1:{port}") };
+        let client = FederationClient::new(beta, "svc", beta_sk, bundle.partners[0].clone(), vec![ep("gw-1", http1), ep("gw-2", http2)], 1, Duration::from_secs(30)).unwrap()
+            .with_timeouts(Duration::from_secs(2), Duration::from_secs(2));
+        client.connect().await.unwrap();
+        let after = client.call("demo/whoami", "?", Repeatability::Repeatable).await;
+        client.retire_gateway("gw-1");
+        let first = client.call("demo/whoami", "?", Repeatability::Repeatable).await;
+        gw1.shutdown().await;
+        gw2.shutdown().await;
+        let _ = (std::fs::remove_dir_all(dir1), std::fs::remove_dir_all(dir2));
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "the silent gateway ran it");
+        let tried = |r: &Result<String, ClientError>| match r {
+            Err(ClientError::Tls(TlsRefusal::PinMismatch { attempted_via, .. })) => attempted_via.join(" "),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!((tried(&after), tried(&first)), ("gw-1 gw-2".into(), "gw-2".into()));
+    }
 
     /// **The federation edge over TLS, anchored on a pin rather than a CA (item 2 row 11).**
     ///
@@ -18074,7 +18118,7 @@ async fn federation_a_grant_is_given_back_when_the_gateway_refused_before_sendin
             (ClientError::Outcome(CallOutcome::DeliveryUnknown { attempted_via: first(), reason: "silent".into() }), None, Execution::Unknown, (true, "unknown")),
             (ClientError::OutcomeUnknown { status: 200, code: Some(-32603), message: "no".into(), attempted_via: first() }, None, Execution::Unknown, (true, "unknown")),
             (ClientError::Refused { status: 401, code: None, message: "no".into() }, None, Execution::Failed, (true, "refused")),
-            (ClientError::Transport("not a task".into()), None, Execution::Unknown, (true, "unknown")),
+            (ClientError::Transport { message: "not a task".into(), attempted_via: first() }, None, Execution::Unknown, (true, "unknown")),
         ];
         for (e, before_any_send, execution, answer) in table {
             assert_eq!(refused(&e), before_any_send, "{e}");
@@ -18083,7 +18127,7 @@ async fn federation_a_grant_is_given_back_when_the_gateway_refused_before_sendin
             assert_eq!((body["sent"].as_bool().unwrap(), body["delivery"].as_str().unwrap()), answer, "{e}");
             let tried = match &e {
                 ClientError::Tls(TlsRefusal::PinMismatch { attempted_via, .. }) | ClientError::Egress { attempted_via, .. }
-                | ClientError::OutcomeUnknown { attempted_via, .. } | ClientError::Outcome(CallOutcome::DeliveryUnknown { attempted_via, .. }) => serde_json::json!(attempted_via),
+                | ClientError::OutcomeUnknown { attempted_via, .. } | ClientError::Transport { attempted_via, .. } | ClientError::Outcome(CallOutcome::DeliveryUnknown { attempted_via, .. }) => serde_json::json!(attempted_via),
                 _ => serde_json::Value::Null,
             };
             assert_eq!(body["attempted_via"], tried, "{e}");
