@@ -30,7 +30,7 @@ impl Companion<Text> for Shop {
         *self.lane.lock().unwrap() = lane;
         self.doors.lock().unwrap().push(doors.clone());
     }
-    fn arrived(&self, tickets: Vec<Ticket>) {
+    fn arrived(&self, _: &Store<Text>, tickets: Vec<Ticket>, _: Vec<ItemId>) {
         self.lane.lock().unwrap().join(tickets);
     }
     fn conflicts(&self, conflicts: Vec<Conflict>) {

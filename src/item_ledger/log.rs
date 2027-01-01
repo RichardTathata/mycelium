@@ -114,7 +114,8 @@ pub fn take_part<'a>(bytes: &mut &'a [u8]) -> Option<&'a [u8]> {
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct LogConfig {
-    /// The log's own directory. Made if it is missing.
+    /// The log's own directory. Made if it is missing, and closed with all that is in it to every other user (`0700`, `0600`): do not
+    /// keep other files there.
     pub dir: PathBuf,
     /// What is stored, `tuple/orders` say. A log of another store is refused.
     pub store: String,
@@ -693,11 +694,14 @@ impl Log {
                 _ => LogError::NotALog { path: dir.clone() },
             });
         }
+        crate::owner_only::create_own_dir(dir).map_err(io("making"))?;
         crate::create_dir_all_synced(dir).map_err(io("making"))?;
         let only = crate::OwnershipLock::acquire(&dir.join("log")).map_err(|error| match error.kind() {
             io::ErrorKind::WouldBlock => LogError::InUse { path: dir.clone() },
             _ => LogError::Io { doing: "locking", path: dir.clone(), error },
         })?;
+        // also what an operator made, or a copy brought here
+        crate::owner_only::close_all(dir);
         let disk = RealDisk { dir: dir.clone(), stream: format!("item-log/{}", config.store) };
         Log::open_on(Arc::new(disk), config, Some(only))
     }

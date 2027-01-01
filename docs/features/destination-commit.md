@@ -50,17 +50,10 @@ destination.
   domain leg is carried, not re-verified ([`composed-effect.md`](../design/composed-effect.md) §9); `rusqlite` is
   bundled and quarantined to this crate.
 - **`Replayed` means this operation committed — while the issuer does not reissue the id.** The tuple consumer's
-  `operation_id` is `tuple/{namespace}/{stage}/{id}`, and the destination compares content, not identity: two jobs
-  with the same bytes under one reused id read as one. A tuple space does not reissue an id: a WAL with history fences
-  past every id it held, and a space with no history starts from the wall clock's ms × 1024 plus a discriminator
-  drawn below 1 024 through the replay seam (ER3, ER3-F1). **The limit:** two fresh starts of one namespace whose
-  clocks read within *N*/1024 ms of each other (*N* the ids the earlier one issued, plus up to 1 023 for the
-  discriminators) can overlap. Two started in the same millisecond start at different ids (1 in 1 024 at the same
-  one) and overlap once either has issued as many ids as their discriminators are apart: the discriminator narrows
-  that case, it does not close it (a stated limit, decided 2026-11-28). A store recreated in-process within
-  milliseconds after issuing more than 1 024 ids can overlap too. And *N* stores created in one process put the last
-  base about *N* ms ahead of the clock
-  ([the ledger row](../operations/what-is-proven.md#fresh-id-space-not-reissued)).
+  `operation_id` is `tuple/{namespace}/{stage}/{id}/{hop}`, and the destination compares content, not identity: two jobs
+  with the same bytes under one operation read as one. A tuple space gives no id out twice: each opening of a store draws a new term from the
+  clock and 48 random bits. The hop tells the item's second visit to a stage from its first. **What was committed under Mycelium 2.x is not
+  recognised**: empty the space before the upgrade ([§301](../guide/deprecations.md#301-the-tuple-space-stands-on-the-item-ledger-300-1176-1181)).
 - **Evidence:** the ledger rows
   [a composed effect is refused at the destination](../operations/what-is-proven.md#composed-effect-refused-at-destination)
   and [an acknowledgement names its rung](../operations/what-is-proven.md#ack-names-its-rung).

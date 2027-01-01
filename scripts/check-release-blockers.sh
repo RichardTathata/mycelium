@@ -111,6 +111,11 @@
 #   refuses the extension (`ca_generation`), and CI runs the shipped binary
 #   (`scripts/check-shipped-ca-generation-refusal.sh`). This check only makes removing the early refusal a red build.
 #
+#   TWO COMPANIONS, ONE STORE (#1176, #1181). The tuple space and the blackboard move onto one store in 3.0.0, and a release with one
+#   of them moved would have two log formats, two kinds of id and two upgrade rules. `COMPANIONS_LEFT` below names what is
+#   still missing and blocks `--release` by itself; its last part empties it. While `mycelium-blackboard/src/wal.rs` is there it
+#   blocks whatever the list says. Only the tree itself is asked, not a planted copy.
+#
 # USAGE
 #   scripts/check-release-blockers.sh [--release] [--root DIR] [tls.rs path]
 #     --release   the I7-S constant is an error (exit 1); without it, a warning. A release build that enables a
@@ -413,9 +418,12 @@ core-hooks = { package = \"mycelium-core\", path = \"mycelium-core\", optional =
   # The tree itself (the registered IANA PEN 67762, deprecations.md §196): both OIDs registered and I7-S closed, so
   # --release passes, reports no blocker, and names no constant — a constant set `true` again is seen here.
   local tree_out
-  if ! tree_out=$(run --release 2>&1); then echo "self-test: the tree failed --release: $tree_out"; ok=0; fi
+  if ! tree_out=$(run --release --without-companions 2>&1); then echo "self-test: the tree failed --release: $tree_out"; ok=0; fi
   if ! grep -q '^check-release-blockers: no blocker$' <<<"$tree_out"; then echo "self-test: the tree's --release did not report no blocker: $tree_out"; ok=0; fi
   if grep -qE '_IS_PROVISIONAL|CONSENT_DECISION_DOES_NOT_NAME_WHAT_WAS_SHOWN' <<<"$tree_out"; then echo "self-test: the tree's --release names a constant: $tree_out"; ok=0; fi
+  # And it is blocked by name for as long as the companions are not both on one store.
+  tree_out=$(run --release 2>&1) && ok=0
+  if ! grep -q 'COMPANIONS_LEFT' <<<"$tree_out"; then echo "self-test: --release does not name what the companions lack: $tree_out"; ok=0; fi
   if [[ -n "$dir" && -d "$dir/trees" ]]; then rm -rf -- "$dir/trees"; fi
   rm -f "$dir/oids.rs"
   rm -f "$dir/blocked.rs" "$dir/blocked-gen.rs" "$dir/blocked-shown.rs" "$dir/clear.rs" "$dir/missing.rs" "$dir/missing-shown.rs" "$dir/ungated.rs" "$dir/gated.rs" "$dir/comment.rs" "$dir/late.rs" "$dir/crate.rs" "$dir/wrapped.rs" "$dir/wrapped-ungated.rs" \
@@ -428,15 +436,20 @@ core-hooks = { package = \"mycelium-core\", path = \"mycelium-core\", optional =
   if [[ $ok == 1 ]]; then echo "check-release-blockers --self-test: ok ($runs runs of the check)"; else exit 1; fi
 }
 
+# What 3.0.0 still lacks of the companions' one store. Empty: nothing.
+COMPANIONS_LEFT="the blackboard on the item ledger's store; the acceptance tests and the upgrade order of both"
+
 release=0
 root=""
 file=""
+whole_tree=1
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --self-test) self_test; exit 0 ;;
     --release) release=1 ;;
-    --root) root="${2:?--root needs a directory}"; shift ;;
-    *) file="$1" ;;
+    --root) root="${2:?--root needs a directory}"; whole_tree=0; shift ;;
+    --without-companions) whole_tree=0 ;;   # for the self-test: what else the tree reports
+    *) file="$1"; whole_tree=0 ;;
   esac
   shift
 done
@@ -472,6 +485,15 @@ for constant in CONSENT_GRADE_OID_IS_PROVISIONAL CA_GENERATION_OID_IS_PROVISIONA
     fi
   fi
 done
+
+if [[ $whole_tree == 1 ]]; then
+  left=$COMPANIONS_LEFT
+  if [[ -z "$left" && -e "$root/mycelium-blackboard/src/wal.rs" ]]; then left="the blackboard has a log of its own (mycelium-blackboard/src/wal.rs)"; fi
+  if [[ -n "$left" ]]; then
+    msg="release blocked: COMPANIONS_LEFT, two companions and one store (#1176, #1181): $left"
+    if [[ $release == 1 ]]; then echo "::error::$msg"; blocked=1; else echo "check-release-blockers: warning: $msg"; warned=1; fi
+  fi
+fi
 
 # THE RELEASE BUILDS: no release build enables a provisional OID path. An error in either mode, so a pull request that
 # adds one is red before a tag is ever pushed.

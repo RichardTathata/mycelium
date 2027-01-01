@@ -1,6 +1,6 @@
 //! The item ledger — **what a companion's store knows of its items, and how two stores become one**.
 //!
-//! **Not yet stable.** No companion uses it yet; until one does, its types may change in any release.
+//! **Not yet stable:** the tuple space stands on it, the blackboard not yet; until it does, these types may change in any release.
 //!
 //! `mycelium-tuple-space` and `mycelium-blackboard` each hold items on one primary and its mirrors. This module is the
 //! part they will share: the name of an item ([`ItemId`], [`ItemRef`]), what a store knows of it ([`Ledger`]), the pages by

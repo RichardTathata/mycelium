@@ -54,6 +54,7 @@ async fn a_tuple_put_through_a_raw_route_needs_tuple_write_as_the_spaces_own_rou
         if c.get(format!("{base}/health")).send().await.is_ok() { break; }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+    ts.take("none", Duration::ZERO).await.expect_err("and it serves from here on");
     let me = agent.node_id().to_string();
     let raw_put = |tok: &'static str| {
         c.post(format!("{base}/gateway/rpc/call")).bearer_auth(tok).json(&serde_json::json!({

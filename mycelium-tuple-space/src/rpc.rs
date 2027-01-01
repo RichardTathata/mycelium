@@ -1,146 +1,156 @@
-//! RPC wire encoding and primary-side handlers.
+//! What crosses between a caller and the primary: the requests, their answers, and who answers them.
 //!
 //! RPC kinds are namespaced per tuple space — `tuple.{ns}.put` etc. — so two
 //! `TupleSpace` instances with different namespaces can coexist on one agent
-//! without sharing a handler channel.
+//! without sharing a handler channel. What two stores say to each other goes by `tuple.{ns}.store`, and is not here.
 //!
 //! Payloads are compact binary (length-prefixed fields), not JSON: items can
-//! be tens of megabytes and the internal RPC path must stay zero-inflation.
-//! Base64/JSON appears only at the HTTP gateway boundary (Phase 4).
+//! be megabytes and the internal RPC path must stay zero-inflation.
+//! Base64/JSON appears only at the HTTP gateway boundary.
 
 use bytes::Bytes;
+use mycelium::NodeId;
+use mycelium::item_ledger::{ItemId, ItemRef};
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::store::{Record, TupleStore, decode_records};
-use crate::{TupleError, TupleSpace};
+use crate::queues::Item;
+use crate::{Miss, TupleError, TupleSpace};
 
 // ─── Status codes (first byte of every response) ────────────────────────────
 
-pub(crate) const ST_OK: u8 = 0;
-pub(crate) const ST_TIMEOUT: u8 = 1;
-pub(crate) const ST_BACKPRESSURE: u8 = 2;
-pub(crate) const ST_NOT_FOUND: u8 = 3;
-pub(crate) const ST_ERR: u8 = 4;
+const ST_OK: u8 = 0;
+const ST_TIMEOUT: u8 = 1;
+const ST_BACKPRESSURE: u8 = 2;
+const ST_NOT_FOUND: u8 = 3;
+/// And what it was, as text.
+const ST_ERR: u8 = 4;
+/// This node does not serve. Nothing was done. And the node that does, if it is known.
+const ST_MOVED: u8 = 5;
+/// Nothing was done: another change of the item is being written.
+const ST_BUSY: u8 = 6;
 
 pub(crate) fn rpc_kind(ns: &str, op: &str) -> Arc<str> {
     Arc::from(format!("tuple.{ns}.{op}"))
 }
 
-// ─── Request encoding (client side) ──────────────────────────────────────────
+// ─── Requests ────────────────────────────────────────────────────────────────
+// A name is `[u16 len][text]`, an item `[u128 id][u32 hop]`, and a payload the rest. Where there is a key, the operation says so.
 
-pub(crate) fn enc_put_req(stage: &str, payload: &Bytes) -> Bytes {
-    let mut buf = Vec::with_capacity(2 + stage.len() + payload.len());
-    buf.extend_from_slice(&(stage.len() as u16).to_le_bytes());
-    buf.extend_from_slice(stage.as_bytes());
-    buf.extend_from_slice(payload);
-    Bytes::from(buf)
+const AT_BYTES: usize = 20;
+
+fn put_name(buf: &mut Vec<u8>, name: &str) {
+    buf.extend_from_slice(&(name.len() as u16).to_le_bytes());
+    buf.extend_from_slice(name.as_bytes());
 }
 
-pub(crate) fn enc_take_req(stage: &str, timeout: Duration) -> Bytes {
-    let mut buf = Vec::with_capacity(10 + stage.len());
-    buf.extend_from_slice(&(stage.len() as u16).to_le_bytes());
-    buf.extend_from_slice(stage.as_bytes());
+fn put_at(buf: &mut Vec<u8>, at: ItemRef) {
+    buf.extend_from_slice(&at.id.to_u128().to_le_bytes());
+    buf.extend_from_slice(&at.hop.to_le_bytes());
+}
+
+fn names(stage: &str, key: Option<&str>, more: usize) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(4 + stage.len() + key.map_or(0, str::len) + more);
+    put_name(&mut buf, stage);
+    if let Some(key) = key {
+        put_name(&mut buf, key);
+    }
+    buf
+}
+
+pub(crate) fn enc_put_req(stage: &str, key: Option<&str>, payload: &Bytes) -> Bytes {
+    let mut buf = names(stage, key, payload.len());
+    buf.extend_from_slice(payload);
+    buf.into()
+}
+
+pub(crate) fn enc_take_req(stage: &str, key: Option<&str>, timeout: Duration) -> Bytes {
+    let mut buf = names(stage, key, 8);
     buf.extend_from_slice(&(timeout.as_millis() as u64).to_le_bytes());
-    Bytes::from(buf)
+    buf.into()
 }
 
-pub(crate) fn enc_complete_req(id: u64, next_stage: &str, payload: &Bytes) -> Bytes {
-    let mut buf = Vec::with_capacity(10 + next_stage.len() + payload.len());
-    buf.extend_from_slice(&id.to_le_bytes());
-    buf.extend_from_slice(&(next_stage.len() as u16).to_le_bytes());
-    buf.extend_from_slice(next_stage.as_bytes());
+pub(crate) fn enc_complete_req(id: ItemRef, next_stage: &str, key: Option<&str>, payload: &Bytes) -> Bytes {
+    let mut buf = Vec::with_capacity(AT_BYTES + 4 + next_stage.len() + key.map_or(0, str::len) + payload.len());
+    put_at(&mut buf, id);
+    put_name(&mut buf, next_stage);
+    if let Some(key) = key {
+        put_name(&mut buf, key);
+    }
     buf.extend_from_slice(payload);
-    Bytes::from(buf)
+    buf.into()
 }
 
-pub(crate) fn enc_ack_req(id: u64) -> Bytes {
-    Bytes::copy_from_slice(&id.to_le_bytes())
-}
-
-// ─── Keyed (M13 / WS-G) request encoding ─────────────────────────────────────
-// Wire shape reuses the `[u16 len][str]` stage prefix for both stage and key.
-
-pub(crate) fn enc_put_keyed_req(stage: &str, key: &str, payload: &Bytes) -> Bytes {
-    let mut buf = Vec::with_capacity(4 + stage.len() + key.len() + payload.len());
-    buf.extend_from_slice(&(stage.len() as u16).to_le_bytes());
-    buf.extend_from_slice(stage.as_bytes());
-    buf.extend_from_slice(&(key.len() as u16).to_le_bytes());
-    buf.extend_from_slice(key.as_bytes());
-    buf.extend_from_slice(payload);
-    Bytes::from(buf)
-}
-
-pub(crate) fn enc_take_by_key_req(stage: &str, key: &str, timeout: Duration) -> Bytes {
-    let mut buf = Vec::with_capacity(12 + stage.len() + key.len());
-    buf.extend_from_slice(&(stage.len() as u16).to_le_bytes());
-    buf.extend_from_slice(stage.as_bytes());
-    buf.extend_from_slice(&(key.len() as u16).to_le_bytes());
-    buf.extend_from_slice(key.as_bytes());
-    buf.extend_from_slice(&(timeout.as_millis() as u64).to_le_bytes());
-    Bytes::from(buf)
-}
-
-pub(crate) fn enc_complete_keyed_req(id: u64, next_stage: &str, key: &str, payload: &Bytes) -> Bytes {
-    let mut buf = Vec::with_capacity(12 + next_stage.len() + key.len() + payload.len());
-    buf.extend_from_slice(&id.to_le_bytes());
-    buf.extend_from_slice(&(next_stage.len() as u16).to_le_bytes());
-    buf.extend_from_slice(next_stage.as_bytes());
-    buf.extend_from_slice(&(key.len() as u16).to_le_bytes());
-    buf.extend_from_slice(key.as_bytes());
-    buf.extend_from_slice(payload);
-    Bytes::from(buf)
+pub(crate) fn enc_ack_req(id: ItemRef) -> Bytes {
+    let mut buf = Vec::with_capacity(AT_BYTES);
+    put_at(&mut buf, id);
+    buf.into()
 }
 
 pub(crate) fn enc_depth_req(stage: Option<&str>) -> Bytes {
-    let s = stage.unwrap_or("");
-    let mut buf = Vec::with_capacity(2 + s.len());
-    buf.extend_from_slice(&(s.len() as u16).to_le_bytes());
-    buf.extend_from_slice(s.as_bytes());
-    Bytes::from(buf)
+    names(stage.unwrap_or_default(), None, 0).into()
 }
 
-// ─── Response decoding (client side) ─────────────────────────────────────────
+fn take_name(p: &mut Bytes) -> Option<Arc<str>> {
+    let len = usize::from(u16::from_le_bytes(*p.first_chunk()?));
+    let name = std::str::from_utf8(p.get(2..2 + len)?).ok()?.into();
+    *p = p.slice(2 + len..);
+    Some(name)
+}
 
-/// `[status][u64 id]` → item id.
-pub(crate) fn dec_id_resp(resp: &Bytes) -> Result<u64, TupleError> {
+fn take_at(p: &mut Bytes) -> Option<ItemRef> {
+    let id = ItemId::from_u128(u128::from_le_bytes(*p.first_chunk()?))?;
+    let hop = u32::from_le_bytes(p.get(16..AT_BYTES)?.try_into().ok()?);
+    *p = p.slice(AT_BYTES..);
+    Some(ItemRef { id, hop })
+}
+
+/// The stage, the key where the operation has one, and what follows.
+fn read_names(mut p: Bytes, keyed: bool) -> Option<(Arc<str>, Option<Arc<str>>, Bytes)> {
+    let stage = take_name(&mut p)?;
+    let key = if keyed { Some(take_name(&mut p)?) } else { None };
+    Some((stage, key, p))
+}
+
+/// The stage a take or keyed take request names, for the take door's resource (adopter-surface Y11): a raw gateway
+/// call of the kind is decided on `tuple:{ns}/{stage}`, as the take door is. `None` for a payload that is not a take.
+pub(crate) fn stage_of(p: &[u8]) -> Option<Arc<str>> {
+    take_name(&mut Bytes::copy_from_slice(p))
+}
+
+// ─── Answers ─────────────────────────────────────────────────────────────────
+
+/// `[status][item]`
+pub(crate) fn dec_id_resp(resp: &Bytes) -> Result<ItemRef, Miss> {
     match status_of(resp)? {
-        ST_OK => {
-            let b: [u8; 8] = resp
-                .get(1..9)
-                .and_then(|s| s.try_into().ok())
-                .ok_or_else(|| malformed("id response"))?;
-            Ok(u64::from_le_bytes(b))
-        }
-        other => Err(status_err(other, resp)),
+        ST_OK => take_at(&mut resp.slice(1..)).ok_or_else(|| malformed("id response").into()),
+        other => Err(missed(other, resp)),
     }
 }
 
-/// `[status][u64 id][payload…]` → `(id, payload)`.
-pub(crate) fn dec_take_resp(resp: &Bytes) -> Result<(u64, Bytes), TupleError> {
+/// `[status][item][payload…]`
+pub(crate) fn dec_take_resp(resp: &Bytes) -> Result<(ItemRef, Bytes), Miss> {
     match status_of(resp)? {
         ST_OK => {
-            let b: [u8; 8] = resp
-                .get(1..9)
-                .and_then(|s| s.try_into().ok())
-                .ok_or_else(|| malformed("take response"))?;
-            Ok((u64::from_le_bytes(b), resp.slice(9..)))
+            let mut rest = resp.slice(1..);
+            let at = take_at(&mut rest).ok_or_else(|| malformed("take response"))?;
+            Ok((at, rest))
         }
-        other => Err(status_err(other, resp)),
+        other => Err(missed(other, resp)),
     }
 }
 
-pub(crate) fn dec_unit_resp(resp: &Bytes) -> Result<(), TupleError> {
+pub(crate) fn dec_unit_resp(resp: &Bytes) -> Result<(), Miss> {
     match status_of(resp)? {
         ST_OK => Ok(()),
-        other => Err(status_err(other, resp)),
+        other => Err(missed(other, resp)),
     }
 }
 
 /// `[status][u32 count] × ([u16 len][stage][u32 depth][u32 waiters][u32 inflight])`
-pub(crate) fn dec_depth_resp(resp: &Bytes) -> Result<Vec<crate::TupleDepth>, TupleError> {
+pub(crate) fn dec_depth_resp(resp: &Bytes) -> Result<Vec<crate::TupleDepth>, Miss> {
     if status_of(resp)? != ST_OK {
-        return Err(status_err(resp[0], resp));
+        return Err(missed(resp[0], resp));
     }
     let mut out = Vec::new();
     let data = &resp[1..];
@@ -188,18 +198,18 @@ fn status_of(resp: &Bytes) -> Result<u8, TupleError> {
     resp.first().copied().ok_or_else(|| malformed("empty response"))
 }
 
-fn status_err(status: u8, resp: &Bytes) -> TupleError {
+fn missed(status: u8, resp: &Bytes) -> Miss {
+    let text = || std::str::from_utf8(&resp[1..]).unwrap_or_default();
     match status {
-        ST_TIMEOUT => TupleError::Timeout,
-        ST_NOT_FOUND => TupleError::NotFound,
+        ST_MOVED => Miss::Moved(text().parse::<NodeId>().ok()),
+        ST_BUSY => Miss::Busy,
+        ST_TIMEOUT => TupleError::Timeout.into(),
+        ST_NOT_FOUND => TupleError::NotFound.into(),
         ST_BACKPRESSURE => {
-            let retry = resp
-                .get(1..9)
-                .and_then(|s| <[u8; 8]>::try_from(s).ok())
-                .map_or(500, u64::from_le_bytes);
-            TupleError::Backpressure { retry_after_ms: retry }
+            let retry_after_ms = resp.get(1..9).and_then(|s| <[u8; 8]>::try_from(s).ok()).map_or(500, u64::from_le_bytes);
+            TupleError::Backpressure { retry_after_ms }.into()
         }
-        _ => TupleError::Rpc("primary returned error status".into()),
+        _ => TupleError::Rpc(format!("the primary answered with an error: {}", text())).into(),
     }
 }
 
@@ -207,431 +217,126 @@ fn malformed(what: &str) -> TupleError {
     TupleError::Rpc(format!("malformed {what}"))
 }
 
-// ─── Replication / replay wire ───────────────────────────────────────────────
-
-/// One replicated record, encoded with the WAL framing (single source of
-/// truth for both the log format and the replication wire).
-pub(crate) fn enc_record(rec: &Record) -> Bytes {
-    let mut buf = Vec::with_capacity(64);
-    rec.encode(&mut buf);
-    Bytes::from(buf)
-}
-
-pub(crate) struct WalChunk {
-    pub epoch: u64,
-    pub done: bool,
-    pub next_offset: u64,
-    pub raw: Bytes,
-}
-
-/// `[u64 epoch][u64 from][u32 max_entries][u32 max_bytes]`
-pub(crate) fn enc_wal_replay_req(
-    epoch: u64,
-    from: u64,
-    max_entries: usize,
-    max_bytes: usize,
-) -> Bytes {
-    let mut buf = Vec::with_capacity(24);
-    buf.extend_from_slice(&epoch.to_le_bytes());
-    buf.extend_from_slice(&from.to_le_bytes());
-    buf.extend_from_slice(&(max_entries as u32).to_le_bytes());
-    buf.extend_from_slice(&(max_bytes as u32).to_le_bytes());
-    Bytes::from(buf)
-}
-
-/// `[ST_OK][u64 epoch][u8 done][u64 next_offset][raw records…]`
-pub(crate) fn dec_wal_replay_resp(resp: &Bytes) -> Result<WalChunk, TupleError> {
-    if status_of(resp)? != ST_OK {
-        return Err(status_err(resp[0], resp));
+fn item_resp(done: Result<(ItemRef, Bytes), Miss>) -> Vec<u8> {
+    match done {
+        Ok((at, payload)) => {
+            let mut buf = Vec::with_capacity(1 + AT_BYTES + payload.len());
+            buf.push(ST_OK);
+            put_at(&mut buf, at);
+            buf.extend_from_slice(&payload);
+            buf
+        }
+        Err(e) => miss_resp(e),
     }
-    let epoch = u64::from_le_bytes(
-        resp.get(1..9)
-            .and_then(|s| s.try_into().ok())
-            .ok_or_else(|| malformed("replay epoch"))?,
-    );
-    let done = *resp.get(9).ok_or_else(|| malformed("replay done flag"))? == 1;
-    let next_offset = u64::from_le_bytes(
-        resp.get(10..18)
-            .and_then(|s| s.try_into().ok())
-            .ok_or_else(|| malformed("replay offset"))?,
-    );
-    Ok(WalChunk {
-        epoch,
-        done,
-        next_offset,
-        raw: resp.slice(18..),
-    })
 }
 
-// ─── Primary-side handlers ───────────────────────────────────────────────────
+fn miss_resp(e: Miss) -> Vec<u8> {
+    let with = |status: u8, rest: &[u8]| [&[status], rest].concat();
+    match e {
+        Miss::Moved(node) => with(ST_MOVED, node.map(|n| n.to_string()).unwrap_or_default().as_bytes()),
+        Miss::Busy => vec![ST_BUSY],
+        Miss::Error(TupleError::Backpressure { retry_after_ms }) => with(ST_BACKPRESSURE, &retry_after_ms.to_le_bytes()),
+        Miss::Error(TupleError::NotFound) => vec![ST_NOT_FOUND],
+        Miss::Error(TupleError::Timeout) => vec![ST_TIMEOUT],
+        Miss::Error(e) => with(ST_ERR, e.to_string().as_bytes()),
+    }
+}
+
+fn depth_resp(depths: &[crate::TupleDepth]) -> Vec<u8> {
+    let mut buf = vec![ST_OK];
+    buf.extend_from_slice(&(depths.len() as u32).to_le_bytes());
+    for d in depths {
+        put_name(&mut buf, &d.stage);
+        for n in [d.depth, d.waiters, d.inflight] {
+            buf.extend_from_slice(&n.to_le_bytes());
+        }
+    }
+    buf
+}
+
+// ─── The primary's side ──────────────────────────────────────────────────────
 
 /// Upper bound on a single parked take. Workers needing longer should re-call;
 /// this keeps a forgotten handler task from parking forever.
 const MAX_TAKE_PARK: Duration = Duration::from_secs(600);
 
-/// Registers the six primary RPC handlers (put/take/complete/ack/depth/
-/// wal_replay) and returns their task handles. Handlers exit when the agent
-/// shuts down (`rpc_rx` yields `None`).
-pub(crate) fn spawn_primary_handlers(
-    ts: &Arc<TupleSpace>,
-) -> Vec<tokio::task::JoinHandle<()>> {
-    let ns = &ts.cfg().namespace;
-    let mut handles = Vec::with_capacity(9);
-
-    // put — fast, handled inline.
-    {
-        let me = Arc::clone(ts);
-        let mut rx = ts.agent().service().rpc_rx(rpc_kind(ns, "put"));
+/// What a node with a store answers. On one that does not serve, where to go instead. Each ends when the agent shuts down.
+pub(crate) fn spawn_handlers(ts: &Arc<TupleSpace>) -> Vec<tokio::task::JoinHandle<()>> {
+    let ns = ts.namespace();
+    // Each name is written out in its call, where the raw-route test reads it.
+    let changes = [(rpc_kind(ns, "put"), "put"), (rpc_kind(ns, "put_keyed"), "put_keyed"), (rpc_kind(ns, "complete"), "complete"), (rpc_kind(ns, "complete_keyed"), "complete_keyed"), (rpc_kind(ns, "ack"), "ack"), (rpc_kind(ns, "depth"), "depth"), (rpc_kind(ns, "reach"), "reach")];
+    let takes = [(rpc_kind(ns, "take"), false), (rpc_kind(ns, "take_by_key"), true)];
+    let mut handles = Vec::new();
+    for (kind, op) in changes {
+        let (me, mut rx) = (Arc::clone(ts), ts.agent().service().rpc_rx(kind));
+        // One at a time: the order of one producer's puts is the order in the lane.
         handles.push(tokio::spawn(async move {
             while let Some(req) = rx.recv().await {
-                let p = req.payload();
-                let reply = match parse_stage_prefix(&p) {
-                    Some((stage, rest)) => match me.serve_put(&stage, rest) {
-                        Ok(id) => ok_id(id),
-                        Err(e) => err_resp(&e),
-                    },
-                    None => vec![ST_ERR],
-                };
+                let reply = answer(&me, op, req.payload());
                 me.agent().service().rpc_respond(&req, Bytes::from(reply));
             }
         }));
     }
-
-    // take — parks; one task per request so a parked take never blocks the
-    // handler loop.
-    {
-        let me = Arc::clone(ts);
-        let mut rx = ts.agent().service().rpc_rx(rpc_kind(ns, "take"));
+    for (kind, keyed) in takes {
+        let (me, mut rx) = (Arc::clone(ts), ts.agent().service().rpc_rx(kind));
+        // A take parks: a task for each.
         handles.push(tokio::spawn(async move {
             while let Some(req) = rx.recv().await {
-                let me2 = Arc::clone(&me);
+                let me = Arc::clone(&me);
                 tokio::spawn(async move {
-                    let p = req.payload();
-                    let reply = match parse_take_req(&p) {
-                        Some((stage, timeout)) => {
-                            let timeout = timeout.min(MAX_TAKE_PARK);
-                            match me2.serve_take(&stage, timeout, req.sender()).await {
-                                Ok((id, payload)) => {
-                                    let mut buf =
-                                        Vec::with_capacity(9 + payload.len());
-                                    buf.push(ST_OK);
-                                    buf.extend_from_slice(&id.to_le_bytes());
-                                    buf.extend_from_slice(&payload);
-                                    buf
-                                }
-                                Err(TupleError::Timeout) => vec![ST_TIMEOUT],
-                                Err(e) => err_resp(&e),
-                            }
+                    let reply = match read_names(req.payload(), keyed) {
+                        Some((stage, key, rest)) if rest.len() == 8 => {
+                            let park = Duration::from_millis(u64::from_le_bytes(rest[..8].try_into().unwrap_or_default())).min(MAX_TAKE_PARK);
+                            item_resp(match me.local() {
+                                Some(local) => me.serve_take(&local, &stage, key.as_deref(), park, req.sender()).await,
+                                None => Err(Miss::Moved(None)),
+                            })
                         }
-                        None => vec![ST_ERR],
+                        _ => miss_resp(malformed("request").into()),
                     };
-                    me2.agent().service().rpc_respond(&req, Bytes::from(reply));
+                    me.agent().service().rpc_respond(&req, Bytes::from(reply));
                 });
             }
         }));
     }
-
-    // complete — atomic ack + advance, inline.
-    {
-        let me = Arc::clone(ts);
-        let mut rx = ts.agent().service().rpc_rx(rpc_kind(ns, "complete"));
-        handles.push(tokio::spawn(async move {
-            while let Some(req) = rx.recv().await {
-                let p = req.payload();
-                let reply = match parse_complete_req(&p) {
-                    Some((id, stage, rest)) => match me.serve_complete(id, &stage, rest)
-                    {
-                        Ok(new_id) => ok_id(new_id),
-                        Err(e) => err_resp(&e),
-                    },
-                    None => vec![ST_ERR],
-                };
-                me.agent().service().rpc_respond(&req, Bytes::from(reply));
-            }
-        }));
-    }
-
-    // put_keyed (M13) — inline.
-    {
-        let me = Arc::clone(ts);
-        let mut rx = ts.agent().service().rpc_rx(rpc_kind(ns, "put_keyed"));
-        handles.push(tokio::spawn(async move {
-            while let Some(req) = rx.recv().await {
-                let p = req.payload();
-                let reply = match parse_put_keyed_req(&p) {
-                    Some((stage, key, payload)) => match me.serve_put_keyed(&stage, key, payload) {
-                        Ok(id) => ok_id(id),
-                        Err(e) => err_resp(&e),
-                    },
-                    None => vec![ST_ERR],
-                };
-                me.agent().service().rpc_respond(&req, Bytes::from(reply));
-            }
-        }));
-    }
-
-    // take_by_key (M13) — parks; one task per request like `take`.
-    {
-        let me = Arc::clone(ts);
-        let mut rx = ts.agent().service().rpc_rx(rpc_kind(ns, "take_by_key"));
-        handles.push(tokio::spawn(async move {
-            while let Some(req) = rx.recv().await {
-                let me2 = Arc::clone(&me);
-                tokio::spawn(async move {
-                    let p = req.payload();
-                    let reply = match parse_take_by_key_req(&p) {
-                        Some((stage, key, timeout)) => {
-                            let timeout = timeout.min(MAX_TAKE_PARK);
-                            match me2.serve_take_by_key(&stage, &key, timeout, req.sender()).await {
-                                Ok((id, payload)) => {
-                                    let mut buf = Vec::with_capacity(9 + payload.len());
-                                    buf.push(ST_OK);
-                                    buf.extend_from_slice(&id.to_le_bytes());
-                                    buf.extend_from_slice(&payload);
-                                    buf
-                                }
-                                Err(TupleError::Timeout) => vec![ST_TIMEOUT],
-                                Err(e) => err_resp(&e),
-                            }
-                        }
-                        None => vec![ST_ERR],
-                    };
-                    me2.agent().service().rpc_respond(&req, Bytes::from(reply));
-                });
-            }
-        }));
-    }
-
-    // complete_keyed (M13) — atomic ack + keyed advance, inline.
-    {
-        let me = Arc::clone(ts);
-        let mut rx = ts.agent().service().rpc_rx(rpc_kind(ns, "complete_keyed"));
-        handles.push(tokio::spawn(async move {
-            while let Some(req) = rx.recv().await {
-                let p = req.payload();
-                let reply = match parse_complete_keyed_req(&p) {
-                    Some((id, stage, key, payload)) => match me.serve_complete_keyed(id, &stage, key, payload) {
-                        Ok(new_id) => ok_id(new_id),
-                        Err(e) => err_resp(&e),
-                    },
-                    None => vec![ST_ERR],
-                };
-                me.agent().service().rpc_respond(&req, Bytes::from(reply));
-            }
-        }));
-    }
-
-    // ack — terminal, inline.
-    {
-        let me = Arc::clone(ts);
-        let mut rx = ts.agent().service().rpc_rx(rpc_kind(ns, "ack"));
-        handles.push(tokio::spawn(async move {
-            while let Some(req) = rx.recv().await {
-                let p = req.payload();
-                let reply = match p.get(..8).and_then(|s| <[u8; 8]>::try_from(s).ok()) {
-                    Some(b) => match me.serve_ack(u64::from_le_bytes(b)) {
-                        Ok(()) => vec![ST_OK],
-                        Err(e) => err_resp(&e),
-                    },
-                    None => vec![ST_ERR],
-                };
-                me.agent().service().rpc_respond(&req, Bytes::from(reply));
-            }
-        }));
-    }
-
-    // depth — read-only snapshot, inline.
-    {
-        let me = Arc::clone(ts);
-        let mut rx = ts.agent().service().rpc_rx(rpc_kind(ns, "depth"));
-        handles.push(tokio::spawn(async move {
-            while let Some(req) = rx.recv().await {
-                let p = req.payload();
-                let reply = match (parse_stage_prefix(&p), me.store()) {
-                    (Some((stage, _)), Some(store)) => {
-                        let filter =
-                            if stage.is_empty() { None } else { Some(stage.as_ref()) };
-                        enc_depth_resp_from_store(&store, filter)
-                    }
-                    _ => vec![ST_ERR],
-                };
-                me.agent().service().rpc_respond(&req, Bytes::from(reply));
-            }
-        }));
-    }
-
-    // wal_replay — paginated catch-up; the secondary drives the loop.
-    {
-        let me = Arc::clone(ts);
-        let mut rx = ts.agent().service().rpc_rx(rpc_kind(ns, "wal_replay"));
-        handles.push(tokio::spawn(async move {
-            while let Some(req) = rx.recv().await {
-                let p = req.payload();
-                let reply = match (parse_wal_replay_req(&p), me.store()) {
-                    (Some((epoch, from, max_e, max_b)), Some(store)) => {
-                        me.note_joining(req.sender());
-                        // The mirror's bounds, never past this node's own (#1180), and never no entry at all.
-                        let (max_e, max_b) = (max_e.max(1), max_b.min(crate::store::SYNC_CHUNK_BYTES));
-                        let chunk = match store.wal_read_chunk(epoch, from, max_e, max_b) {
-                            // Transient store: no WAL history to page — serve a *state*
-                            // chunk instead (a joiner needs live items, not history; the
-                            // succession-chain test found the old done-empty reply silently
-                            // left late secondaries with a partial mirror). Offsets are
-                            // id-cursors here; the epoch of a transient store is always 0,
-                            // matching wal_position(), so the driver's epoch check holds.
-                            Ok(None) => Ok(store.state_chunk(from, max_e, max_b)),
-                            Ok(Some(c)) => Ok(c),
-                            Err(e) => Err(e),
-                        };
-                        match chunk {
-                            Ok(c) => {
-                                me.note_oversized(&c.oversized);
-                                enc_wal_replay_ok(c.epoch, c.done, c.next_offset, &c.raw)
-                            }
-                            Err(e) => {
-                                tracing::error!(ns = %me.cfg().namespace, error = %e, "tuple-space: the log could not be read for a mirror's sync");
-                                vec![ST_ERR]
-                            }
-                        }
-                    }
-                    _ => vec![ST_ERR],
-                };
-                me.agent().service().rpc_respond(&req, Bytes::from(reply));
-            }
-        }));
-    }
-
     handles
 }
 
-/// Registers the mirror's `replicate` handler: applies records shipped by
-/// the live primary into the local mirror store.
-pub(crate) fn spawn_mirror_handlers(
-    ts: &Arc<TupleSpace>,
-) -> Vec<tokio::task::JoinHandle<()>> {
-    let ns = &ts.cfg().namespace;
-    let me = Arc::clone(ts);
-    let mut rx = ts.agent().service().rpc_rx(rpc_kind(ns, "replicate"));
-    vec![tokio::spawn(async move {
-        while let Some(req) = rx.recv().await {
-            let p = req.payload();
-            let applied = me.apply_records(&decode_records(&p));
-            me.agent()
-                .service()
-                .rpc_respond(&req, Bytes::from_static(if applied { &[ST_OK] } else { &[ST_ERR] }));
-        }
-    })]
-}
-
-fn enc_wal_replay_ok(epoch: u64, done: bool, next: u64, raw: &[u8]) -> Vec<u8> {
-    let mut buf = Vec::with_capacity(18 + raw.len());
-    buf.push(ST_OK);
-    buf.extend_from_slice(&epoch.to_le_bytes());
-    buf.push(u8::from(done));
-    buf.extend_from_slice(&next.to_le_bytes());
-    buf.extend_from_slice(raw);
-    buf
-}
-
-fn parse_wal_replay_req(p: &Bytes) -> Option<(u64, u64, usize, usize)> {
-    let epoch = u64::from_le_bytes(p.get(..8)?.try_into().ok()?);
-    let from = u64::from_le_bytes(p.get(8..16)?.try_into().ok()?);
-    let max_e = u32::from_le_bytes(p.get(16..20)?.try_into().ok()?) as usize;
-    let max_b = u32::from_le_bytes(p.get(20..24)?.try_into().ok()?) as usize;
-    Some((epoch, from, max_e, max_b))
-}
-
-pub(crate) fn enc_depth_resp_from_store(
-    store: &TupleStore,
-    stage: Option<&str>,
-) -> Vec<u8> {
-    let depths = store.depth(stage);
-    let by_stage = store.inflight_by_stage();
-    let mut buf = vec![ST_OK];
-    buf.extend_from_slice(&(depths.len() as u32).to_le_bytes());
-    for d in &depths {
-        buf.extend_from_slice(&(d.stage.len() as u16).to_le_bytes());
-        buf.extend_from_slice(d.stage.as_bytes());
-        buf.extend_from_slice(&d.depth.to_le_bytes());
-        buf.extend_from_slice(&d.waiters.to_le_bytes());
-        let inflight = by_stage.get(d.stage.as_ref()).copied().unwrap_or(0);
-        buf.extend_from_slice(&inflight.to_le_bytes());
-    }
-    buf
-}
-
-fn ok_id(id: u64) -> Vec<u8> {
-    let mut buf = Vec::with_capacity(9);
-    buf.push(ST_OK);
-    buf.extend_from_slice(&id.to_le_bytes());
-    buf
-}
-
-fn err_resp(e: &TupleError) -> Vec<u8> {
-    match e {
-        TupleError::Backpressure { retry_after_ms } => {
-            let mut buf = vec![ST_BACKPRESSURE];
-            buf.extend_from_slice(&retry_after_ms.to_le_bytes());
-            buf
-        }
-        TupleError::NotFound => vec![ST_NOT_FOUND],
-        TupleError::Timeout => vec![ST_TIMEOUT],
-        _ => vec![ST_ERR],
-    }
-}
-
-/// `[u16 stage_len][stage][rest…]` → `(stage, rest)`.
-/// The stage a take or keyed take request names, for the take door's resource (adopter-surface Y11): a raw gateway
-/// call of the kind is decided on `tuple:{ns}/{stage}`, as the take door is. `None` for a payload that is not a take.
-pub(crate) fn stage_of(p: &[u8]) -> Option<Arc<str>> {
-    parse_stage_prefix(&Bytes::copy_from_slice(p)).map(|(stage, _)| stage)
-}
-
-fn parse_stage_prefix(p: &Bytes) -> Option<(Arc<str>, Bytes)> {
-    let len = u16::from_le_bytes(p.get(..2)?.try_into().ok()?) as usize;
-    let stage = std::str::from_utf8(p.get(2..2 + len)?).ok()?;
-    Some((Arc::from(stage), p.slice(2 + len..)))
-}
-
-fn parse_take_req(p: &Bytes) -> Option<(Arc<str>, Duration)> {
-    let (stage, rest) = parse_stage_prefix(p)?;
-    let ms = u64::from_le_bytes(rest.get(..8)?.try_into().ok()?);
-    Some((stage, Duration::from_millis(ms)))
-}
-
-fn parse_complete_req(p: &Bytes) -> Option<(u64, Arc<str>, Bytes)> {
-    let id = u64::from_le_bytes(p.get(..8)?.try_into().ok()?);
-    let rest = p.slice(8..);
-    let (stage, payload) = parse_stage_prefix(&rest)?;
-    Some((id, stage, payload))
-}
-
-// Keyed (M13 / WS-G) — reuse the stage prefix for both stage and key.
-fn parse_put_keyed_req(p: &Bytes) -> Option<(Arc<str>, Arc<str>, Bytes)> {
-    let (stage, rest) = parse_stage_prefix(p)?;
-    let (key, payload) = parse_stage_prefix(&rest)?;
-    Some((stage, key, payload))
-}
-fn parse_take_by_key_req(p: &Bytes) -> Option<(Arc<str>, Arc<str>, Duration)> {
-    let (stage, rest) = parse_stage_prefix(p)?;
-    let (key, rest2) = parse_stage_prefix(&rest)?;
-    let ms = u64::from_le_bytes(rest2.get(..8)?.try_into().ok()?);
-    Some((stage, key, Duration::from_millis(ms)))
-}
-fn parse_complete_keyed_req(p: &Bytes) -> Option<(u64, Arc<str>, Arc<str>, Bytes)> {
-    let id = u64::from_le_bytes(p.get(..8)?.try_into().ok()?);
-    let rest = p.slice(8..);
-    let (stage, rest2) = parse_stage_prefix(&rest)?;
-    let (key, payload) = parse_stage_prefix(&rest2)?;
-    Some((id, stage, key, payload))
+fn answer(ts: &TupleSpace, op: &str, mut p: Bytes) -> Vec<u8> {
+    let Some(local) = ts.local() else { return miss_resp(Miss::Moved(None)) };
+    let done = (|| {
+        Some(match op {
+            "put" | "put_keyed" => {
+                let (stage, key, payload) = read_names(p, op == "put_keyed")?;
+                item_resp(ts.serve_put(&local, Item::new(&stage, key.as_deref(), payload)).map(|at| (at, Bytes::new())))
+            }
+            "complete" | "complete_keyed" => {
+                let at = take_at(&mut p)?;
+                let (stage, key, payload) = read_names(p, op == "complete_keyed")?;
+                item_resp(ts.serve_complete(&local, at, Item::new(&stage, key.as_deref(), payload)).map(|at| (at, Bytes::new())))
+            }
+            "ack" => {
+                let at = take_at(&mut p).filter(|_| p.is_empty())?;
+                ts.serve_ack(&local, at).map_or_else(miss_resp, |()| vec![ST_OK])
+            }
+            "reach" => vec![ST_OK],
+            _ => {
+                let stage = take_name(&mut p)?;
+                match ts.open_depth(&local, Some(&*stage).filter(|s| !s.is_empty())) {
+                    Ok(depths) => depth_resp(&depths),
+                    Err(e) => miss_resp(e),
+                }
+            }
+        })
+    })();
+    done.unwrap_or_else(|| miss_resp(malformed("request").into()))
 }
 
 /// External review 2026-10-31, F1 (plan row R1): every operation this space serves as an RPC kind is mapped by the
 /// gateway's raw-route gate (`mycelium::companion_kind_scope`) to the scope the space's own route requires. The
 /// operations are read from this crate's source — the literal in each `rpc_kind(…, "op")` call, which every
 /// `rpc_rx` registration and `rpc_call` here carries — rather than listed a second time, so a verb registered or
-/// called here is checked against the table without anyone remembering to. Which verbs are reads (`depth`, and
-/// `wal_replay`, the replica-sync read that pages the space's items) is this test's own statement, matching the
+/// called here is checked against the table without anyone remembering to. Which verbs are reads (`depth`) is this test's own statement, matching the
 /// space's route table in `http.rs`; a new read verb needs adding here and in the core table both. Doc-comment lines
 /// are skipped so the scan reads code, not prose (#714's review, round 2).
 #[cfg(test)]
@@ -650,16 +355,23 @@ mod raw_route_scope_tests {
             .collect()
     }
 
+    /// The operations that this crate calls: `self.call(node, "op", …)`, and where a key decides, the two in the line before.
+    fn ops_called(src: &str) -> Vec<String> {
+        let quoted = |s: &str| s.split('"').skip(1).step_by(2).map(String::from).collect::<Vec<_>>();
+        src.lines().filter(|l| l.contains("self.call(node, \"") || l.contains("let op = if")).flat_map(quoted).collect()
+    }
+
     #[test]
     fn every_served_operation_maps_to_the_spaces_own_scope() {
         let mut ops = ops_in(include_str!("rpc.rs"));
         ops.extend(ops_in(include_str!("lib.rs")));
+        ops.extend(ops_called(include_str!("lib.rs")));
         ops.sort();
         ops.dedup();
-        assert!(ops.len() >= 10, "the scan found too few operations: {ops:?}");
+        assert!(ops.len() >= 8, "the scan found too few operations: {ops:?}");
         for op in &ops {
             let kind = super::rpc_kind("ns", op);
-            let expected = if matches!(op.as_str(), "depth" | "wal_replay") { "tuple:read" } else { "tuple:write" };
+            let expected = if matches!(op.as_str(), "depth" | "reach") { "tuple:read" } else { "tuple:write" };
             assert_eq!(mycelium::companion_kind_scope(&kind), Some(expected), "{kind}");
         }
     }

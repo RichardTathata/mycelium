@@ -167,14 +167,14 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **`mycelium::item_ledger`** (2026-12-26, #1176, #1181): the part that the tuple space's and the blackboard's stores will
   share. An item's id is 128 bits, a string in JSON, and stays the same for the item's whole life; its *hop* counts its
-  advances. A store keeps one value for each id, and two stores merge by taking the larger one, in bounded pages. **Neither
-  companion uses it yet**, so no behaviour changes, and its types are not yet stable.
+  advances. A store keeps one value for each id, and two stores merge by taking the larger one, in bounded pages. **The tuple space
+  stands on it** (below); its types are not yet stable.
 
 - **`item_ledger::Store` and its log** (2026-12-26, #1176, #1181): one log for both companions. Every record has a
   checksum of its content, its length and its place, and a mark says how far the disk was synced. So what a crash leaves is
   cut and reported, and a damaged file is noticed, kept aside and read as far as it can be, with the history reported as
   incomplete. A change that cannot be written is refused and not held. A log of another fleet, of another store or of 2.x is
-  refused by name. The log is rewritten while changes go on. Not used by a companion yet.
+  refused by name. The log is rewritten while changes go on.
 
 - **`item_ledger::role`** (2026-12-26, #1176, #1181): who serves a companion's namespace, as a state machine without a clock or a
   network. Two primaries become one without an item being lost or going out of service, an empty store fills from its
@@ -187,7 +187,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   that is stopped hands over to its mirror in a few messages; one that dies is replaced after its advertisement has lapsed,
   in 13 s at the default look of 3 s, up to some 20 s on a busy machine. One whose disk is full gives the role to a mirror that
   has room. One that was stalled asks its mirrors before it hands out again. A second driver of one store on a node is
-  refused (`StartError::Runs`). Neither companion uses it yet.
+  refused (`StartError::Runs`).
 
 - **The detector of a coordinator that nobody declared counts a store that serves** (2026-12-27): `role_concentration_pct`
   reads the state in a `{name}.store` advertisement, and counts no mirror.
@@ -195,6 +195,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **`cross_group_propose_receipt`** (2026-12-25): `cross_group_propose`, answering with a `CommitReceipt`.
 
 ### Changed
+
+- **Breaking: the tuple space stands on the item ledger** (`deprecations.md` §301, #1176, #1181). **Finish the work of every space with 2.x before the
+  upgrade.** An item keeps one id for life, a string with its hop; two primaries become one; a primary that is back empty or with an old log does
+  not hide what its mirror has; a mirror takes over in about 13 s after a death and at once after a stop, and calls wait for it. A 2.x log is
+  refused by name. Both SDK clients, `mycelium-effects` and the gateway's routes change with it.
 
 - **Breaking: a capability name that ends in `.store` is reserved** (`deprecations.md` §293, #1176) for the state of a companion's
   store: every door that advertises for a client refuses it, and no catalogue line may provide it.

@@ -241,6 +241,7 @@ the notice.
 | 297 | **every caller that treats a call without an answer**; whoever acts on a signal to a group or to all; Rust code that builds a `Signal`, or matches `BulkError` in full | 3.0.0 | treat `CalleeRestarted`, `504 callee_restarted` and `CalleeRestartedError` as a timeout: the call may have run | the literals and the match only ([§297](#297-a-call-that-leaves-by-relays-names-the-process-it-is-for-and-a-call-can-end-as-calleerestarted-300)) |
 | 298 | **a backup job, a sidecar, a log shipper or a person that reads a node's files as another user**; a node that is not always run as the same user | 3.0.0 | run the reader as the node's user ([§298](#298-what-a-node-keeps-on-disk-is-its-own-users-alone-to-read-300)) | **No** — the reader is refused by the file system |
 | 299 | code that calls `ExecutionAuthority::assess_call`, or matches `CancelRefusal`; whoever matches the cause of a refused `call:` mandate | 3.0.0 (#1225) | return what the store holds, a deletion included; treat `barred` as `revoked`; cancel again on `NotStanding` ([§299](#299-a-cancel-stands-against-what-a-member-writes-300-1225)) | **Yes** for `assess_call`; **no** for the two names |
+| 301 | **every user of the tuple space**: its items' ids, its log, its SDK clients; an effect destination keyed on tuple items; whoever resolves `{ns}.primary`; four settings and four counters | 3.0.0 | **finish the work of every space with 2.x before you upgrade**; give `wal_path` a folder; upgrade every node of a space at once, and the clients with them; treat an id as a string ([§301](#301-the-tuple-space-stands-on-the-item-ledger-300-1176-1181)) | **Yes** for Rust and TypeScript; **no** for Python, for JSON clients, which get a 400 that names the new form, and for a 2.x log, which is refused by name |
 | 303 | **a node started on the data directory of a 2.x node**; a `DataAtRestCipher` that counts its calls; Rust code that calls `persistence::replay` or names `KvSnapshot`; a tool that reads `wal.bin` or `snapshot.bin` | 3.0.0 | start on an empty directory ([§303](#303-the-kvs-log-and-snapshot-carry-checksums-and-2x-files-are-refused-300)) | **Yes** for the two Rust names; **no** for the files |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
@@ -13797,6 +13798,60 @@ count as absent, and the call ran. Only who has seen the mandate knows the key: 
 
 - ***Check:*** `curl -s http://GATEWAY:HTTP_PORT/stats | jq .call_checkpoints_reasserted`: a number that keeps rising means a member writes over this gateway's records.
 - **Code:** `src/agent/call_issuer.rs` (`write_cancel`, `look_at`, `forward_again`), `src/agent/gateway_authority.rs` (`assess_call`).
+
+## 301. The tuple space stands on the item ledger (3.0.0, #1176, #1181)
+
+**The queue must be empty before the upgrade.** An effect that was committed under 2.x is not recognised: its operation was
+`tuple/{ns}/{stage}/{number}`, and is now `tuple/{ns}/{stage}/{id}/{hop}`. Work that crossed the upgrade would be done twice. No log of 2.x is read
+either: 3.0 refuses it by name and leaves it as it is, also where all its work is finished.
+
+**What you do, for each space:**
+
+1. Stop the producers. Let the workers drain it with 2.x, until `depth()` shows nothing queued and nothing in flight at any stage.
+2. Stop all its nodes. 2.x and 3.0 nodes never share a space: 3.0 does not speak 2.x at all.
+3. Move each 2.x log file aside, with its `.lock`. `wal_path` is now **a folder**, made at the start; the path may stay the same once the file is gone.
+4. Start the 3.0 nodes, and the clients with the 3.0 packages. For the first start set `start_empty`, or the primary may wait up to 20 s for a store that
+   holds something.
+
+**What changes in code:**
+
+- **An id is an `ItemRef`**, in text and JSON the string `{32 hexadecimal digits}.{hop}`; before, it was a number. `complete` returns the same id one hop
+  further, and not a new one. Python gets `str`, TypeScript `string`. A client that sends a number gets `400` with the new form in the error.
+- **Gone from `TupleConfig`:** `mirror_payload_limit` (every item is replicated), `heartbeat_interval`, `replay_chunk_size`, `replay_chunk_bytes`. **New:**
+  `start_empty`, `accept_incomplete`.
+- **Gone from `TupleSpace`:** `mirror_sync_failures`, `sync_oversized_items`, `mirror_refused_ids`, `rivals`. `status()` says how the store stands, with
+  its rivals in `Status::rivals`, and `results_dropped()` counts the results that were dropped. Gone from `TupleError`: `IdSpaceExhausted`. New: `Start`.
+- **`TupleSpace::new` opens the log for `Auto` too**, and returns its refusal; before, the node became a client and logged it.
+
+**What changes in running:**
+
+- `cap_refresh` is 3 s by default, before 10 s. A mirror serves about 13 s after its primary died, and at once after a `shutdown()`. Calls wait meanwhile.
+- **Two primaries become one.** A `complete` that was accepted can be dropped there, if another worker completed the same item at the other primary. Both
+  were told that theirs is accepted. It is logged as a `Conflict` and counted.
+- A primary that starts again takes in what its mirrors hold before it opens. A configured primary that finds another serving mirrors that one.
+- An ack or a `complete` after the worker's time was up is taken, if nobody else has finished the item; before, it was refused.
+- After a change of the primary a lane is in the order of the items' first `put`.
+- An item too large for a message is refused also where the space has no mirror.
+- `{ns}.primary`, `{ns}.secondary` and `{ns}.candidate` are no longer advertised. Each store advertises `tuple/{ns}.{life}.store`, with its `state`. To find the
+  one that serves: `mycelium::item_ledger::driver::who_serves(&agent, "tuple", ns)`.
+
+| In 2.x | In 3.0 |
+|---|---|
+| `mycelium_tuple_sync_failures_total` | gone: a mirror that is behind is in `status()` and in the log |
+| `mycelium_tuple_sync_oversized_total` | gone: no store holds such an item |
+| — | `mycelium_tuple_conflicts_total`: accepted results that were dropped |
+| — | `mycelium_tuple_may_lack_items_total`: it served though it may lack something |
+| overview `sync.failures`, `sync.oversized` | gone |
+| overview `rivals.now`, `rivals.detected` | as before, and back at 0 once the two are one |
+| — | overview `store`: `stand`, `held`, `waiting_for`, `lost_at`, `results_dropped` |
+
+**Will the compiler tell me?** **Yes** for the types, the settings and the methods, in Rust and TypeScript. **No** for Python, for a stored number, for a
+tool that reads `{ns}.primary` or the metrics, nor for work left in a 2.x queue.
+
+- ***Check:*** before you stop 2.x, `GET /gateway/tuple/depth` shows `depth` 0 and `inflight` 0 at every stage. After the start one node's
+  overview has `store.stand` `serving`, and the others `mirror`.
+- **Code:** `mycelium-tuple-space/src/` (`lib.rs`, `queues.rs`, `rpc.rs`, `http.rs`), `src/item_ledger/`, `mycelium-effects/src/tuple_consumer.rs`. Tests:
+  `mycelium-tuple-space/tests/stores.rs`, `an_id_of_another_form_is_refused_by_name`.
 
 ## 303. The KV's log and snapshot carry checksums, and 2.x files are refused (3.0.0)
 

@@ -281,7 +281,7 @@ does not**: forged proposals under forged, unsigned electorates can aim routes a
 | `sys/rate/{observer}/{sender}` | No | No | No | None | **Outside: availability.** Forged observers throttle any sender to its floor (`mycelium-core/src/rate.rs:111`) |
 | `sys/health/{node}` | No | — | — | — | **Outside: no decision** (a diagnostic field) |
 | `sched/{id}/last/{node}` | No | No (`fleet_last`, `parse_last`, `counted`: `src/schedule.rs:362`–`392`) | An entry equal to the current slot suppresses the run as `already_ran`, one ahead as `last_ahead`, up to 64 slots (`src/schedule.rs:271`–`277`); since ER2 the node replaces its own entry when `counted` would leave it out, unless the entry's stamp is newer (`recorded`, `:399`); absent ⇒ the slot runs | None; the planted-entry tests read it as clock skew | **Does not hold** for the repeat: a tombstone re-runs the current slot, and with `run_late` up to 64 slots (*inferred*). Suppression is availability **Outside: no decision** reader: `GET /gateway/schedules/last` (`src/agent/http/schedules.rs`) reports a gateway client's own schedule's entries as stored, without the loop's period, phase or ahead rules. |
-| `sys/tuple/{node}/…/pressure/{stage}` · `tuple/inflight/…` | No | No (`mycelium-tuple-space/src/lib.rs:632`–`645`) | — | None | **Outside: availability.** Producers' `put` answers `Backpressure`; a future stamp is fresh for good |
+| `sys/tuple/{node}/…/pressure/{stage}` · `tuple/inflight/…` | No | No (`mycelium-tuple-space/src/lib.rs`, `publish`, `write_inflight_key`) | — | None | **Outside: availability.** Producers' `put` answers `Backpressure`; a future stamp is fresh for good |
 
 ### Capabilities, provisioning and what a model is told
 

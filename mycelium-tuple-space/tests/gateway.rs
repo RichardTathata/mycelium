@@ -64,7 +64,7 @@ async fn gateway_roundtrip_and_api_tuple() {
         .json()
         .await
         .expect("put json");
-    let id = resp["id"].as_u64().expect("id");
+    let id = resp["id"].as_str().expect("the id is a string").to_string();
 
     // take → same id, payload round-trips through base64.
     let resp: serde_json::Value = http
@@ -76,7 +76,7 @@ async fn gateway_roundtrip_and_api_tuple() {
         .json()
         .await
         .expect("take json");
-    assert_eq!(resp["id"].as_u64(), Some(id));
+    assert_eq!(resp["id"], id.as_str());
     assert_eq!(
         resp["payload_b64"].as_str(),
         Some(base64_encode(b"gateway payload").as_str())
@@ -97,8 +97,8 @@ async fn gateway_roundtrip_and_api_tuple() {
         .json()
         .await
         .expect("complete json");
-    let next_id = resp["next_id"].as_u64().expect("next_id");
-    assert_ne!(next_id, id);
+    let next_id = resp["next_id"].as_str().expect("next_id").to_string();
+    assert_eq!(next_id, id.replace(".0", ".1"), "the same item, a hop further");
 
     // depth shows stage-b holding one item.
     let resp: serde_json::Value = http
@@ -121,7 +121,7 @@ async fn gateway_roundtrip_and_api_tuple() {
         .json()
         .await
         .expect("take b json");
-    assert_eq!(resp["id"].as_u64(), Some(next_id));
+    assert_eq!(resp["id"], next_id.as_str());
     let resp = http
         .post(format!("{url}/gateway/tuple/ack"))
         .json(&serde_json::json!({ "ns": "gw", "id": next_id }))
@@ -274,7 +274,7 @@ async fn a_payload_is_refused_at_the_frames_limit_and_not_before() {
     let routes: [(&str, Body); 3] = [
         ("put", |p| serde_json::json!({ "stage": "s", "payload_b64": p })),
         ("put", |p| serde_json::json!({ "stage": "s", "key": "k", "payload_b64": p })),
-        ("complete", |p| serde_json::json!({ "id": 1, "next_stage": "s", "next_payload_b64": p })),
+        ("complete", |p| serde_json::json!({ "id": format!("{:032x}.0", 1), "next_stage": "s", "next_payload_b64": p })),
     ];
     for (route, body) in routes {
         let post = |b: serde_json::Value| answer(http.post(format!("{url}/gateway/tuple/{route}")).json(&b));
@@ -294,20 +294,40 @@ async fn a_payload_is_refused_at_the_frames_limit_and_not_before() {
     agent.shutdown().await;
 }
 
-/// The overview shows, for each node, how often its sync failed and how many items it could not send to a mirror.
+/// What the node says of its store: an operator sees from here whether one is missing or whether something may be lost.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_overview_shows_the_sync_counters() {
+async fn the_overview_shows_how_the_store_stands() {
     let (port, http_port) = (mycelium::test_util::alloc_port(), mycelium::test_util::alloc_port());
     let (agent, url, http) = gateway("counters", port, http_port, TupleRole::Primary).await;
     let mut node = serde_json::Value::Null;
-    for _ in 0..100 {
+    for _ in 0..200 {
         let (_, overview) = answer(http.get(format!("{url}/gateway/tuple/overview"))).await;
         node = overview["nodes"][0].clone();
-        if node["sync"]["failures"].is_u64() {
+        if node["store"]["stand"] == "serving" {
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert_eq!(node["sync"], serde_json::json!({ "failures": 0, "oversized": 0 }), "{node}");
+    assert_eq!(node["store"], serde_json::json!({ "stand": "serving", "held": 0, "waiting_for": 0, "lost_at": 0, "results_dropped": 0 }), "{node}");
+    agent.shutdown().await;
+}
+
+/// A client of Mycelium 2.x sends a number. It is told what an id is now, and not that the item is unknown.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_id_of_another_form_is_refused_by_name() {
+    let (port, http_port) = (mycelium::test_util::alloc_port(), mycelium::test_util::alloc_port());
+    let (agent, url, http) = gateway("forms", port, http_port, TupleRole::Primary).await;
+    let long = format!("{:033x}.0", 1);
+    for id in [serde_json::json!(1_734_000_000_000_123_u64), serde_json::json!("17"), serde_json::json!(long), serde_json::json!(null)] {
+        for (route, body) in [("ack", serde_json::json!({ "id": id })), ("complete", serde_json::json!({ "id": id, "next_stage": "t", "next_payload_b64": "" }))] {
+            let (status, told) = answer(http.post(format!("{url}/gateway/tuple/{route}")).json(&body)).await;
+            let error = told["error"].as_str().unwrap_or_default();
+            assert_eq!(status, 400, "{route} {id}: {told}");
+            assert!(error.contains("{32 hexadecimal digits}.{hop}"), "{told}");
+            assert_eq!(error.contains("2.x"), id.is_number(), "{told}");
+        }
+    }
+    let unknown = serde_json::json!({ "id": format!("{:032x}.0", 1) });
+    assert_eq!(answer(http.post(format!("{url}/gateway/tuple/ack")).json(&unknown)).await.0, 404, "an id, and of no item");
     agent.shutdown().await;
 }

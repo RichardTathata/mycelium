@@ -2,7 +2,7 @@
 
 ↑ [companions](companions.md) · for [tuple-space](tuple-space.md) and [blackboard](blackboard.md)
 
-Code: `src/item_ledger/`; its module doc is the statement of the rules. **Used by neither companion yet.** It is the first
+Code: `src/item_ledger/`; its module doc is the statement of the rules. **The tuple space stands on it, the blackboard not yet.** It is the first
 part of the change that makes two primaries of one namespace become one (#1176) and lets a primary that restarts empty
 collect what its mirror holds (#1181).
 

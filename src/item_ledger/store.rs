@@ -90,6 +90,8 @@ pub struct Opening {
 pub struct Taken {
     /// Items to queue.
     pub tickets: Vec<Ticket>,
+    /// Items that were live here and are done: finished at another store.
+    pub ended: Vec<ItemId>,
     /// To be counted and logged.
     pub conflicts: Vec<Conflict>,
     /// For [`Pass::confirm`](super::Pass::confirm) at the sender.
@@ -374,6 +376,18 @@ impl<B: Stored> Store<B> {
         inner.ledger.live().filter(|(t, _)| !inner.leases.runs(t.at, now_ms)).map(|(t, b)| (t, b.clone())).collect()
     }
 
+    /// Every item that somebody has: for a store that begins to serve, to which a former primary's leases came.
+    pub fn handed_out(&self) -> Vec<(Ticket, B)> {
+        let now_ms = now_ms();
+        let inner = self.inner.lock();
+        inner.ledger.live().filter(|(t, _)| inner.leases.runs(t.at, now_ms)).map(|(t, b)| (t, b.clone())).collect()
+    }
+
+    /// The content of the item, while it is live at that hop.
+    pub fn body(&self, at: ItemRef) -> Option<B> {
+        self.inner.lock().ledger.body(at).cloned()
+    }
+
     /// A new item at hop 0.
     pub fn put(&self, body: B) -> Result<Placed, StoreError> {
         fits(&body)?;
@@ -435,6 +449,7 @@ impl<B: Stored> Store<B> {
         for did in self.commit(changes, false)? {
             taken.tickets.extend(did.ticket);
             taken.conflicts.extend(did.conflict);
+            taken.ended.extend(did.ended);
         }
         Ok(taken)
     }

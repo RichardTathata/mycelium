@@ -33,7 +33,7 @@ The families:
 | [Artifact library](#artifact-library) | `mycelium_artifact_*` | `mycelium-wasm-host` | — |
 | [Guardrails](#guardrails) | `mycelium_guardrails_*` | `mycelium-guardrails` | `compliance` (the Tier-C gate) |
 | [Reason routing](#reason-routing) | `mycelium_reason_route_*` | `mycelium-reason` | — |
-| [Companion syncs](#companion-syncs) | `mycelium_tuple_sync_*`, `mycelium_blackboard_sync_*` | `mycelium-tuple-space`, `mycelium-blackboard` | — |
+| [Companion syncs](#companion-syncs) | `mycelium_tuple_conflicts_total`, `mycelium_tuple_may_lack_items_total`, `mycelium_blackboard_sync_*` | `mycelium-tuple-space`, `mycelium-blackboard` | — |
 
 ---
 
@@ -322,15 +322,16 @@ model provider and fails over. Counters, plus one gauge (0.6.0).
 
 ## Companion syncs
 
-A mirror's copy of its primary, from `mycelium-tuple-space` and `mycelium-blackboard`
+The stores of a companion's namespace, from `mycelium-tuple-space`
+([how they fail over](companions.md#mycelium-tuple-space--staged-pull-pipelines)) and `mycelium-blackboard`
 ([what a sync can carry](companions.md#what-a-mirrors-sync-can-carry)). A series appears with its first event.
 
 | Metric | Type | Labels | Meaning | Watch for / alert |
 |---|---|---|---|---|
-| `mycelium_tuple_sync_failures_total` | counter | `ns` | on a mirror: attempts to sync from the tuple space's primary that failed | **rising = the mirror holds only part of the space**, and a promotion would serve only that; its log names the primary and the reason |
-| `mycelium_blackboard_sync_failures_total` | counter | `ns` | the same for a board's mirror | as above |
-| `mycelium_tuple_sync_oversized_total` | counter | `ns` | on a primary: times an item too large for a frame was left out of a sync | above 0 = an item only this node holds; its log names it |
-| `mycelium_blackboard_sync_oversized_total` | counter | `ns` | the same for a fact | as above |
+| `mycelium_tuple_conflicts_total` | counter | `ns` | accepted results that were dropped at this node, as another stood at the same item and hop | above 0 = **a worker was told that its result is accepted, and it is not there**: two primaries served for a while. The log names each item |
+| `mycelium_blackboard_sync_failures_total` | counter | `ns` | on a mirror: attempts to sync from the board's primary that failed | **rising = the mirror holds only part of the board**, and a promotion would serve only that; its log names the primary and the reason |
+| `mycelium_tuple_may_lack_items_total` | counter | `ns` | times this node served though it may lack something: a mirror it knew of did not answer up to the limit, or a node came back with a damaged log | above 0 = look at `status()` and the log, which name the node |
+| `mycelium_blackboard_sync_oversized_total` | counter | `ns` | on a primary: times a fact too large for a frame was left out of a sync | above 0 = a fact only this node holds; its log names it |
 
 ---
 

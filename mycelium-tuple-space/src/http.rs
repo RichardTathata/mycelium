@@ -26,7 +26,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::{TupleError, TupleSpace};
+use crate::{ItemRef, TupleError, TupleSpace};
 use mycelium::ResolvedPrincipal;
 
 /// The body bound of the routes that carry a payload: a frame's worth in base64, and room for the rest of the JSON. The
@@ -82,6 +82,18 @@ fn bad_request(msg: &str) -> Response {
     (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response()
 }
 
+/// An item's id as a body carries it. A number is what a 2.x client sends, or one that still has a 2.x id: it is told so, and not that the item is
+/// unknown.
+fn item_ref(id: &Value) -> Result<ItemRef, String> {
+    const FORM: &str = "the id of an item is the string that put and take give, `{32 hexadecimal digits}.{hop}`";
+    let text = match id {
+        Value::String(text) => text,
+        Value::Number(_) => return Err(format!("{FORM}. A number is an id of Mycelium 2.x, which 3.0 does not know: update the client")),
+        _ => return Err(FORM.into()),
+    };
+    text.parse().map_err(|_| FORM.into())
+}
+
 /// `ns` is optional in every body; when present it must match this space.
 fn ns_mismatch(ts: &TupleSpace, ns: &Option<String>) -> bool {
     ns.as_ref().is_some_and(|n| n.as_str() != ts.namespace().as_ref())
@@ -110,7 +122,7 @@ async fn gw_put(State(ts): State<Arc<TupleSpace>>, Json(b): Json<PutBody>) -> Re
         None => ts.put(&b.stage, Bytes::from(payload)).await,
     };
     match result {
-        Ok(id) => Json(json!({ "id": id })).into_response(),
+        Ok(id) => Json(json!({ "id": id.to_string() })).into_response(),
         Err(e) => err_response(&e),
     }
 }
@@ -168,7 +180,7 @@ async fn gw_take_by_key(
     pass.finish(crate::take_outcome(&taken)).await;
     match taken {
         Ok((id, payload)) => Json(json!({
-            "id": id,
+            "id": id.to_string(),
             "stage": b.stage,
             "key": b.key,
             "payload_b64": B64.encode(&payload),
@@ -210,7 +222,7 @@ async fn gw_take(
     pass.finish(crate::take_outcome(&taken)).await;
     match taken {
         Ok((id, payload)) => Json(json!({
-            "id": id,
+            "id": id.to_string(),
             "stage": b.stage,
             "payload_b64": B64.encode(&payload),
         }))
@@ -222,7 +234,8 @@ async fn gw_take(
 #[derive(Deserialize)]
 struct CompleteBody {
     ns: Option<String>,
-    id: u64,
+    /// As `put` and `take` gave it. Read by [`item_ref`].
+    id: Value,
     next_stage: String,
     next_payload_b64: String,
 }
@@ -234,11 +247,15 @@ async fn gw_complete(
     if ns_mismatch(&ts, &b.ns) {
         return bad_request("unknown namespace");
     }
+    let id = match item_ref(&b.id) {
+        Ok(id) => id,
+        Err(form) => return bad_request(&form),
+    };
     let Ok(payload) = B64.decode(&b.next_payload_b64) else {
         return bad_request("next_payload_b64 is not valid base64");
     };
-    match ts.complete(b.id, &b.next_stage, Bytes::from(payload)).await {
-        Ok(next_id) => Json(json!({ "next_id": next_id })).into_response(),
+    match ts.complete(id, &b.next_stage, Bytes::from(payload)).await {
+        Ok(next_id) => Json(json!({ "next_id": next_id.to_string() })).into_response(),
         Err(e) => err_response(&e),
     }
 }
@@ -246,14 +263,19 @@ async fn gw_complete(
 #[derive(Deserialize)]
 struct AckBody {
     ns: Option<String>,
-    id: u64,
+    /// As `put` and `take` gave it. Read by [`item_ref`].
+    id: Value,
 }
 
 async fn gw_ack(State(ts): State<Arc<TupleSpace>>, Json(b): Json<AckBody>) -> Response {
     if ns_mismatch(&ts, &b.ns) {
         return bad_request("unknown namespace");
     }
-    match ts.ack(b.id).await {
+    let id = match item_ref(&b.id) {
+        Ok(id) => id,
+        Err(form) => return bad_request(&form),
+    };
+    match ts.ack(id).await {
         Ok(()) => Json(json!({ "ok": true })).into_response(),
         Err(e) => err_response(&e),
     }
@@ -303,7 +325,8 @@ async fn gw_overview(State(ts): State<Arc<TupleSpace>>) -> Response {
         stages: StageMap,
         pressure: Vec<String>,
         rivals: BTreeMap<String, u64>,
-        sync: BTreeMap<String, u64>,
+        /// What else the node says of its store.
+        store: BTreeMap<String, Value>,
     }
     let mut acc: BTreeMap<(String, String), NodeNs> = BTreeMap::new();
 
@@ -323,8 +346,8 @@ async fn gw_overview(State(ts): State<Arc<TupleSpace>>) -> Response {
             entry.wal_bytes = text.parse().ok();
         } else if let Some(f) = tail.strip_prefix("rivals/") {
             entry.rivals.extend(text.parse().ok().map(|v| (f.to_string(), v)));
-        } else if let Some(f) = tail.strip_prefix("sync/") {
-            entry.sync.extend(text.parse().ok().map(|v| (f.to_string(), v)));
+        } else if matches!(tail, "stand" | "held" | "waiting_for" | "lost_at" | "results_dropped") {
+            entry.store.insert(tail.to_string(), text.parse::<u64>().map_or(Value::String(text), Value::from));
         } else if let Some(p) = tail.strip_prefix("pressure/") {
             entry.pressure.push(p.to_string());
         } else if let Some(rest) = tail.strip_prefix("stage/")
@@ -360,7 +383,7 @@ async fn gw_overview(State(ts): State<Arc<TupleSpace>>) -> Response {
                 "stages": stages,
                 "pressure": e.pressure,
                 "rivals": e.rivals,
-                "sync": e.sync,
+                "store": e.store,
             })
         })
         .collect();

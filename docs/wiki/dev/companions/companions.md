@@ -38,7 +38,7 @@ via wasm-host).
   an operator row, a page here, a runnable demonstration, an SDK verb where it has a route. Carries
   the dated sweep; a companion missing a row is a lint finding, and *"not applicable"* is a valid
   answer only when it is written down.
-- **[item-ledger.md](item-ledger.md), [its roles](item-ledger-roles.md), [its driver](item-ledger-driver.md)** — `src/item_ledger/`: what the tuple space's and the blackboard's stores will share —
+- **[item-ledger.md](item-ledger.md), [its roles](item-ledger-roles.md), [its driver](item-ledger-driver.md)** — `src/item_ledger/`: what the tuple space stands on, and the blackboard will —
   ids, one value for each item, the merge, the pages two stores compare by. Not a crate, and used by neither yet.
 - **[tuple-space.md](tuple-space.md)** — `mycelium-tuple-space/`: pull-based pipeline buffer
   (Linda-style lanes). The load-bearing artifact for Paper 2a's pull-vs-push argument.
@@ -217,7 +217,7 @@ via wasm-host).
   `Replayed`. Justified where the exactly-once tracker overlay was declined (`docs/design/contracts-receipts.md`
   §6): it sits *beyond* both companions, at the resource, and couples neither. The in-process half (the plan's §13
   fiber runtime) is beyond v3. **PR 6 (feature `tuple-space`):** `tuple_consumer` — `take`, commit the effect
-  under `tuple/{ns}/{stage}/{id}`, *then* `ack`/`complete`; a re-delivered item replays, a refused one stays in
+  under `tuple/{ns}/{stage}/{id}/{hop}`, *then* `ack`/`complete`; a re-delivered item replays, a refused one stays in
   flight. Optional, so the core couples to neither companion.
 - **`mycelium-guardrails/`** — the **v3.0 structural-guardrails companion** (the second primary;
   *different axis* again — [pattern-coverage](../../domain/pattern-coverage.md) → Structural guardrails).

@@ -3965,7 +3965,7 @@ async fn raw_routes_require_a_companion_kinds_family_scope() {
         ("tuple.work.depth",     "tuple:read",  "tuple-write"),
         // The replica-sync reads (#714's review, round 2): the write scope read the whole board through `snapshot`.
         ("blackboard.board.snapshot", "board:read", "board-write"),
-        ("tuple.work.wal_replay", "tuple:read",  "tuple-write"),
+        ("tuple.work.reach",     "tuple:read",  "tuple-write"),
         ("blackboard.board",     "board:write", "board-read"),   // a malformed kind under the prefix: the write scope
     ];
     for (kind, scope, token) in cases {

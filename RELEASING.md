@@ -30,9 +30,10 @@ moves to each new patch, and rustup then downloads the pinned toolchain over it,
 compiler.
 
 ```bash
-scripts/check-release-blockers.sh --release   # a release build enabling a provisional OID path, a test-only feature or sim; the I7-S constant
+scripts/check-release-blockers.sh --release   # a release build enabling a provisional OID path, a test-only feature or sim; the I7-S constant; COMPANIONS_LEFT
 ```
-Must exit 0. **What blocks a release is a published artifact that enables a provisional OID path** (the maintainer's
+Must exit 0. **`COMPANIONS_LEFT`** in the script blocks 3.0.0 until the tuple space and the blackboard both stand on one store, with
+their acceptance tests and upgrade order: a release with one of them would have two log formats and two upgrade rules. **What blocks a release is a published artifact that enables a provisional OID path** (the maintainer's
 decision of 2026-12-04, which narrowed decision (e) of 2026-11-15, under which a `true` constant alone refused every
 tag): the release workflow's builds (`.github/workflows/release.yml`, `docker/Dockerfile.node`) or a published crate's
 default features or docs.rs build turning on `provisional-consent-grade`, `provisional-ca-generation`, `--all-features`

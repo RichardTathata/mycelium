@@ -21,17 +21,19 @@
 //!   nothing comes to rest. With a log in one folder the second does not open.
 
 use super::role::advert;
-use super::role::{Advert, Claim, Doors, Effect, Input, LAPSE_LOOKS, Machine, Part, Reply, RoleConfig, Sight, Status, Warning};
+use super::role::{Advert, Claim, Doors, Effect, Input, LAPSE_LOOKS, Machine, Part, Reply, RoleConfig, Sight, Status, Warning, choose};
 use super::store::{Stepped, now_ms};
-use super::{Conflict, Limits, LogConfig, LogError, Opening, Store, Stored, Ticket, wire};
+use super::{Conflict, ItemId, Limits, LogConfig, LogError, Opening, Store, Stored, Ticket, wire};
 use crate::agent::capability_ops::entries_of;
 use crate::agent::rpc::RpcRequest;
 use crate::capability::{CapEntry, Capability, capability_name_problem};
 use crate::framing::MAX_FRAME_BYTES;
 use crate::{GossipAgent, NodeId, election, sim_seam};
 use mycelium_core::kv_persist::HeldKey;
+use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -55,6 +57,9 @@ const LARGEST_MESSAGE: usize = MAX_FRAME_BYTES - 32 * 1024;
 /// So the driver asks, and again if nobody was heard.
 async fn ask_who_is_there(agent: Arc<GossipAgent>, mut shutdown: watch::Receiver<bool>, heard: watch::Receiver<u64>, store: String) {
     let stream = format!("item-store/{store}/ask");
+    if !node_runs(&agent, &mut shutdown, &stream).await {
+        return;
+    }
     for _ in 0..3 {
         agent.ask_bootstrap_for_state();
         tokio::select! { biased;
@@ -67,14 +72,54 @@ async fn ask_who_is_there(agent: Arc<GossipAgent>, mut shutdown: watch::Receiver
     }
 }
 
+/// The node that serves the store `name` of `namespace`, as far as this node sees: for a caller that holds no store of it. By
+/// advertisements that are fresh by the clocks of both, as every capability is resolved.
+pub fn who_serves(agent: &GossipAgent, namespace: &str, name: &str) -> Option<NodeId> {
+    let fresh = |node: &NodeId, cap: &Capability| agent.capabilities().resolve(&crate::CapFilter::new(namespace, &*cap.name)).iter().any(|(n, _)| n == node);
+    let serving: Vec<(NodeId, Claim)> = entries_of(&agent.task_ctx.kv_state, namespace, |n| advert::is_of(name, n))
+        .into_iter()
+        .filter_map(|(node, _, cap, _)| cap.filter(|c| advert::serves(c) && fresh(&node, c)).map(|c| (node, c)))
+        .filter_map(|(node, cap)| Claim::from_capability(name, &cap).map(|c| (node, c)))
+        .collect();
+    choose(&ring_of(namespace, name), serving.iter().map(|(n, c)| (n, c))).cloned()
+}
+
+/// What the stores of one name are ranked by, where nothing else tells them apart.
+fn ring_of(namespace: &str, name: &str) -> String {
+    format!("{namespace}/{name}.primary")
+}
+
+/// A store may be made before its node is started, as one whose routes the gateway is to serve has to be. Until then it has no identity,
+/// no peers and nobody to ask, and a store that looked would find itself alone. `false` if the node is shut down instead.
+async fn node_runs(agent: &GossipAgent, shutdown: &mut watch::Receiver<bool>, stream: &str) -> bool {
+    while !runs(agent) {
+        tokio::select! { biased;
+            _ = is_set(shutdown) => return false,
+            _ = sim_seam::sleep_ms(stream, STEP_MS) => {}
+        }
+    }
+    true
+}
+
+/// Started, and with the identity that it is configured to have: without it a link to a peer would be made in the clear.
+fn runs(agent: &GossipAgent) -> bool {
+    let ctx = &agent.task_ctx;
+    #[cfg(feature = "tls")]
+    if agent.config.tls.is_some() && ctx.tls.get().is_none() {
+        return false;
+    }
+    ctx.started.load(Ordering::Acquire) && ctx.soft_state_advertised.load(Ordering::Acquire)
+}
+
 /// What the companion does with its store's role. **Each is called on the driver's task:** keep them short, and do not wait.
 pub trait Companion<B>: Send + Sync + 'static {
     /// The doors have opened or shut. Open: queue [`Store::waiting`], every item that nobody has, in place of what is queued.
     /// Shut: wake the callers that wait, and tell them where to go if that is known.
     fn doors(&self, store: &Store<B>, doors: &Doors);
 
-    /// These items came from another store. Queue them if the doors are open.
-    fn arrived(&self, tickets: Vec<Ticket>);
+    /// Changes came from another store: `tickets` are live here now, `ended` were and are done. If the doors are open, queue the
+    /// first, and count the second no longer.
+    fn arrived(&self, store: &Store<B>, tickets: Vec<Ticket>, ended: Vec<ItemId>);
 
     /// Of two contents of one item one was dropped here: a result that a caller was told is accepted is lost.
     fn conflicts(&self, _conflicts: Vec<Conflict>) {}
@@ -169,12 +214,12 @@ pub struct StoreDriver<B> {
     doors: watch::Receiver<Doors>,
     events: mpsc::UnboundedSender<Event<B>>,
     stop: watch::Sender<bool>,
-    tasks: Vec<JoinHandle<()>>,
+    tasks: Mutex<Vec<JoinHandle<()>>>,
 }
 
 impl<B> Drop for StoreDriver<B> {
     fn drop(&mut self) {
-        for task in &self.tasks {
+        for task in self.tasks.get_mut() {
             task.abort(); // the task's own drop shuts the doors and withdraws the advertisement
         }
     }
@@ -222,13 +267,13 @@ impl<B: Stored + Send + Sync + 'static> StoreDriver<B> {
         let look_ms = config.look.as_millis() as u64;
         store.begin_to_drive(Arc::clone(&wake), look_ms);
 
-        let mut role = RoleConfig::new(node.clone(), format!("{}/{}.primary", config.namespace, config.name), config.part, config.look);
+        let mut role = RoleConfig::new(node.clone(), ring_of(&config.namespace, &config.name), config.part, config.look);
         role.hurry = config.hurry.max(1);
         role.logged = store.log().is_some();
         role.start_empty = config.start_empty;
         role.accept_incomplete = config.accept_incomplete.clone();
         role.limits = config.limits;
-        let machine = Machine::new(role, opening.lost_with.clone(), now_ms());
+        let machine = Machine::new(role.clone(), opening.lost_with.clone(), now_ms());
 
         let (events, incoming) = mpsc::unbounded_channel();
         let (doors_are, doors) = watch::channel(machine.doors());
@@ -257,8 +302,8 @@ impl<B: Stored + Send + Sync + 'static> StoreDriver<B> {
             look: config.look,
         };
         let upkeep = tokio::spawn(upkeep(Arc::clone(&store), format!("{}/{}", config.namespace, config.name), stopping.clone(), ctx.shutdown_tx.subscribe()));
-        let main = tokio::spawn(task.run(incoming, requests, heard, wake, stopping));
-        Ok(StoreDriver { store, opening, doors, events, stop, tasks: vec![main, upkeep] })
+        let main = tokio::spawn(task.run(incoming, requests, heard, wake, stopping, (role, opening.lost_with.clone())));
+        Ok(StoreDriver { store, opening, doors, events, stop, tasks: Mutex::new(vec![main, upkeep]) })
     }
 
     /// For callers. Each change is refused with [`StoreError::Shut`](super::StoreError::Shut) while this node does not serve.
@@ -289,11 +334,12 @@ impl<B: Stored + Send + Sync + 'static> StoreDriver<B> {
         let _ = self.events.send(Event::Deaf);
     }
 
-    /// Shut the doors, send the mirrors what they lack, withdraw the advertisement and sync the log.
-    pub async fn stop(mut self) {
+    /// Shut the doors, send the mirrors what they lack, withdraw the advertisement and sync the log. A second call does nothing.
+    pub async fn stop(&self) {
         self.store.stop();
         let _ = self.stop.send(true);
-        for task in std::mem::take(&mut self.tasks) {
+        let tasks = std::mem::take(&mut *self.tasks.lock());
+        for task in tasks {
             let _ = task.await;
         }
         let store = Arc::clone(&self.store);
@@ -445,10 +491,21 @@ impl<B: Stored + Send + Sync + 'static> Task<B> {
         mut heard: watch::Receiver<u64>,
         wake: Arc<Notify>,
         mut stopping: watch::Receiver<bool>,
+        (role, lost_with): (RoleConfig, Option<String>),
     ) {
         let mut node_stops = self.agent.task_ctx.shutdown_tx.subscribe();
         let stream = format!("item-store/{}/{}", self.namespace, self.name);
         let once = format!("{stream}/once");
+        if !runs(&self.agent) {
+            let runs = tokio::select! { biased;
+                _ = is_set(&mut stopping) => false,
+                runs = node_runs(&self.agent, &mut node_stops, &once) => runs,
+            };
+            if !runs {
+                return self.store.0.stop();
+            }
+            self.machine = Machine::new(role, lost_with, now_ms()); // its times count from here
+        }
         let mut looks = sim_seam::interval_ms(stream, self.look.as_millis() as u64, tokio::time::MissedTickBehavior::Skip);
         let first = self.store.0.step(&mut self.machine, None);
         self.claim = first.claim;
@@ -680,8 +737,8 @@ impl<B: Stored + Send + Sync + 'static> Task<B> {
                     tracing::error!(store = %self.message, conflicts = ?taken.conflicts, "item store: two contents of an item met, and one was dropped");
                     self.companion.conflicts(taken.conflicts);
                 }
-                if !taken.tickets.is_empty() {
-                    self.companion.arrived(taken.tickets);
+                if !taken.tickets.is_empty() || !taken.ended.is_empty() {
+                    self.companion.arrived(&self.store.0, taken.tickets, taken.ended);
                 }
                 true
             }

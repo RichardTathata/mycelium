@@ -1,0 +1,8 @@
+## [2027-01-01] ingest | the tuple space stands on the item ledger
+
+- `mycelium-tuple-space` (`queues.rs`, `rpc.rs`, `http.rs`, `lib.rs`), `mycelium-effects`, both SDK clients. Page: [tuple-space](../companions/tuple-space.md).
+- **A faster failover showed an older fault.** A client whose only peer was the old primary got its item from the new one and not the answer, and the item
+  was away for its whole lease. With a takeover of 30 s the nodes had met by then. A node that was not heard from is now asked something harmless first.
+- **A companion is often made before its node is started.** The driver would have looked at an empty view, found itself alone, and opened a link without the
+  node's certificate. It waits for the node.
+- **What the log is bound to has to be known whenever it is opened.** The fleet is not, before the start.
