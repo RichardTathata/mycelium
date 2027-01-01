@@ -214,12 +214,12 @@ pub enum IndividualDoor {
     /// It names no process ([`process`](crate::process)), and by relays it could run in two: another node's, which no honest node sends; or this node's
     /// own, held for its target's name until its time ended.
     Unnamed,
-    /// The question for the name of a peer's process, or its answer ([`process::about_names`](crate::process::about_names)), lost at any of the other
-    /// doors: nobody's work, and asked again.
-    Question,
     /// Not handed to the target's own writer, which is backing off, because relays have it and the target may be alive. Lost
     /// if no relay reaches the target either; no node can tell.
     LeftToRelays,
+    /// The question for the name of a peer's process, or its answer ([`process::about_names`](crate::process::about_names)), lost at any of the other
+    /// doors: nobody's work, and asked again.
+    Question,
 }
 
 impl IndividualDoor {
@@ -257,7 +257,7 @@ impl IndividualDoor {
     }
 }
 
-const INDIVIDUAL_DOORS: usize = 13;
+const INDIVIDUAL_DOORS: usize = 14;
 // One counter per door: a door added to `ALL` without one fails the build here.
 const _: () = assert!(IndividualDoor::ALL.len() == INDIVIDUAL_DOORS);
 

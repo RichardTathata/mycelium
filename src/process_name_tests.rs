@@ -135,19 +135,24 @@ async fn a_caller_that_knows_no_name_asks_first() {
     serve(&nodes[3], &served);
     let a = &nodes[0];
     let ready = until_answered(a, &last).await;
-    // The record goes, and what it was told.
-    let _ = a.kv().delete(format!("sys/process/{last}"));
-    a.task_ctx.names.forget(&last);
     let asked = || a.task_ctx.names.asked.load(Ordering::Relaxed);
-    let before = asked();
-    let mut calls = tokio::task::JoinSet::new();
-    for _ in 0..16 { let (a, last) = (Arc::clone(a), last.clone()); calls.spawn(async move { try_call(&a, &last, Duration::from_secs(10)).await }); }
-    let answers = calls.join_all().await;
-    let questions = asked() - before;
+    let (mut questions, mut lost) = (0, Vec::new());
+    // Once more if the name was heard in the moment between: any late signal of the callee's tells it.
+    for _ in 0..10 {
+        // The record goes, and what it was told.
+        let _ = a.kv().delete(format!("sys/process/{last}"));
+        a.task_ctx.names.forget(&last);
+        let before = asked();
+        let mut calls = tokio::task::JoinSet::new();
+        for _ in 0..16 { let (a, last) = (Arc::clone(a), last.clone()); calls.spawn(async move { try_call(&a, &last, Duration::from_secs(10)).await }); }
+        lost.extend(calls.join_all().await.into_iter().filter_map(Result::err));
+        questions = asked() - before;
+        if questions > 0 { break; }
+    }
     keeper.abort();
     for n in nodes { n.shutdown().await; }
     assert!(ready, "precondition: calls by relays are answered");
-    assert!(answers.iter().all(Result::is_ok), "LOST: {answers:?}");
+    assert!(lost.is_empty(), "LOST: {lost:?}");
     assert!((1..=8).contains(&questions), "{questions} questions for sixteen calls at once");
 }
 
@@ -380,8 +385,8 @@ async fn one_way(lose: (usize, usize), record: bool) -> (Option<Duration>, Vec<u
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
 async fn a_signal_nobody_waits_for_outlives_a_lost_question() {
     const ALL: usize = 1_000_000;
-    // Each question and each answer comes by two relays.
-    let cases = [("the first question is lost", (2, 0), false), ("the first answer is lost", (0, 2), false), ("the first two of both are lost", (4, 4), false),
+    // A question comes by two relays, an answer straight.
+    let cases = [("the first question is lost", (2, 0), false), ("the first answer is lost", (0, 1), false), ("the first two of both are lost", (4, 2), false),
         ("no question arrives and the record comes", (ALL, 0), true), ("nothing ever comes", (ALL, 0), false)];
     let runs: Vec<_> = cases.map(|(what, lose, record)| (what, tokio::spawn(one_way(lose, record)))).into_iter().collect();
     let mut wrong = Vec::new();
