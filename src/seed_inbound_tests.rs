@@ -295,3 +295,34 @@ async fn a_route_is_kept_for_a_member_that_asks_itself() {
     assert!(tap.try_recv().is_err(), "a handler saw it");
     a.shutdown().await;
 }
+
+/// **A call its sender brings here itself does not say that anyone forwards to this node**, one that another brought does: a seed that many
+/// call would otherwise never ask.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_brought_straight_does_not_count_as_forwarded() {
+    use mycelium_core::framing::{write_frame, WireMessage};
+    let me = NodeId::new("127.0.0.1", alloc_port()).unwrap();
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = me.to_socket_addr().port();
+    cfg.health_check_interval_secs = 60;
+    let a = Arc::new(GossipAgent::new(me.clone(), cfg));
+    a.start().await.unwrap();
+    let mut heard = a.mesh().signal_rx("t.call");
+    let (own, elsewhere) = (NodeId::new("127.0.0.1", alloc_port()).unwrap(), NodeId::new("127.0.0.2", 4000).unwrap());
+    let mut s = tokio::net::TcpStream::connect(me.to_socket_addr()).await.unwrap();
+    let frames = || a.task_ctx.transport_bounds.route_asks.frames.load(Ordering::Relaxed);
+    let mut counted = Vec::new();
+    for (n, who) in [&own, &elsewhere].into_iter().enumerate() {
+        let before = frames();
+        let call = WireMessage::Signal {
+            ttl: 5, nonce: 923_000 + n as u64, from: 1, to: 0, sender: who.clone(), scope: SignalScope::Individual(me.clone()),
+            kind: Arc::from("t.call"), payload: Bytes::new(), hlc_seq: None,
+        };
+        write_frame(&mut s, &mycelium_core::codec::wire_to_bytes(&call)).await.unwrap();
+        // Counted before it is delivered.
+        tokio::time::timeout(Duration::from_secs(10), heard.recv()).await.expect("the call arrives").unwrap();
+        counted.push(frames() - before);
+    }
+    a.shutdown().await;
+    assert_eq!(counted, [0, 1], "HIDDEN: a caller's own call, then one that another brought");
+}
