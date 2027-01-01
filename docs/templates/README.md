@@ -38,7 +38,8 @@ platform. Every scene is in Riverside, a town of co-operatives: food, seeds, rep
    empty and let the scripts fill them. Take the output from the CI job's log, not from memory, and name its case on the
    line before the fence: `<!-- output: examples::redistribution_cn -->`. CI compares the two. `…` in a line stands for
    what varies, and a line that is only `…` for lines left out. Where no log can show it: `<!-- output: not compared:
-   <why> -->`, which is listed at every run.
+   <why> -->`, which is listed at every run. Every block that is not Mermaid, quoted code or commands needs the mark,
+   whatever its language; commands stand in a `bash` block, and nothing they print stands among them.
 5. **The README text it replaces** goes: the README, the guide and the feature page link the new page instead.
 
 ## A theme page

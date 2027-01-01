@@ -322,7 +322,12 @@ FAULTS = {
     'an-unknown-capability': ('capabilities: [AG7]', 'capabilities: [AG7, ZZ9]', 'capability ZZ9 is not in'),
     'a-capability-of-another-program': ('capabilities: [AG7]', 'capabilities: [AG7, AG1]', 'does not give AG1 to redistribution_cn'),
     'a-capability-left-out': ('capabilities: [AG7]', 'capabilities: []', 'gives it AG7'),
-    'printed-output-without-a-mark': ('<!-- output: examples::redistribution_cn -->\n', '', 'a printed block has no output mark'),
+    'printed-output-without-a-mark': ('<!-- output: examples::redistribution_cn -->\n', '', 'a text block has neither an output mark'),
+    'output-with-no-language': ('## Tested by', '```\n9 offers made\n```\n\n## Tested by', 'a plain block has neither an output mark'),
+    'output-as-console': ('## Tested by', '```console\n9 offers made\n```\n\n## Tested by', 'a console block has neither an output mark'),
+    'output-as-sh': ('## Tested by', '```sh\n9 offers made\n```\n\n## Tested by', 'a sh block has neither an output mark'),
+    'output-among-commands': ('## Tested by', '```bash\ncargo run \\\n  --example x\n9 offers made\n```\n\n## Tested by', 'begins with no command this gate knows (COMMANDS): 9 offers made'),
+    'output-in-a-pre': ('## Tested by', '<pre>9 offers made</pre>\n\n## Tested by', 'a <pre> block'),
     'code-without-its-snippet-line': ('## Tested by', '```rust\nfn invented() {}\n```\n\n## Tested by', 'a rust block has no snippet line'),
     'an-unknown-theme': ('themes: [develop, ', 'themes: [marketing, ', 'theme marketing is not one of'),
     'a-theme-without-its-link': ('(../audit/README.md)', '(../develop/README.md)', 'does not link the audit hub'),
@@ -356,6 +361,8 @@ def printed_output_is_what_the_run_printed():
                        ('two\nlate', 'late'), ('one: 7', 'one: 7')]:
         has(compared(block)[0], f'did not print, where it should stand: {say}')
     has(compared('two', mark='<!-- output: examples::b -->')[0], 'no job of this run printed @@case@@ examples::b')
+    with repo({'docs/examples/a.md': '<!-- output: examples::a -->\n```console\none: 9 crates\n```\n', 'logs/job.txt': LOG}) as root:
+        has(pages.check_executed(root, root / 'logs')[0], 'did not print')  # a mark is read whatever the language
     problems, n, left = compared('anything', mark='<!-- output: not compared: it needs a model -->')
     assert not problems and not n and left == ['docs/examples/a.md: not compared: it needs a model'], (problems, n, left)
 
