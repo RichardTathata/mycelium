@@ -8,8 +8,8 @@
 # A change edits only the rows of its own pages. One row is one line, so that two hands do not meet.
 
 [page]
-"AGENTS.md" = { state = "old", fate = "kept", off_site = "for a coding agent in the repository" }
-"CONTRIBUTING.md" = { state = "old", fate = "kept" }
+"AGENTS.md" = { state = "refreshed", fate = "kept", off_site = "for a coding agent in the repository" }
+"CONTRIBUTING.md" = { state = "refreshed", fate = "kept" }
 "README.md" = { state = "refreshed", fate = "kept", off_site = "the repository's own front page; the site has docs/index.md" }
 "SECURITY.md" = { state = "refreshed", fate = "kept" }
 "deploy/confined-fleet/README.md" = { state = "refreshed", fate = "kept" }
@@ -253,9 +253,9 @@
 "docs/philosophy.md" = { state = "old", fate = "kept" }
 "docs/positioning.md" = { state = "refreshed", fate = "kept" }
 "docs/publications/research-guide.md" = { state = "old", fate = "kept" }
-"docs/reference/agent-skills/fleet.md" = { state = "old", fate = "kept" }
+"docs/reference/agent-skills/fleet.md" = { state = "refreshed", fate = "kept" }
 "docs/reference/capabilities.md" = { state = "refreshed", fate = "new" }
-"docs/reference/cli-json.md" = { state = "old", fate = "kept" }
+"docs/reference/cli-json.md" = { state = "refreshed", fate = "kept" }
 "docs/reference/configuration.md" = { state = "old", fate = "kept" }
 "docs/reference/oid-arcs.md" = { state = "refreshed", fate = "kept" }
 "docs/reference/signatures.md" = { state = "old", fate = "kept" }

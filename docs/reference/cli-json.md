@@ -1,184 +1,157 @@
-# The CLI's JSON documents
+# What the commands print as JSON
 
-Every `mycelium` subcommand an agent or a script reads takes `--format json` and prints one JSON document on stdout
-(`declare`: one per line), named by a `schema` id. Its logs go to stderr, so stdout parses as a whole. A refusal — a
-usage error, a file that does not load, a key that would be replaced without `--force` — is a message on stderr and a
-non-zero exit, with nothing on stdout. **`declare` is the exception:** what a tick decides is an event, so a
-declaration `wire-check` refuses (`refused`), a unit the gateway refuses (`rejected`), a gateway that refuses the
-watch itself or does not answer (`error`) and a retraction it does not confirm (`retracted` with `failed`) are lines on
-stdout with exit 1; only a usage error leaves its stdout empty.
+Add `--format json` to a command of `mycelium`, and it prints one JSON document that a program can read. Its `schema` says what it is. `declare` prints one document for each event, each on a line of its own.
 
-**An option that takes a value and has none is a usage error** in every subcommand (engineering review ER47): the
-option last on the line, or followed by another option — `--…`, or `-` and one ASCII letter (`-c`, `-h`); a negative
-number and a lone `-` are values — exits 2 with `<option> needs a value` on stderr and nothing on stdout — never a run without the value (a trailing `wire-check … --library` once checked without the
-library). A bearer token (`--token`) may begin with `--`; only a missing one is refused. `--help` on any subcommand,
-`tls` and `dev` included, prints the usage on stderr and exits 0.
+- **The document is on stdout, and nothing else is.** Messages and logs go to stderr.
+- **A refusal prints no document.** Wrong options, a file that cannot be read, a key that would be overwritten: you get a message on stderr and an exit code that is not 0.
+- **A finding prints a document, and the exit code is 1.** `doctor` does this when the node would not start, `wire-check` when it finds an error, `test --faults` when a test fails.
+- **`declare` reports refusals as events**, on stdout and with exit code 1. Only wrong options give none.
+- An option without its value is refused with exit code 2. It is never left out silently. `--help` prints to stderr, with exit code 0.
 
-## The contract: additive within a version
+## What you can rely on
 
-Decided by the maintainer on 2026-11-12, for every `mycelium.*/N` id this page lists — `doctor/1`, `test-faults/1`,
-`rules/1`, `design/declaration/1`, `explain/1`, `closure/1`, `declare/1`, `tls/1`, `identity/1`, `skills/1` — and every later
-one:
+Within a version, such as `mycelium.tls/1`, **a document only grows:**
 
-- **Within `/N`, a document only grows.** A field may be added — to the document, to an object inside it, or as a new
-  `declare` event. No field is removed, renamed or given another type; a value that could be `null` stays nullable,
-  and a field that could not does not become so.
-- **A reader ignores what it does not know**: an unknown field, and an unknown `declare` event. A reader that refuses
-  an unknown field is not reading this contract.
-- **A set of values and a list may grow too** (stated 2026-11-18, with `wire-check`'s third call shape): within `/N`
-  a string field that names one of a set — a finding's `kind`, a call shape's `operation`, an event's name — may take
-  a value it did not take before, and an array may hold more items than it did. A reader treats a value it does not
-  know as it treats an unknown field, and does not rely on an array's length. A value is never renamed or given
-  another meaning.
-- **A breaking change is a new version**: `/N+1`, announced with an entry in
-  [`deprecations.md`](../guide/deprecations.md) saying what changed and how a reader moves.
-- [`declaration.schema.json`](declaration.schema.json) is **not a reader's validator**: it says
-  `"additionalProperties": false` throughout, so it refuses a field this contract allows to be added. It pins today's
-  shape for the repository's own gate (`tests/declaration_schema.rs`) and moves in the PR that adds a field; a reader
-  validating `wire-check`'s document with it must expect that, or validate only the fields it reads.
-- The goldens pin today's fields exactly, so an added field changes a golden in the PR that adds it — in the open,
-  as this contract requires — and a removed or renamed one fails it.
+- New fields can come, new events, new words in a field that names one of several, and longer lists. **Your program passes over what it does not know.**
+- No field goes away, or gets another name or another type. A field that is never `null` stays so.
+- No word gets another meaning.
 
-| Command | Schema | Golden(s) |
+Anything else makes a new version, `/2`, and an entry in [what is deprecated](../guide/deprecations.md).
+
+Do not check what you get with [`declaration.schema.json`](declaration.schema.json). It refuses fields that it does not know, because it is there for our own tests.
+
+## Which command prints what
+
+| Command | `schema` | An example |
 |---|---|---|
-| `mycelium doctor --format json` | `mycelium.doctor/1` | none; its fields are [`Doctor`](../../src/doctor.rs)'s |
-| `mycelium wire-check --format json` | `mycelium.design/declaration/1` | [`declaration.schema.json`](declaration.schema.json) |
-| `mycelium rules --format json` | `mycelium.rules/1` | [`rule-catalogue.json`](rule-catalogue.json) |
-| `mycelium test --faults --format json` | `mycelium.test-faults/1` | [`tests/fixtures/pilot-kit/faults.json`](../../tests/fixtures/pilot-kit/faults.json) |
-| `mycelium explain <trace> --format json` | `mycelium.explain/1` | [`explain.json`](../../tests/fixtures/cli/explain.json), [`explain-target.json`](../../tests/fixtures/cli/explain-target.json) |
-| `mycelium explain --correlation <id> … --format json` | `mycelium.closure/1`, `view: "chain"` | [`explain-correlation.json`](../../tests/fixtures/cli/explain-correlation.json) |
-| `mycelium explain --closure <hash> … --format json` | `mycelium.closure/1`, `view: "closure"` | [`explain-closure.json`](../../tests/fixtures/cli/explain-closure.json), [`explain-closure-missing.json`](../../tests/fixtures/cli/explain-closure-missing.json) |
-| `mycelium declare [--watch] --format json` | `mycelium.declare/1`, one line per event | [`declare.json`](../../tests/fixtures/cli/declare.json), [`declare-refused.json`](../../tests/fixtures/cli/declare-refused.json), [`declare-watch-*.json`](../../tests/fixtures/cli) |
-| `mycelium tls ca\|issue\|commit\|renew\|revoke\|pin\|show --format json` | `mycelium.tls/1` | [`tls-ca.json`](../../tests/fixtures/cli/tls-ca.json), [`tls-issue-node.json`](../../tests/fixtures/cli/tls-issue-node.json), [`tls-issue-client.json`](../../tests/fixtures/cli/tls-issue-client.json), [`tls-renew.json`](../../tests/fixtures/cli/tls-renew.json), [`tls-revoke.json`](../../tests/fixtures/cli/tls-revoke.json), [`tls-pin.json`](../../tests/fixtures/cli/tls-pin.json), [`tls-show.json`](../../tests/fixtures/cli/tls-show.json) |
-| `mycelium identity revocations\|revoke\|carry --format json` | `mycelium.identity/1` | [`identity-revocations.json`](../../tests/fixtures/cli/identity-revocations.json), [`identity-revoke.json`](../../tests/fixtures/cli/identity-revoke.json), [`identity-carry.json`](../../tests/fixtures/cli/identity-carry.json) |
-| `mycelium skills list\|get <name> --format json` | `mycelium.skills/1` | [`skills-list.json`](../../tests/fixtures/cli/skills-list.json), [`skills-get.json`](../../tests/fixtures/cli/skills-get.json) |
-| `mycelium dev consent approve\|revoke …` (always JSON on stdout; the prompt goes to the terminal) | `mycelium.dev.consent/1`, one line per request | none; its fields are [`Answer::line`](../../src/dev_consent.rs)'s, asserted by [`tests/dev_consent_cli.rs`](../../tests/dev_consent_cli.rs) |
+| `doctor` | `mycelium.doctor/1` | its fields are those of [`Doctor`](../../src/doctor.rs) |
+| `wire-check` | `mycelium.design/declaration/1` | its form is [`declaration.schema.json`](declaration.schema.json) |
+| `rules` | `mycelium.rules/1` | [the rules](rule-catalogue.json) |
+| `test --faults` | `mycelium.test-faults/1` | [a report](../../tests/fixtures/pilot-kit/faults.json) |
+| `explain <file>` | `mycelium.explain/1` | [all targets](../../tests/fixtures/cli/explain.json), [one target](../../tests/fixtures/cli/explain-target.json) |
+| `explain --correlation <id>` | `mycelium.closure/1`, with `view: "chain"` | [a run](../../tests/fixtures/cli/explain-correlation.json) |
+| `explain --closure <hash>` | `mycelium.closure/1`, with `view: "closure"` | [complete](../../tests/fixtures/cli/explain-closure.json), [with something missing](../../tests/fixtures/cli/explain-closure-missing.json) |
+| `declare`, also with `--watch` | `mycelium.declare/1`, one line for each event | [declared](../../tests/fixtures/cli/declare.json), [refused](../../tests/fixtures/cli/declare-refused.json), [others](../../tests/fixtures/cli) |
+| `tls ca`, `issue`, `commit`, `renew`, `revoke`, `pin`, `show` | `mycelium.tls/1` | [a CA](../../tests/fixtures/cli/tls-ca.json), [for a node](../../tests/fixtures/cli/tls-issue-node.json), [for a client](../../tests/fixtures/cli/tls-issue-client.json), [renewed](../../tests/fixtures/cli/tls-renew.json), [others](../../tests/fixtures/cli) |
+| `identity revocations`, `revoke`, `carry` | `mycelium.identity/1` | [the list](../../tests/fixtures/cli/identity-revocations.json), [revoked](../../tests/fixtures/cli/identity-revoke.json), [carried](../../tests/fixtures/cli/identity-carry.json) |
+| `skills list`, `get <name>` | `mycelium.skills/1` | [the list](../../tests/fixtures/cli/skills-list.json), [one guide](../../tests/fixtures/cli/skills-get.json) |
+| `dev consent approve`, `revoke` | `mycelium.dev.consent/1`, one line for each request. They always print JSON | its fields are those of [`Answer::line`](../../src/dev_consent.rs) |
 
-The `explain`, `declare` and `tls` rows are identity-and-lifecycle N3, and `skills` its N5. Their goldens are checked by
-[`tests/cli_json.rs`](../../tests/cli_json.rs), which runs the built binary: every object's keys, every array's length
-and every value must equal the golden's. A value that differs between runs is written in the golden with the run's own
-directories and gateway as `${CA}`, `${OUT}` and `${GATEWAY}` (and the guide's text as `${GUIDE}`), compared exactly once substituted; a fingerprint of a
-fresh key as `"<sha256>"`, which the test cross-checks against `tls pin`; and a free-text report or error as
-`"<contains:TEXT>"`, a number of days as `"<days>"`, and a time in the last hour as `"<ms>"`. A field added, dropped or renamed fails there.
-`--format text` (the default) prints what each command printed before.
+The examples are also our tests: [`tests/cli_json.rs`](../../tests/cli_json.rs) runs the commands and compares every field. In them, `"<ms>"`, `"<sha256>"`, `"<days>"`, `"<contains:…>"` and names such as `${OUT}` stand for what is different in each run.
 
 ## `mycelium explain <decisions.jsonl> --format json` — `mycelium.explain/1`
 
-The text form's explanation ([`explain_json`](../../mycelium-core/src/decision.rs)).
+Why a node did what it did, from its file of decisions.
 
-- `file` — the trace, as given.
-- `targets` — in first-seen order, each `{target, steps}`; a step is the record's `seq`, `node`, `rule`,
-  `rule_revision`, `trigger`, `outcome`, `reason`, `effect` (`null` where the record has none — the text's `-`),
-  `reads` (each input's `source`, `value`, `provenance`, `truncated`), `unattributable` (it read a gossiped or sampled
-  input), `indeterminate` (every input it shows is seam-covered and it dropped some, so a replay cannot say whose a
-  difference is — neither attributable nor `unattributable`; engineering review ER32, added within `/1`),
-  `inputs_truncated` and `inputs_dropped` (the inputs the sink dropped past its bound, `completeness.inputs_dropped`;
-  0 where the record does not say — the text form does not print it). A step is the record's fields, not the record:
-  the record is in the trace.
-- `rules` — every rule used, `{id, summary}`; `summary` is the catalogue's, or `null` without one (`--catalogue`).
-- `counts` — `records`, `targets`, `unattributable`, `indeterminate` (steps marked so), `inputs_truncated`,
-  `inputs_dropped` (summed), `unparsed` (lines that did not parse).
-- `dropped` — a sentence: what the sink dropped is in its counters, not in this document.
+| Field | What is in it |
+|---|---|
+| `file` | the file, as you named it |
+| `targets` | one for each thing decided on, in the order in which they first appear: `{target, steps}` |
+| `rules` | each rule that was used, `{id, summary}`. `summary` is `null` without `--catalogue` |
+| `counts` | `records`, `targets`, `unattributable`, `indeterminate`, `inputs_truncated`, `inputs_dropped`, and `unparsed`: lines that could not be read |
+| `dropped` | a sentence that says where to see what was never written to the file |
+
+A step has `seq`, `node`, `rule`, `rule_revision`, `trigger`, `outcome`, `reason`, `effect`, which may be `null`, and:
+
+| Field | Meaning |
+|---|---|
+| `reads` | what the rule looked at: `source`, `value`, `provenance`, `truncated` |
+| `unattributable` | it looked at something that came from other nodes or was sampled. Played again, a difference need not be the rule's fault |
+| `indeterminate` | some of what it looked at was not kept, so nobody can say |
+| `inputs_truncated`, `inputs_dropped` | how much was shortened or not kept. 0 if the file does not say |
 
 ## `mycelium explain --correlation | --closure … --format json` — `mycelium.closure/1`
 
-The schema id the text form already prints at its head is kept; `view` is `"chain"` or `"closure"`
-([`chain_json`, `closure_json`](../../src/closure.rs)).
+What belongs to one run, or all that led to one record. `view` is `"chain"` or `"closure"`.
 
-- `files` — each file read: `path` as given, `kind` (`journal` or `trace`), `records`, `unparsed`, `duplicates` (an
-  earlier file's records, byte for byte), `dropped` (the sink's counters from `decisions.stats.json`, `null` when not
-  given — which is not zero).
-- `records` — each with its `mark` (`captured`, `reconstructed`; in a closure the root without a parent is
-  `captured, a root`), `source`, `file`, `index`, the full `hash`, `kind`, `at_ms`, `node`, `enforcement_point`,
-  `correlation`, `operation_id`, `attempt_id`, `parent` (the full hash) and `parent_held` (whether a file holds it;
-  `null` without a parent), `summary`; in a closure also `depth` and `boundary` (a federation edge: the leaf, not the
-  end of the chain).
-- A chain's `correlation` and `counts`: `records`, `captured`, `reconstructed`, `unattributable_in_files` (records
-  with no id at all), `other_correlation`, `other_attempt` (records of the chain's operations, with no correlation,
-  of an attempt no captured record names — not joined; ER32, added within `/1`). A record is *reconstructed* only
-  when its `operation_id` **and** `attempt_id` are a captured record's; its `index` is its line or frame in its file.
-- A closure's `root`, `root_found` (`false`: the root is in none of the files, and `records` is empty), `root_cited_by`
-  (when not found), `root_parent_missing` (the root's own parent when no file holds it), `fleet` — `journals` (journal
-  files with records of their own), `fleet` (`--fleet`, or `null`), `nodes_named` (every node a record names),
-  `journal_nodes` (the distinct nodes a journal given holds records of), and `complete`, counted by nodes, not files:
-  `false` when a node named is not among `journal_nodes` or they are fewer than `--fleet`; `true` only when every node
-  named is among them and they number at least `--fleet`; `null` when every node named is covered but no `--fleet` was
-  given, so the reader cannot tell — `holes` (`{hash, cited_by}`), `hole_reason` and `counts` (`records`, `files`,
-  `boundaries`, `holes`).
-- `order` — how records are ordered, and how far each source is trusted.
+In both:
+
+| Field | What is in it |
+|---|---|
+| `files` | each file: `path`, `kind` (`journal` or `trace`), `records`, `unparsed`, `duplicates` (the same records as in an earlier file), and `dropped`. `dropped: null` means that nobody said, and not that it is none |
+| `records` | each with `mark`, `source`, `file`, `index` (its place in the file), `hash`, `kind`, `at_ms`, `node`, `enforcement_point`, `correlation`, `operation_id`, `attempt_id`, `parent`, `parent_held` and `summary` |
+| `order` | how the records are ordered, and how far to trust each source |
+
+`mark` says how we know that a record belongs here. `captured`: it says so itself. `reconstructed`: it names the same operation **and** the same attempt as one that says so. `parent_held` says if one of the files has the record before it, and is `null` if there is none.
+
+A chain has `correlation` and `counts`: `records`, `captured`, `reconstructed`, `unattributable_in_files` (without any id), `other_correlation`, and `other_attempt` (the same operation, another attempt, and so not counted in).
+
+A closure has in each record also `depth`, and `boundary`: here the chain goes on in another fleet. And it has:
+
+| Field | What is in it |
+|---|---|
+| `root`, `root_found` | the record you asked for, and if a file has it. If not, `records` is empty and `root_cited_by` says who names it |
+| `root_parent_missing` | what came before the root, if no file has it |
+| `holes`, `hole_reason` | records that are named and that no file has: `{hash, cited_by}` |
+| `fleet` | if you gave the files of all nodes: `journals`, `fleet` (your `--fleet`), `nodes_named`, `journal_nodes`, `complete` |
+| `counts` | `records`, `files`, `boundaries`, `holes` |
+
+`complete` is `true` when there is a file from every node that is named, and from at least as many as `--fleet` says. It is `false` when one is missing, and `null` when you did not say how many there are.
 
 ## `mycelium declare --format json` — `mycelium.declare/1`
 
-One JSON object per line ([`event_json`](../../src/declare.rs)): once, a single line; under `--watch`, a line per
-event, so the stream is JSON Lines. An unchanged tick prints nothing, as in the text form. `event` is one of:
+Each line has an `event`. With `--watch`, a round that changes nothing prints nothing.
 
-- `declared` — `gateway`, `units`, `skills`, `not_enforced` (what the node said it does not enforce), `warnings` (a
-  skill without a placeholder, and a previous handle whose retraction the gateway did not confirm).
-- `refused` — `wire-check` found errors: `errors`, `report` (wire-check's text report), `previous_stands` (whether
-  this watch holds an earlier declaration). Exit 1 on the first tick.
-- `rejected` — the gateway refused a unit the check passed: `unit`, `error`; its previous declaration stands (since
-  ER13 the new text is declared before the old handle is retracted, so nothing was withdrawn), and the rest of the tree
-  is declared; a second refused unit is named in `error`; `not_enforced` and `warnings` as on `declared` (ER13,
-  review round 1, additive). A gateway that is down
-  or answers 5xx, 408 or 429 is an `error`, not a rejection, and the next tick tries again.
-- `error` — a tick did not complete: the watch itself was refused (no credential, no scope, no gateway), a skill
-  failed, or — on a tick whose declaration is unchanged — a superseded handle's retraction is still unconfirmed (it
-  is tried again at every poll, with no backoff, until the gateway confirms or answers 404; ER13): `error`.
-- `heartbeat_lost` — a heartbeat failed: `error`, naming each unit. A handle the node no longer knows (404) is
-  declared again at the next tick; any other failure keeps the handle, marked *kept* in `error` (ER13, review round 1).
-- `retracting` — Ctrl-C under `--watch`, before the retraction: `declarations`, the count about to be retracted.
-- `retracted` — after it: `retracted` (the units whose DELETE the gateway confirmed), `skills_deleted` (the skill
-  templates, `ns/name`, whose DELETE it confirmed; ER13, additive), `skills_failed` (`{skill, error}` for each it did
-  not; exit 1) and `failed`
-  (`{unit, handle, error}` for each it did not; exit 1). A failed one lapses with its lease.
+| `event` | When | Fields |
+|---|---|---|
+| `declared` | the node took it | `gateway`, `units`, `skills`, `not_enforced` (what the node says it does not enforce), `warnings` |
+| `refused` | the check of your files found an error. Nothing was sent | `errors`, `report`, `previous_stands` (what you declared before still holds) |
+| `rejected` | the gateway refused one unit. What it had before stays, and the others were sent | `unit`, `error`, `not_enforced`, `warnings` |
+| `error` | a round was not finished: no permission, no answer, or a skill that failed. The next round tries again | `error` |
+| `heartbeat_lost` | the node could not be told that you still want it. If it has forgotten the unit, the next round declares it again | `error`, with each unit. *kept* means that the unit still holds |
+| `retracting` | you pressed Ctrl-C | `declarations`: how many will be taken back |
+| `retracted` | after that | `retracted`, `skills_deleted`, and what did not work: `failed` (`{unit, handle, error}`), `skills_failed` (`{skill, error}`) |
+
+A gateway that is down, or answers 408, 429 or 5xx, gives an `error` and not a `rejected`. What could not be taken back ends by itself, when its time is over.
 
 ## `mycelium tls … --format json` — `mycelium.tls/1`
 
-**Paths and fingerprints only.** A document names the files written and the SHA-256 of each certificate's
-`SubjectPublicKeyInfo`, read back from the file on disk; it never carries a key or a certificate body —
-`tests/cli_json.rs` asserts no PEM block, no line of any file written and no hex form of a key (its DER, its seed, its raw public key) appears in the output. `command` is `ca`,
-`issue`, `pin`, `commit` or `show`; `warnings` holds what `tls_writable_by_others` says about a directory another local user could
-write (on stderr in the text form).
+**No key and no certificate is ever in a document**, only paths and fingerprints. `command` says which command it was. `warnings` says so if other users of the machine could write into the directory. `spki_sha256` is the fingerprint of the public key in
+a certificate, the one that `tls pin` prints.
 
-- `ca` — `cert` (`ca-cert.pem`), `key` (the path of `ca-key.pem`, which stays on this host), `spki_sha256` (the CA
-  certificate's; not a pin, since no gateway presents the CA's key), `fleet_id` (64 hex digits). Every `issue` and `commit`
-  document has `fleet_id` too: the CA's.
-- `commit` (identity-and-lifecycle I2, additive) — `commitment` (the path of `ca-commit.pem`, the one file copied to
-  nodes), `successor_cert`, `successor_key` (the path of the successor's `ca-key.pem`, which stays on this host) and
-  `successor_spki_sha256`. Golden `tests/fixtures/cli/tls-commit.json`
-  (`tls_commit_as_json_matches_its_golden_and_carries_no_secret`, `tests/cli_json.rs`): since the registered IANA PEN
-  67762 (`deprecations.md` §196) the binary as it ships commits; until then it refused with exit 2 and no document.
-- `issue`, `kind: "node"` — `node`, `cert`, `key`, `spki_sha256` (the value `tls pin` prints for this certificate,
-  the one a partner pins), `ca_cert`, `ca_spki_sha256`.
-- `issue`, `kind: "client"` — `principal` (`token:{issuer}/{name}`), `issuer`, `name`, `cert`, `key`, `spki_sha256`
-  (the value `tls pin` prints for this certificate), `client_file` (the path of the public
-  `client-{issuer}-{name}.json`: its `schema`, `principal` and `fleet_id`). Its `warnings` check the same two directories as `--node`'s.
-- `issue`, `kind: "consent"` (identity-and-lifecycle I7, additive) — `principal` (`consent:{issuer}/{name}`), `issuer`,
-  `name`, `grade` with `grade_source: "operator"` (the grade is what the operator was told at enrolment and vouches
-  for; no node can check it), `cert`, `spki_sha256` (of the developer's P-256 key), `client_file` (the public
-  `consent-{issuer}-{name}.json` that names the principal and the fleet, to send with the certificate), and no `key`: none is written.
-  Golden `tests/fixtures/cli/tls-issue-consent.json`. Not issued by a shipped binary while the grade extension's OID is
-  provisional ([consent certificates](../features/consent-certificates.md)).
-- `show` — `path` as given, and `files`: for each certificate and key file, `path` and `kind` (`ca`, `node`, `client`,
-  `consent`, `certificate`, `commitment`, `key`, `client_key`, `issue_list`, `other`), and where they apply `refused` (why Mycelium 3.0 does not take
-  it), `names` (the node or principal), `fleet_id`, `generation`, `key_id`, `endorsement` (of a node's
-  certificate: `valid` when the CA beside it endorsed the key, `unchecked` when that CA is not there), `first_issued_ms` (when the
-  key was first certified), `replaced: true` (the issue list beside it holds a newer key for the name), `issued_keys` (of an issue
-  list: how many), `issued_by`, `not_after_ms` and `days_left`. A field
-  that does not apply is absent. `fleet_id_claimed: true` marks a successor CA, whose id is its own claim: only the commitment of
-  the CA before it (`ca-commit.pem`) confirms it. `problem` is there when the files together are no fleet's: none is a certificate or
-  a key, or they are of two fleets. **Exit 1 when a file is `refused` or there is a `problem`, with the document printed**; 2 for a path that cannot be read,
-  without one. A key file is shown by its public half's id. `show` does not check that a certificate was issued by the CA
-  beside it ([`tls_show.rs`](../../src/tls_show.rs)).
-- `pin` — `cert`, `spki_sha256`. A CA certificate or a file with a key is refused as in the text form.
+| `command` | Fields |
+|---|---|
+| `ca` | `cert`, `key` (the path: this file stays where it is), `spki_sha256`, `fleet_id` |
+| `issue`, `kind: "node"` | `node`, `cert`, `key`, `spki_sha256`, `ca_cert`, `ca_spki_sha256`, `fleet_id` |
+| `issue`, `kind: "client"` | `principal` (`token:{issuer}/{name}`), `issuer`, `name`, `cert`, `key`, `spki_sha256`, `client_file` (public: it names the client and the fleet), `fleet_id` |
+| `issue`, `kind: "consent"` | `principal` (`consent:{issuer}/{name}`), `issuer`, `name`, `grade`, `grade_source: "operator"` (a person said so, and no node can check it), `cert`, `spki_sha256`, `client_file`, `fleet_id`. There is no `key`, because none was written |
+| `commit` | `commitment` (the one file that you copy to the nodes), `successor_cert`, `successor_key` (the path: it stays), `successor_spki_sha256`, `fleet_id` |
+| `renew` | `certificates`, each with `from` and `outcome`: `renewed`, `kept` or `refused`. Then, as it applies, `to`, `names`, `ended_ms`, `ends_ms`, `first_issued_ms`, `reason` |
+| `revoke` | `node`, `revoked_key`, `kind`, `cut_off_ms`, `revocation` (the path of the file to carry to a node) |
+| `pin` | `cert`, `spki_sha256` |
+| `show` | `path`, `files`, and `problem` if the files do not belong to one fleet |
+
+In `show`, each of `files` has a `path` and a `kind`: `ca`, `node`, `client`, `consent`, `certificate`, `commitment`, `key`, `client_key`, `issue_list` or `other`. What does not apply is left out:
+
+| Field | Meaning |
+|---|---|
+| `refused` | why Mycelium does not take this file |
+| `names`, `fleet_id`, `generation`, `key_id` | for whom it is, in which fleet, under the how-manieth CA, and the key |
+| `endorsement` | `valid`: the CA beside it vouches for the key. `unchecked`: that CA is not there |
+| `issued_by`, `first_issued_ms`, `not_after_ms`, `days_left` | who issued it, since when this key is known, and how long it lasts |
+| `replaced` | `true`: there is a newer key for this name |
+| `issued_keys` | in the list of what was issued: how many |
+| `fleet_id_claimed` | `true`: this CA says itself that it follows another. Only the file `ca-commit.pem` of the one before proves it |
+
+`show` exits with 1 if a file is `refused` or there is a `problem`, and prints the document all the same. It does not check that a certificate comes from the CA beside it.
+
+## `mycelium identity … --format json` — `mycelium.identity/1`
+
+| `command` | Fields |
+|---|---|
+| `revocations` | `revocations`, `removed_members`, `fleet_id`, `node` (who answered), `listed_at_ms` |
+| `revoke` | `revoked_key`, `stolen_since_ms` |
+| `carry` | `revocation` |
+
+A revocation has `node`, `revoked_key`, `kind` (`stolen` or `retired`), `cut_off_ms` (from when on the key counts for nothing), `cut_off` (the same as a clock stamp), `written_ms`, `revoked_by` and `reason`, which may be `null`.
 
 ## `mycelium skills … --format json` — `mycelium.skills/1`
 
-The [agent guide](../features/agent-guide.md) the binary embeds ([`list_json`, `get_json`](../../src/agent_guide.rs)).
-`command` is `list` or `get`. A name the binary does not serve is a refusal: stderr naming the guides there are, exit
-2, nothing on stdout.
+The [guides for coding agents](../features/agent-guide.md) that are in the program.
 
-- `list` — `skills`, each `{name, about}`.
-- `get` — `name`, `about`, and `text`: the guide's Markdown, whole, with the binary's release tag filled in — the
-  bytes `mycelium skills get <name>` prints in the text form. It carries no path of the machine that built the binary
-  and no credential (`nothing_served_names_a_machine_or_a_secret`).
+| `command` | Fields |
+|---|---|
+| `list` | `skills`, each `{name, about}` |
+| `get` | `name`, `about`, `text`: the whole guide in Markdown |
+
+If there is no guide of that name, the exit code is 2, and the message names those there are.
