@@ -113,6 +113,8 @@ pub(crate) struct CallJournal {
     earlier: papaya::HashMap<[u8; 32], String>,
     /// Entries in the file.
     entries: AtomicU64,
+    /// The last entry was refused by a writer that takes no more.
+    refusing: std::sync::atomic::AtomicBool,
     /// Calls held again at the start.
     pub(crate) restored: AtomicU64,
     /// 1 where the file was there and could not be read or opened.
@@ -197,6 +199,11 @@ impl CallJournal {
         calls.into_iter().map(|(call, _)| call).collect()
     }
 
+    /// Whether the journal is open and takes entries, as far as the last one showed.
+    pub(crate) fn takes_entries(&self) -> bool {
+        self.is_open() && !self.refusing.load(Ordering::Relaxed)
+    }
+
     /// Release the journal, as `SpentDecisions::close_journal` does.
     pub(crate) fn close(&self) -> Option<Arc<Journal>> {
         self.earlier.pin().clear();
@@ -214,34 +221,52 @@ impl CallJournal {
         self.open.load().is_some()
     }
 
+    /// Put `entry` on disk, once there is a place for it.
     async fn append(&self, open: &Open, entry: &Entry) -> Result<(), JournalError> {
         let bytes = encode(entry).map_err(JournalError::Failed)?;
-        // For as long as an entry may take: on a disk that does not answer the places do not come free.
-        let place = Journal::within(open.journal.ack_timeout(), open.places.acquire()).await;
-        let Some(Ok(_place)) = place else { return Err(JournalError::Saturated) };
-        open.journal.append(bytes).await?;
+        let Ok(_place) = open.places.acquire().await else { return Err(JournalError::Closed) };
+        let appended = open.journal.append(bytes).await;
+        // A writer that failed once takes nothing more until a start opens the file again.
+        self.refusing.store(matches!(appended, Err(JournalError::Failed(_) | JournalError::Closed)), Ordering::Relaxed);
+        appended?;
         self.entries.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
 
-    /// **The call of `term` is about to be sent to `target`**: on disk when this returns `Ok`.
+    /// `entry`, within the time one append may take: **the wait for a place and for the file's salt are in it**. Otherwise each of many callers waits
+    /// its own turn at a disk that does not answer, and the last is refused after all the others' time.
+    async fn in_time<T>(open: &Open, entry: impl std::future::Future<Output = Result<T, JournalError>>) -> Result<T, JournalError> {
+        // A moment more than the append's own bound, so that one which waited for nothing else is counted and logged there.
+        let bound = open.journal.ack_timeout() + std::time::Duration::from_millis(100);
+        Journal::within(bound, entry).await.unwrap_or(Err(JournalError::DeliveryUnknown))
+    }
+
+    /// **The call of `term` is about to be sent to `target`**: on disk when this returns `Ok`. From then on `handle` names this call, and not
+    /// one of an earlier process. Not before: a call that is refused leaves the earlier one its name.
     pub(crate) async fn issued(&self, term: &str, target: &NodeId, at_ms: u64, until_ms: u64, handle: Option<&CallHandle>) -> Result<(), JournalError> {
         let Some(open) = self.open.load_full() else { return Err(JournalError::Closed) };
-        let salt = open
-            .salt
-            .get_or_try_init(|| async {
-                let salt: Vec<u8> = (0..4).flat_map(|_| mycelium_core::sim_seam::rng_u64_from("call/issued-salt", 0).to_le_bytes()).collect();
-                self.append(&open, &Entry::Salt { salt: B64.encode(&salt) }).await.map(|()| salt)
-            })
-            .await?;
-        let handle = handle.map(|h| B64.encode(h.digest(salt)));
-        self.append(&open, &Entry::Issued { term: term.to_string(), target: target.to_string(), at_ms, until_ms, handle }).await
+        Self::in_time(&open, async {
+            let salt = open
+                .salt
+                .get_or_try_init(|| async {
+                    let salt: Vec<u8> = (0..4).flat_map(|_| mycelium_core::sim_seam::rng_u64_from("call/issued-salt", 0).to_le_bytes()).collect();
+                    self.append(&open, &Entry::Salt { salt: B64.encode(&salt) }).await.map(|()| salt)
+                })
+                .await?;
+            let digest = handle.map(|h| B64.encode(h.digest(salt)));
+            self.append(&open, &Entry::Issued { term: term.to_string(), target: target.to_string(), at_ms, until_ms, handle: digest }).await
+        })
+        .await?;
+        if let Some(handle) = handle {
+            self.forget(handle);
+        }
+        Ok(())
     }
 
     /// **The call of `term` is revoked by its checkpoint `seq`**: on disk when this returns `Ok`.
     pub(crate) async fn revoked(&self, term: &str, seq: u64, at_ms: u64, until_ms: u64) -> Result<(), JournalError> {
         let Some(open) = self.open.load_full() else { return Err(JournalError::Closed) };
-        self.append(&open, &Entry::Revoked { term: term.to_string(), seq, at_ms, until_ms }).await
+        Self::in_time(&open, self.append(&open, &Entry::Revoked { term: term.to_string(), seq, at_ms, until_ms })).await
     }
 
     /// The term of an earlier process's call that a door names so.
@@ -307,6 +332,14 @@ impl CallJournal {
         };
         self.trims_failed.fetch_add(1, Ordering::Relaxed);
         tracing::warn!(error = %failed, "the journal of issued calls was not trimmed");
+    }
+
+    /// Test seam: a new file on a disk that takes `takes` a sync, each entry waiting `bound` at most.
+    #[cfg(all(test, feature = "compliance"))]
+    pub(crate) fn slow_for_test(&self, path: &Path, takes: std::time::Duration, bound: std::time::Duration) {
+        let journal = Journal::open_with_slow_sync(path, STREAM, takes).unwrap();
+        journal.set_ack_timeout_ms(bound.as_millis() as u64);
+        self.open.store(Some(Open::new(journal, None)));
     }
 
     /// Test seam: a journal whose disk is gone, so every append fails.

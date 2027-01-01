@@ -482,10 +482,10 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
         body["call_records_collected"] = json!(n(&c.call_records_collected));
         body["call_records_unverifiable"] = json!(n(&c.call_records_unverifiable));
         body["grant_records_collected"] = json!(n(&c.grant_records_collected));
-        // The gateway's own journal of the calls it issued: whether it is written, what the start took over from it, and what it
+        // The gateway's own journal of the calls it issued: whether it takes entries, what the start took over from it, and what it
         // could not read.
         body["call_journal"] = json!({
-            "open": c.journal.is_open(),
+            "open": c.journal.takes_entries(),
             "restored": n(&c.journal.restored),
             "unreadable": n(&c.journal.unreadable),
             "undecoded": n(&c.journal.undecoded),

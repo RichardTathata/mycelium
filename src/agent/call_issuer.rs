@@ -642,10 +642,33 @@ pub(crate) fn assert_restored(ctx: &Arc<TaskCtx>) {
             if n > 0 && n.is_multiple_of(COLLECT_PER_YIELD) {
                 tokio::task::yield_now().await;
             }
+            take_newer(&ctx2, &term).await;
             assert_again(&ctx2, &term);
         }
         trim(&ctx2).await;
     });
+}
+
+/// **A cancel that the journal does not know and the KV does**: one made while the file could not be read. The checkpoint there counts under this gateway's
+/// present key alone, and only if its sequence is higher; else the gateway would go on from the first, and write it over the cancel when
+/// a member touches the key.
+async fn take_newer(ctx: &TaskCtx, term: &str) {
+    let key = call_checkpoint_key(&node_principal(&ctx.node_id), term);
+    let Some(c) = super::fleet_of(ctx).and_then(|fleet| verified_checkpoint(fleet, &key, &mycelium_core::ops::kv_get(ctx, &key)?, &record_keys(ctx))) else { return };
+    let revoked = c.revoked.iter().any(|t| t.as_str() == term);
+    let until_ms = {
+        let issued = ctx.call_issuer.issued.pin();
+        let taken = issued.compute(term.to_string(), |entry| match entry {
+            Some((_, i)) if i.seq < c.seq => papaya::Operation::Insert(Issued { seq: c.seq, at_ms: c.issued_at_ms, revoked, ..i.clone() }),
+            _ => papaya::Operation::Abort(()),
+        });
+        let papaya::Compute::Updated { new: (_, now), .. } = taken else { return };
+        now.until_ms
+    };
+    if revoked && ctx.call_issuer.journal.revoked(term, c.seq, c.issued_at_ms, until_ms).await.is_ok() {
+        let seq = c.seq;
+        ctx.call_issuer.issued.pin().update(term.to_string(), move |i| Issued { durable_seq: i.durable_seq.max(seq), ..i.clone() });
+    }
 }
 
 /// How long after its window's end this gateway knows of a call: until its KV records are deleted (D-5's floor).

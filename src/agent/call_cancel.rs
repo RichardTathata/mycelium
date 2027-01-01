@@ -896,6 +896,7 @@ impl CallSink {
     }
 
     /// What this call's client calls it names no call of an earlier process any more.
+    #[cfg_attr(not(feature = "a2a"), allow(dead_code))] // the `/a2a` door's, for a call that had ended
     pub(crate) fn forget_earlier(&self, ctx: &TaskCtx) {
         if let Some(handle) = &self.handle {
             ctx.call_issuer.journal.forget(handle);
@@ -1301,11 +1302,7 @@ pub(crate) fn register_mcp_call(ctx: &Arc<TaskCtx>, key: McpCallKey) -> Option<M
     }
     let sink = Arc::new(CallSink::of(DOOR_MCP, Some(&key.0), [&key.1, &key.2]));
     match t.calls.pin().try_insert(key.clone(), McpCall { sink: Arc::clone(&sink), at_ms: now }) {
-        Ok(_) => {
-            // The id means this call from here on, not one it named before the restart.
-            sink.forget_earlier(ctx);
-            Some(McpRegistration { ctx: Arc::clone(ctx), key, sink })
-        }
+        Ok(_) => Some(McpRegistration { ctx: Arc::clone(ctx), key, sink }),
         Err(_) => {
             t.count.fetch_sub(1, Ordering::AcqRel);
             t.collisions.fetch_add(1, Ordering::Relaxed);

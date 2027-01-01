@@ -628,9 +628,6 @@ fn reserve_task(
         papaya::Compute::Aborted(Err(why)) => return Err(why),
         _ => return Err(Unclaimable::Foreign),
     };
-    // The id means this task from here on, not one it named before a restart.
-    #[cfg(all(feature = "gateway", feature = "tls"))]
-    call.forget_earlier(&state.task_ctx);
     Ok(TaskReservation {
         tasks: Arc::clone(&state.tasks),
         id: task_id.to_string(),

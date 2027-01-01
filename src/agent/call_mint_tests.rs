@@ -477,6 +477,8 @@ async fn the_mints_records_are_on_disk_before_the_call_is_sent_or_nothing_is_sen
     // `/mcp` answers a dispatch the gateway refused as a JSON-RPC error: -32025, its reason by name.
     assert_eq!((v["error"]["code"].as_i64(), v["error"]["data"]["reason"].as_str()), (Some(-32025), Some("call_mandate_not_durable")), "{v}");
     assert_eq!(n.finished.load(Ordering::SeqCst), 20, "the refused call was never sent");
+    let journal = &n.ctx().call_issuer.journal;
+    assert_eq!((journal.is_open(), journal.takes_entries()), (true, false), "`/stats` says that it takes no more");
     assert_eq!((n.call_keys().len(), n.ctx().call_issuer.issued_terms().len()), (keys, issued), "nothing written, nothing held");
     // The cancel is acknowledged only once its checkpoint is on disk: refused by name while the disk is gone.
     let term = n.ctx().call_issuer.issued_terms().pop().unwrap();

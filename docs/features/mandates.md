@@ -98,10 +98,15 @@ work.
   its window, and a salted digest of who asked for it under which id, never the names themselves. No member can write there, so a
   member that writes over the call's records in the KV stops no cancel; the gateway writes them again.
   - `tasks/cancel` answers `canceled` where the provider stopped the work, `-32001` where the work had ended by itself, and
-    delivery-unknown for anything else. The result of a call from before the restart is lost: `tasks/get` does not find it.
-  - An id given to another call after the restart means that call. A caller with no identity cannot cancel after a restart.
+    delivery-unknown for anything else. The result of a call from before the restart is lost: `tasks/get` does not find it, and after a cancel whose
+    outcome is not known it reads `working`, as the gateway last knew it.
+  - An id given to another call after the restart means that call, once that call is on the gateway's disk. One that is refused leaves the
+    earlier call its name. A caller with no identity cannot cancel after a restart.
   - Without `[persistence]`, or where the journal cannot be read, only `cancel_call` works, from the KV records, and it does not know the
     provider: the revocation reaches it by gossip. The start is not refused; `GET /stats` `call_journal` and `mycelium doctor` say it.
+  - After one failed write the journal takes nothing more: each new call is refused `call_mandate_not_durable` until a restart, and
+    `call_journal.open` is `false`. Behind thousands of calls that wait for the disk, a cancel can take longer than its entry may, and is
+    answered as not durable; the provider has it all the same.
   - The gateway cancels nothing by itself when it comes back.
   Tests: [`src/agent/call_journal_tests.rs`](../../src/agent/call_journal_tests.rs).
 - **An unanswered cancel-forward is sent again** (identity-and-lifecycle §9 O13, the maintainer's decision of

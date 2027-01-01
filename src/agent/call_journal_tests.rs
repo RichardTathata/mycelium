@@ -211,6 +211,103 @@ async fn an_id_used_again_after_a_restart_names_the_new_call_only() {
     }
 }
 
+/// **A new call that is refused leaves an earlier one its id**: alice's `tools/call` under 7 for a tool that there is not, and with `a2a` a `tasks/send`
+/// under `t-1` for a skill that there is not, and the call each named before the restart is cancelled by it all the same. Seen failing first:
+/// the cancels found nothing, and the calls ran on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refused_call_leaves_the_earlier_one_its_id() {
+    let tasks = usize::from(cfg!(feature = "a2a"));
+    let (g, p, cert_dir, again) = gateway_and_provider(cfg!(feature = "a2a")).await;
+    alice_calls(&g, &p, 7, LONG[0], 1).await;
+    #[cfg(feature = "a2a")]
+    let send = |skill: &str| serde_json::json!({"id": "t-1", "skillId": skill, "message": {"role": "user", "parts": [{"type": "text", "text": "go"}]}});
+    #[cfg(feature = "a2a")]
+    {
+        assert!(until(|| crate::store::scan_kv_prefix(&g.ctx().kv_state, "cap/").iter().any(|(k, _)| k.contains("depot")), Duration::from_secs(20)).await);
+        let (g, send) = (Arc::clone(&g), send("depot/dispatch"));
+        drop(tokio::spawn(async move { super::call_cancel_tests::a2a(&g, "alice-secret", "tasks/send", send).await }));
+        p.running(2).await;
+    }
+    let g = restarted(g, &p, &again, |_| {}).await;
+    let (_, refused) = mcp(&g, "alice-secret", call_of(7, "no-such-tool")).await;
+    // Refused between its registration and its dispatch, as a caller that went away.
+    drop(super::call_cancel::register_mcp_call(g.ctx(), ("token:gw/alice".into(), String::new(), "7".into())).expect("registered"));
+    let _ = mcp(&g, "alice-secret", cancel_of(7)).await;
+    p.running(tasks).await;
+    #[cfg(feature = "a2a")]
+    {
+        use super::call_cancel_tests::a2a;
+        let refused = a2a(&g, "alice-secret", "tasks/send", send("no-such/skill")).await;
+        assert!(refused.get("error").is_some(), "{refused}");
+        let v = a2a(&g, "alice-secret", "tasks/cancel", serde_json::json!({"id": "t-1"})).await;
+        assert_eq!(v["result"]["status"]["state"], "canceled", "{v}");
+        p.running(0).await;
+    }
+    g.a.shutdown().await;
+    p.a.shutdown().await;
+    for d in [&g.dir, &p.dir, &cert_dir] {
+        let _ = std::fs::remove_dir_all(d);
+    }
+    assert!(refused.contains("error"), "{refused}");
+}
+
+/// **A cancel made while the file could not be read is taken over from the KV** once the file is back: the call is held as cancelled, and is so after
+/// another restart; what a member writes over the checkpoint is answered with the cancel. Seen failing first: with the first checkpoint.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cancel_made_without_the_journal_is_kept_when_it_is_back() {
+    let (g, p, cert_dir, again) = gateway_and_provider(false).await;
+    alice_calls(&g, &p, 7, LONG[0], 1).await;
+    let (term, me) = (g.ctx().call_issuer.issued_terms().pop().unwrap(), g.a.node_id().clone());
+    let g = restarted(g, &p, &again, |dir| {
+        let path = journal_of(dir, &me);
+        std::fs::rename(&path, path.with_extension("kept")).unwrap();
+        std::fs::create_dir(&path).unwrap();
+    }).await;
+    assert!(!g.ctx().call_issuer.journal.is_open());
+    g.a.cancel_call(&term).await.expect("in the KV, synced");
+    let g = restarted(g, &p, &again, |dir| {
+        let path = journal_of(dir, &me);
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::rename(path.with_extension("kept"), &path).unwrap();
+    }).await;
+    assert!(until(|| g.ctx().call_issuer.is_revoked(&term), Duration::from_secs(20)).await, "held as cancelled");
+    let key = call_checkpoint_key(&g.gateway(), &term);
+    super::state_machine::write_owned_kv(g.ctx(), &key, b"a member's".to_vec());
+    let seq = || g.kv(&key).and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).and_then(|v| v["checkpoint"]["seq"].as_u64());
+    assert!(until(|| seq() == Some(2), Duration::from_secs(20)).await, "{:?}", seq());
+    let g = restarted(g, &p, &again, |dir| std::fs::remove_dir_all(dir.join("persist").join(me.to_string()).join("kv")).unwrap()).await;
+    assert!(g.ctx().call_issuer.is_revoked(&term), "from the journal alone");
+    g.a.shutdown().await;
+    p.a.shutdown().await;
+    for d in [&g.dir, &p.dir, &cert_dir] {
+        let _ = std::fs::remove_dir_all(d);
+    }
+}
+
+/// **Each call is answered within the time one entry may take, however many wait**, on a new file too, whose salt the first of them writes. Seen failing
+/// first: twelve calls at a disk that does not answer in time were refused one after another.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_call_waits_for_the_others_time() {
+    let dir = test_dir(&format!("journal-slow-{}", crate::test_util::alloc_port()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let j = Arc::new(CallJournal::default());
+    let bound = Duration::from_millis(400);
+    j.slow_for_test(&dir.join("issued.journal"), 3 * bound, bound);
+    let target = NodeId::new("127.0.0.1", 4_000).unwrap();
+    let began = std::time::Instant::now();
+    let mut calls = tokio::task::JoinSet::new();
+    for n in 0..1_500 {
+        let (j, target) = (Arc::clone(&j), target.clone());
+        calls.spawn(async move { j.issued(&format!("c{n}"), &target, 1_000, 9_000, None).await });
+    }
+    let sent = calls.join_all().await.into_iter().filter(Result::is_ok).count();
+    let took = began.elapsed();
+    drop(j.close());
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(sent, 0);
+    assert!(took < 4 * bound, "the last was answered after {took:?}");
+}
+
 /// **A file that cannot be read stops no start** and is counted; the doctor's words name it; and the gateway still puts each call and
 /// each cancel on disk, in its KV log, as one with no journal does.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

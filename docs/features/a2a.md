@@ -71,7 +71,8 @@ is a manual run with a real model.
   recorded on disk before `canceled` is answered, then forwarded to the provider; only the task's creator can cancel
   it, and a cancelled task stays cancelled; a pre-0.2 re-send of a pending task is answered the pending task and
   starts no second call. The answer says what the gateway did, never that the provider stopped —
-  that is `GossipAgent::cancel_call`'s receipt and `GET /stats` `call_cancel_receipts`.
+  that is `GossipAgent::cancel_call`'s receipt and `GET /stats` `call_cancel_receipts`. **After the gateway has restarted**
+  the creator can still cancel, under `[persistence]` ([mandates](mandates.md)); a caller without an identity cannot.
 - **A cancel's answer is bounded** (identity-and-lifecycle §9 O17, [§231](../guide/deprecations.md#231-a-cancels-answer-is-bounded-past-the-bound-it-is-delivery_unknown-and-notificationscancelled-answers-at-once-2440-identity-and-lifecycle-9-o17)): the revocation's durable write and the
   decision of a parked send run on a task of their own, and the request waits for them at most
   [`cancel_answer_timeout_ms`](../reference/configuration.md#cancel_answer_timeout_ms) (default 5 s), counted from its
