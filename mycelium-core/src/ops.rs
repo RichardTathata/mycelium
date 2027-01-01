@@ -40,7 +40,7 @@ fn deliver_locally(
         // `signal.admission`, refusals only (plan I7): the admitted path is the hot path and records
         // nothing; a refusal is rare and is what a reader asks about.
         if let Some(s) = sink {
-            let _ = s.record(admission_record(signal, crate::decision::OutcomeKind::Refusal, "scope_not_admitted", combined_fill));
+            let _ = s.record(admission_record(&signal.kind, format!("{:?}", signal.scope), crate::decision::OutcomeKind::Refusal, "scope_not_admitted", combined_fill));
         }
         return false;
     }
@@ -65,7 +65,7 @@ fn deliver_locally(
     } else {
         signal_handlers.count_drop(&signal.kind, crate::signal::SignalDropDoor::ShedLocal);
         if let Some(s) = sink {
-            let _ = s.record(admission_record(signal, crate::decision::OutcomeKind::Deferral, "shed_under_load", combined_fill));
+            let _ = s.record(admission_record(&signal.kind, format!("{:?}", signal.scope), crate::decision::OutcomeKind::Deferral, "shed_under_load", combined_fill));
         }
     }
     admit
@@ -147,14 +147,44 @@ pub(crate) fn gossip_evidence(ctx: &CoreCtx, update: crate::framing::GossipUpdat
 
 /// A `signal.admission` record from the values `deliver_locally` already had — the fill it was handed
 /// (sampled by the caller) and the signal's kind and scope; no clock, no draw of its own.
-fn admission_record(signal: &Signal, outcome: crate::decision::OutcomeKind, reason: &str, combined_fill: f32) -> crate::decision::DecisionRecord {
+fn admission_record(kind: &str, scope: String, outcome: crate::decision::OutcomeKind, reason: &str, combined_fill: f32) -> crate::decision::DecisionRecord {
     use crate::decision::{DecisionRecord, InputSnapshot, Provenance};
     DecisionRecord::new("signal.admission", 1, "signal", outcome, reason)
-        .target(signal.kind.to_string())
-        .input(InputSnapshot::new("the signal's scope", format!("{:?}", signal.scope), Provenance::Supplied))
+        .target(kind)
+        .input(InputSnapshot::new("the signal's scope", scope, Provenance::Supplied))
         .input(InputSnapshot::new("combined fill (handlers, shards)", format!("{combined_fill:.2}"), Provenance::Sampled))
         .no_parent()
         .no_effect()
+}
+
+/// `signal.admission` for a signal that **arrived** and is not delivered here: it is for a group this node is not in
+/// (`shed_at` is `None`), or it was shed at this fill. A group's signals pass through nodes outside it all the time, and
+/// any member chooses their kind and group, so these are recorded as repeating
+/// ([`DecisionSink::record_repeating`](crate::decision::DecisionSink::record_repeating)), their text cut. One for
+/// another node is being forwarded and refused by nobody: no record. Without a sink this returns at once.
+pub(crate) fn note_not_delivered(ctx: &CoreCtx, kind: &str, scope: &SignalScope, shed_at: Option<f32>) {
+    use crate::decision::{cut, OutcomeKind, RepeatKey};
+    let Some(sink) = ctx.decision_sink() else { return };
+    let group;
+    let about = match scope {
+        SignalScope::Individual(_) => return,
+        SignalScope::Cluster => "Cluster",
+        SignalScope::Group(name) => { group = format!("Group({})", cut(name)); &group }
+        SignalScope::Groups(names) => {
+            // Only as many names as the cut leaves room for.
+            let some: Vec<&str> = names.iter().take(crate::decision::REPEAT_TEXT_BYTES / 2).map(|n| cut(n)).collect();
+            group = format!("Groups({})", some.join(", "));
+            &group
+        }
+    };
+    let (outcome, reason) = match shed_at {
+        None => (OutcomeKind::Refusal, "scope_not_admitted"),
+        Some(_) => (OutcomeKind::Deferral, "shed_under_load"),
+    };
+    let key = RepeatKey { rule: "signal.admission", reason, target: kind, about };
+    let _ = sink.record_repeating(key, crate::sim_seam::mono_now_ns(), || {
+        admission_record(cut(kind), cut(about).to_string(), outcome, reason, shed_at.unwrap_or(0.0))
+    });
 }
 
 /// Generates a nonce, marks it seen, delivers locally (boundary + opacity checks),

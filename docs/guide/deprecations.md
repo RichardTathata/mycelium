@@ -13820,3 +13820,17 @@ export it on 2.x, write it on 3.0. Keep the old directories until you have.
 
 - ***Check:*** a 3.0 node on a 2.x directory ends with `… is of a release before 3.0 …`, and the files are as they were.
 - **Code:** `mycelium-core/src/frames.rs`, `mycelium-core/src/persistence.rs` (`refuse_another_release`, `replay`).
+
+## 311. The decision trace says when a signal from another node was turned down (3.0.0)
+
+The trace of `signal.admission` held only signals that a node sent itself. One that arrived from another node and was refused, or shed under load, left
+nothing, so a node that ignored a peer said nothing about it. Now it is recorded: one record for each kind and scope a minute, and a count of those
+that followed (`DecisionSink::repeats`, and in `stats_json`).
+
+**What you do.** Nothing, unless your code writes out a `SinkStats` or a `DropCounts` field by field: `SinkStats` has `repeated` and
+`dropped_repeat_no_room`, `DropCounts` has `repeat_no_room`.
+
+**Will the compiler tell me?** Yes, for such a literal.
+
+- ***Check:*** with a sink attached, a signal to a group this node is not in leaves one `signal.admission` record, `scope_not_admitted`.
+- **Code:** `mycelium-core/src/decision.rs` (`record_repeating`), `mycelium-core/src/ops.rs` (`note_not_delivered`).
