@@ -48,6 +48,8 @@ services:
     hostname: tool-a
     entrypoint: ["sh", "-c", "MYCELIUM_HOSTNAME=$(hostname -I | awk '{print $1}') exec /usr/local/bin/mycelium-demo"]
     environment:
+      # gossip without TLS, which a node refuses beyond one machine unless this says it is meant: this network is private
+      GOSSIP_ALLOW_PLAINTEXT_MESH: "1"
       MYCELIUM_ROLE:      tool-a
       MYCELIUM_PORT:      "57000"
       MYCELIUM_HTTP_PORT: "8300"
@@ -70,6 +72,7 @@ services:
     hostname: tool-b
     entrypoint: ["sh", "-c", "MYCELIUM_HOSTNAME=$(hostname -I | awk '{print $1}') exec /usr/local/bin/mycelium-demo"]
     environment:
+      GOSSIP_ALLOW_PLAINTEXT_MESH: "1"
       MYCELIUM_ROLE:      tool-b
       MYCELIUM_PORT:      "57000"
       MYCELIUM_HTTP_PORT: "8300"
@@ -92,6 +95,7 @@ services:
     hostname: tool-sf
     entrypoint: ["sh", "-c", "MYCELIUM_HOSTNAME=$(hostname -I | awk '{print $1}') exec /usr/local/bin/mycelium-demo"]
     environment:
+      GOSSIP_ALLOW_PLAINTEXT_MESH: "1"
       MYCELIUM_ROLE:      tool-sf
       MYCELIUM_PORT:      "57000"
       MYCELIUM_HTTP_PORT: "8300"
@@ -117,6 +121,7 @@ services:
     hostname: tool-book
     entrypoint: ["sh", "-c", "MYCELIUM_HOSTNAME=$(hostname -I | awk '{print $1}') exec /usr/local/bin/mycelium-demo"]
     environment:
+      GOSSIP_ALLOW_PLAINTEXT_MESH: "1"
       MYCELIUM_ROLE:      tool-book
       MYCELIUM_PORT:      "57000"
       MYCELIUM_HTTP_PORT: "8300"
@@ -143,6 +148,7 @@ services:
     hostname: verifier
     entrypoint: ["sh", "-c", "MYCELIUM_HOSTNAME=$(hostname -I | awk '{print $1}') exec /usr/local/bin/mycelium-demo"]
     environment:
+      GOSSIP_ALLOW_PLAINTEXT_MESH: "1"
       MYCELIUM_ROLE:      verifier
       MYCELIUM_PORT:      "57000"
       MYCELIUM_HTTP_PORT: "8300"
@@ -173,6 +179,7 @@ services:
     hostname: llm
     entrypoint: ["sh", "-c", "MYCELIUM_HOSTNAME=$(hostname -I | awk '{print $1}') exec /usr/local/bin/mycelium-demo"]
     environment:
+      GOSSIP_ALLOW_PLAINTEXT_MESH: "1"
       MYCELIUM_ROLE:      llm
       MYCELIUM_PORT:      "57000"
       MYCELIUM_HTTP_PORT: "8300"

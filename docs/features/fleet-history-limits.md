@@ -25,6 +25,7 @@ This feature is turned on in code.
 - [`with_action_evaluator`](../../src/agent/mod.rs): attach the evaluator, and an evidence journal with
   `with_evidence_journal`, in a build with features `gateway` and `tls` (and `consensus`, a default, for the exact scope); without a journal every history view is
   unavailable.
+- [`persistence`](../reference/configuration.md#persistence): a node with a fleet-scoped rule does not start without it.
 - [`start_consensus_listener`](../../src/agent/consensus_handle.rs): a `FleetConsensus` seat is decided by a quorum
   of the electorate, or of the cluster when none is declared, and a node votes only while it runs a consensus
   listener. The proposer counts its own vote; the `mycelium` binary starts a listener, an embedding application

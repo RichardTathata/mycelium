@@ -64,14 +64,16 @@ gh attestation verify "oci://ghcr.io/richardtathata/mycelium:${MYCELIUM_RELEASE_
 Without `gh`, the Release's `*.sigstore.json` bundles verify with `cosign verify-blob-attestation`, and offline with
 `gh attestation verify --bundle … --custom-trusted-root …` ([`RELEASING.md` § 8](../../RELEASING.md#8-publish-the-github-release)).
 
-Inside a container the node binds every address for gossip (the image sets `GOSSIP_BIND_ADDRESS=0.0.0.0`); to reach
-the gateway, the configuration file sets `http_addr` and a credential — the run command with ports and a mounted
+Inside a container the node binds every address for gossip (the image sets `GOSSIP_BIND_ADDRESS=0.0.0.0`), so it starts
+only when it is told the address the others reach it at, `GOSSIP_ADVERTISE_ADDRESS`, which is its name in the fleet, and with a certificate for that (`[tls]`, or the `GOSSIP_TLS_*` variables, which hold the paths of the files inside the container; the image's user, 65532, must be able to read them) or with `GOSSIP_ALLOW_PLAINTEXT_MESH=1` on a private
+network; to reach the gateway, the configuration file sets `http_addr` and a credential — the run command with ports and a mounted
 file is in [deployment § Get the node](../operations/deployment.md#get-the-node).
 
 A first fleet in one command: `mycelium init <dir>` writes the `governed-call` template (Rust; two nodes, one call
 permitted and one refused by a policy enforced at the provider, with the evidence printed), and
-`mycelium init <dir> --template governed-call-py` the Python one against the published node, and
-`mycelium init <dir> --template two-domains` two fleets, each its own domain under `secure-multi-domain`, calling
+`mycelium init <dir> --template governed-call-py` the Python one against the published node,
+`mycelium init <dir> --template lan-fleet` the published node on several machines with a CA and a certificate for each,
+and `mycelium init <dir> --template two-domains` two fleets, each its own domain under `secure-multi-domain`, calling
 each other across one edge — each a project of its own, pinned to this binary's release, with a README that says
 what it shows and what it does not
 ([feature page](../features/init.md)).

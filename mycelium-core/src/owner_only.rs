@@ -111,6 +111,10 @@ pub fn close_files(dir: &Path, ours: impl Fn(&str) -> bool) {
 
 /// Close to others `dir`, the node's own, and all that is in it: what an earlier release left open. `dir` may be a link to a data volume: what it
 /// names is closed. Nothing below it is reached through a link.
+///
+/// **The caller must know that everything in `dir` is its own.** A directory that was there already and was named by a setting may be
+/// somebody else's, given by mistake, and then this locks its users out of their files: ask [`anothers`] first, or know it by a file only
+/// the caller writes.
 pub fn close_all(dir: &Path) {
     #[cfg(unix)]
     {
@@ -126,6 +130,28 @@ pub fn close_all(dir: &Path) {
     }
     #[cfg(not(unix))]
     let _ = dir;
+}
+
+/// What is in `dir` if `dir` is somebody else's: it holds something, and nothing under a name in `ours`. `None` for one that is not there, is
+/// empty or holds one of `ours`. What a file system or a volume puts there itself (`lost+found`, a name that begins with a dot) counts for
+/// neither.
+pub fn anothers(dir: &Path, ours: &[&str]) -> io::Result<Option<std::ffi::OsString>> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let mut other = None;
+    for entry in entries {
+        let name = entry?.file_name();
+        if ours.iter().any(|o| name == *o) {
+            return Ok(None);
+        }
+        if name != "lost+found" && !name.as_encoded_bytes().starts_with(b".") {
+            other = Some(name);
+        }
+    }
+    Ok(other)
 }
 
 /// The directory `dir`, a link to one resolved.

@@ -86,6 +86,7 @@ async fn node_with(http_port: u16, opts: Opts) -> (Arc<GossipAgent>, std::path::
         GatewayNamedToken::new("alice", "alice-secret", vec!["grant:read".into(), "grant:issue".into(), "mcp:invoke".into()]),
         GatewayNamedToken::new("bob", "bob-secret", vec!["grant:read".into(), "grant:issue".into(), "kv:write".into()]),
     ];
+    cfg.persistence.get_or_insert_with(crate::test_util::memory);
     let a = GossipAgent::new(id.clone(), cfg);
     #[cfg(feature = "a2a")]
     let a = if opts.a2a { a.with_a2a() } else { a };
@@ -1550,6 +1551,7 @@ async fn a_grant_is_bound_to_its_policy_revision_and_consumed_by_its_commit() {
     });
     cfg.gateway_identity_issuer = Some("gw".into());
     cfg.gateway_named_tokens = vec![GatewayNamedToken::new("alice", "alice-secret", vec!["grant:read".into(), "grant:issue".into()])];
+    cfg.persistence.get_or_insert_with(crate::test_util::memory);
     let a = Arc::new(GossipAgent::new(id.clone(), cfg));
     let tool = format!("tool:deploy@{id}");
     let node_principal = crate::agent::gateway_caller::node_principal(&id);

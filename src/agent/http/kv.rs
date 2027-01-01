@@ -191,9 +191,17 @@ pub(super) async fn gw_kv_keys(
 /// ```json
 /// { "key": "...", "value_b64": "<base64>", "min_acks": 2, "timeout_secs": 5.0 }
 /// ```
-/// Success: `{ "ok": true, "acks_received": 2, "application": "applied" }`
-/// Timeout: `{ "ok": false, "error": "timeout", "application": "applied", "acks_received": 0 }` (`application`, rung 1
-/// at this node, since ER43's review)
+/// Success, as soon as `min_acks` peers have answered: `{ "ok": true, "acks_received": 2, "application": "applied" }`, at least `min_acks`.
+///
+/// Timeout: `{ "ok": false, "error": "timeout", "application": "applied", "acks_received": 0, "unknown_peers": 3,
+/// "peers_without_persistence": 1, "detail": "…" }` (`application`, rung 1 at this node, since ER43's review; `detail` says that the write stands).
+///
+/// `"error": "too_few_replicas"`, with the same fields, where waiting longer in this call would not help: for a second, or at the timeout, this node has known fewer
+/// than `min_acks` peers that could answer so. `unknown_peers` counts those without `[persistence]` too. A peer whose
+/// log has failed is not one of them: it may be mended, and is asked again until the timeout.
+/// `{ "ok": false, "error": "superseded", "application": "superseded", "acks_received": 0, "detail": "…" }` at once, at any `min_acks`, where a
+/// newer value stood at the key already. One that comes while the peers are asked changes nothing: the write held when it was made.
+///
 /// A write the store refuses at its live-entry cap, at any `min_acks`: `507 store_full` ([`store_full`], ER43).
 #[derive(Deserialize)]
 pub(super) struct KvQuorumBody {
@@ -241,6 +249,7 @@ pub(super) async fn gw_kv_quorum(
             let e = mycelium_core::receipt::ReceiptError::StoreFull { key, cap: tc.kv_state.max_store_entries };
             return store_full(None, &e);
         }
+        if application == Some(mycelium_core::receipt::LocalApplication::Superseded) { return lost_to_a_newer_value(); }
         // ER43's review, M4: rung 1 named on the 200, as `POST /gateway/kv` names it.
         let mut answer = json!({ "ok": true, "acks_received": 0 });
         if let Some(a) = application {
@@ -263,7 +272,9 @@ pub(super) async fn gw_kv_quorum(
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
     };
-    let replica = super::replica_sync::collect(
+    // No question to anybody: a peer that has not heard of the newer value would say that it holds this one, and that says nothing of what is read.
+    if !receipt.application.is_current() { return lost_to_a_newer_value(); }
+    let replica = super::replica_sync::ask(
         &tc,
         super::replica_sync::Query {
             stamp: receipt.stamp,
@@ -271,22 +282,39 @@ pub(super) async fn gw_kv_quorum(
             key: Arc::clone(&key),
         },
         timeout,
+        Some(body.min_acks),
     )
     .await;
-    let acks = replica.persisted_by.len();
-    let result: Result<usize, ()> = if acks >= body.min_acks { Ok(acks) } else { Err(()) };
-
-    match result {
-        Ok(n)  => Json(json!({ "ok": true, "acks_received": n, "application": receipt.application.tag() })).into_response(),
-        Err(_) => Json(json!({
-            "ok": false,
-            "error": "timeout",
-            "application": receipt.application.tag(),
-            "acks_received": acks,
-            // Peers that did not answer "persisted" — unknown, never "did not persist".
-            "unknown_peers": replica.missing.len(),
-        })).into_response(),
+    let acks = replica.sync.persisted_by.len();
+    if acks >= body.min_acks {
+        return Json(json!({ "ok": true, "acks_received": acks, "application": receipt.application.tag() })).into_response();
     }
+    let (error, why) = if replica.too_few {
+        ("too_few_replicas", "this node knows fewer peers than min_acks that could hold the write on disk")
+    } else {
+        ("timeout", "fewer peers than min_acks said in time that they hold the write on disk")
+    };
+    Json(json!({
+        "ok": false,
+        "error": error,
+        "detail": format!("the write stands at this node and is gossiped on, so it is not to be sent again; {why}"),
+        "application": receipt.application.tag(),
+        "acks_received": acks,
+        // Peers that did not answer "persisted" — unknown, never "did not persist".
+        "unknown_peers": replica.sync.missing.len(),
+        "peers_without_persistence": replica.without_persistence,
+    })).into_response()
+}
+
+/// The answer to a write with `min_acks` that found a newer value at its key: not `ok`, whatever number was asked for.
+fn lost_to_a_newer_value() -> Response {
+    Json(json!({
+        "ok": false,
+        "error": "superseded",
+        "detail": "a newer value stands at the key, so this write is not the one that is read and nobody was asked about it; sending the same again helps only if this value is still wanted",
+        "application": mycelium_core::receipt::LocalApplication::Superseded.tag(),
+        "acks_received": 0,
+    })).into_response()
 }
 
 /// Applies a KV write (set or delete) and fans out to gossip peers: `(queued, application)`. A write the store

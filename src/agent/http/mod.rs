@@ -1050,6 +1050,9 @@ mod cors_tests;
 mod kv_write_stall_tests;
 #[cfg(test)]
 mod local_wait_tests;
+/// `POST /gateway/kv/quorum` answers at the `min_acks`-th peer, or once so many cannot.
+#[cfg(test)]
+mod min_acks_tests;
 /// The kv:read decision (2026-11-12): every raw KV read door refuses an owned key and hides the hidden names.
 #[cfg(test)]
 mod kv_read_tests;

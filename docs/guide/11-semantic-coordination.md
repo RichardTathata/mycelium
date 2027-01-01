@@ -251,7 +251,7 @@ let orchestrators: Vec<NodeId> = agent.capabilities()
 let mut task_rx = agent.mesh().signal_rx_from("task.assign", orchestrators);
 ```
 
-**These are not a security boundary.** mTLS (`--features tls`) is the transport-
+**These are not a security boundary.** mTLS (`[tls]`) is the transport-
 level security mechanism. The three features above prevent accidental
 semantic mismatches and add defence-in-depth against confused-deputy attacks
 from within an already-trusted cluster. They do not replace authentication.

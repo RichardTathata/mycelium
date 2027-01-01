@@ -29,6 +29,25 @@ npm run build
 
 **Requires Node.js ≥ 18** and a running Mycelium node with `http_port` set.
 
+### Where the node runs
+
+The SDK talks to a node over HTTP. The node talks to the other nodes by itself, and from there on it asks for certificates:
+
+| Your node runs | What it needs to start |
+|---|---|
+| on your own machine, with no node elsewhere | nothing more. It listens on `127.0.0.1`, and the node above is such a one |
+| on several machines | a certificate for each. `mycelium init my-fleet --template lan-fleet` makes the whole fleet, with its CA |
+| in a container of our image | `GOSSIP_ADVERTISE_ADDRESS`, the address the others reach it at, which is its name in the fleet; and a certificate for that address, in `[tls]` or `GOSSIP_TLS_CA_CERT_PEM`, `GOSSIP_TLS_CERT_PEM` and `GOSSIP_TLS_KEY_PEM` |
+
+**Without a certificate a node does not start** as soon as its address, or that of its first contact, is not on its own machine. If
+the network itself keeps strangers out, `GOSSIP_ALLOW_PLAINTEXT_MESH=1` says so. Whoever reaches the gossip port is then a member of
+the fleet. `mycelium doctor node.toml` tells you beforehand whether the node would start
+([what it needs](../docs/features/mesh-mtls.md#turn-it-on)).
+
+Those certificates are for the nodes among themselves. Your program reaches the gateway on the node's own machine as before. From
+another machine or container, the node needs `http_addr` and a token, and the SDK the options
+`token` and, for HTTPS, `scheme: "https"` ([below](#api-reference)).
+
 ## Quick start
 
 ```typescript
@@ -359,9 +378,13 @@ A key in a namespace the substrate or a companion owns — `sys/`, `grp/`, `cap/
 
 #### `setWithMinAcks(key, value, minAcks, options?) → Promise<number>`
 
-Write `value` and wait for peer acknowledgements. Since the substrate's item 1 PR 4b the gateway **asks** each peer whether it holds the operation, so this now succeeds: `acks_received` counts peers whose store holds this exact write and whose WAL `fdatasync` returned `Ok`. Peers that do not answer are reported as **unknown**, never as "did not persist" — a timeout is not evidence the write failed.
-With `minAcks: 0` it is an ordinary local write and returns `0`. Returns the peer count; throws
-`TimeoutError` on timeout.
+Write `value` and wait for peer acknowledgements. The gateway **asks** each peer whether it holds the operation, and answers as soon as `minAcks` do: the count is peers whose store holds this exact write and whose WAL `fdatasync` returned `Ok`. Peers that do not answer are reported as **unknown**, never as "did not persist" — a timeout is not evidence the write failed.
+With `minAcks: 0` it is an ordinary local write and returns `0`. Returns how many peers had confirmed
+when it returned, at least `minAcks`. Throws `TimeoutError` on timeout, and after about a second `TooFewReplicasError` where the node knows fewer
+than `minAcks` peers that could confirm: the others keep nothing, or are not there. Waiting longer in this call does not help then, and it is no `TimeoutError`: catch it as well. **In both cases the write
+was made**: it stands at the node and is gossiped on. Do not send it again.
+Throws `WriteSupersededError` at once where a newer value stood at the key already: then this write is not the one that is read, and
+sending the same again helps only if this value is still wanted.
 
 ```typescript
 const n = await agent.setWithMinAcks("config/endpoint", Buffer.from("https://api.v2/"), 2);
@@ -844,6 +867,8 @@ answer to a write is an `Error` naming the method, path, status and response bod
 | `ProtectedKeyError` (0.2.2; reads since 0.2.10) | `403 protected_key` — a key in a namespace the substrate or a companion owns | `set`, `delete`, `setWithMinAcks`, `consistentSet`; `get`, `consistentGet`, `scanPrefix`, `keys` (a prefix inside a hidden namespace) | `key`, `status` |
 | `ProtectedStreamError` (0.2.2; reads since 0.2.10) | `403 protected_stream` — a log stream under `cn/`, `wiki/`, `reason/` | `append`, `compactLog`; `scanLog`, `subscribeLog`, `subscribeLogGroup` (thrown before any entry) | `stream`, `status` |
 | `ProtectedSlotError` (0.2.10) | `403 protected_slot` — a consensus slot in a family a component or one of the substrate's own verbs proposes in (`cn/`, `clog/`, `electorate/`, `ae-seat/`, `capauthz/`, `lock/`, `leader/`, `consistent/`) | `crossGroupPropose` (thrown before anything is proposed) | `slot`, `status` |
+| `TooFewReplicasError` | `too_few_replicas` — the node knows fewer peers than `minAcks` that could hold the write on disk; the write was made, do not send it again | `setWithMinAcks` |
+| `WriteSupersededError` | `superseded` from a write with `minAcks` — a newer value stood at the key already; nobody was asked | `setWithMinAcks` |
 | `SupersededError` (0.2.4) | `409 superseded` — the slot was decided for another value (a concurrent writer, holder or leader won) | `consistentSet`, `crossGroupPropose`, `distributedLock`, `electLeader` | `status` |
 
 ```typescript

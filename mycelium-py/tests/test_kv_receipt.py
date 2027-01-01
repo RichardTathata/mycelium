@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from mycelium import KvReceipt, MyceliumAgent
+from mycelium import KvReceipt, MyceliumAgent, TooFewReplicasError, WriteSupersededError
 
 
 class _Stub(BaseHTTPRequestHandler):
@@ -91,3 +91,26 @@ def test_a_quorum_writes_client_outwaits_the_nodes_own_write(monkeypatch):
     with pytest.raises(ConnectionError):
         agent.set_with_min_acks("k", b"v", min_acks=1, timeout_secs=3.0)
     assert seen[0] > 3.0 + 7.0
+
+
+def test_too_few_replicas_is_said_apart_from_a_timeout(port):
+    """Waiting longer helps against the one and not against the other, so ``except TimeoutError`` catches only that one."""
+    said = {"ok": False, "application": "applied", "acks_received": 1, "unknown_peers": 2, "peers_without_persistence": 2}
+    with MyceliumAgent("127.0.0.1", port) as agent:
+        _Stub.reply = {**said, "error": "too_few_replicas"}
+        with pytest.raises(TooFewReplicasError) as e:
+            agent.set_with_min_acks("k", b"v", min_acks=3)
+        assert not isinstance(e.value, TimeoutError)
+        assert (e.value.acks_received, e.value.unknown_peers, e.value.peers_without_persistence) == (1, 2, 2)
+        _Stub.reply = {**said, "error": "timeout"}
+        with pytest.raises(TimeoutError):
+            agent.set_with_min_acks("k", b"v", min_acks=3)
+
+
+def test_a_write_that_finds_a_newer_value_has_an_error_of_its_own(port):
+    """It is not ``ok``, and no wait or peer would help, so neither of the other two errors may catch it."""
+    _Stub.reply = {"ok": False, "error": "superseded", "application": "superseded", "acks_received": 0, "detail": "a newer value stands at the key"}
+    with MyceliumAgent("127.0.0.1", port) as agent, pytest.raises(WriteSupersededError) as e:
+        agent.set_with_min_acks("k", b"v", min_acks=1)
+    assert not isinstance(e.value, (TimeoutError, TooFewReplicasError))
+    assert (str(e.value), e.value.application) == ("a newer value stands at the key", "superseded")

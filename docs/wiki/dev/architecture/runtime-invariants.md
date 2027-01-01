@@ -463,7 +463,8 @@ state), and **no per-entry durability tracking** (records append in order to one
 `fdatasync` covers everything already appended — `WalHandle::sync`). The verb had to move up a layer
 to do it: `KvHandle` holds only `CoreCtx`, and core knows nothing about RPC by design, so
 `GossipAgent::set_with_replica_sync` replaced `set_with_min_acks` (removed at 3.0.0). A peer that does
-not answer is **unknown**, never "does not hold it".
+not answer is **unknown**, never "does not hold it". `replica_sync::ask` has two callers that end differently: that one names peers and waits for
+all; `POST /gateway/kv/quorum` has a number, ends at it, and says `too_few_replicas` once fewer peers could confirm for a second.
 
 ## KV floods the cluster — a group is not a data-isolation boundary
 

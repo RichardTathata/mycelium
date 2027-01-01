@@ -31,8 +31,17 @@ impl crate::GossipAgent {
     /// build without the handler, or holding a newer value for this key all land there. None of
     /// those establishes absence, and a timeout is never a negative on this axis.
     ///
+    /// **Read [`application`](crate::WriteReceipt::application) before the peers.** Where it is `Superseded` a newer value stood at the key already: a peer
+    /// that has not heard of it can hold this write, and it is not the one that is read.
+    ///
     /// The origin is never queried and never counted. Nothing here claims a **destination commit**:
     /// no external system has been told anything.
+    ///
+    /// # How long it takes
+    ///
+    /// It returns when every peer on this node's list has answered **persisted**, or at `timeout`. One that has just died, or
+    /// has no `[persistence]`, does not, and then the call takes the whole `timeout`, however many have answered: choose one
+    /// the caller can wait each time.
     ///
     /// # Errors
     ///

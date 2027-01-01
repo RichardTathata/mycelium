@@ -89,6 +89,12 @@ impl SwimDatagram {
 #[cfg(test)]
 type TestHook = Box<dyn Fn(&NodeId) + Send + Sync>;
 
+/// The most nodes on the table beyond the peers that are not known to be of the fleet.
+const MOST_CANDIDATES: usize = 1_000;
+
+/// Whether a node is of this node's fleet ([`SwimState::set_member`]).
+type MemberCheck = Box<dyn Fn(&NodeId) -> bool + Send + Sync>;
+
 /// Shared SWIM transport state: the UDP socket, this node's identity, a monotonic
 /// probe-sequence counter, and the table of in-flight probes awaiting an acknowledgement.
 /// Held in an `Arc` and shared between the listener loop (which resolves acks) and the
@@ -124,6 +130,9 @@ pub struct SwimState {
     /// ([`SwimState::set_removed`]). A removed member is never probed, relayed for, or taken back
     /// into `peers` by SWIM (#801's review, F2); unset (an embed without removal) removes no one.
     removed: std::sync::OnceLock<Arc<crate::removal::RemovedSet>>,
+    /// Who is of the fleet, set once by a node with `[tls]` before the tasks start ([`SwimState::set_member`]); unset, whoever
+    /// answers is.
+    member: std::sync::OnceLock<MemberCheck>,
     /// The node's control lanes (B1), set once by the agent before the tasks start
     /// ([`SwimState::set_control_lane`]): a member confirmed `Dead` loses its lane with its data writer.
     control_lane: std::sync::OnceLock<Arc<crate::control_lane::ControlLane>>,
@@ -187,6 +196,7 @@ impl SwimState {
             gossip_fanout,
             max_active_connections,
             removed: std::sync::OnceLock::new(),
+            member: std::sync::OnceLock::new(),
             control_lane: std::sync::OnceLock::new(),
             health,
             removed_refused: AtomicU64::new(0),
@@ -200,6 +210,37 @@ impl SwimState {
     /// and prober start; a second call is ignored.
     pub fn set_removed(&self, removed: Arc<crate::removal::RemovedSet>) {
         let _ = self.removed.set(removed);
+    }
+
+    /// Who is of the fleet, for a node with `[tls]`: a node whose certificate by the fleet's CA this node holds. A datagram carries no
+    /// proof of who sent it, so a member it makes known is **a candidate only**: probed, and not among `peers`, which quorums
+    /// are counted from and work and state requests are sent to, until `member` says yes. Asked when SWIM finds it alive and
+    /// once a period after that. Call once, before the listener and prober start; a second call is ignored.
+    pub fn set_member(&self, member: impl Fn(&NodeId) -> bool + Send + Sync + 'static) {
+        let _ = self.member.set(Box::new(member));
+    }
+
+    fn is_member(&self, node: &NodeId) -> bool {
+        self.member.get().is_none_or(|m| m(node))
+    }
+
+    /// Whether `node` may be on the table: it is, or is known to be of the fleet, or there is room for one more candidate. Without this whoever can send a datagram
+    /// could fill the memory with names.
+    fn has_room_for(&self, table: &SwimMembership, node: &NodeId) -> bool {
+        table.holds(node) || self.is_member(node) || table.len() < self.peers.pin().len() + MOST_CANDIDATES
+    }
+
+    /// Take into `peers` the members held alive that were candidates and are known to be of the fleet by now.
+    fn admit_candidates(&self, now: Instant) {
+        if self.member.get().is_none() {
+            return;
+        }
+        let alive = self.lock_membership().alive_members();
+        for node in alive {
+            if !self.peers.pin().contains_key(&node) && self.is_member(&node) {
+                self.apply_effect(ApplyEffect::BecameAlive(node), now);
+            }
+        }
     }
 
     /// Hand SWIM the node's control lanes (B1). Call once, before the listener and prober start; a
@@ -276,6 +317,7 @@ impl SwimState {
             let mut m = self.lock_membership();
             let mut changed = false;
             for u in updates {
+                if !self.has_room_for(&m, &u.node) { continue; }
                 let was_member = m.is_probed(&u.node);
                 let held = u.status == MemberStatus::Dead
                     && u.node != self.self_id
@@ -324,7 +366,7 @@ impl SwimState {
             ApplyEffect::BecameAlive(node) => {
                 // A removed member is not a peer, however SWIM hears of it (#801's review, F2):
                 // the TCP Ping arm refuses it the same way (`connection.rs`).
-                if node != self.self_id && !self.refuse_removed(&node) {
+                if node != self.self_id && !self.refuse_removed(&node) && self.is_member(&node) {
                     #[cfg(test)]
                     if let Some(hook) = self.test_before_insert.get() { hook(&node); }
                     self.peers.pin().get_or_insert(node.clone(), now);
@@ -388,6 +430,7 @@ impl SwimState {
         let now = crate::sim_seam::mono_instant();
         let eff = {
             let mut m = self.lock_membership();
+            if !self.has_room_for(&m, node) { return; }
             let eff = m.observe_alive(node, now);
             if matches!(eff, ApplyEffect::BecameAlive(_)) {
                 self.health().sync_watch(&m.member_hashes());
@@ -830,6 +873,7 @@ async fn prober_round(state: &Arc<SwimState>, r: ProberRound<'_>) -> bool {
         tokio::task::yield_now().await;
     }
     state.tick_suspicion_in(now, r.suspicion_timeout, tick_late);
+    state.admit_candidates(now);
     let probe_timeout = state.health().stretch(r.probe_timeout);
 
     // Probe candidates: alive and suspected members (#798), falling back to
@@ -1095,6 +1139,45 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
         assert!(found, "B discovered C via gossip without probing it");
+    }
+
+    /// **A node that SWIM makes known is a candidate until it is known to be of the fleet**: alive in the table and not among the
+    /// peers; a peer one period after the check says yes, and not before. Seen failing first: it was a peer at once.
+    #[tokio::test]
+    async fn a_node_learned_by_datagram_is_no_peer_until_it_is_known_to_be_a_member() {
+        let (a, _aid, _ash, a_peers) = spawn_node().await;
+        let (_b, bid, _bsh, _bp) = spawn_node().await;
+        let known = Arc::new(AtomicBool::new(false));
+        let check = Arc::clone(&known);
+        a.set_member(move |_| check.load(Ordering::SeqCst));
+        assert!(a.probe_direct(probe_addr(&bid), PT).await);
+        a.observe_alive(&bid);
+        let now = Instant::now();
+        a.admit_candidates(now);
+        assert!(a.lock_membership().alive_members().contains(&bid), "SWIM holds it alive");
+        assert!(a_peers.pin().is_empty() && a.peer_list_tx.borrow().is_empty(), "and it is no peer");
+        known.store(true, Ordering::SeqCst);
+        a.observe_alive(&bid);
+        assert!(a_peers.pin().is_empty(), "a member held alive changes nothing by being alive");
+        a.admit_candidates(now);
+        assert!(a_peers.pin().contains_key(&bid) && a.peer_list_tx.borrow().contains(&bid));
+    }
+
+    /// **Names that nobody vouches for do not fill the table**, and one of the fleet is taken when it is full.
+    #[tokio::test]
+    async fn candidates_are_bounded_and_a_member_is_taken_past_the_bound() {
+        let (a, _aid, _ash, _ap) = spawn_node().await;
+        let member = NodeId::new("127.9.9.9", 9).unwrap();
+        let known = member.clone();
+        a.set_member(move |n| *n == known);
+        let rumour = |node: NodeId| MemberUpdate { node, incarnation: 0, status: MemberStatus::Alive };
+        let names: Vec<MemberUpdate> = (0..MOST_CANDIDATES + 500).map(|n| rumour(NodeId::new(&format!("127.1.{}.{}", n / 250, n % 250 + 1), 7).unwrap())).collect();
+        a.merge_gossip(&names);
+        assert_eq!(a.lock_membership().len(), MOST_CANDIDATES);
+        a.observe_alive(&names.last().unwrap().node);
+        assert_eq!(a.lock_membership().len(), MOST_CANDIDATES, "nor by a datagram of its own");
+        a.merge_gossip(&[rumour(member.clone())]);
+        assert!(a.lock_membership().holds(&member) && a.peers.pin().contains_key(&member));
     }
 
     /// Start `state`'s prober with fast timings (period 50 ms, probe timeout 100 ms, suspicion

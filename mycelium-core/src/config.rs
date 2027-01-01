@@ -1344,6 +1344,12 @@ pub const PEER_WRITE_STALL_DEFAULT_MS: u64 = 1_140_000;
 pub struct GossipConfig {
     /// IP address the node binds its TCP listener to.
     pub bind_address: String,
+    /// **The address the others reach this node at**, where it is not `bind_address`: an IP address, with `bind_port` the node's name in
+    /// the fleet ([`node_id`](Self::node_id)), the one its certificate is issued for. `None` (default): `bind_address`. Required where
+    /// that is `0.0.0.0` or `::`, which every machine has, so two nodes would bear one name: `start()` refuses without it.
+    /// Set via `GOSSIP_ADVERTISE_ADDRESS`.
+    #[serde(default)]
+    pub advertise_address: Option<String>,
     /// TCP port the node listens on. Must be non-zero.
     pub bind_port: u16,
     /// **Optional cluster / environment name** (e.g. `"prod-eu"`, `"staging"`). Purely a label for
@@ -1986,7 +1992,8 @@ pub struct GossipConfig {
     /// only where something in front of the port is the boundary (a private Docker network, a
     /// demo); `start()` then warns once, and the guarantee `gw.exposed_closed` reads
     /// `not_configured` (so `secure-single-domain` refuses the node). Inert on a loopback address or
-    /// when a credential is configured. Set via `GOSSIP_GATEWAY_ALLOW_UNAUTHENTICATED`
+    /// when a credential is configured, except for `/a2a`, which no credential closes: without an action evaluator it is
+    /// served beyond loopback only with this set. Set via `GOSSIP_GATEWAY_ALLOW_UNAUTHENTICATED`
     /// (`true`/`false`/`1`/`0`/`yes`/`no`; any other value is refused).
     #[serde(default)]
     pub gateway_allow_unauthenticated: bool,
@@ -1999,7 +2006,9 @@ pub struct GossipConfig {
     /// accepted and ignored) — and an `http_port`, which `validate()` requires. `/a2a` admits an
     /// absent bearer as anonymous and drops a present one's scopes, so a token does not gate it: only
     /// an action evaluator does (`[authority]`, or `with_action_evaluator` in code), and `start()`
-    /// warns when it is mounted without one (guarantee `a2a.admission`). Set via
+    /// refuses it without one on a non-loopback `http_addr`, unless
+    /// [`gateway_allow_unauthenticated`](Self::gateway_allow_unauthenticated) is set, and warns on loopback (guarantee
+    /// `a2a.admission`). Set via
     /// `GOSSIP_GATEWAY_A2A` (`true`/`false`/`1`/`0`/`yes`/`no`; any other value is refused).
     #[serde(default)]
     pub gateway_a2a: bool,
@@ -2321,13 +2330,25 @@ pub struct GossipConfig {
 
     /// Mutual TLS configuration.
     ///
-    /// `None` (the default) disables TLS — the gossip TCP port accepts plain
-    /// connections with no authentication. Set to `Some(TlsConfig::default())` (or a `TlsConfig` with its fields assigned) to
-    /// require mTLS: all peers must present a certificate signed by the cluster CA.
+    /// `None` (the default) is plaintext gossip with no authentication, for nodes of one machine: a node whose mesh
+    /// reaches beyond this host — `bind_address` is not loopback, or a bootstrap peer is not — refuses to start without
+    /// `[tls]` unless [`allow_plaintext_mesh`](Self::allow_plaintext_mesh) says so. Set to `Some(TlsConfig::default())`
+    /// (or a `TlsConfig` with its fields assigned) to require mTLS: all peers must present a certificate signed by the
+    /// cluster CA. From the environment: `GOSSIP_TLS_AUTO_CERT_DIR`, `GOSSIP_TLS_CA_CERT_PEM`, `GOSSIP_TLS_CERT_PEM` and
+    /// `GOSSIP_TLS_KEY_PEM`, any one of which turns TLS on and sets that field.
     ///
     /// Requires the `tls` crate feature: a build without it **refuses to start** with this set
     /// (`GossipAgent::start()`), rather than accept the table and run plaintext.
     pub tls: Option<TlsConfig>,
+
+    /// **The explicit insecure opt-in for gossip**: run a mesh that reaches beyond this host without `[tls]`. Default
+    /// `false` — such a node refuses to start, naming `tls`. With it, whoever can reach the gossip port is a member and
+    /// reads and writes what members do, and whoever is on the path reads and changes it; set it only where the network
+    /// itself is the boundary (a private container network, a demonstration). `start()` warns once. Inert with `[tls]`
+    /// and on loopback. Set via `GOSSIP_ALLOW_PLAINTEXT_MESH` (`true`/`false`/`1`/`0`/`yes`/`no`; any other value is
+    /// refused).
+    #[serde(default)]
+    pub allow_plaintext_mesh: bool,
 }
 
 /// `[authority]` (identity-and-lifecycle I0): where this node's authority comes from — its declaration.
@@ -2620,6 +2641,7 @@ impl Default for GossipConfig {
     fn default() -> Self {
         Self {
             bind_address: "127.0.0.1".to_string(),
+            advertise_address: None,
             bind_port: 8080,
             cluster_name: None,
             bootstrap_peers: Vec::new(),
@@ -2726,6 +2748,7 @@ impl Default for GossipConfig {
             oidc:                          None,
             authority:                     None,
             tls:                           None,
+            allow_plaintext_mesh:          false,
         }
     }
 }
@@ -3501,6 +3524,28 @@ impl GossipConfig {
         out
     }
 
+    /// The node's name in the fleet: [`advertise_address`](Self::advertise_address), or else `bind_address`, with `bind_port`. Refused for
+    /// an address that is no one machine's (`0.0.0.0`, `::`).
+    pub fn node_id(&self) -> Result<NodeId, GossipError> {
+        let (field, address) = match &self.advertise_address {
+            Some(a) => ("advertise_address", a),
+            None => ("bind_address", &self.bind_address),
+        };
+        let ip: std::net::IpAddr = address.parse().map_err(|_| GossipError::InvalidField { field, reason: format!("'{address}' is not a valid IP address") })?;
+        if ip.to_canonical().is_unspecified() {
+            return Err(GossipError::InvalidField {
+                field: "advertise_address",
+                reason: format!(
+                    "the node would be known as `{address}:{}`, which is every interface of any machine and no node's name: two such \
+                     nodes would be one to the fleet. Set `advertise_address` (GOSSIP_ADVERTISE_ADDRESS) to the address the \
+                     others reach this node at, or bind that address",
+                    self.bind_port
+                ),
+            });
+        }
+        NodeId::new(address, self.bind_port)
+    }
+
     /// The set `GOSSIP_*` environment variables no reader consumes ([`unknown_env_vars_in`](Self::unknown_env_vars_in)
     /// over this process's environment). [`apply_env_overrides`](Self::apply_env_overrides) logs each once at `warn!`
     /// and goes on — a variable is warned about, never refused (`deprecations.md` §221) — and `mycelium doctor` reports
@@ -3516,6 +3561,7 @@ impl GossipConfig {
     /// (engineering review ER46). `env_overrides_table_names_every_variable_read` holds it equal to the function.
     pub const ENV_OVERRIDES: &'static [(&'static str, &'static str)] = &[
     ("GOSSIP_BIND_ADDRESS", "bind_address"),
+    ("GOSSIP_ADVERTISE_ADDRESS", "advertise_address"),
     ("GOSSIP_BIND_PORT", "bind_port"),
     ("GOSSIP_CLUSTER_NAME", "cluster_name"),
     ("GOSSIP_PROPAGATION_WINDOW_SECS", "propagation_window_secs"),
@@ -3594,6 +3640,11 @@ impl GossipConfig {
     ("GOSSIP_MAX_DRAIN_SECS", "max_drain_secs"),
     ("GOSSIP_GRANT_RETENTION_SECS", "grant_retention_secs"),
     ("GOSSIP_GATEWAY_ALLOW_UNAUTHENTICATED", "gateway_allow_unauthenticated"),
+    ("GOSSIP_ALLOW_PLAINTEXT_MESH", "allow_plaintext_mesh"),
+    ("GOSSIP_TLS_AUTO_CERT_DIR", "tls"),
+    ("GOSSIP_TLS_CA_CERT_PEM", "tls"),
+    ("GOSSIP_TLS_CERT_PEM", "tls"),
+    ("GOSSIP_TLS_KEY_PEM", "tls"),
     ("GOSSIP_GATEWAY_A2A", "gateway_a2a"),
     ("GOSSIP_GATEWAY_A2A_DEFAULT_SKILL", "gateway_a2a_default_skill"),
     ];
@@ -3624,6 +3675,8 @@ impl GossipConfig {
     /// `GOSSIP_MAX_STORE_ENTRIES`, `GOSSIP_MAX_CLOCK_DRIFT_MS`,
     /// `GOSSIP_EPIDEMIC_EXTRA_PEERS`,
     /// `GOSSIP_GATEWAY_AUTH_TOKEN`, `GOSSIP_GATEWAY_ALLOW_UNAUTHENTICATED` (strict boolean),
+    /// `GOSSIP_ALLOW_PLAINTEXT_MESH` (strict boolean), `GOSSIP_TLS_AUTO_CERT_DIR`, `GOSSIP_TLS_CA_CERT_PEM`,
+    /// `GOSSIP_TLS_CERT_PEM`, `GOSSIP_TLS_KEY_PEM` (paths; any one turns TLS on, a blank one is refused),
     /// `GOSSIP_GATEWAY_A2A` (strict boolean),
     /// `GOSSIP_GATEWAY_A2A_DEFAULT_SKILL` (`ns/name`; a blank value is refused),
     /// `GOSSIP_GATEWAY_CORS_ORIGINS` (comma-separated exact origins; blank = none),
@@ -3644,6 +3697,9 @@ impl GossipConfig {
         }
         if let Ok(v) = env::var("GOSSIP_BIND_ADDRESS") {
             self.bind_address = v;
+        }
+        if let Ok(v) = env::var("GOSSIP_ADVERTISE_ADDRESS") {
+            self.advertise_address = Some(v);
         }
         if let Ok(v) = env::var("GOSSIP_BIND_PORT") {
             self.bind_port = v.parse().map_err(GossipError::Parse)?;
@@ -3954,6 +4010,37 @@ impl GossipConfig {
                 }),
             };
         }
+        if let Ok(v) = env::var("GOSSIP_ALLOW_PLAINTEXT_MESH") {
+            // Strict: it waives a security refusal, so a typo must not be read as either answer.
+            self.allow_plaintext_mesh = match v.trim() {
+                "1" | "true" | "TRUE" | "yes" => true,
+                "0" | "false" | "FALSE" | "no" => false,
+                other => return Err(GossipError::InvalidField {
+                    field:  "allow_plaintext_mesh",
+                    reason: format!("GOSSIP_ALLOW_PLAINTEXT_MESH={other:?} is not one of true/false/1/0/yes/no"),
+                }),
+            };
+        }
+        // Each names one field of `[tls]` and turns TLS on, over what a file says or with no file at all. A blank one is
+        // refused: read as "no TLS" it would take away what the file asked for, and read as a path it is the working
+        // directory.
+        type Set = fn(&mut TlsConfig, PathBuf);
+        let mut tls = self.tls.clone();
+        let paths: [(&str, Result<String, env::VarError>, Set); 4] = [
+            ("GOSSIP_TLS_AUTO_CERT_DIR", env::var("GOSSIP_TLS_AUTO_CERT_DIR"), |t, p| t.auto_cert_dir = p),
+            ("GOSSIP_TLS_CA_CERT_PEM", env::var("GOSSIP_TLS_CA_CERT_PEM"), |t, p| t.ca_cert_pem = Some(p)),
+            ("GOSSIP_TLS_CERT_PEM", env::var("GOSSIP_TLS_CERT_PEM"), |t, p| t.cert_pem = Some(p)),
+            ("GOSSIP_TLS_KEY_PEM", env::var("GOSSIP_TLS_KEY_PEM"), |t, p| t.key_pem = Some(p)),
+        ];
+        for (var, value, set) in paths {
+            if let Ok(v) = value {
+                if v.trim().is_empty() {
+                    return Err(GossipError::InvalidField { field: "tls", reason: format!("{var} is set and blank; name a path, or unset it") });
+                }
+                set(tls.get_or_insert_with(TlsConfig::default), PathBuf::from(v));
+            }
+        }
+        self.tls = tls;
         if let Ok(v) = env::var("GOSSIP_GATEWAY_A2A") {
             // Strict: it opens a surface that admits an anonymous caller, so a typo must not be read
             // as either answer.
@@ -5041,6 +5128,65 @@ mod tests {
         assert!(matches!(err, GossipError::InvalidField { field: "gateway_allow_unauthenticated", .. }), "{err}");
     }
 
+    /// The plaintext mesh's opt-in is a strict boolean from the environment, as the open gateway's is: it waives a
+    /// security refusal.
+    #[test]
+    fn the_plaintext_mesh_opt_in_parses_strictly_from_the_environment() {
+        let _lock = env_test_lock();
+        let var = "GOSSIP_ALLOW_PLAINTEXT_MESH";
+        let _guard = EnvGuard(&_lock, var, std::env::var(var).ok());
+        assert!(!GossipConfig::default().allow_plaintext_mesh, "off by default");
+        for (v, want) in [("1", true), ("true", true), ("yes", true), ("0", false), ("false", false), ("no", false)] {
+            set_test_env(&_lock, var, Some(v));
+            let mut cfg = GossipConfig::default();
+            cfg.apply_env_overrides().expect("a boolean applies");
+            assert_eq!(cfg.allow_plaintext_mesh, want, "{v}");
+        }
+        for bad in ["ture", ""] {
+            set_test_env(&_lock, var, Some(bad));
+            let err = GossipConfig::default().apply_env_overrides().expect_err("a typo refuses");
+            assert!(matches!(err, GossipError::InvalidField { field: "allow_plaintext_mesh", .. }), "{err}");
+        }
+    }
+
+    /// Each `GOSSIP_TLS_*` path sets its own field of `[tls]`, turns TLS on where nothing else did, and leaves what a file
+    /// said about the other fields. A blank one is refused, and takes no TLS away.
+    #[test]
+    fn each_tls_path_from_the_environment_sets_its_own_field_and_turns_tls_on() {
+        type Get = fn(&TlsConfig) -> Option<PathBuf>;
+        let _lock = env_test_lock();
+        let paths: [(&str, Get); 4] = [
+            ("GOSSIP_TLS_AUTO_CERT_DIR", |t| Some(t.auto_cert_dir.clone())),
+            ("GOSSIP_TLS_CA_CERT_PEM", |t| t.ca_cert_pem.clone()),
+            ("GOSSIP_TLS_CERT_PEM", |t| t.cert_pem.clone()),
+            ("GOSSIP_TLS_KEY_PEM", |t| t.key_pem.clone()),
+        ];
+        let file = TlsConfig {
+            cert_pem:      Some("file/cert".into()),
+            key_pem:       Some("file/key".into()),
+            ca_cert_pem:   Some("file/ca".into()),
+            auto_cert_dir: "file/dir".into(),
+        };
+        for (i, (var, _)) in paths.iter().enumerate() {
+            let _guard = EnvGuard(&_lock, var, std::env::var(var).ok());
+            for from_file in [None, Some(file.clone())] {
+                set_test_env(&_lock, var, Some("env/path"));
+                let mut cfg = GossipConfig { tls: from_file.clone(), ..GossipConfig::default() };
+                cfg.apply_env_overrides().expect("a path applies");
+                let (got, before) = (cfg.tls.expect("TLS is on"), from_file.clone().unwrap_or_default());
+                for (j, (name, get)) in paths.iter().enumerate() {
+                    let want = if i == j { Some(PathBuf::from("env/path")) } else { get(&before) };
+                    assert_eq!(get(&got), want, "{var} set, {name} read, a file's [tls]: {}", from_file.is_some());
+                }
+                set_test_env(&_lock, var, Some(" "));
+                let mut cfg = GossipConfig { tls: from_file.clone(), ..GossipConfig::default() };
+                let err = cfg.apply_env_overrides().expect_err("a blank path refuses").to_string();
+                assert!(err.contains(var), "the refusal names the variable: {err}");
+                assert_eq!(cfg.tls, from_file, "nothing is taken away");
+            }
+        }
+    }
+
     /// The A2A switch is off by default, a strict boolean from the environment (it opens a surface an
     /// anonymous caller reaches), and refused by `validate()` with no gateway to serve it on.
     #[test]
@@ -5410,6 +5556,7 @@ mod tests {
 bind_address = "0.0.0.0"
 bind_port = 7000
 cluster_name = "c"
+advertise_address = "10.0.0.5"
 bootstrap_peers = ["127.0.0.1:7001"]
 membership_cooldown_secs = 5
 swim_udp_port = 7002

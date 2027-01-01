@@ -159,6 +159,7 @@ async fn door(opts: Opts) -> Door {
         cfg.gateway_identity_issuer = Some("gw".into());
         cfg.gateway_named_tokens = vec![crate::config::GatewayNamedToken::new("agent-1", "s3cret", vec!["*".into()])];
     }
+    cfg.persistence.get_or_insert_with(crate::test_util::memory);
     let a = Arc::new(GossipAgent::new(id.clone(), cfg));
     let at = |name: &str| format!("prompt:review/{name}@{id}");
     // `Lenient` (#926): these tests are of the `llm.invoke` door, not of evidence durability. Under `Strict` an append
@@ -722,6 +723,7 @@ mod with_member_keys {
         });
         cfg.gateway_identity_issuer = Some("gw".into());
         cfg.gateway_named_tokens = vec![crate::config::GatewayNamedToken::new("agent-1", "s3cret", vec!["*".into()])];
+        cfg.persistence.get_or_insert_with(crate::test_util::memory);
         let a = Arc::new(GossipAgent::new(me.clone(), cfg));
         let at = |n: &NodeId| format!("prompt:review/granted@{n}");
         a.with_action_evaluator(Arc::new(

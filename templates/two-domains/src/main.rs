@@ -54,7 +54,7 @@ fn doctor(node: &str) -> i32 {
 async fn start(node: &str) -> i32 {
     let fleet = fleet::Fleet::load().unwrap_or_else(|e| fleet::refuse(&e));
     let cfg = mycelium::GossipConfig::load_from_file(fleet::node_path(node)).unwrap_or_else(|e| fleet::refuse(&e.to_string()));
-    let id = mycelium::NodeId::new(&cfg.bind_address, cfg.bind_port).unwrap_or_else(|e| fleet::refuse(&e.to_string()));
+    let id = cfg.node_id().unwrap_or_else(|e| fleet::refuse(&e.to_string()));
     let agent = Arc::new(fleet.attach(node, GossipAgent::new(id, cfg)));
     let shutdown = mycelium::shutdown::ShutdownSignal::install().expect("signal handlers");
     if let Err(e) = agent.start().await {
