@@ -4,9 +4,10 @@
 //! A node can owe a reply to a caller it has not yet heard from: a seed with no bootstrap peers is called before the
 //! caller's `Ping` or SWIM's word of it arrives, and a node that has just restarted knows nobody. The frame then has no
 //! route and no other copy, and used to be dropped at once. It waits here instead, and is routed again, by the same
-//! rules, when the forwarding set changes.
+//! rules, when the forwarding set changes. So does a signal for which only relays are left while the name of the peer's process is not known
+//! (`mycelium_core::process`): it is routed again when a name is learned.
 //!
-//! **A request is held only while its caller waits** ([`ForwardHint::Request`]): sent later, it would run for nobody.
+//! **A request is held only while its caller waits** ([`ForwardHint::Own`]): sent later, it would run for nobody.
 //!
 //! **Only a frame this node originated, and handed to no one, is held.** Routed later, it is sent for the first time. A
 //! relayed frame is not held, since another relay may have delivered it, to a process that has since restarted. Nor does the node dial the address the frame names: a request's sender is not authenticated, and
@@ -14,6 +15,7 @@
 //! [`PARKED_MAX_BYTES`] and [`PARKED_MS`], per shard; a frame past one, or past its caller, is counted `no_route`.
 
 use crate::framing::ForwardHint;
+use mycelium_core::framing::CallName;
 use bytes::Bytes;
 use std::collections::VecDeque;
 
@@ -29,6 +31,8 @@ pub(super) struct ParkedFrame {
     pub(super) data:        Bytes,
     pub(super) sender_hash: u64,
     pub(super) hint:        ForwardHint,
+    /// For a signal of this node's own with no process named yet: which one it names if it leaves by relays.
+    pub(super) name:        Option<CallName>,
     /// Monotonic nanoseconds; kept when the frame is parked again, so it is held for [`PARKED_MS`] in all.
     pub(super) since:       Option<u64>,
     /// The instant a request's caller stops waiting.
@@ -89,7 +93,7 @@ mod tests {
     use super::*;
 
     fn frame(len: usize, since: Option<u64>) -> ParkedFrame {
-        ParkedFrame { data: Bytes::from(vec![0; len]), sender_hash: 1, hint: ForwardHint::All, since, until: None }
+        ParkedFrame { data: Bytes::from(vec![0; len]), sender_hash: 1, hint: ForwardHint::All, name: None, since, until: None }
     }
 
     #[test]

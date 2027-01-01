@@ -366,6 +366,9 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
     // through a gossip shard (no connected writer: relays, a first contact, a writer in its backoff), or not at all
     // within the call's timeout (`not_sent`, answered as such).
     body["rpc_requests"] = ctx.agent_ctx.request_sends.to_json();
+    // Calls that name a process (`mycelium_core::process`).
+    let (names, n) = (&ctx.agent_ctx.names, |c: &std::sync::atomic::AtomicU64| c.load(std::sync::atomic::Ordering::Relaxed));
+    body["process_names"] = json!({ "refused": n(&names.refused), "turned_away": n(&names.turned_away), "asked": n(&names.asked), "records_refused": n(&names.records_refused) });
     // Identity-and-lifecycle I1: client signatures' `cn`s dropped as replays, and new instances refused at the cap.
     #[cfg(feature = "tls")]
     {

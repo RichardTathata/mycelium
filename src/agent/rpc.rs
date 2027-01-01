@@ -10,13 +10,12 @@
 //! distinguishes concurrent in-flight calls.
 
 use crate::node_id::NodeId;
-use crate::signal::{Signal, SignalScope, signal_kind};
+use crate::signal::{Signal, signal_kind};
 use bytes::{BufMut, Bytes, BytesMut};
 use std::{sync::{atomic::{AtomicU64, Ordering}, Arc}, time::Duration};
 use tokio::sync::mpsc;
 
 use super::TaskCtx;
-use super::emit_signal;
 
 // ── RpcRequest newtype ────────────────────────────────────────────────────────
 
@@ -357,6 +356,10 @@ pub enum RpcError {
     /// have received it, and nothing ran there. Answered at the timeout, as [`Timeout`](Self::Timeout) would be;
     /// unlike it, a negative, because the fact is this node's own.
     NotSent,
+    /// **The target restarted while the call was under way**, and its new process did not run it
+    /// (`mycelium_core::process`). The one the call was for may have run it before it ended: **unknown**, as
+    /// [`Timeout`](Self::Timeout), never a negative; only known sooner. The library does not send the call again by itself.
+    CalleeRestarted,
 }
 
 /// **This node's own RPC requests, by how each left** (#864, `docs/design/gateway-own-flood.md`): `GET /stats`
@@ -449,12 +452,12 @@ impl<'a> PendingReply<'a> {
     /// The correlation nonce this call's request carries.
     pub(crate) fn nonce(&self) -> u64 { self.nonce }
 
-    /// Await the reply until `deadline`: `Some(payload)` with the 8-byte nonce prefix stripped, or `None` on timeout.
-    pub(crate) async fn wait(mut self, deadline: tokio::time::Instant) -> Option<Bytes> {
-        let rx = self.rx.take()?;
+    /// Await the reply until `deadline`: its payload with the 8-byte nonce prefix stripped, or why there is none.
+    pub(crate) async fn wait(mut self, deadline: tokio::time::Instant) -> Result<Bytes, RpcError> {
+        let Some(rx) = self.rx.take() else { return Err(RpcError::Timeout) };
         match tokio::time::timeout_at(deadline, rx).await {
-            Ok(Ok(sig)) if sig.sender == self.target => Some(sig.payload.slice(8..)),
-            _ => None,
+            Ok(Ok(sig)) if sig.sender == self.target => answered(&sig),
+            _ => Err(RpcError::Timeout),
         }
     }
 }
@@ -463,6 +466,12 @@ impl Drop for PendingReply<'_> {
     fn drop(&mut self) {
         leave_pending(self.ctx, self.nonce, self.registration);
     }
+}
+
+/// What came back under a call's nonce: its reply, or the word of the target's new process that it did not run it.
+fn answered(sig: &Signal) -> Result<Bytes, RpcError> {
+    if &*sig.kind == mycelium_core::process::PROCESS_IS { return Err(RpcError::CalleeRestarted); }
+    Ok(sig.payload.slice(8..))
 }
 
 /// A correlation nonce: never 0.
@@ -521,13 +530,13 @@ impl<'a> Replies<'a> {
     }
 
     /// The next reply, and which copy it answers. Waits for ever where none comes. Cancel-safe.
-    pub(crate) async fn next(&mut self) -> (usize, Bytes) {
+    pub(crate) async fn next(&mut self) -> (usize, Result<Bytes, RpcError>) {
         loop {
             // Never closed: this holds a sender.
             let Some(sig) = self.rx.recv().await else { return std::future::pending().await };
             let nonce = sig.payload.get(..8).and_then(|b| b.try_into().ok()).map(u64::from_le_bytes);
             if let Some(copy) = self.copies.iter().position(|(n, _)| Some(*n) == nonce) {
-                return (copy, sig.payload.slice(8..));
+                return (copy, answered(&sig));
             }
         }
     }
@@ -587,6 +596,7 @@ impl std::fmt::Display for RpcError {
         match self {
             RpcError::Timeout => f.write_str("rpc call timed out — no reply from target"),
             RpcError::ContextTooLarge => f.write_str("rpc call not sent — the caller envelope with its mandate is over the size limit"),
+            RpcError::CalleeRestarted => f.write_str("rpc call unanswered — the target restarted; its last process may have run the call, its new one did not"),
             RpcError::NotSent => f.write_str("rpc call not sent — no queue toward the target took the request before the timeout (this node's writer to it stayed full); nothing ran there"),
         }
     }
@@ -650,12 +660,7 @@ fn respond(ctx: &TaskCtx, request: &RpcRequest, result_bytes: Bytes, lane: bool)
         );
         return;
     }
-    emit_signal(
-        ctx,
-        Arc::from(signal_kind::RPC_RESULT),
-        SignalScope::Individual(request.0.sender.clone()),
-        buf.freeze(),
-    );
+    mycelium_core::ops::emit_answer(ctx, Arc::from(signal_kind::RPC_RESULT), request.0.sender.clone(), request.0.process, buf.freeze());
 }
 
 /// Core `rpc_call` logic operating on [`TaskCtx`] directly — **the node's own action**.
@@ -673,7 +678,10 @@ pub(crate) async fn rpc_call_ctx(
     timeout: Duration,
 ) -> Result<Bytes, RpcError> {
     if super::gateway_caller::promises_envelopes(&ctx.config) {
+        let begun = mycelium_core::sim_seam::mono_instant();
+        let _ = name_for(ctx, &target, timeout).await;
         let framed = super::gateway_caller::frame_self(ctx, &target, &kind, payload);
+        let timeout = timeout.saturating_sub(mycelium_core::sim_seam::mono_instant().saturating_duration_since(begun));
         return super::gateway_caller::call_until_known(ctx, target, kind, framed, timeout, || false).await;
     }
     rpc_call_framed(ctx, target, kind, payload, timeout).await
@@ -718,16 +726,39 @@ pub(crate) async fn rpc_call_framed(
     call_framed(ctx, target, kind, payload, timeout, false).await
 }
 
-/// Hand the request of `nonce` on toward `target`. `false`: no queue took it within `wait`, and nothing left this node.
+/// Most a call waits for the name of its target's process, where no link to it stands; and no more than half the call's own time.
+const ASK_MS: u64 = 1_000;
+
+/// **The process of `target` a call names** ([`name_for_call`](mycelium_core::ops::name_for_call)). A caller that signs asks before it signs: the
+/// envelope then says what the node knows.
+pub(crate) async fn name_for(ctx: &TaskCtx, target: &NodeId, timeout: Duration) -> mycelium_core::framing::CallName {
+    let half = u64::try_from(timeout.as_millis() / 2).unwrap_or(u64::MAX);
+    mycelium_core::ops::name_for_call(ctx, target, half.min(ASK_MS)).await
+}
+
+/// Hand the request of `nonce` on toward `target`; `again`: the same payload has been sent before, under another nonce. `false`: no queue took it within `wait`, and nothing left this node.
 ///
 /// #864: the request is this node's own, so it waits for room toward the target — up to the call's own timeout — instead
 /// of being dropped on a full writer queue behind this node's own gossip.
-pub(crate) async fn send_request(ctx: &TaskCtx, target: &NodeId, kind: Arc<str>, nonce: u64, payload: Bytes, wait: Duration) -> bool {
+pub(crate) async fn send_request(ctx: &TaskCtx, target: &NodeId, kind: Arc<str>, nonce: u64, payload: Bytes, wait: Duration, again: bool) -> bool {
+    // The name it was signed for, or, with no envelope, one chosen now: once for the call either way, since a copy sent again is the same bytes.
+    let begun = mycelium_core::sim_seam::mono_instant();
+    let name = match super::gateway_caller::named_in(&payload) {
+        Some(name) => name,
+        None => name_for(ctx, target, wait).await,
+    };
+    // A copy of what was sent before is not the only one of its call. One that names nobody has gone straight only, and does so again.
+    let name = match name {
+        mycelium_core::framing::CallName::Process(process) if again => mycelium_core::framing::CallName::Again(process),
+        name => name,
+    };
+    // The caller's time runs on: the frame is held no longer than it waits.
+    let wait = wait.saturating_sub(mycelium_core::sim_seam::mono_instant().saturating_duration_since(begun));
     let mut buf = BytesMut::with_capacity(8 + payload.len());
     buf.put_u64_le(nonce);
     buf.put(payload);
     let wait_ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
-    let sent = mycelium_core::ops::emit_request(ctx, kind, target.clone(), buf.freeze(), wait_ms).await;
+    let sent = mycelium_core::ops::emit_request(ctx, kind, target.clone(), buf.freeze(), wait_ms, name).await;
     ctx.request_sends.note(sent);
     let handed_on = sent != mycelium_core::ops::RequestSend::NotSent;
     #[cfg(test)]
@@ -750,22 +781,24 @@ async fn call_framed(
 
     let deadline = tokio::time::Instant::now() + timeout;
     if lane {
+        let frame = match super::gateway_caller::named_in(&payload) {
+            Some(mycelium_core::framing::CallName::Process(name)) => mycelium_core::control_lane::ControlFrame::RequestFor(name),
+            Some(_) => mycelium_core::control_lane::ControlFrame::RequestFor(0),
+            None => mycelium_core::control_lane::ControlFrame::Request,
+        };
         let mut buf = BytesMut::with_capacity(8 + payload.len());
         buf.put_u64_le(reply.nonce());
         buf.put(payload);
-        let _ = mycelium_core::ops::emit_signal_control(ctx, kind, target.clone(), buf.freeze(), mycelium_core::control_lane::ControlFrame::Request);
+        let _ = mycelium_core::ops::emit_signal_control(ctx, kind, target.clone(), buf.freeze(), frame);
         #[cfg(test)]
         after_emit::run(&ctx.node_id);
-    } else if !send_request(ctx, &target, kind, reply.nonce(), payload, timeout).await {
+    } else if !send_request(ctx, &target, kind, reply.nonce(), payload, timeout, false).await {
         return Err(RpcError::NotSent);
     }
 
     #[cfg(feature = "metrics")]
     let rpc_start = std::time::Instant::now();
-    let result = match reply.wait(deadline).await {
-        Some(b) => Ok(b),
-        None    => Err(RpcError::Timeout),
-    };
+    let result = reply.wait(deadline).await;
     #[cfg(feature = "metrics")]
     metrics::histogram!("gossip_rpc_latency_ms").record(rpc_start.elapsed().as_secs_f64() * 1000.0);
     result
@@ -795,6 +828,7 @@ mod tests {
     }
 
     use super::*;
+    use crate::signal::SignalScope;
     use crate::{GossipAgent, GossipConfig, NodeId};
     use bytes::Bytes;
     use std::{sync::Arc, time::Duration};
