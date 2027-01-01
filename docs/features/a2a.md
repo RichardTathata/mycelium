@@ -78,8 +78,9 @@ is a manual run with a real model.
   answered so too, and its result is not passed on.
 - **`canceled` never says that the work did not complete.** It says that the cancel is recorded and that no result comes. If the
   skill still runs when the cancel is recorded, the task is `canceled` at once, and the skill may run on. If the send has ended
-  before that, the task is `canceled` only where the provider confirms that the work has ended after it was asked to stop; else
-  the cancel's outcome is unknown, as below.
+  before that, the task is `canceled` only where the provider confirms that the work has ended after it was asked to stop;
+  where the skill's answer came and the provider says that the work had already ended by itself, it is `completed`; else the
+  cancel's outcome is unknown, as below.
 - **A cancel's answer is bounded** (identity-and-lifecycle §9 O17, [§231](../guide/deprecations.md#231-a-cancels-answer-is-bounded-past-the-bound-it-is-delivery_unknown-and-notificationscancelled-answers-at-once-2440-identity-and-lifecycle-9-o17)): the revocation's durable write and the
   decision of a parked send run on a task of their own, and the request waits for them at most
   [`cancel_answer_timeout_ms`](../reference/configuration.md#cancel_answer_timeout_ms) (default 5 s), counted from its
