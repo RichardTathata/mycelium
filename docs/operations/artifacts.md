@@ -256,7 +256,7 @@ machinery:
 What Mycelium deliberately does *not* provide is a cross-cluster catalogue **sync
 daemon** — that would re-introduce a coordinator. Cross-*domain* capability
 *discovery* (which domain offers what) is the federation story instead — see the
-[AgentFacts](observability.md#viewing-agentfacts) edge and the `federation_facts`
+[AgentFacts](../operate/watching-the-fleet.md#show-the-outside-what-a-node-is) edge and the `federation_facts`
 demo; artifact-byte distribution stays the publish-per-cluster + shared-store
 pattern above.
 

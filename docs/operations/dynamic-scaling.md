@@ -127,7 +127,7 @@ the rollout is [control-profiles.md](control-profiles.md).
 `/gateway/govern*` is scope-gated (`govern:read` / `govern:write`,
 deny-by-default) and audited (WS2). Issue a token with those scopes — see
 [rbac.md](rbac.md). The public observability endpoints
-([observability.md](observability.md)) stay uncredentialed.
+([watching the fleet](../operate/watching-the-fleet.md)) stay uncredentialed.
 
 ## What "no coordinator" means here
 

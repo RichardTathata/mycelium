@@ -71,7 +71,7 @@ send at the same moment, ask for more with `signal_rx_with_capacity`.
 
 A node whose queue fills up drops a part of the signals for the fleet and for groups: at 60 per cent full, about 60 per
 cent of them. Signals for that one node are never dropped for this reason, and neither are the messages of
-[agreement](../guide/04-consensus.md). Passing on never stops.
+[agreement](agreeing.md). Passing on never stops.
 
 That protects the node, but the sender does not know. With `manage_opacity` a node also says that it is busy, as a mark
 in the shared state. This is called [opacity](../guide/00-concepts.md#opacity). In this example each depot watches its

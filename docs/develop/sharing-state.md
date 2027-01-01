@@ -34,7 +34,7 @@ only its freshness depends on the network.
 
 - **Use it** for facts that every node should see and that may be a moment old: who is present, free space, settings.
 - **Not** when two nodes must not both win, such as one van for one job. One of the two writes would vanish and nobody
-  would be told. Use [agreement](../guide/04-consensus.md).
+  would be told. Use [agreement](agreeing.md).
 - **Not** for an event that matters only now. Use [a signal](events-and-scopes.md).
 - **Not** for work that one worker takes from many. Use [a queue or a board](README.md#which-way-to-share-work).
 - **Not** for large files. A key and its value together may not pass 10 MiB less 64 KiB. Send them with
@@ -147,5 +147,5 @@ capabilities. `mycelium` contains the same code and the same calls. Take the sma
 
 - [Gossip KV](../features/gossip-kv.md): the feature, its settings and its rules.
 - [`KvHandle`](../../mycelium-core/src/kv_handle.rs): every call.
-- [`/stats`](../operations/observability.md#reading-stats): `store_entries`, `dropped_frames` and the other numbers that
+- [`/stats`](../operations/metrics.md#reading-stats): `store_entries`, `dropped_frames` and the other numbers that
   show whether changes spread.

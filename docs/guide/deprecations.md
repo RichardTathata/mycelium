@@ -2278,7 +2278,7 @@ keeps working once the page is served on that port.
 that origin: `gateway_cors_origins = ["http://127.0.0.1:8099"]` (or `GOSSIP_GATEWAY_CORS_ORIGINS`). The setting is
 **off by default** and changes nothing for a node that does not set it — no response carries
 `Access-Control-Allow-Origin`. Set, it answers only `GET`/`HEAD` on the read-only routes
-([observability § Cross-origin reads](../operations/observability.md#cross-origin-reads-gateway_cors_origins)), and the
+([observability § Cross-origin reads](../operate/watching-the-fleet.md#look-at-all-nodes-at-once)), and the
 bearer still decides every read. `validate()` refuses `*`, `null`, an entry with a path, query, fragment, credentials,
 uppercase, a default port or any form a browser would not send, and a non-empty list on a node with no `http_port`,
 naming `gateway_cors_origins`; `start()` refuses a non-loopback origin on a gateway with no credential model.
@@ -13044,7 +13044,7 @@ An alert on `mycelium_consensus_timeouts_total{reason="contended"}` or on `504` 
 the general default of 30 s. A `timeout` you gave the client stands for all of them, 30 s included: raise it above 38 s, or leave it out.
 
 Code that took `AlreadyDecided` as "my value stands" was wrong in the fourth case and is right now; give `Superseded` the branch it
-needs. Do not remove a retry on `Timeout`: it is still right ([guide 04](04-consensus.md#when-several-propose-at-once)).
+needs. Do not remove a retry on `Timeout`: it is still right ([guide 04](../develop/agreeing.md#decide-a-value)).
 
 **Will the compiler tell me?** No.
 

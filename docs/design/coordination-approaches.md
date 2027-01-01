@@ -21,7 +21,7 @@ Everything turns on one question: *when the cluster loses quorum, must this coor
 or is it acceptable to block?*
 
 - The **consensus overlay** (and the lock built on it) is **CP** — it *blocks*, not fails, without a
-  quorum ([`04-consensus.md` §Dev Notes](../guide/04-consensus.md)). Correct where you need agreement;
+  quorum ([agree where only one answer may stand](../develop/agreeing.md)). Correct where you need agreement;
   unavailable under partition.
 - The **capability ring** (peer-exchange + advertised capabilities) is **AP** — a node self-elects
   from what it can see, so it **always** produces a writer, even partitioned. Each side of a split
@@ -85,7 +85,7 @@ promoted secondary never re-issues an id the old primary assigned, and idempoten
 apply is harmless (the [exactly-once-effect contract](exactly-once-effect.md);
 [`mycelium-tuple-space`](../../mycelium-tuple-space/src/lib.rs) · [`mycelium-blackboard`](../../mycelium-blackboard/src/lib.rs)).
 They do **not** use the lock because a pipeline needs a *fast, always-available* single-writer — and a
-lock **serialises** where a queue must **distribute** ([04-consensus.md](../guide/04-consensus.md)
+lock **serialises** where a queue must **distribute** ([agree where only one answer may stand](../develop/agreeing.md)
 says exactly this: *"don't build a queue from one lock"*). A quorum-blocking acquire would stall the
 pipeline the moment a partition costs quorum — the opposite of what a work buffer is for.
 
@@ -112,7 +112,7 @@ Reach for `LockService` when **both** hold:
 1. **You need a fencing token that survives a paused-but-alive holder.** A GC pause can outlast a
    lease; the only real protection is a monotonic token (`LockGuard::token`, the commit HLC — #164)
    that the *resource* enforces by rejecting a lower token than it has seen (Kleppmann — the two rules
-   in [04-consensus.md](../guide/04-consensus.md)). The ring gives you a writer; it does not give you a
+   in [agree where only one answer may stand](../develop/agreeing.md)). The ring gives you a writer; it does not give you a
    token to fence a *foreign* resource you don't control.
 2. **You can tolerate quorum-blocking (CP).** The acquire is a consensus round (~1s to converge) and
    blocks without quorum — fine for *coarse, infrequent* ownership: **leader election, shard/config
@@ -145,7 +145,7 @@ and reserves the (CP) consensus overlay for the operations that genuinely need a
 ## See also — where each piece is detailed
 
 - **The lock itself** (API, the two rules, "which primitive?" table, coarse/CP nature):
-  [guide/04-consensus.md](../guide/04-consensus.md) · [`src/agent/lock_service.rs`](../../src/agent/lock_service.rs).
+  [agreement](../develop/agreeing.md) · [`src/agent/lock_service.rs`](../../src/agent/lock_service.rs).
 - **The at-least-once + idempotent = exactly-once-effect contract** (tuple space, blackboard):
   [design/exactly-once-effect.md](exactly-once-effect.md).
 - **The wiki's section-granular CAS** (curator, `read_versioned`/`write_section`, never-lose):

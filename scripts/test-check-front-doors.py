@@ -65,6 +65,6 @@ mutated('README.md', '| [Federation](docs/capabilities.md) |', '| [Federation](d
 case('ops-journey-missing')
 mutated('docs/operations/README.md', '## Operator journey', '## Operator route', 'no "## Operator journey" section')
 case('ops-journey-unreached')
-mutated('docs/operations/README.md', '[Observe the fleet](observability.md)', 'Observe the fleet',
-        'the operator journey does not reach observability.md')
+mutated('docs/operations/README.md', '[Observe the fleet](../operate/watching-the-fleet.md)', 'Observe the fleet',
+        'the operator journey does not reach watching-the-fleet.md')
 print(f'test-check-front-doors: {len(CASES) - 1} negative mutations rejected; positive baseline passed')

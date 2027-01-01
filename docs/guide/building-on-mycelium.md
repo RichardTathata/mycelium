@@ -137,7 +137,7 @@ These are the ones an integrator (or an agent generating integration code) gets 
   signal; design as if they see it and ignore it.
 - **Consistency is opt-in.** `kv()` is eventually consistent (LWW + HLC). Reach for
   `consensus()` (`consistent_set`/`consistent_get`/lock) only where you truly need
-  linearisability — [04-consensus.md](04-consensus.md).
+  linearisability — [agree where only one answer may stand](../develop/agreeing.md).
 - **Don't ask Layer I to enforce a higher-layer law.** The substrate detects and makes
   violations legible (tripwires, counters); it does not prevent them. Build the same way.
 - **Opacity is emergent.** You don't mark a node down; nodes advertise load and peers route

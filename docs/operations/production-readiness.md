@@ -107,7 +107,7 @@ this page is the index + the gate.
   members are fixed at genesis; changing them is a migration** (declare the successor naming the group, retire the
   group into it, `"complete": true` on the successor — the default follows the retirement): size each electorate for
   the failures it must survive, or migrate it while it has its majority (a lost majority stops it and cannot migrate) →
-  [guide 04 § Discovery is not an electorate](../guide/04-consensus.md). **What it does not cover, by
+  [agree where only one answer may stand](../develop/agreeing.md). **What it does not cover, by
   construction:** the external prerequisites — network confinement, clock sync —
   which the report lists as `not_verifiable_here` and this checklist owns; and the at-rest cipher and
   the audit sink, which the report shows and this revision does not require. The whole set, with each
@@ -177,7 +177,7 @@ this page is the index + the gate.
   opacity-driven shrinking can hand two partitions two majorities. And enforce exclusivity **at the
   resource** with the fencing token — winning an election is not the grant. →
   [threat-model.md §7](../threat-model.md#7-safety-sensitive-agreement-the-supported-profile),
-  guide [04](../guide/04-consensus.md), `cargo run --example coordination_integrity --features consensus`
+  guide [agree where only one answer may stand](../develop/agreeing.md), `cargo run --example coordination_integrity --features consensus`
 
 - ☐ **Execution authority, if agents act on protected resources** — an `ExecutionAuthority` is
   attached (`with_execution_authority`), revocation checkpoints reach it within the freshness
@@ -262,7 +262,7 @@ this page is the index + the gate.
 > lists as `not_verifiable_here` — the network and the clock are yours to evidence.
 
 - ☐ **Metrics scraped** — `--features metrics`, Prometheus at `/metrics`, the Grafana dashboard
-  imported. → [observability.md](observability.md)
+  imported. → [watching the fleet](../operate/watching-the-fleet.md)
 - ☐ **Readiness gate wired** — load balancers probe `GET /ready` (200 only once capabilities gossip +
   peers connect), not just `/health`.
 - ☐ **Fleet diagnosis reachable** — `/gateway/explain` + `/gateway/diagnose` (Legible Emergence) are

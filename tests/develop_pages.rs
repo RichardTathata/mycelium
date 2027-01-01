@@ -154,14 +154,13 @@ async fn a_schema_id_is_not_given_two_meanings() -> Result<(), Box<dyn std::erro
 #[tokio::test]
 async fn a_directory_of_schemas_is_published() -> Result<(), Box<dyn std::error::Error>> {
     let agent = node();
-    let dir = tempfile::tempdir()?;
-    std::fs::create_dir_all(dir.path().join("garden/harvest"))?;
-    std::fs::write(dir.path().join("garden/harvest/v1.json"), r#"{"type": "object"}"#)?;
-    let dir = dir.path();
+    let dir = std::env::temp_dir().join(format!("mycelium-develop-pages-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("garden/harvest"))?;
+    std::fs::write(dir.join("garden/harvest/v1.json"), r#"{"type": "object"}"#)?;
     // ANCHOR: seed-schemas
     // `garden/harvest/v1.json` in the directory becomes the id `garden/harvest/v1`.
     let mut refused = Vec::new();
-    for (id, result) in agent.schemas().seed_schemas_from_dir(dir).await {
+    for (id, result) in agent.schemas().seed_schemas_from_dir(&dir).await {
         match result {
             Ok(SchemaPublishResult::Published | SchemaPublishResult::Unchanged) => {}
             Ok(other) => refused.push(format!("{id}: {other:?}")),   // a conflict: give it a new version
@@ -171,6 +170,7 @@ async fn a_directory_of_schemas_is_published() -> Result<(), Box<dyn std::error:
     assert!(refused.is_empty(), "{refused:?}");
     // ANCHOR_END: seed-schemas
     assert!(agent.schemas().get_schema("garden/harvest/v1").is_some());
+    std::fs::remove_dir_all(&dir)?;
     Ok(())
 }
 
@@ -269,4 +269,45 @@ async fn a_need_nobody_meets_is_visible() {
     let now = demand.wait_for(|d| !d.demanding_nodes.is_empty()).await.expect("the node is running").clone();
     assert!(now.providers.is_empty(), "one node needs scales, and nobody has any");
     // ANCHOR_END: demand
+}
+
+#[tokio::test]
+async fn one_holder_works_under_a_lock() -> Result<(), Box<dyn std::error::Error>> {
+    let agent = node();
+    // ANCHOR: lock
+    let locks = agent.consensus().locks();
+    let lease = Duration::from_secs(30);      // the lock ends by itself after this time
+    let patience = Duration::from_secs(10);   // how long to wait for it
+
+    let token = locks.with_lock("van-3", lease, patience, |guard| {
+        let token = guard.token;              // give this number to whatever the work writes to
+        async move { token }
+    })
+    .await?;
+    // ANCHOR_END: lock
+    let next = locks.with_lock("van-3", lease, patience, |guard| {
+        let token = guard.token;
+        async move { token }
+    })
+    .await?;
+    assert!(next > token, "each holder has a higher number than the one before");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_value_is_agreed() -> Result<(), Box<dyn std::error::Error>> {
+    let agent = node();
+    // ANCHOR: agree-value
+    use mycelium::ConsistencyError;
+
+    match agent.consensus().consistent_set("market/opening", Bytes::from_static(b"09:00")).await {
+        Ok(()) => {}                                // this value was decided
+        Err(ConsistencyError::Superseded) => {}     // another value was decided: read it
+        Err(ConsistencyError::Timeout { .. }) => {} // nobody knows: it may still be decided. Read, then try again
+        Err(other) => return Err(other.into()),     // nothing was decided, and the error says why
+    }
+    let opening = agent.consensus().consistent_get("market/opening");
+    // ANCHOR_END: agree-value
+    assert_eq!(opening.as_deref(), Some(&b"09:00"[..]));
+    Ok(())
 }

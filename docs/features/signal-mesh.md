@@ -6,7 +6,7 @@ Layer II: a [signal](../guide/00-concepts.md#signal) is an ephemeral event of a 
 cluster, a group, or one node — that spreads epidemically through the mesh. Forwarding is unconditional: every node
 relays a signal with hops left whether or not it acts on it; the two carve-outs are a frame addressed to this node,
 which terminates here, and a removed member's frames, dropped at the connection (each counted: `removed_member_frames_refused`
-by frame, `mesh_handshakes_refused` and `sessions_closed_by_removal` on TLS — [observability](../operations/observability.md#reading-stats)).
+by frame, `mesh_handshakes_refused` and `sessions_closed_by_removal` on TLS — [reading `/stats`](../operations/metrics.md#reading-stats)).
 A node of another wire version is no peer at all: its connection is closed at the first frame
 ([deployment § Rolling upgrades](../operations/deployment.md#rolling-upgrades)).
 What a node acts on is decided by its [boundary](../guide/00-concepts.md#boundary), the groups it has joined:
@@ -94,7 +94,7 @@ does not depend on membership).
   one: a reply to a caller the node has not yet heard from, or a first call after a restart. A request is held while its
   caller waits, anything else for up to 10 s; up to 64 frames or 1 MiB per gossip shard.
 - **A copy of a request, reply or vote this node drops is counted by name**: `individual_frames_dropped` on `GET /stats`,
-  by door ([observability](../operations/observability.md)). What a peer had not read when it closed a connection is not
+  by door ([watching the fleet](../operate/watching-the-fleet.md)). What a peer had not read when it closed a connection is not
   known here, and is not among them.
 - **An electorate route is a third kind of direct route** (2.44.0, [deprecations §227](../guide/deprecations.md)):
   a node's consensus listener opens a route to a proposer whose `Group`
@@ -217,7 +217,7 @@ does not depend on membership).
 ## Go deeper
 
 - **Guide:** [send an event to the nodes it concerns](../develop/events-and-scopes.md).
-- **Runbook:** [admission control](../operations/admission-control.md) and [observability](../operations/observability.md).
+- **Runbook:** [admission control](../operations/admission-control.md) and [watching the fleet](../operate/watching-the-fleet.md).
 - **Design:** the [runtime invariants](../wiki/dev/architecture/runtime-invariants.md): individual-scope forwarding is
   unconditional, and its two carve-outs.
 - **Code:** [`mycelium-core/src/signal.rs`](../../mycelium-core/src/signal.rs) (scopes, boundaries, suppression),

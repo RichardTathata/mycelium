@@ -472,7 +472,7 @@ runtime facts it does not read ([`wire_check.rs`](../../src/wire_check.rs)).
 |---|---|---|---|
 | **I — Gossip KV** | eventually-consistent shared state (LWW, HLC, anti-entropy) | KV entry, evaporation | [share state between nodes](../develop/sharing-state.md) |
 | **II — Signal mesh** | ephemeral scoped events with admission boundaries | Signal, Boundary, opacity | [send an event to the nodes it concerns](../develop/events-and-scopes.md) |
-| **III — Consensus** | opt-in quorum agreement on top of I (supported profile: threat model §7) | quorum, leased commit, consistent_set | [04](04-consensus.md) |
+| **III — Consensus** | opt-in quorum agreement on top of I (supported profile: threat model §7) | quorum, leased commit, consistent_set | [agree where only one answer may stand](../develop/agreeing.md) |
 | **Capability system** | broker-less discovery (cuts across I–III) | Capability, Requirement, Demand, group | [call a service by what it does](../develop/service-calls.md) |
 | **Application / edge** | the patterns + the standards spoken outward | Skill, Artifact · MCP, A2A, AgentFacts | [05](05-skills.md)–[08](08-a2a-interop.md) |
 

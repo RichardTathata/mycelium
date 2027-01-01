@@ -69,7 +69,7 @@ headless node; set it (and `http_addr = "0.0.0.0"`) to expose the gateway — **
 (`gateway_auth_token`, or under `compliance` a token table or `[oidc]`): a non-loopback `http_addr`
 with none refuses to start, naming `http_addr`, unless `gateway_allow_unauthenticated = true`
 (`GOSSIP_GATEWAY_ALLOW_UNAUTHENTICATED=1`) says the network in front of the port is the boundary. See
-[observability.md](observability.md) for what the gateway serves.
+[watching the fleet](../operate/watching-the-fleet.md) for what the gateway serves.
 
 ## Seeds & bootstrapping
 
@@ -77,7 +77,7 @@ There is no special "master." A **seed** is just a node others list in their
 `bootstrap_peers`; it has no extra role and can fail without electing a
 replacement (peers re-bootstrap off any reachable member). Run 2–3 seeds for
 redundancy and point everyone at all of them. Topology, sizing, and partition
-recovery: [guide 13 · Cluster topology](../guide/13-cluster-topology.md).
+recovery: [who is in the fleet, and who talks to whom](../operate/membership-and-topology.md).
 
 ## TLS / identity (recommended)
 
@@ -108,7 +108,7 @@ Set `GOSSIP_CLUSTER_NAME` (or `GossipConfig::cluster_name`) to label the
 environment — `prod-eu`, `staging`, … It is a pure operator label (no effect on
 gossip, identity, or membership) that flows to `/stats`, the `/metrics` `cluster`
 label, and AgentFacts, so one monitoring stack can tell environments apart. See
-[observability.md](observability.md#naming-environments--monitoring-many-clusters).
+[how a fleet runs](../operate/how-a-fleet-runs.md#give-the-fleet-a-name).
 
 ## Containers / Compose
 

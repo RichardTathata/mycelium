@@ -78,7 +78,7 @@ static RECORDS_REFUSED: AtomicU64 = AtomicU64::new(0);
 /// [`ElectorateError::PersistenceRequired`]'s text — one sentence, the same at every door (`acceptor_guard`, detection 1).
 pub(crate) const PERSISTENCE_REQUIRED_DETAIL: &str =
     "this node is a member of the electorate and has no [persistence]: its promises and acceptances would not survive \
-     a restart, and a member restarted empty can let two values be decided (guide 04 § Changing an electorate's members)";
+     a restart, and a member restarted empty can let two values be decided (docs/develop/agreeing.md, Fix who may vote)";
 
 /// Electorate records this process refused to adopt — a committed `electorate/{group}/…` entry that is not
 /// a well-formed genesis, retirement or completion, or whose certificate did not verify (a forgery, or a write that

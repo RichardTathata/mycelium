@@ -9,7 +9,7 @@ watch or run, and the page that explains the idea.
 | 1. A fleet that grows | A missing capability is installed, and restored when its provider stops | [A stem fleet](../examples/first-stem-fleet.md) | [Start here](../start-here.md) |
 | 2. Share state | Nodes hold the same facts with no server between them | [`hello_mesh`](../../examples/hello_mesh.rs) | [Gossip KV](../develop/sharing-state.md) |
 | 3. Signal | A message reaches everyone, a group or one node, and a busy node may turn it down | [Food-Rescue Co-op, `stigmergy`](../../examples/coop/README.md) | [Signals](../develop/events-and-scopes.md) |
-| 4. Agree | One job has one owner, and everybody can check why | [Six food pickups](../examples/redistribution-cn.md) | [Consensus](../guide/04-consensus.md), [commitments](../guide/24-commitments.md) |
+| 4. Agree | One job has one owner, and everybody can check why | [Six food pickups](../examples/redistribution-cn.md) | [Consensus](../develop/agreeing.md), [commitments](../guide/24-commitments.md) |
 | 5. Grow capabilities | Signed components, floors, and who may publish what | [Food-Rescue Co-op, `provisioning`](../../examples/coop/README.md) | [A fleet that grows](../develop/a-fleet-that-grows.md) |
 | 6. Govern authority | A call is checked where the work happens, and stops when its authority ends | [Food-Rescue Co-op, `procurement_authority`](../../examples/coop/README.md) | [Authorising actions](../guide/20-authorising-actions.md) |
 | 7. Secure | Who is in, and what another organisation may reach | [Two domains](../../templates/two-domains/README.md) | [Security in the library](../guide/09-security.md), [federation](../guide/17-federation.md) |

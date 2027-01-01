@@ -142,7 +142,7 @@ pub struct CheckOptions {
     pub authority: bool,
     /// The revision to stamp on the document (the git commit of the units directory), if known.
     pub revision: Option<String>,
-    /// The schema ids the deployment's schema directory defines (guide 12's `schemas/` — each
+    /// The schema ids the deployment's schema directory defines (docs/develop/logs-and-schemas.md's `schemas/` — each
     /// `.json` file's path relative to the directory, without the extension). When given, every
     /// `schema_id` a unit or an artifact declares must be one of them, or the finding is
     /// `unknown schema`. `None` skips the check.

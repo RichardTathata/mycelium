@@ -248,7 +248,7 @@ and its scopes like any other request, so on a gateway with a credential model a
 reads a 401, and the setting decides which pages a browser lets read an answer, not who may obtain one. **On a
 gateway with no credential model it is wider**: that gateway answers anyone who reaches it, the operator's browser
 does, so a listed page's script reads every listed route — which is why `start()` refuses a non-loopback origin
-there ([observability § Cross-origin reads](observability.md#cross-origin-reads-gateway_cors_origins)). What a page
+there ([watching the fleet](../operate/watching-the-fleet.md#look-at-all-nodes-at-once)). What a page
 holding a bearer with each route's scope can read:
 
 | Route | Scope | What it discloses |

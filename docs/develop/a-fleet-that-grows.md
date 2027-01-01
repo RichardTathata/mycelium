@@ -134,7 +134,7 @@ five minutes after it was last published. After that the group is again open to 
 again while you mean it.
 
 A group of this kind is not a closed list. Do not use it to decide who may vote; see
-[agreement](../guide/04-consensus.md).
+[agreement](agreeing.md).
 
 ### Reach whoever offers it
 

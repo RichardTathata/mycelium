@@ -121,7 +121,7 @@ assert!(forged.verified_as_stated().is_err());   // the signature no longer cove
 - **The signature is the node's identity.** The served body carries the node's Ed25519 key, `public_key_b64`, and
   its fleet's id, `fleet`, and a fetcher verifies with *those*; a document naming another key in its `certification.publicKey` is refused. There is no CA, no registry, no issuer to trust — trust is the
   fetcher's decision. Two domains with separate auto-CAs discover each other without sharing a root.
-- **`cluster` field** — carries the node's `cluster_name` ([chapter 13](13-cluster-topology.md)) so
+- **`cluster` field** — carries the node's `cluster_name` ([who is in the fleet, and who talks to whom](../operate/membership-and-topology.md)) so
   a fetcher can tell *which environment* a node belongs to. Omitted when unset.
 - **Optional revocation head (WS-D / D3).** Surface `agent.revocation_head()` (the `compliance`
   feature) in `FactsOptions::revocation` so a fetcher can check "is this domain's key set current?"
@@ -416,7 +416,7 @@ the drift v2.4.1 and v2.4.2 were spent removing.
   vs AgentFacts distinction (native mesh call vs external tool call vs cross-domain discovery).
 - [08 · A2A interop](08-a2a-interop.md) — the *call-me* side (LangChain / AutoGen on the mesh).
 - [09 · Security](09-security.md) — the Ed25519 node identity that does the self-certifying.
-- Operators: [observability → Viewing AgentFacts](../operations/observability.md#viewing-agentfacts).
+- Operators: [watching the fleet](../operate/watching-the-fleet.md#show-the-outside-what-a-node-is).
 
 **Part 2 — federated domains**
 

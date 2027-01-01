@@ -27,6 +27,7 @@ flowchart LR
 | Keep a history, and change its format later | [Logs and schemas](logs-and-schemas.md) | [Six food pickups](../examples/redistribution-cn.md#step-2) |
 | Find a service and call it | [Service calls](service-calls.md) | [`hello_capability`](../../examples/hello_capability.rs) |
 | Let the fleet install what it lacks | [A fleet that grows](a-fleet-that-grows.md) | [A stem fleet](../examples/first-stem-fleet.md) |
+| Agree on a leader, a lock or a value | [Agreement](agreeing.md) | [`coordination_integrity`](../../examples/coordination_integrity.rs) |
 | Know what an answer proves | [Contracts and receipts](../guide/18-contracts-and-receipts.md) | [Six food pickups](../examples/redistribution-cn.md#step-4) |
 | Use Python or TypeScript | [Python](../../mycelium-py/README.md), [TypeScript](../../mycelium-ts/README.md) | [The first hour](../guide/tutorials/07-the-first-hour.md) |
 | Connect tools and agents | [MCP](../guide/06-tool-discovery.md), [A2A](../guide/08-a2a-interop.md), [reasoning](../guide/15-reasoning-and-langgraph.md) | [LangGraph](../../examples/langgraph/README.md) |
@@ -38,4 +39,4 @@ flowchart LR
 | Comes in stages, and any free worker may take the next item | The tuple space | [Tuple-space examples](../../mycelium-tuple-space/examples/README.md) |
 | Is a fact that many read and one may use up | The blackboard | [A microgrid with no dispatcher](../examples/microgrid.md) |
 | Needs somebody who says "I can do this, on these terms" | The contract net | [Six food pickups](../examples/redistribution-cn.md) |
-| Needs one owner at a time | A lock or a leader | [Consensus](../guide/04-consensus.md) |
+| Needs one owner at a time | A lock or a leader | [Agreement](agreeing.md) |

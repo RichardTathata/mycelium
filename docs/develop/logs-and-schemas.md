@@ -111,7 +111,7 @@ fail on a conflict:
 ```rust title="tests/develop_pages.rs"
 // `garden/harvest/v1.json` in the directory becomes the id `garden/harvest/v1`.
 let mut refused = Vec::new();
-for (id, result) in agent.schemas().seed_schemas_from_dir(dir).await {
+for (id, result) in agent.schemas().seed_schemas_from_dir(&dir).await {
     match result {
         Ok(SchemaPublishResult::Published | SchemaPublishResult::Unchanged) => {}
         Ok(other) => refused.push(format!("{id}: {other:?}")),   // a conflict: give it a new version
