@@ -8,7 +8,7 @@
       "names": "node:127.0.0.1:9100",
       "to": "${OUT}/127_0_0_1_9100.cert.pem",
       "ended_ms": "in an hour",
-      "ends_ms": 4070908800000,
+      "ends_ms": "<a year>",
       "first_issued_ms": "before"
     },
     {
@@ -28,7 +28,7 @@
       "names": "token:fleet/svc",
       "to": "${OUT}/client-fleet-svc.cert.pem",
       "ended_ms": "in an hour",
-      "ends_ms": 4070908800000,
+      "ends_ms": "<a year>",
       "first_issued_ms": "before"
     }
   ]

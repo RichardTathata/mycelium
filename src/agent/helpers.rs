@@ -374,16 +374,17 @@ pub(crate) fn flag_identity_anchor_conflict(
 // ── Identity Phase 2: signed proofs (prevention) ────────────────────────────
 //
 // `sys/identity-proof/{V}` = signer_key(32) ‖ signature(64) over
-// [`identity_proof_message`] of the `sys/identity/{V}` history bytes — a domain-tagged message,
-// never the bare history (see that function for why). A node accepts an identity entry only if its proof is signed by a key already trusted
+// the `sys/identity/{V}` history bytes in a domain-tagged message, never the bare history
+// (`identity_proof_message` says why). A node accepts an identity entry only if its proof is signed by a key already trusted
 // for V (CA anchor from Phase 1b, or a prior valid key — rotation chaining), or, for a
 // never-before-seen V, TOFU-accepts a self-signed first entry. No proof ⇒ rollout tolerance
 // (old unsigned nodes still establish; Phase 3 tightens that). Signed by an *untrusted* key ⇒
 // rejected — the poisoning case.
 
 /// The domain tag an identity proof is signed under. Bumping the trailing version is a format
-/// change, so a reader that does not know the new tag refuses rather than misreads.
-#[cfg(feature = "tls")]
+/// change, so a reader that does not know the new tag refuses rather than misreads. Here for the tests, which lay the message
+/// out by themselves, so that a drift in [`mycelium_core::unenveloped`], which signs and checks it, fails them.
+#[cfg(all(test, feature = "tls"))]
 pub(crate) const IDENTITY_PROOF_DOMAIN: &[u8] = b"mycelium.identity/proof/1";
 
 /// The message a node signs to prove a key history is its own:
@@ -396,10 +397,9 @@ pub(crate) const IDENTITY_PROOF_DOMAIN: &[u8] = b"mycelium.identity/proof/1";
 /// victim sign a value embedding the member's own key, publish the signed answer as the victim's
 /// identity record, and be merged into the victim's key set (`lib_tests::identity_proof_default::
 /// a_signed_consensus_answer_is_not_an_identity_proof`). Under this tag no other signing path
-/// produces a proof: consensus signs in the envelope (`sig::domain::CONSENSUS_MESSAGE`), and
-/// [`GossipAgent::sign_with_identity`](crate::GossipAgent::sign_with_identity) tells its callers
-/// to tag theirs. Same shape as `mandate::grant::possession_payload`.
-#[cfg(feature = "tls")]
+/// produces a proof: everything else is signed in the envelope, but a KV write and a DPoP proof, which
+/// have forms of their own. Same shape as `mandate::grant::possession_payload`.
+#[cfg(all(test, feature = "tls"))]
 pub(crate) fn identity_proof_message(history: &[u8]) -> Vec<u8> {
     let mut out = IDENTITY_PROOF_DOMAIN.to_vec();
     out.extend_from_slice(&(history.len() as u32).to_le_bytes());
@@ -433,12 +433,12 @@ pub(crate) fn parse_identity_proof(bytes: &[u8]) -> Option<([u8; 32], [u8; 64])>
 /// to publish at `sys/identity-proof/{self}`. At startup the current key is the node's initial
 /// key (self-signed → TOFU/anchor); during rotation this runs *before* cutover so it signs with
 /// the **prior** key (which peers already trust → chains the new key in). The signature is over
-/// [`identity_proof_message`], never the bare history.
+/// a message with a tag of its own, never the bare history.
 #[cfg(feature = "tls")]
 pub(crate) fn sign_identity_proof(tls: &mycelium_core::tls::NodeTls, history: &[u8]) -> Vec<u8> {
     let sk = tls.signing_key();
     let signer = sk.verifying_key().to_bytes();
-    let sig = crate::tls::sign_bytes(&sk, &identity_proof_message(history));
+    let sig = mycelium_core::unenveloped::sign_identity_history(&sk, &parse_identity_keys(history));
     encode_identity_proof(&signer, &sig)
 }
 
@@ -513,7 +513,7 @@ pub(crate) fn resolve_identity_record<'a>(
 /// table. Rejection increments `conflict_counter` + warns; no proof falls back to the Phase-1b
 /// accept-and-flag path (rollout tolerance).
 ///
-/// The proof is a signature over [`identity_proof_message`]. A bare signature over the history —
+/// The proof is a signature over a tagged message (`mycelium_core::unenveloped::sign_identity_history`). A bare signature over the history —
 /// the pre-2.32.0 form, accepted for one release while `require_proofs` was off — is refused since
 /// the release after 2.32.0 (post-360 plan row F; `docs/guide/deprecations.md` §23/§35): a bare
 /// signature over 32-aligned bytes is exactly what any other signing path could have produced.
@@ -572,7 +572,7 @@ pub(crate) fn validate_and_merge_identity_with_revocations(
         return;
     };
 
-    let sig_ok = crate::tls::verify_bytes(&signer, &identity_proof_message(history_bytes), &sig);
+    let sig_ok = mycelium_core::unenveloped::identity_history_is_by(&signer, history_bytes, &sig);
     let anchor = anchor_keys.pin().get(node).cloned().unwrap_or_default();
     let current = peer_keys.pin().get(node).cloned().unwrap_or_default();
     let established = !anchor.is_empty() || !current.is_empty();

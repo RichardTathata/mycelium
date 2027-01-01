@@ -5,16 +5,12 @@ inside the signed bytes. A signature made for one kind of record, one fleet or o
 is the format. The code is [`mycelium-core/src/sig.rs`](../../mycelium-core/src/sig.rs); where the two differ, the code
 is right.
 
-> **Not built yet, for most records.** Signed in this form today are a gateway's
-> [caller envelope](#what-a-caller-envelope-signs), its [window records and a door's use records](#what-a-nodes-own-call-and-grant-records-sign),
-> [grants, revocation checkpoints and proofs of possession](#what-a-mandate-signs),
-> [a client's calls and a supervisor's decisions](#what-a-client-and-a-supervisor-sign),
-> the three `federation/` domains, `consensus/message`,
-> the two `facts/` domains, the six `commitment/` domains,
-> the five `knowledge/` domains and `rights/head` ([their payloads](#what-a-knowledge-record-signs)),
-> `ca/key-endorsement` and an application's own data ([`sign_app`](#an-applications-own-data)). Each other kind moves to it
-> in a change of its own, and until then is signed as before. The
-> places that still sign by hand are listed in
+> **What is not signed in this form.** Every record of the [registry](#the-registry-of-domains) is, but for a node's role claim
+> (`identity/role`): the name is kept for it, and it is still signed in a way of its own. So are two things that are in no
+> registry: a write on its way to other nodes, and a node's identity record
+> ([outside the envelope](#what-is-signed-outside-the-envelope)). What an application signs with
+> [`sign_app`](#an-applications-own-data) is in it. Tokens, certificates and the TLS handshake keep the format of their own
+> standard. The places that still sign by hand are listed in
 > [`scripts/signature-sites-baseline.txt`](../../scripts/signature-sites-baseline.txt).
 
 ## The signed bytes
@@ -429,9 +425,22 @@ the length zero for a head nobody signed.
 **One exception:** `GossipAgent::sign_origin` signs in the two `facts/` domains, as this node in its own fleet, and it signs the payload
 it is given. An application that calls it can make a document or a field of any content, a document naming another node included.
 
-`GossipAgent::sign_with_identity` signs the bytes it is given, as they are. It refuses any that begin `mycelium/sig/`, so
-it never makes a signature this format would accept. A software consent key signs grant decisions and nothing else. `tls::sign_bytes` does not:
-it takes the key itself, and whoever holds the key could sign without it.
+No function of a node signs bytes as they are handed over. A software consent key signs grant decisions and nothing else.
+
+## What is signed outside the envelope
+
+| Record | Signed message | Why |
+|---|---|---|
+| A KV write in gossip (`SignedData`) | `mycelium.kv/update/1` · `u32` length · the write without its remaining hops | the wire's form |
+| A node's identity proof | `mycelium.identity/proof/1` · `u32` length · its 32-byte keys, one after another | read with the KV's identity records |
+| A DPoP proof | a JWT of type `dpop+jwt` | RFC 9449; an identity provider reads it |
+| A member's role claim | the claim's bytes, with no tag | not moved into the envelope yet |
+| A CA's commitment to its successor | `mycelium/ca-commit/v1` · a zero byte · the 32-byte id of the predecessor · the SHA-256 of the successor's certificate | not moved into the envelope yet |
+| Certificates, TLS handshakes, an identity provider's tokens | X.509, TLS, JWT | other standards |
+
+[`unenveloped.rs`](../../mycelium-core/src/unenveloped.rs) makes the first three, one function for each, from the record's fields: it puts the tag
+there itself and takes no message. They are public and hidden from the documentation, as `tls::sign_bytes` and `tls::verify_bytes` under
+them are, because `mycelium` and `mycelium-core` are two crates. They are not for an application.
 
 ## Checking an implementation
 

@@ -96,10 +96,10 @@ pub enum UnverifiableReason {
     BadSignature,
     /// This reader has no `[tls]` identity, so it is in no fleet, and a record signed for one says nothing to it.
     NoFleet,
-    /// It was signed with a key the member replaced at `until_ms`, and is dated after that, or is a kind of statement that key can no longer
+    /// It was signed with a key that ended at `until_ms`: the member replaced it, or its certificate ended. And it is dated after that, or is a kind of statement that key can no longer
     /// make at all.
     AfterKeyEnded {
-        /// When the member replaced the key.
+        /// When the key ended.
         until_ms: u64,
     },
 }
@@ -124,14 +124,14 @@ pub enum Authenticity {
         /// The revoked key that verified it.
         key: [u8; 32],
     },
-    /// Signed under a key the member **replaced** at `until_ms`. It is the member's word if it was given by then, and somebody who
+    /// Signed under a key that **ended** at `until_ms`: the member replaced it, or its certificate ended. It is the member's word if it was given by then, and somebody who
     /// kept a copy of the key could have given it since. So it is no word on how things are now, as a stream's head is.
     Retired {
         /// Which path verified it.
         path: IssuerPath,
-        /// The replaced key that verified it.
+        /// The key that verified it.
         key: [u8; 32],
-        /// When the member replaced it.
+        /// When it ended.
         until_ms: u64,
     },
     /// Not attributable. Never a silent drop: the reason says why.
@@ -159,7 +159,7 @@ pub struct MemberKeys {
     pub retained: Vec<[u8; 32]>,
     /// The subset of those the reader has seen **validly** revoked.
     pub revoked: HashSet<[u8; 32]>,
-    /// The subset the member has replaced, each with the time its replacement was made (ms). A record it signed up to then stands. It
+    /// The subset that has ended, each with the time (ms): the member replaced it, or its certificate ended. A record it signed up to then stands. It
     /// says nothing new after that, and nothing about how things are now.
     pub retired: HashMap<[u8; 32], u64>,
 }
@@ -254,7 +254,7 @@ pub struct TrustedExternalIssuers {
     keys: BTreeMap<IssuerId, Vec<[u8; 32]>>,
     /// Client principals' current keys (identity-and-lifecycle I1), each with its certificate's issuance: fed by the
     /// node's client-certificate fold, one key per principal, replaced only by a newer issuance. Not configuration,
-    /// and never an issuer's key: [`verify_signed_by`] does not read them, so a client key verifies no mandate,
+    /// and never an issuer's key: [`verify_record_by`] does not read them, so a client key verifies no mandate,
     /// checkpoint, cohort declaration, head, record or removal — only a grant holder's possession proof
     /// ([`Self::verify_client`], read by `GrantVerifier::check`).
     clients: BTreeMap<IssuerId, (u64, [u8; 32])>,
@@ -491,67 +491,15 @@ pub fn verify_issuer(
     }
 }
 
-/// **The same two paths, for bytes signed without the envelope**: a member's removal, a capability policy, a holder's
-/// possession proof. They carry their own domain-separation tag.
-///
-/// The caller supplies the canonical bytes; the key always comes from the reader's view. A key the member replaced counts as any other it
-/// holds: these records say when they were made in ways of their own, or are read with a view that leaves such keys out.
-pub fn verify_signed_by(
-    issuer: &IssuerId,
-    canonical_bytes: &[u8],
-    signature: &[u8],
-    members: &impl MemberKeySource,
-    external: &TrustedExternalIssuers,
-) -> Authenticity {
-    let verifies = |key: &[u8; 32]| mycelium_core::tls::verify_bytes(key, canonical_bytes, signature);
-
-    if issuer.claims_member_namespace() {
-        let Some(node) = issuer.member_node() else {
-            return Authenticity::Unverifiable(UnverifiableReason::MalformedMemberIssuer);
-        };
-        let keys = members.member_keys(&node);
-        if keys.retained.is_empty() {
-            return Authenticity::Unverifiable(UnverifiableReason::UnknownMember(node));
-        }
-        // A key both current and revoked cannot happen; prefer reporting a current match if the
-        // retained list somehow holds duplicates.
-        let mut revoked_match = None;
-        for key in &keys.retained {
-            if verifies(key) {
-                if keys.revoked.contains(key) {
-                    revoked_match = Some(*key);
-                } else {
-                    return Authenticity::Current { path: IssuerPath::Member(node), key: *key };
-                }
-            }
-        }
-        return match revoked_match {
-            Some(key) => Authenticity::Revoked { path: IssuerPath::Member(node), key },
-            None => Authenticity::Unverifiable(UnverifiableReason::BadSignature),
-        };
-    }
-
-    // Configured keys only: a client key is never an issuer's (it verifies a possession proof, nothing else).
-    let Some(configured) = external.keys_for(issuer) else {
-        return Authenticity::Unverifiable(UnverifiableReason::UntrustedExternal);
-    };
-    for key in configured {
-        if verifies(key) {
-            return Authenticity::Current { path: IssuerPath::External, key: *key };
-        }
-    }
-    Authenticity::Unverifiable(UnverifiableReason::BadSignature)
-}
-
 /// The keys read from raw bytes, each once: reading one costs about as much as verifying with it. It holds no trust; which
 /// keys count for an issuer is asked at every call.
 static KEYS_READ: std::sync::LazyLock<sig::KeyCache> = std::sync::LazyLock::new(sig::KeyCache::default);
 
-/// **The same two paths, for a record signed in the signing envelope**: `domain`'s, in `fleet`. An authority outside the fleet
+/// **The same two paths, for a record of another kind**: `domain`'s, in `fleet`. An authority outside the fleet
 /// signs for the fleet its record is read in, too.
 ///
 /// A record of these kinds says how things are **now**, so one under a key the member replaced is [`Authenticity::Retired`] and does not
-/// count. The key comes from the reader's view, as in [`verify_signed_by`]; a key of the issuer's that it has revoked is answered
+/// count. The key comes from the reader's view, as in [`verify_issuer`]; a key of the issuer's that it has revoked is answered
 /// [`Authenticity::Revoked`].
 pub fn verify_record_by(
     issuer: &IssuerId,

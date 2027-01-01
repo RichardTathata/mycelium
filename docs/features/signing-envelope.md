@@ -33,7 +33,7 @@ This feature is turned on in code, in a build with `tls`, on a node with an iden
   [`trusted_identity_keys`](../../src/agent/mod.rs) gives.
 - [`fleet_id`](../../src/agent/mod.rs) — the fleet's 32-byte id, from the node's CA certificate; a reader verifies under its own
   ([node identity](node-identity.md)).
-- `an_application_signs_under_its_own_name_and_raw_signing_refuses_the_envelopes_bytes`, in
+- `an_application_signs_under_its_own_name_alone`, in
   [`src/lib_tests.rs`](../../src/lib_tests.rs).
 
 ## See it work
@@ -50,8 +50,10 @@ No runnable example exists. The tests are in
 - **A pair, Ed25519 with ML-DSA-65, needs both halves.** The format has pairs and nothing in use is signed with one yet.
 - **It does not stop a replay.** The same signed bytes verify again; put a time or a sequence in the payload and check it.
 - **It does not say a key is trusted.** The reader brings the keys.
-- **`sign_with_identity` remains** and signs raw bytes. It refuses only the envelope's own, so data signed with it is kept
-  apart from other data by the caller alone.
+- **Three signatures are not in it:** a KV write's in gossip, a node's identity proof, and the DPoP proof an outside identity provider
+  reads. Each is made by a function that takes the record's fields and no bytes to sign
+  ([`unenveloped.rs`](../../mycelium-core/src/unenveloped.rs)). That file and the two raw functions under it are public, and hidden from the documentation,
+  because the library is two crates. An application that calls them signs with a key it holds itself.
 
 ## Go deeper
 

@@ -138,6 +138,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **`mycelium authority`** (`deprecations.md` §290): an authority over a fleet makes its key offline, signs a member's removal or a policy
   over who may provide a capability into a file that a person can read, and any member carries it in. Nodes list the key
   (`membership_authorities`, `capability_authorities`). Guarantees `id.removal_authority` and `cap.provider_policy`.
+- **Breaking: a CA's commitment to its successor is signed with both of its keys** (`deprecations.md` §294), for its fleet. What 2.x wrote is refused
+  by name. **Source breaks:** `CaCommitment::sign` and its field `sig`.
 - **Breaking: a node's own key is no authority over the fleet** (§290), and a policy that no listed authority signed closes its
   capability. `with_membership_authorities`, `offer_member_removal` and the `set_capability_authz` family are gone.
 - **A removal and a policy outlive a restart and a deletion from the shared store** (§290), at every node that has counted them.
@@ -214,6 +216,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Breaking: a certificate lasts a year** (2027-01-01, `docs/guide/deprecations.md` §304): a node's, a service's and a consent key's, and never longer than the
+  fleet's CA, which lasts ten. Renew them once a year with `mycelium tls renew`; no key changes and no node restarts. A node does not start under a certificate
+  that has ended, and says whether to look at the clock or to renew. What a member signed before its certificate ended goes on counting.
 - **Breaking: a capability name that ends in `.store` is reserved** (`deprecations.md` §293, #1176) for the state of a companion's
   store: every door that advertises for a client refuses it, and no catalogue line may provide it.
 - **Breaking: knowledge records, stream heads, cohort declarations and rights heads are signed in the signing envelope**
@@ -338,6 +343,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   setting, `evidence_ack_timeout_ms` (5 000, unchanged); past it `Strict` refuses and `Lenient` proceeds, as before. A caller
   of an enforcing provider must wait longer than that, which the guide now says. The examples and templates that open a
   `Strict` journal wait 20 s.
+- **Breaking: `GossipAgent::sign_with_identity` is gone** (`deprecations.md` §309). It signed any bytes with the node's key. Sign an application's data with
+  `sign_app` and check it with `sig::verify_app`. No function of a node signs bytes it is handed any more.
 - **Breaking: a federation credential names the domain it is made for, and federated partners upgrade together**
   (`deprecations.md` §270). A credential made for one partner was accepted at any other that trusted the same origin and
   exported the same name. The destination is now in the signed bytes, and an edge refuses every name but its own

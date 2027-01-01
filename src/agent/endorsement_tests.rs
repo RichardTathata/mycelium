@@ -161,8 +161,8 @@ async fn at_first_contact_only_an_endorsed_record_makes_a_key_count() {
         };
         let write = |k: &str| {
             let u = crate::framing::make_gossip_update(&c, 1, k.into(), bytes::Bytes::from_static(b"v"), false, &b.task_ctx.hlc);
-            let sig = crate::tls::sign_bytes(&sk, &crate::framing::kv_signing_message(&crate::framing::canonical_sign_bytes(&u)));
-            crate::framing::WireMessage::SignedData { update: u, signer: c.id_hash(), signature: (*sig.first_chunk().unwrap(), *sig.last_chunk().unwrap()) }
+            let signature = mycelium_core::unenveloped::sign_kv_update(&sk, &u);
+            crate::framing::WireMessage::SignedData { update: u, signer: c.id_hash(), signature }
         };
         // One frame at a time: each goes by its key's own shard, so the order between two is not the order they were sent in.
         let unsigned = || a.task_ctx.transport_bounds.kv_unsigned_refused.load(std::sync::atomic::Ordering::Relaxed);

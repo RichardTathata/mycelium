@@ -3203,32 +3203,6 @@ impl GossipAgent {
         client_cert::publish(&self.task_ctx, der)
     }
 
-    /// Sign `msg` with this node's Ed25519 **identity** key — the same key behind TLS and gossip
-    /// `SignedData`. `None` if no `tls` identity is configured. Public so a caller can **self-certify** a
-    /// document of its own form under the node identity without reaching into the substrate; the matching key is [`identity_public_key`](Self::identity_public_key).
-    ///
-    /// **The caller owns the message's domain.** This signs `msg` as given, so a caller **must**
-    /// pass a message that says what it is — a domain prefix of its own, or a self-describing
-    /// document — never bare caller-shaped bytes. The identity proof (`mycelium.identity/proof/1 ‖ …`) is verified over
-    /// a tagged message, so a signature made here cannot be mistaken for one unless `msg` begins with that exact tag, which no
-    /// caller should produce. A consensus message, a proof of possession and every other record of the signing envelope are out of
-    /// its reach altogether (below). KV `SignedData` is tagged too (`mycelium.kv/update/1`, post-360 row F;
-    /// the bare form accepted for one release). Role claims, audit records and revocation events are still verified
-    /// over untagged canonical bytes (`docs/operations/what-is-proven.md`), so a message that could
-    /// parse as one of those is the caller's to avoid.
-    ///
-    /// **Refuses a message that begins `mycelium/sig/`** (`None`): that is how the signing envelope's bytes begin, so
-    /// this never makes a signature that [`sig::verify`](crate::sig::verify) accepts. To sign an application's data so
-    /// that it cannot be read as anything else, use [`sign_app`](Self::sign_app).
-    pub fn sign_with_identity(&self, msg: &[u8]) -> Option<[u8; 64]> {
-        if crate::sig::is_enveloped(msg) {
-            tracing::warn!("sign_with_identity refused a message that begins as the signing envelope does; nothing was signed");
-            return None;
-        }
-        let tls = self.task_ctx.tls.get()?;
-        Some(crate::tls::sign_bytes(&tls.signing_key(), msg))
-    }
-
     /// Sign an application's own data with this node's identity key, as `app/{name}` in this node's fleet
     /// ([`fleet_id`](Self::fleet_id); `docs/reference/signatures.md`). A reader checks it with
     /// [`sig::verify_app`](crate::sig::verify_app), under its own fleet's id and against the keys it trusts for this node
