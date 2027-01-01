@@ -59,6 +59,23 @@ pub const TEMPLATES: &[Template] = &[
         ],
     },
     Template {
+        name: "seed-library",
+        about: "No toolchain: three nodes of the published programs; a desk asks for a capability nobody offers, and a \
+                spare machine installs it from a component you sign with your own key",
+        files: &[
+            file!("seed-library", ".gitignore"),
+            file!("seed-library", "README.md"),
+            file!("seed-library", "desk.toml"),
+            file!("seed-library", "stem-a.toml"),
+            file!("seed-library", "stem-b.toml"),
+            file!("seed-library", "units/stem.toml"),
+            file!("seed-library", "seeds-lookup.toml"),
+            file!("seed-library", "library/manifest"),
+            file!("seed-library", "ask.json"),
+            file!("seed-library", "ask.sh"),
+        ],
+    },
+    Template {
         name: "two-domains",
         about: "Rust: two fleets of two nodes, each its own domain under secure-multi-domain — certificates issued \
                 off-node, named tokens, egress lists naming the partner, a pinned key each way — calling each other \

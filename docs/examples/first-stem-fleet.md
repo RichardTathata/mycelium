@@ -2,8 +2,7 @@
 source: mycelium-wasm-host/examples/first_stem_fleet.rs
 scene: docs/examples/scenes/first-stem-fleet.scene.jsonl
 recorded_from: mycelium-wasm-host/examples/first_stem_fleet.rs
-chapter: 1
-spine: 1
+chapter: 5
 themes: [develop, operate, secure]
 capabilities: [GC3, GC4, GC5, GC7]
 patterns: [P12, P13]

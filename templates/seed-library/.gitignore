@@ -1,0 +1,4 @@
+# The key you sign with, and what the nodes write.
+/publisher.*
+/*.log
+/*.pid

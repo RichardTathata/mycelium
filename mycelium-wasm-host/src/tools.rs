@@ -734,6 +734,17 @@ disk_bytes = 0
 mem_bytes = 67108864
 "#;
 
+    /// The first example's scaffold (`templates/seed-library`) carries a catalogue line for the sample component the release
+    /// publishes, and nobody has signed it: the reader sees it refused, and signs. A rebuilt component needs the line anew.
+    #[test]
+    fn the_seed_library_scaffold_names_the_sample_component_and_nobody_signed_it() {
+        let bytes = include_bytes!("../tests/fixtures/seeds_lookup_component.wasm");
+        let d = ArtifactDescription::from_toml_str(include_str!("../../templates/seed-library/seeds-lookup.toml")).unwrap();
+        let entry = build_entry(&d, bytes, ArtifactId::of(bytes)).unwrap();
+        assert!(!entry.is_signed());
+        assert_eq!(Manifest::from_entries(vec![entry]).render(), include_str!("../../templates/seed-library/library/manifest"));
+    }
+
     /// A1's exit gate, first half: `list` of a manifest written by `publish` reproduces the
     /// description — the same kind, capability, attributes and footprint parse back.
     /// `list` of a path with no manifest is refused, as `verify` is (#862's review, N2): a mistyped directory printed

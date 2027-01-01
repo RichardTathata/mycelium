@@ -38,6 +38,7 @@ nav:
       - Signal · A pool keeps its size: docs/examples/elastic-intent.md
       - Agree · Six pickups, one driver each: docs/examples/redistribution-cn.md
       - Agree · One node with every job: docs/examples/coordinator-by-accretion.md
+      - Start · A fleet that grows, in fifteen minutes: docs/examples/first-fleet.md
       - Grow · A fleet that grows what it lacks: docs/examples/first-stem-fleet.md
       - Grow · Install after the library is gone: docs/examples/catalog.md
       - Grow · An agent asks two others for help: docs/examples/community.md
@@ -119,6 +120,7 @@ nav:
           - Cookbook: docs/guide/cookbook.md
           - Scaffolds: templates/README.md
           - Governed call, Rust: templates/governed-call/README.md
+          - Seed library, no compiler: templates/seed-library/README.md
           - Governed call, Python: templates/governed-call-py/README.md
           - Two domains: templates/two-domains/README.md
           - Contributing: CONTRIBUTING.md

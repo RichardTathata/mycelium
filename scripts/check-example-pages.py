@@ -50,8 +50,8 @@ NUMERALS = '①②③④⑤⑥⑦⑧⑨'
 CODE = {'rust', 'rs', 'python', 'py', 'typescript', 'ts', 'javascript', 'js'}
 SNIPPET = re.compile(r'<!-- snippet: \S+#[\w-]+ -->')
 # What a line of a command block may begin with, beside `./…` and `NAME=…`. A new command is added here.
-COMMANDS = set('cargo cat cd chmod cp curl docker export git kill make mkdir mycelium mycelium-artifact mycelium-stem node npm '
-               'npx pip python python3 rustup sed sha256sum shasum tar'.split())
+COMMANDS = set('cargo cat cd chmod cp curl docker export git grep kill make mkdir mycelium mycelium-artifact mycelium-stem node npm '
+               'npx pip python python3 rustup sed sh sha256sum shasum sleep tar'.split())
 OUTPUT = re.compile(r'<!-- output: (?:not compared: (?P<why>\S.{9,})|(?P<case>\S+::\S+)) -->')
 
 

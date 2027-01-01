@@ -10,10 +10,10 @@ example shows it on its own.
 | Capability | Feature page | Example |
 |---|---|---|
 | <a id="st1"></a>Embed the library in a program, and leave out what it does not need | — | [`hello_mesh`](../../examples/README.md#the-capability-matrix) |
-| <a id="st2"></a>Run the published node | [Published node](../features/published-node.md) | — |
-| <a id="st3"></a>`mycelium init`: a project to start from | [Init](../features/init.md) | — |
-| <a id="st4"></a>`mycelium doctor`: what a node enforces, before it starts | [Doctor](../features/doctor.md) | — |
-| <a id="st5"></a>`mycelium skills get fleet`: the guide for a coding agent | [Agent guide](../features/agent-guide.md) | — |
+| <a id="st2"></a>Run the published node | [Published node](../features/published-node.md) | [`first_fleet`](../examples/first-fleet.md) |
+| <a id="st3"></a>`mycelium init`: a project to start from | [Init](../features/init.md) | [`first_fleet`](../examples/first-fleet.md) |
+| <a id="st4"></a>`mycelium doctor`: what a node enforces, before it starts | [Doctor](../features/doctor.md) | [`first_fleet`](../examples/first-fleet.md) |
+| <a id="st5"></a>`mycelium skills get fleet`: the guide for a coding agent | [Agent guide](../features/agent-guide.md) | [`first_fleet`](../examples/first-fleet.md) |
 | <a id="st6"></a>Choose what is built in | — | — |
 
 ## 2. Share state
@@ -65,11 +65,11 @@ example shows it on its own.
 
 | Capability | Feature page | Example |
 |---|---|---|
-| <a id="gc1"></a>Finding who can do something | [Capability discovery](../features/capability-discovery.md) | [`hello_capability`](../../examples/README.md#the-capability-matrix) |
+| <a id="gc1"></a>Finding who can do something | [Capability discovery](../features/capability-discovery.md) | [`hello_capability`](../../examples/README.md#the-capability-matrix), [`first_fleet`](../examples/first-fleet.md) |
 | <a id="gc2"></a>Groups that form around a capability | — | [`elastic_intent`](../examples/elastic-intent.md) |
-| <a id="gc3"></a>The stem: a generic host | [The stem node](../features/stem.md) | [`first_stem_fleet`](../examples/first-stem-fleet.md), [`provisioning`](../../examples/README.md#the-capability-matrix) |
-| <a id="gc4"></a>Installing what is asked for and missing | [Demand-driven provisioning](../features/demand-provisioning.md) | [`provisioning`](../../examples/README.md#the-capability-matrix), [`first_stem_fleet`](../examples/first-stem-fleet.md) |
-| <a id="gc5"></a>The signed catalogue, and the peer cache | [Signed catalogue](../features/signed-catalogue.md) | [`catalog`](../examples/catalog.md), [`first_stem_fleet`](../examples/first-stem-fleet.md) |
+| <a id="gc3"></a>The stem: a generic host | [The stem node](../features/stem.md) | [`first_stem_fleet`](../examples/first-stem-fleet.md), [`first_fleet`](../examples/first-fleet.md), [`provisioning`](../../examples/README.md#the-capability-matrix) |
+| <a id="gc4"></a>Installing what is asked for and missing | [Demand-driven provisioning](../features/demand-provisioning.md) | [`first_fleet`](../examples/first-fleet.md), [`provisioning`](../../examples/README.md#the-capability-matrix), [`first_stem_fleet`](../examples/first-stem-fleet.md) |
+| <a id="gc5"></a>The signed catalogue, and the peer cache | [Signed catalogue](../features/signed-catalogue.md) | [`first_fleet`](../examples/first-fleet.md), [`catalog`](../examples/catalog.md), [`first_stem_fleet`](../examples/first-stem-fleet.md) |
 | <a id="gc6"></a>Publishing a component | [Artifact library and publishing](../features/artifact-library.md) | [`model_deploy`](../../examples/README.md#the-capability-matrix) |
 | <a id="gc7"></a>Presence bands: floors and ceilings | [Presence bands (floors and ceilings)](../features/presence-bands.md) | [`first_stem_fleet`](../examples/first-stem-fleet.md) |
 | <a id="gc8"></a>Trying a new version in its shadow before accepting it | [Shadow acceptance (proposed, shadow, accept)](../features/shadow-acceptance.md) | [`provisioning`](../../examples/README.md#the-capability-matrix) |

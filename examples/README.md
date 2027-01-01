@@ -49,7 +49,8 @@ The developer's five steps — the same five as the root README's *Build a fleet
 **Without a toolchain,** the path is [the first hour](../docs/guide/tutorials/07-the-first-hour.md): the
 [published node](../docs/features/published-node.md) and the two scaffolds `mycelium init` writes
 ([`governed-call`](../templates/governed-call/README.md) in Rust, [`governed-call-py`](../templates/governed-call-py/README.md)
-in Python; [feature page](../docs/features/init.md)). They are projects of their own, not rows of the matrix below:
+in Python; [feature page](../docs/features/init.md)). A third, [`seed-library`](../templates/seed-library/README.md), is what [the first example](../docs/examples/first-fleet.md)
+writes. The first two are projects of their own, not rows of the matrix below:
 CI's `Scaffold` job builds and runs both, and the `one-hour` job times the Python one on the published binary. The
 grant and the selective-recovery demonstrations the adopter-surface plan named as examples are the `grant` and
 `recovery` classes of [`mycelium test --faults`](../docs/features/test-faults.md) run against those scaffolds, not
@@ -127,6 +128,7 @@ not to raw source. The suite READMEs carry the per-example walkthrough + the exa
 | Example | I | II | III | IV | Level | Surface | LLM | Audit | Metrics | CI | Declared |
 |---|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|
 | **Start here** — the zero-setup ladder, one file each | | | | | | | | | | | |
+| [`first_fleet`](../docs/examples/first-fleet.md) · [src](first_fleet) | ○ | · | · | ● | Intro | CLI | · | · | · | ✓ | · |
 | [`hello_mesh`](../docs/develop/sharing-state.md#examples-that-show-this) · [src](hello_mesh.rs) | ● | · | · | · | Intro | CLI | · | · | · | · | · |
 | [`hello_capability`](../docs/develop/service-calls.md#examples-that-show-this) · [src](hello_capability.rs) | · | · | · | ● | Intro | CLI | · | · | · | · | [✓](units/hello_capability/) |
 | [`first_stem_fleet`](../docs/guide/tutorials/01-first-stem-fleet.md) · [src](../mycelium-wasm-host/examples/first_stem_fleet.rs) | ○ | · | · | ● | Intro | CLI | · | · | · | ✓ | · |
