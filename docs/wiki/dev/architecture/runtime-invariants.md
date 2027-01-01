@@ -1177,7 +1177,7 @@ an older HLC than the local clock at snapshot time yet is accepted and WAL-appen
 snapshot — the filter dropped it on restart even for a key the snapshot lacked (anti-entropy
 would repair it from peers eventually; a single node or a cold cluster restart lost it). Every
 record is now replayed through `apply_fn` = `apply_and_notify`, whose LWW lets the snapshot's newer
-entry win on its own. `KvSnapshot::snapshot_hlc` stays on disk, informational only.
+entry win on its own. The snapshot's HLC stays on disk, in its first frame, informational only.
 
 **4. The startup snapshot repairs the WAL's torn tail before the first acknowledged append, and the
 WAL has one owner** (realignment repairs R2, 2026-10-04; the external review's F01). `replay` applies
@@ -1185,7 +1185,7 @@ the good prefix of a torn `wal.bin` and *leaves the tail on disk*; what removes 
 `GossipAgent::start` triggers before the handle is installed (`lifecycle.rs`), whose step 4 truncates
 the WAL. So the node binary never appends behind a torn frame — **unless that snapshot fails**, which
 used to be discarded (`let _ =`) and is now a refusal at `start()` by name (or a warning under
-`on_unreadable = "quarantine"`). A trailing 1–3-byte length prefix is `WalEnd::Torn`, not `Clean`.
+`on_unreadable = "quarantine"`). A part of a header is `WalEnd::Torn`, not `Clean`; so is a hole among writes behind the last sync, which each frame says of itself (`persistence::Tail`, `frames::HEADER`).
 `start()` also takes `OwnershipLock` on `wal.bin.lock` before replay and hands it to the **writer
 task** (`WalHandle::hold_ownership`), which holds it until it exits — at `shutdown()`, which now stops
 the writer last, or when the handle drops — so two agents on one `base_path`/node id cannot share a

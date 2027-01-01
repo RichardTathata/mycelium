@@ -1,17 +1,16 @@
 # Golden on-disk persistence fixtures (V2 gate, contracts axis)
 
-One directory per **released KV on-disk format** (every directory but the `identity-journal-*` goldens, excluded by name): `wal.bin` (u32le-length-prefixed `SyncEntry` records)
-and `snapshot.bin` (`KvSnapshot { snapshot_hlc, entries }`), both in the `serde_fixint` encoding, plus
-`expected.json` — the live values and tombstoned keys a replay must produce.
+One directory per KV on-disk format (every directory but the `identity-journal-*` goldens, excluded by name): `wal.bin`, `snapshot.bin` and
+`expected.json`, the live values and tombstoned keys a replay must produce.
 
-`golden_fixture_replays_every_released_on_disk_format` (`mycelium-core/src/persistence.rs`) replays every
-directory here through the production `replay` + LWW apply path in CI.
+`golden_fixture_replays_every_on_disk_format_of_this_major` (`mycelium-core/src/persistence.rs`) replays the directories
+here through the production `replay` + LWW apply path in CI, but for those that 3.0 refuses.
 
-- `fixint-v1/` — the format unchanged since persistence shipped in v1.0.0 (the bincode → `serde_fixint`
-  swap was byte-identical). Regenerate only with that writer:
-  `cargo test -p mycelium-core regenerate_golden_fixture_fixint_v1 -- --ignored`.
+- `kv-frames-1/` — 3.0's. Regenerate only with that writer: `cargo test -p mycelium-core regenerate_golden_fixture_kv_frames_1 -- --ignored`.
+- `fixint-v1/` — 1.0's to 2.x's: `u32le`-length-prefixed `SyncEntry` records, and a snapshot of one `{ snapshot_hlc, entries }`. **3.0 refuses it by name**, and
+  these files are what that is shown on.
 
-**A format change adds a directory; it never edits one.** Every released file must keep replaying.
+**A format change within a major adds a directory; it never edits one**, and every released file of that major must keep replaying.
 Record: `docs/design/contracts-receipts.md` §9.
 
 ## The identity journals (identity-and-lifecycle I2, PR 2a; #805's review F6)

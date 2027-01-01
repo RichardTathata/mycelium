@@ -11067,7 +11067,7 @@ async fn a_node_refuses_to_start_over_an_unreadable_snapshot_unless_told_to_quar
     let _ = std::fs::remove_dir_all(&base);
     let dir = base.join(id.to_string()).join("kv");
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("snapshot.bin"), b"this is not a snapshot").unwrap();
+    std::fs::write(dir.join("snapshot.bin"), crate::test_util::damaged_snapshot()).unwrap();
     let mut cfg = GossipConfig::auto();
     cfg.bind_port = port;
     cfg.persistence = Some({
@@ -11087,15 +11087,55 @@ async fn a_node_refuses_to_start_over_an_unreadable_snapshot_unless_told_to_quar
     let b = GossipAgent::new(id, cfg);
     b.start().await.expect("quarantine moves the file aside and starts");
     assert!(dir.join("snapshot.bin.unreadable-1").exists(), "moved aside, never deleted: {:?}", std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect::<Vec<_>>());
-    assert_eq!(std::fs::read(dir.join("snapshot.bin.unreadable-1")).unwrap(), b"this is not a snapshot", "the unreadable bytes are kept as they were");
+    assert_eq!(std::fs::read(dir.join("snapshot.bin.unreadable-1")).unwrap(), crate::test_util::damaged_snapshot(), "the unreadable bytes are kept as they were");
     if let Ok(now) = std::fs::read(dir.join("snapshot.bin")) {
-        assert_ne!(now, b"this is not a snapshot", "a snapshot written since is a fresh one, not the unreadable file");
+        assert_ne!(now, crate::test_util::damaged_snapshot(), "a snapshot written since is a fresh one, not the unreadable file");
     }
     let report = b.guarantee_report();
     let st = report.entries.iter().find(|e| e.id == "persist.unreadable_refused").map(|e| format!("{:?}", e.resolution)).unwrap_or_default();
     assert!(st.contains("NotConfigured"), "quarantine is not the refusing setting: {st}");
     b.shutdown().await;
     let _ = std::fs::remove_dir_all(&base);
+}
+
+/// **No setting starts a node over a file of a 2.x release**: it is refused by name, under `quarantine` too, and neither file is moved or emptied, also where the
+/// other is one of this release, or is a 2.x log that its last snapshot emptied. Seen failing first: under `quarantine` the 2.x file was moved aside, and by default both were read.
+#[tokio::test]
+async fn a_2_x_log_or_snapshot_refuses_the_start_whatever_is_configured() {
+    use crate::config::{OnUnreadable, PersistenceConfig};
+    let of = |release: &str, file: &str| std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/persistence").join(release).join(file)).unwrap();
+    let cases = [
+        ("wal.bin", of("fixint-v1", "wal.bin"), of("kv-frames-1", "snapshot.bin")),
+        ("snapshot.bin", of("kv-frames-1", "wal.bin"), of("fixint-v1", "snapshot.bin")),
+        ("snapshot.bin", Vec::new(), of("fixint-v1", "snapshot.bin")),
+    ];
+    for (named, wal, snapshot) in cases {
+        for on_unreadable in [OnUnreadable::Refuse, OnUnreadable::Quarantine] {
+            let port = alloc_port();
+            let id = NodeId::new("127.0.0.1", port).unwrap();
+            let base = std::env::temp_dir().join(format!("mycelium-2x-{}-{port}", std::process::id()));
+            let dir = base.join(id.to_string()).join("kv");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("wal.bin"), &wal).unwrap();
+            std::fs::write(dir.join("snapshot.bin"), &snapshot).unwrap();
+            let mut cfg = GossipConfig::auto();
+            cfg.bind_port = port;
+            cfg.persistence = Some({
+                let mut persistence = PersistenceConfig::new(base.clone());
+                persistence.on_unreadable = on_unreadable;
+                persistence
+            });
+            let a = GossipAgent::new(id, cfg);
+            let refused = a.start().await.map_err(|e| e.to_string());
+            a.shutdown().await;
+            let same = (std::fs::read(dir.join("wal.bin")).ok() == Some(wal.clone()), std::fs::read(dir.join("snapshot.bin")).ok() == Some(snapshot.clone()));
+            let held = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).filter(|f| !f.ends_with(".lock")).count();
+            let _ = std::fs::remove_dir_all(&base);
+            let e = refused.expect_err("a 2.x file refuses the start");
+            assert!(e.contains(named) && e.contains("before 3.0") && e.contains("empty data directory") && !e.contains("on_unreadable"), "{e}");
+            assert_eq!((same, held), ((true, true), 2), "{named}, {on_unreadable:?}: both stand as they were");
+        }
+    }
 }
 
 /// A persistence config pointing at `base`, Flush mode, with the realignment-repairs R2 witnesses'
@@ -11128,8 +11168,8 @@ async fn a_torn_wal_tail_is_repaired_at_start_before_the_first_acknowledged_appe
     let _ = std::fs::remove_dir_all(&base);
     let dir = base.join(id.to_string()).join("kv");
     std::fs::create_dir_all(&dir).unwrap();
-    // A length prefix claiming 50 bytes, three present: the file a crash mid-append leaves.
-    std::fs::write(dir.join("wal.bin"), [50u8, 0, 0, 0, 1, 2, 3]).unwrap();
+    // A header that says 50 bytes, three present: the file a crash mid-append leaves.
+    std::fs::write(dir.join("wal.bin"), crate::test_util::torn_log()).unwrap();
     let mut cfg = GossipConfig::auto();
     cfg.bind_port = port;
     cfg.persistence = Some(r2_persistence(&base));
@@ -11150,7 +11190,7 @@ async fn a_torn_wal_tail_is_repaired_at_start_before_the_first_acknowledged_appe
         .expect("the crashed files replay");
     assert!(replayed.iter().any(|k| k == "r2/after-torn"), "the acknowledged append is reachable after a crash: {replayed:?}");
     let wal = std::fs::read(crash.join("wal.bin")).unwrap();
-    assert!(!wal.starts_with(&[50, 0, 0, 0]), "the torn frame was removed before the append landed");
+    assert!(!wal.starts_with(&crate::test_util::torn_log()), "the torn frame was removed before the append landed");
     a.shutdown().await;
 
     let b = GossipAgent::new(id, cfg);
@@ -11414,7 +11454,7 @@ async fn a_failing_startup_snapshot_refuses_the_start_instead_of_appending_behin
     let _ = std::fs::remove_dir_all(&base);
     let dir = base.join(id.to_string()).join("kv");
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("wal.bin"), [50u8, 0, 0, 0, 1, 2, 3]).unwrap();
+    std::fs::write(dir.join("wal.bin"), crate::test_util::torn_log()).unwrap();
     // The ownership lock file exists already, so the read-only directory stops only the snapshot.
     std::fs::write(dir.join("wal.bin.lock"), b"").unwrap();
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
