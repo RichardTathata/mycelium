@@ -244,6 +244,13 @@ fn an_ack_of_what_nobody_claimed_is_refused() {
     let at = mycelium::item_ledger::ItemRef { id: other.post("3"), hop: 0 };
     b.store.carry(vec![mycelium::item_ledger::Change::Live { at, body: other.store.body(at).unwrap() }]).unwrap();
     b.facts.ack(&b.store, made_up(at.id)).ok().unwrap();
+    // posted here and given out by another store that served too: its lease came here, and has run out
+    let elsewhere = b.post("4");
+    let ticket = b.store.waiting().into_iter().map(|w| w.0).find(|t| t.at.id == elsewhere).unwrap();
+    b.store.lease(&ticket, 30).unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    b.facts.lapse(&b.store);
+    b.facts.ack(&b.store, made_up(elsewhere)).ok().unwrap();
     // the role has moved, and may have moved back: another may have given it out
     b.facts.doors(&b.store, &mycelium::item_ledger::role::Doors::Open);
     b.facts.ack(&b.store, made_up(here)).ok().unwrap();

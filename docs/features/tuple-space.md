@@ -60,7 +60,9 @@ each pulling from the deepest pending lane. CI runs it. That a secondary promote
 - **A primary that is back does not hide what its mirror has.** Before it opens it makes a pass over the mirrors in sight, also when its
   log was lost, or is older. One whose log was damaged lets a mirror that lost nothing serve, and the status says that its last changes may be lost.
 - **Two primaries become one**, whether a partition made them or a slow start. Neither stops serving while they compare, no
-  item is lost, and what one of them finished stays finished. Until they meet, an item can be handed out at both.
+  item is lost, and what one of them finished stays finished. **Until they meet, an item can be handed out at both**, also for a moment when
+  two begin to serve at once. So work that must not run twice carries the item's id, hop included, to the place that can refuse a second one: a
+  [destination that keeps it](destination-commit.md), or a receiver that knows what it has done.
 - **A `complete` that was accepted can be dropped after a partition, or after a primary that stalled.** Two workers then had the item, one at each
   primary, and both were told that their result is accepted. One result stands at both stores, and the other is dropped: the
   node that drops it logs a `Conflict` with the item and counts it (`results_dropped()`, `store.results_dropped` in the overview,
@@ -69,6 +71,7 @@ each pulling from the deepest pending lane. CI runs it. That a secondary promote
   20 s. Calls wait for the next primary: a change for ten `cap_refresh`, a `take` for its own timeout. A call
   that was under way at the one that died ends in `Timeout`: whether it was done is not known, as before. Three `Auto` nodes that start together take 13 to 14 s to
   begin, and `start_empty` does not shorten that. After a stop, what a worker had then and did not finish is queued again when its lease ends.
+  Where the node that stops was just being handed the role by another, the change takes as long as after a death.
 - **If two workers had one item, the first finish counts.** A worker whose time was up can still finish its item, also while another has it: both
   did the work, and the second to finish is told `NotFound` (HTTP 404) and has changed nothing. An item that no worker has had is refused the same way, to whoever put it. Only after
   a restart or a change of the primary the node cannot know that, and takes the finish.

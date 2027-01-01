@@ -13831,7 +13831,8 @@ either: 3.0 refuses it by name and leaves it as it is, also where all its work i
 
 - `cap_refresh` is 3 s by default, before 10 s. A mirror serves about 13 s after its primary died, and at once after a `shutdown()`. Calls wait meanwhile.
 - **Two primaries become one.** A `complete` that was accepted can be dropped there, if another worker completed the same item at the other primary. Both
-  were told that theirs is accepted. It is logged as a `Conflict` and counted.
+  were told that theirs is accepted. It is logged as a `Conflict` and counted. Until they meet, an item can be handed out at both, as in 2.x: work that must not run twice carries
+  the item's id to the place that can refuse a second one ([the page](../features/tuple-space.md#what-it-guarantees-and-what-it-does-not)).
 - **A log is bound to its space, not to its fleet.** A folder that is copied to another fleet's node, under the same space, is opened there: a space is often made
   before its node knows its fleet. The node logs its fleet when the store starts (`it runs in this fleet`).
 - A primary that starts again takes in what its mirrors hold before it opens. A configured primary that finds another serving mirrors that one.
@@ -13894,6 +13895,7 @@ only read, and that nobody will ack: `read` them with 2.x, and `post` them again
 **What changes in running:** as in §301 for `cap_refresh`, the takeover, two primaries that become one, the start of a primary, and the advertisement, which is
 `blackboard/{ns}.{life}.store`. And for the board:
 
+- Until two primaries have met, a fact can be claimed at both, as in 2.x. Work that must not run twice carries the fact's id to the place that can refuse a second one.
 - **Calls wait for a primary**, for ten `cap_refresh`; before, they failed at once with `NoProvider`. `depth` still does.
 - A claim goes with the role when the primary is stopped; before, the fact could be claimed again at once.
 - An ack after the claim's time was up is taken, if nobody else has acked the fact; before, it was refused. Where another holds the fact at that moment both did the
