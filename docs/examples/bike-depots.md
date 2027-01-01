@@ -69,10 +69,10 @@ cargo run --example bike_depots
 ## What this run shows, and what it does not
 
 **What it asserts.** The run stops with an error unless each of these holds. The three files pass the check, and a copy
-in which no depot can take the round does not. The office sees the three depots by name. One depot takes at least two
-rounds. After it has stopped, another one takes at least two later ones. A round that is written down a second time
+in which no depot can take the round does not. The office sees the three depots by name. One depot takes the last
+three rounds. After it has stopped, another one takes at least two later ones. A round that is written down a second time
 changes nothing in the book. The office names the depot that stopped, and no other. New opening hours in a file reach
-another node, and a file with a mistake leaves them as they were.
+another node, and a second after a file with a mistake they are as they were.
 
 **What is a stand-in.** The depots and the office run in one process, each node with its own port. The book is a table
 in the memory of that process. The "evening" comes every two seconds.
@@ -84,6 +84,11 @@ in the memory of that process. The "evening" comes every two seconds.
 - **Limitation:** a network that is cut in two. Each half then has a depot that takes the round, and both do it. Only a
   book that knows the key of a round keeps one entry
   ([recurring work: what it guarantees, and what it does not](../features/recurring-work.md#what-it-guarantees-and-what-it-does-not)).
+- **Limitation:** a depot that fails. Here it takes its leave. After a failure the next one goes on only when the word of
+  the first has expired ([the same page](../features/recurring-work.md#what-it-guarantees-and-what-it-does-not)).
+- **Limitation:** clocks that disagree, and a changed period. Two depots with different clocks can give one round two
+  keys. And while two versions of a file run, with two periods under one `id`, nobody takes the round
+  ([the same page](../features/recurring-work.md#what-it-guarantees-and-what-it-does-not)).
 - **Limitation:** rounds that were missed while nobody was there. The files say `skip`, so they are left out. The run
   does not look at this ([the unit file: `on_missed`](../reference/unit-file.md#schedule)).
 - **Limitation:** a depot that is started again. The comparison names what is missing, and starts nothing. A fleet that
@@ -181,7 +186,24 @@ async fn depot(unit: &Unit, office: &GossipAgent, book: &Book) -> Depot {
 Nobody gives out the round. Each depot says that it could take it, and each works out the same order from the names of
 the nodes. The first in that order takes it, for as long as the others hear from it.
 
-This is how the run stops a depot:
+The run waits until one depot has the last three rounds in the book:
+
+<!-- snippet: examples/bike_depots.rs#holder -->
+```rust title="examples/bike_depots.rs"
+let newest = |book: &Book| {
+    let mut rounds: Vec<(u64, String)> = book.lock().unwrap().values().map(|(who, slot)| (*slot, who.clone())).collect();
+    rounds.sort();
+    rounds.into_iter().rev().take(3).map(|(_, who)| who).collect::<Vec<_>>()
+};
+until("the last three rounds by one depot", || {
+    let who = newest(&book);
+    who.len() == 3 && who.iter().all(|w| *w == who[0])
+})
+.await;
+let first = newest(&book)[0].clone();
+```
+
+Then it stops this depot:
 
 <!-- snippet: examples/bike_depots.rs#stop -->
 ```rust title="examples/bike_depots.rs"
@@ -191,9 +213,10 @@ offers.abort();
 agent.shutdown_with_timeout(Duration::from_secs(5)).await;
 ```
 
-The others wait until its last word has expired, and then the next one in the order goes on. For a short time two depots
-may think that it is their turn. That is why each round has a key, made from the name of the schedule and the number of
-the period. The book looks at the key:
+It takes back what it has said about itself, so the next one in the order goes on at once. After a failure nobody takes
+anything back, and the others wait until its last word has expired. For a short time two depots may think that it is
+their turn. That is why each round has a key, made from the name of the schedule and the number of the period. The book
+looks at the key:
 
 <!-- snippet: examples/bike_depots.rs#book -->
 ```rust title="examples/bike_depots.rs"
@@ -253,7 +276,8 @@ Before it sends anything, it does the check from the first step. This file asks 
 ```rust title="examples/bike_depots.rs"
 write("seven", "[[requirement]]\nns = \"bikes\"\nname = \"workshop\"\n");
 assert!(matches!(watch.tick().await, Ok(Tick::Refused { .. })), "nobody offers a workshop");
-assert_eq!(opens().as_deref(), Some("half past eight"), "the last good file stands");
+tokio::time::sleep(Duration::from_secs(1)).await;
+assert_eq!(opens().as_deref(), Some("half past eight"), "a second later the last good hours still stand");
 ```
 
 ## What to try next

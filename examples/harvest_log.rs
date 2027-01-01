@@ -6,15 +6,16 @@
 //!   2. A reader that follows the log gets a new entry without asking for it.
 //!   3. A group of readers shares one place in the log: when one stops, another goes on where it was.
 //!   4. An entry in the old form is turned into the new one by a rule that somebody published, and where there is no
-//!      rule the answer is an error. A form that was published is not replaced by another under the same name.
+//!      rule the answer is an error. A node that knows a form refuses another under the same name.
 //!   5. Every node can compare what should be there (two plots) with what is, and name the gap.
-//!   6. Old entries can be dropped, on every node.
+//!   6. Old entries can be dropped, on both nodes that still run.
 //!
 //! What it does not show:
 //!
 //!   * An entry that reaches a node late. A group does not go back for an entry that sorts before its place.
 //!   * Who wrote an entry. Entries are not signed, and any member can write or delete one.
-//!   * Two readers of one group at the same time. Here one stops before the other starts.
+//!   * Two readers of one group at the same time. Both would get the same entries. Here one stops before the other starts.
+//!   * Two forms published under one name at the same moment. Both may be accepted, and one of them wins.
 //!   * A restart. Nothing is on disk, and the entries are gone when the last node stops.
 //!
 //! Run:  cargo run --example harvest_log

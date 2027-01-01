@@ -5,14 +5,15 @@
 //!
 //!   1. The files are checked before anything starts, and a round that no depot could take is found.
 //!   2. Three depots start from their files, and every one of them is seen.
-//!   3. A depot takes the round. When it stops, another one goes on. Every round carries a key of its own, so a book
-//!      that gets one round a second time keeps one entry.
+//!   3. A depot takes the round. When it stops, another one goes on. The book of this program writes a round down
+//!      once, by the key that the library gives it, also when it comes a second time.
 //!   4. What is in the files and not in the fleet is named: the depot that stopped.
 //!   5. A file that is changed while the fleet runs is declared again, and a file with a mistake changes nothing.
 //!
 //! What it does not show:
 //!
 //!   * A round in a cut network. Each half would have a depot that takes it, and only the key keeps the book right.
+//!   * A depot that fails. Here it takes its leave, and the next one goes on at once.
 //!   * A round every evening. Here one is due every two seconds.
 //!   * Who starts a depot that is missing. Nobody does here: the comparison only names it.
 //!   * The command `mycelium declare --watch`. This program uses the same code, and calls it by hand.
@@ -154,9 +155,19 @@ async fn main() {
     println!("2. the office sees the depots {}", names.iter().cloned().collect::<Vec<_>>().join(", "));
 
     // ── 3. The round, and who takes it ──
-    let taken_by = |who: &str| book.lock().unwrap().values().filter(|(name, _)| name == who).count();
-    until("two rounds by one depot", || names.iter().any(|n| taken_by(n) >= 2)).await;
-    let first = names.iter().find(|n| taken_by(n) >= 2).unwrap().clone();
+    // ANCHOR: holder
+    let newest = |book: &Book| {
+        let mut rounds: Vec<(u64, String)> = book.lock().unwrap().values().map(|(who, slot)| (*slot, who.clone())).collect();
+        rounds.sort();
+        rounds.into_iter().rev().take(3).map(|(_, who)| who).collect::<Vec<_>>()
+    };
+    until("the last three rounds by one depot", || {
+        let who = newest(&book);
+        who.len() == 3 && who.iter().all(|w| *w == who[0])
+    })
+    .await;
+    let first = newest(&book)[0].clone();
+    // ANCHOR_END: holder
     // ANCHOR: stop
     let Depot { agent, round, offers } = depots.remove(&first).unwrap();
     drop(round);
@@ -214,7 +225,8 @@ async fn main() {
     // ANCHOR: refused
     write("seven", "[[requirement]]\nns = \"bikes\"\nname = \"workshop\"\n");
     assert!(matches!(watch.tick().await, Ok(Tick::Refused { .. })), "nobody offers a workshop");
-    assert_eq!(opens().as_deref(), Some("half past eight"), "the last good file stands");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(opens().as_deref(), Some("half past eight"), "a second later the last good hours still stand");
     // ANCHOR_END: refused
     println!("5. a changed file is declared again; a file with a mistake changes nothing");
 

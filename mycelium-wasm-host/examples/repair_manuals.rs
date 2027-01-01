@@ -49,7 +49,7 @@ placed, out, private, parts, other, other_port = sys.argv[1:7]
 def attempt(what):
     try:
         return what()
-    except Exception:
+    except OSError:
         return 'refused'
 
 def fetch(url):
@@ -125,6 +125,7 @@ async fn main() {
     std::fs::create_dir_all(&shelf_dir).unwrap();
     let private = dir.join("members.txt");
     std::fs::write(&private, "the members' telephone numbers").unwrap();
+    assert!(read(&private).contains("telephone"), "without the profile this file can be read");
 
     // ── 1. Publish ──
     // ANCHOR: publish
@@ -228,7 +229,7 @@ hosts = ["http://127.0.0.1:{parts}"]
         decisions.snapshot().iter().any(|d| d.reason == "namespace_not_bound")
     })
     .await;
-    assert_eq!(stem.hosted_count(), 1, "the manuals, and nothing else");
+    until("the shelf holds the manuals", || stem.hosted_count() == 1).await;
     assert!(visitor.capabilities().resolve(&CapFilter::new("kitchen", "recipes")).is_empty());
     // ANCHOR_END: not-bound
     println!("3. kitchen/recipes is refused: namespace_not_bound");

@@ -71,8 +71,8 @@ cargo run --example harvest_log
 **What it asserts.** The run stops with an error unless each of these holds. All three nodes read the same entries in the
 same order. Somebody who follows the log gets a new entry, and none of those before it. One reader of a group takes four
 entries, and the next one, on another node, gets the fifth and no other. Five old entries can be read in the new form,
-and their weights add up to 48. An entry in a form that no rule speaks of gives an error, and a published form is not
-replaced. When a plot stops, another node sees that one is missing. After clearing out, two entries are left on both
+and their weights add up to 48. An entry in a form that no rule speaks of gives an error, and a node that knows a
+published form refuses another under its name. When a plot stops, another node sees that one is missing. After clearing out, two entries are left on both
 nodes that still run.
 
 **What is a stand-in.** The three nodes run in one process, each with its own port. The harvests are written in the
@@ -85,8 +85,13 @@ program.
 - **Limitation:** an entry that arrives late. A group does not go back: an entry that sorts before its place, and
   reaches the node after the group has passed there, is never read by the group. Somebody who follows the log alone does
   get it ([what is proven: a log group and a late entry](../operations/what-is-proven.md#log-group-skips-a-late-row)).
-- **Limitation:** two readers of one group at the same moment. In a program like this one both may get the same entry
+- **Limitation:** two readers of one group at the same moment. In a program like this one both get the same entries:
+  nothing makes them take turns, and here one stops before the other starts
   ([the log: what it guarantees, and what it does not](../features/log-overlay.md#what-it-guarantees-and-what-it-does-not)).
+- **Limitation:** two forms under one name, published on two nodes at the same moment. Both may be accepted, and one of
+  them wins. So let one place publish them ([logs and schemas](../develop/logs-and-schemas.md)).
+- **Limitation:** an old entry that arrives after the clearing out. `compact_log` drops what the node holds at that
+  moment, and what comes later stays ([logs and schemas](../develop/logs-and-schemas.md)).
 - **Limitation:** who wrote an entry. Entries are not signed, and any member of the fleet can add, change or delete one
   ([the same page](../features/log-overlay.md#what-it-guarantees-and-what-it-does-not)).
 - **Limitation:** work that exactly one of many should do. A log is for reading; a queue is for that
@@ -161,7 +166,7 @@ assert!(entry.hlc > last);
 
 <a class="flow-step" id="step-4" href="#harvest-flow" data-flow-step="4">▶ Show this step</a>
 
-Each form has a name with a version in it. Once it is published, the same name cannot be given to another form:
+Each form has a name with a version in it. A node that knows a form refuses another one under the same name:
 
 <!-- snippet: examples/harvest_log.rs#publish -->
 ```rust title="examples/harvest_log.rs"

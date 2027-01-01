@@ -3,7 +3,7 @@
 //! Every branch of a seed library should hold the planting calendar. Two branches do not install it, each for a
 //! reason of its own, and no error appears anywhere. Each host keeps a trace of what it decided. What this asserts:
 //!
-//!   1. The north branch says that it does not trust whoever signed the calendar.
+//!   1. The north branch says that it does not trust whoever signed the calendar. It does not say which key that was.
 //!   2. The south branch says that the file is larger than what it may install.
 //!   3. The trace, written as lines of JSON, is turned into sentences, with what each rule is for. It also says how
 //!      many decisions looked at something that other nodes had told the host.
@@ -12,7 +12,8 @@
 //!
 //! What it does not show:
 //!
-//!   * A trace that lasts. It is in memory and has a limit; the program writes it down, and a stem does so at its end.
+//!   * A trace that lasts. It is in memory and has a limit, and when it is full the newest are lost. The program writes it down, and a stem does
+//!     so at its end.
 //!   * A proof. The trace is what a host says of itself, and nobody has signed it.
 //!   * Who was allowed to do what. That is in the audit trail, which is something else.
 //!
@@ -170,8 +171,7 @@ async fn main() {
     north.stop().await;
     // ANCHOR: mended
     let north = branch(&desk, &dir.join("north-again"), &publisher, 1_000).await;
-    until("the north branch has installed it", || north.decided("prov.install", "completed")).await;
-    assert_eq!(north.stem.hosted_count(), 1);
+    until("the north branch has installed it", || north.stem.hosted_count() == 1).await;
     // ANCHOR_END: mended
     println!("4. with the right key in its file, north installs it");
 

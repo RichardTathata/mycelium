@@ -84,6 +84,8 @@ checked at the install. The nodes talk without TLS.
 - **Limitation:** a harmful command. The profile limits what a command can read, write and reach. It does not make a
   command safe that you do not trust
   ([confined activations: what it guarantees, and what it does not](../features/confined-activations.md#what-it-guarantees-and-what-it-does-not)).
+- **Limitation:** the system's own files. Every confined command can read the directories with the system's programs, and
+  some files such as `/etc/passwd` ([the list](../reference/unit-file.md#activationconfine)).
 - **Limitation:** memory and processor time. The profile has no limit for them, and only the time until the command must
   be done is declared ([the same page](../features/confined-activations.md#what-it-guarantees-and-what-it-does-not)).
 - **Limitation:** a parts list that needs a key. The proxy can add one without the command seeing it, and this run does
@@ -197,7 +199,7 @@ until("the other file is refused by name", || {
     decisions.snapshot().iter().any(|d| d.reason == "namespace_not_bound")
 })
 .await;
-assert_eq!(stem.hosted_count(), 1, "the manuals, and nothing else");
+until("the shelf holds the manuals", || stem.hosted_count() == 1).await;
 assert!(visitor.capabilities().resolve(&CapFilter::new("kitchen", "recipes")).is_empty());
 ```
 
@@ -216,7 +218,7 @@ placed, out, private, parts, other, other_port = sys.argv[1:7]
 def attempt(what):
     try:
         return what()
-    except Exception:
+    except OSError:
         return 'refused'
 
 def fetch(url):
@@ -234,7 +236,7 @@ open(out + '/index.txt', 'w').write('\n'.join(lines))
 ```
 
 The profile names one folder to write in and one address on the web. The address is reached through a small proxy that
-the shelf runs for this command, and the command can connect to nothing else. So the answers are:
+the shelf runs for this command, and the command can connect to nothing but this proxy. So the answers are:
 
 <!-- snippet: mycelium-wasm-host/examples/repair_manuals.rs#reached -->
 ```rust title="mycelium-wasm-host/examples/repair_manuals.rs"

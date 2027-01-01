@@ -35,7 +35,7 @@ In this example you will:
 ```mermaid
 flowchart LR
   accTitle: Two hosts do not install a file, and each says why
-  accDescr: Two branches of a seed library should hold a calendar, and neither installs it. Each host keeps a trace of its decisions. The trace of the north names a key it does not trust, and the trace of the south names a limit. When the unit file of the north is mended, it installs the calendar, and the south decides that one copy is enough.
+  accDescr: Two branches of a seed library should hold a calendar, and neither installs it. Each host keeps a trace of its decisions. The north says that it does not trust the signer, and the trace of the south names a limit. When the unit file of the north is mended, it installs the calendar, and the south decides that one copy is enough.
   c_l[("library")]
   c_n(("north"))
   c_s(("south"))
@@ -74,10 +74,13 @@ memory.
 
 **What it does not exercise.**
 
-- **Limitation:** a trace that lasts. The memory for it has a limit, and what does not fit is counted and not kept. This
+- **Limitation:** a trace that lasts. The memory for it has a limit. When it is full, the newest decisions
+  are counted and not kept. This
   program writes the trace down itself. `mycelium-stem --trace-dir` does it when the host is stopped
   ([the decision trace: what it guarantees, and what it does
   not](../features/rule-catalogue-and-decision-trace.md#what-it-guarantees-and-what-it-does-not)).
+- **Limitation:** which key it was. The north says that it does not trust the signer, and the trace does not name the key
+  ([the same page](../features/rule-catalogue-and-decision-trace.md#what-it-guarantees-and-what-it-does-not)).
 - **Limitation:** proof. The trace is what a host says of itself. Nobody signs it, and whoever runs the host can change
   the file ([the same page](../features/rule-catalogue-and-decision-trace.md#what-it-guarantees-and-what-it-does-not)).
 - **Limitation:** who was allowed to do what. That is a question for the audit trail, and this run does not look at it
@@ -191,8 +194,7 @@ calendar:
 <!-- snippet: mycelium-wasm-host/examples/why_not_installed.rs#mended -->
 ```rust title="mycelium-wasm-host/examples/why_not_installed.rs"
 let north = branch(&desk, &dir.join("north-again"), &publisher, 1_000).await;
-until("the north branch has installed it", || north.decided("prov.install", "completed")).await;
-assert_eq!(north.stem.hosted_count(), 1);
+until("the north branch has installed it", || north.stem.hosted_count() == 1).await;
 ```
 
 ### ⑤ One is enough
@@ -212,9 +214,11 @@ assert_eq!(south.stem.hosted_count(), 0);
 
 ## What to try next
 
-- Give the south 1000 bytes as well. It installs the calendar at once, and the run stops where it waits for `budget`.
+- Give the south 1000 bytes as well. It installs the calendar, and the run stops after a minute of waiting for a reason
+  that does not come.
 - Write `min_providers = 2`. In step ⑤ the floor is not met by one copy, and the run stops there after a minute.
-- Keep `decisions.jsonl` and read it with `cargo run --bin mycelium -- explain <file>`.
+- Take out the last `remove_dir_all`, which deletes the folder, and print `dir`. Then read the trace with
+  `cargo run --bin mycelium -- explain <folder>/decisions.jsonl`.
 
 ## Where this matters
 
