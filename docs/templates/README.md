@@ -80,5 +80,12 @@ node docs/assets/viz/generic.test.mjs
 node scripts/check-docs-site.mjs site --shots shots   # after a full build: 360 px, and pictures of the leading pages
 ```
 
+The `scripts/test-check-*.py` suites and `test-docs-site-gates.py` test the gates, not your page: run one only when you
+have changed its gate, and leave the rest to CI. Work on a fast disk, one build in a worktree at a time, and never
+search a whole disk.
+
+A false claim in an old text may stand in more places. Send it to the lead of the pages with the code that contradicts
+it: the feature's page, its entry in the registry, a guarantee or a row of what is proven may have to change with it.
+
 Then look at your pages yourself, at 360 and 1280 px, light and dark, with the diagram playing. A gate sees that nothing
 overlaps; only you see whether the story is clear.
