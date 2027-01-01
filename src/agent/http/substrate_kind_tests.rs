@@ -699,7 +699,7 @@ const CLASSIFIED: &[(&str, Class)] = &[
     // The consensus protocol and the node-to-node `sys.` calls: the substrate's own.
     ("consensus.propose", Class::Refused), ("consensus.vote", Class::Refused),
     ("consensus.commit", Class::Refused), ("consensus.nack", Class::Refused),
-    ("sys.explain", Class::Refused), ("sys.replica-sync.v1", Class::Refused),
+    ("sys.explain", Class::Refused), ("sys.replica-sync.v1", Class::Refused), ("sys.route-ask.v1", Class::Refused),
     // I4, PR 3a: a gateway's cancel of a call it sent, to the provider; accepted only from the term's issuer.
     ("sys.call-cancel.v1", Class::Refused),
     ("sys.audit-head.v1", Class::Refused),

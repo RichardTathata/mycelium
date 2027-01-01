@@ -73,6 +73,8 @@ pub struct TransportBounds {
     pub calls: std::sync::OnceLock<crate::outbound::Calls>,
     /// The inbound connections open now, and the calls' connections closed to make room for a member's.
     pub inbound_links: Arc<InboundLinks>,
+    /// The routes this node asks for when nobody forwards to it, and those it keeps for peers that asked.
+    pub route_asks: Arc<crate::route_ask::RouteAsks>,
     /// Inbound connections refused because their source address was at `max_connections_per_source`
     /// (the final review of #602, item 8). See `SystemStats::inbound_per_source_refused`.
     pub per_source_refused: AtomicU64,
