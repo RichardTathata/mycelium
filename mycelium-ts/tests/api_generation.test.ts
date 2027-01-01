@@ -14,6 +14,10 @@ let agents = new Set<string | undefined>();
 let server: Server;
 let port = 0;
 
+afterEach(async () => {
+  server.closeAllConnections?.();
+  await new Promise((ok) => server.close(ok));
+});
 beforeEach(async () => {
   delete process.env.MYCELIUM_GATEWAY_TOKEN;
   health = { status: 200, body: { ...NODE, api: 3 } };
@@ -31,10 +35,6 @@ beforeEach(async () => {
   });
   await new Promise<void>((ok) => server.listen(0, "127.0.0.1", ok));
   port = (server.address() as AddressInfo).port;
-});
-afterEach(async () => {
-  server.closeAllConnections?.();
-  await new Promise((ok) => server.close(ok));
 });
 
 test("a node of this API is asked once", async () => {
