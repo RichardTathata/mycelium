@@ -300,8 +300,6 @@ pub enum KeyJudging {
     History,
     /// A key placed in configuration, the CA's, or the caller's own: certificate dates play no part.
     Configured,
-    /// [`Configured`](Self::Configured), or [`Live`](Self::Live) when the configuration names a node.
-    ConfiguredOrLive,
     /// [`Live`](Self::Live), or as a stored statement.
     LiveOrStored,
     /// The domain has a rule of its own.
@@ -368,12 +366,14 @@ registry! {
     MEMBERSHIP_REMOVAL = "membership/removal", Pair, Fleet, Configured;
     /// A node's role claim.
     IDENTITY_ROLE = "identity/role", Ed25519, Fleet, Live;
+    /// The name of a node's process.
+    IDENTITY_PROCESS = "identity/process", Ed25519, Fleet, Live;
     /// One audit record.
     AUDIT_RECORD = "audit/record", Ed25519, Fleet, History;
     /// A checkpoint of an audit stream.
     AUDIT_CHECKPOINT = "audit/checkpoint", Pair, Fleet, History;
     /// A policy over who may provide or call a capability.
-    CAPABILITY_POLICY = "capability/policy", Pair, Fleet, ConfiguredOrLive;
+    CAPABILITY_POLICY = "capability/policy", Pair, Fleet, Configured;
     /// A consensus message.
     CONSENSUS_MESSAGE = "consensus/message", Ed25519, Fleet, Live;
     /// A gateway's statement of whose call it carries.
@@ -546,6 +546,18 @@ impl KeyId {
     /// The id's bytes.
     pub const fn as_bytes(&self) -> &[u8; 32] {
         &self.0
+    }
+
+    /// Read an id as [`Display`](fmt::Display) writes it: 64 lower-case hex digits.
+    pub fn from_hex(text: &str) -> Option<KeyId> {
+        let mut id = [0; 32];
+        if text.len() != 64 || !text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+            return None;
+        }
+        for (i, b) in id.iter_mut().enumerate() {
+            *b = u8::from_str_radix(&text[2 * i..2 * i + 2], 16).ok()?;
+        }
+        Some(KeyId(id))
     }
 
     fn hint(&self) -> [u8; HINT] {

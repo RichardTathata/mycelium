@@ -1,0 +1,16 @@
+{
+  "schema": "mycelium.authority/1",
+  "command": "remove-member",
+  "record": {
+    "says": "member_removed",
+    "node": "10.0.0.8:7000",
+    "keys": [
+      "${KEY}"
+    ],
+    "reason": "its disk was sold",
+    "issued_at_ms": "<ms>",
+    "authority": "${BY}",
+    "can_be_undone": false,
+    "file": "${OUT}/remove-2.txt"
+  }
+}

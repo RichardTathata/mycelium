@@ -179,6 +179,7 @@ fn spawn_handler_on(
     });
     let (shutdown_tx_inner, _) = tokio::sync::watch::channel(false);
     let core_ctx = Arc::new(CoreCtx {
+            names: Arc::default(),
         #[cfg(feature = "tls")]
         sig_keys: Default::default(),
         node_id: node_id.clone(),
@@ -343,10 +344,6 @@ fn spawn_handler_on(
         declared_authority: std::sync::OnceLock::new(),
         #[cfg(feature = "compliance")]
         declared_attached: std::sync::atomic::AtomicBool::new(false),
-        #[cfg(feature = "tls")]
-        membership: std::sync::OnceLock::new(),
-        #[cfg(feature = "compliance")]
-        capauthz_authorities: std::sync::OnceLock::new(),
         #[cfg(feature = "tls")]
         identity_ledger: Arc::new(crate::agent::revocation::IdentityLedger::default()),
         #[cfg(feature = "tls")]
@@ -1614,7 +1611,7 @@ fn door_handler_stopping(reader: TcpStream, depth: usize, prefill: usize, keep: 
 /// A signal frame of kind `door.probe` with `ttl`, `scope` and `nonce`, from a peer.
 fn door_signal(ttl: u8, scope: SignalScope, nonce: u64) -> WireMessage {
     WireMessage::Signal {
-        ttl, nonce, sender: NodeId::new("127.0.0.1", 7951).unwrap(), scope,
+        ttl, nonce, from: 1, to: 0, sender: NodeId::new("127.0.0.1", 7951).unwrap(), scope,
         kind: Arc::from("door.probe"), payload: Bytes::from_static(b"p"), hlc_seq: None,
     }
 }
@@ -2191,7 +2188,7 @@ async fn a_removed_members_refused_frames_are_counted_by_frame() {
             WireMessage::Ping { sender: from.clone(), known_peers: vec![] },
             WireMessage::StateRequest { sender: from.clone(), store_hash: 0, bucket_hashes: vec![] },
             WireMessage::Signal {
-                ttl: 1, nonce: next(), sender: from.clone(), scope: SignalScope::Cluster,
+                ttl: 1, nonce: next(), from: 1, to: 0, sender: from.clone(), scope: SignalScope::Cluster,
                 kind: Arc::from("c5.count"), payload: Bytes::from_static(b"p"), hlc_seq: None,
             },
             WireMessage::Data(data),
@@ -2242,7 +2239,7 @@ async fn the_removed_member_refusal_counter_is_on_stats_and_in_the_metrics_expor
 
     let mut writer = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     send_wire(&mut writer, &WireMessage::Signal {
-        ttl: 1, nonce: 74_441, sender: gone.clone(), scope: SignalScope::Cluster,
+        ttl: 1, nonce: 74_441, from: 1, to: 0, sender: gone.clone(), scope: SignalScope::Cluster,
         kind: Arc::from("c5.count"), payload: Bytes::from_static(b"p"), hlc_seq: None,
     }).await;
     poll_until(|| a.system_stats().removed_member_frames_refused == 1, 10_000).await;
@@ -5293,7 +5290,7 @@ async fn a_caller_envelope_is_for_one_provider_and_one_fleet() {
         bytes::BufMut::put(&mut buf, f);
         let req = crate::RpcRequest::from(crate::signal::Signal {
             kind: Arc::from("k"), scope: crate::signal::SignalScope::Individual(to.clone()),
-            payload: buf.freeze(), sender: a.node_id().clone(), nonce: 7,
+            payload: buf.freeze(), sender: a.node_id().clone(), nonce: 7, process: 0, named: 0
         });
         x.receive_gateway_caller(&req).map(|_| ()).map_err(|e| e.code())
     };
@@ -5555,8 +5552,10 @@ async fn test_inbound_ttl_above_max_not_forwarded_when_clamped_to_one() {
 
 /// A `Signal` frame of kind `ttl960`, from a peer this test makes up.
 fn ttl960_signal(ttl: u8, nonce: u64, scope: SignalScope) -> WireMessage {
+    // To a node that is not the reader, as a relay passes it on: with a name. The reader itself has drawn none.
+    let to = u64::from(!matches!(&scope, SignalScope::Individual(n) if n.to_socket_addr().port() == 0));
     WireMessage::Signal {
-        ttl, nonce, sender: NodeId::new("127.0.0.1", 9601).unwrap(), scope,
+        ttl, nonce, from: 1, to, sender: NodeId::new("127.0.0.1", 9601).unwrap(), scope,
         kind: Arc::from("ttl960"), payload: Bytes::from_static(b"p"), hlc_seq: None,
     }
 }
@@ -5578,7 +5577,7 @@ fn ttl960_relayed(rx: &mut mpsc::Receiver<(Bytes, u64, crate::framing::ForwardHi
             ForwardHint::All => "all".to_string(),
             ForwardHint::Group(g) => format!("group:{g}"),
             ForwardHint::Individual(n) => format!("individual:{n}"),
-            ForwardHint::Request(n, _) => format!("request:{n}"),
+            ForwardHint::Own(n, ..) => format!("own:{n}"),
         };
         if let Ok(WireMessage::Signal { nonce, ttl, .. }) = decode_wire(&frame) { out.push((nonce, ttl, hint)); }
     }
@@ -5875,6 +5874,7 @@ async fn test_subscribe_notified_via_gossip() {
         });
         let (shutdown_tx_inner2, _) = tokio::sync::watch::channel(false);
         let core_ctx = Arc::new(CoreCtx {
+            names: Arc::default(),
             #[cfg(feature = "tls")]
             sig_keys: Default::default(),
             node_id: node_id.clone(),
@@ -6031,10 +6031,6 @@ async fn test_subscribe_notified_via_gossip() {
         #[cfg(feature = "compliance")]
         declared_attached: std::sync::atomic::AtomicBool::new(false),
         #[cfg(feature = "tls")]
-        membership: std::sync::OnceLock::new(),
-        #[cfg(feature = "compliance")]
-        capauthz_authorities: std::sync::OnceLock::new(),
-        #[cfg(feature = "tls")]
         identity_ledger: Arc::new(crate::agent::revocation::IdentityLedger::default()),
         #[cfg(feature = "tls")]
         ca_commitment: Arc::default(),
@@ -6187,7 +6183,7 @@ async fn under_flush_the_reader_takes_another_origins_frame_while_a_burst_waits_
 
     let signaller = NodeId::new("127.0.0.1", 9101).unwrap();
     send_wire(&mut writer, &WireMessage::Signal {
-        ttl: 3, nonce: 7_000, sender: signaller.clone(), scope: SignalScope::Cluster,
+        ttl: 3, nonce: 7_000, from: 1, to: 0, sender: signaller.clone(), scope: SignalScope::Cluster,
         kind: Arc::from("o11.probe"), payload: Bytes::from_static(b"p"), hlc_seq: None,
     }).await;
     for i in 0..BURST {
@@ -6269,7 +6265,7 @@ async fn a_received_record_under_a_held_evidence_prefix_does_not_hold_the_reader
     // evidence for) still takes the hold, and reaches the writer only once it is released.
     let signaller = NodeId::new("127.0.0.1", 9103).unwrap();
     send_wire(&mut writer, &WireMessage::Signal {
-        ttl: 3, nonce: 7_100, sender: signaller.clone(), scope: SignalScope::Cluster,
+        ttl: 3, nonce: 7_100, from: 1, to: 0, sender: signaller.clone(), scope: SignalScope::Cluster,
         kind: Arc::from("held.probe"), payload: Bytes::from_static(b"p"), hlc_seq: None,
     }).await;
     let h = Arc::clone(&held);
@@ -6309,7 +6305,7 @@ async fn quorum_evidence_the_store_refuses_at_its_cap_is_not_appended_or_gossipe
     send_wire(&mut writer, &WireMessage::Data(data_update("o11/fill", b"v", 8_000, false))).await;
     let signaller = NodeId::new("127.0.0.1", 9103).unwrap();
     send_wire(&mut writer, &WireMessage::Signal {
-        ttl: 3, nonce: 7_100, sender: signaller.clone(), scope: SignalScope::Cluster,
+        ttl: 3, nonce: 7_100, from: 1, to: 0, sender: signaller.clone(), scope: SignalScope::Cluster,
         kind: Arc::from("o11.capped"), payload: Bytes::from_static(b"p"), hlc_seq: None,
     }).await;
     // An overwrite of the live key passes the cap: once it is applied, the reader is past the signal.
@@ -9211,6 +9207,8 @@ async fn forwarding_is_unconditional_through_non_member_relay() {
         send_wire(&mut sock, &WireMessage::Signal {
             ttl:     3,
             nonce:   fastrand::u64(1..),
+            from:    1,
+            to:      0,
             sender:  fake_sender.clone(),
             scope:   SignalScope::Group(Arc::from("relay-grp")),
             kind:    Arc::from("relay.probe"),
@@ -11870,6 +11868,7 @@ async fn test_wsd_capability_authz_routes_around_unauthorized_advertiser() {
             tls.auto_cert_dir = cert_dir.clone();
             tls
         });
+        cfg.capability_authorities = vec![crate::test_util::authority_line(7)];
         GossipAgent::new(id(port), cfg)
     };
 
@@ -11893,7 +11892,8 @@ async fn test_wsd_capability_authz_routes_around_unauthorized_advertiser() {
     assert_eq!(b.capabilities().resolve(&filter).len(), 2, "both providers resolvable with no policy");
 
     // Publish the policy: rush/worker requires role `operator`.
-    assert!(b.set_capability_authz("rush", "worker", vec!["operator".into()]));
+    let policy = crate::test_util::policy_by(7, b.task_ctx.tls.get().unwrap().fleet(), ("rush", "worker"), &["operator"], 1_000);
+    a.carry_standing_record(&policy.to_text()).unwrap();
 
     // After the policy + A2's role gossip, B resolves ONLY the authorized advertiser.
     let mut converged = false;
@@ -11918,80 +11918,6 @@ async fn test_wsd_capability_authz_routes_around_unauthorized_advertiser() {
 
     a.shutdown_with_timeout(Duration::from_secs(5)).await;
     a2.shutdown_with_timeout(Duration::from_secs(5)).await;
-    b.shutdown_with_timeout(Duration::from_secs(5)).await;
-    let _ = std::fs::remove_dir_all(&cert_dir);
-}
-
-/// WS-D / M6 gate (G-D6): the capability-authz policy is set **through consensus** (agreed by a
-/// quorum, not a unilateral LWW write), and is then enforced at resolve exactly like the D4 path.
-#[cfg(all(feature = "compliance", feature = "consensus"))]
-#[tokio::test]
-async fn test_wsd_capability_authz_policy_via_consensus() {
-    use crate::config::TlsConfig;
-    use crate::{CapFilter, Capability, ConsensusConfig, ConsensusResult};
-
-    let pa = alloc_port();
-    let pb = alloc_port();
-    let id = |p: u16| NodeId::new("127.0.0.1", p).unwrap();
-    let (node_a, node_b) = (id(pa), id(pb));
-    let cert_dir = std::env::temp_dir().join(format!("myc-capauthz-cons-{pa}-{pb}"));
-    let _ = std::fs::remove_dir_all(&cert_dir);
-
-    let mk = |port: u16, boots: Vec<NodeId>| {
-        let mut cfg = GossipConfig::default();
-        cfg.bind_port = port;
-        cfg.bootstrap_peers = boots;
-        cfg.reconnect_backoff_secs = 1;
-        cfg.health_check_interval_secs = 1;
-        cfg.tls = Some({
-            let mut tls = TlsConfig::default();
-            tls.auto_cert_dir = cert_dir.clone();
-            tls
-        });
-        GossipAgent::new(id(port), cfg)
-    };
-
-    let a = Arc::new(mk(pa, vec![]));                  // voter + unauthorized advertiser
-    let b = Arc::new(mk(pb, vec![node_a.clone()]));    // voter + authorized advertiser + consumer
-    a.start().await.unwrap();
-    b.start().await.unwrap();
-
-    // Multi-node consensus requires a listener on every voter (CLAUDE.md).
-    let _la = a.consensus().start_consensus_listener(ConsensusConfig::default());
-    let _lb = b.consensus().start_consensus_listener(ConsensusConfig::default());
-
-    poll_until(|| crate::test_util::peered(&a, &b), 5_000).await;
-
-    let _r1 = a.capabilities().advertise_capability(Capability::new("rush", "worker"), Duration::from_secs(30));
-    let _r2 = b.capabilities().advertise_capability(Capability::new("rush", "worker"), Duration::from_secs(30));
-    b.advertise_roles([Arc::from("operator")], 1).unwrap();
-
-    let filter = CapFilter::new("rush", "worker");
-    poll_until(|| b.capabilities().resolve(&filter).len() >= 2, 10_000).await;
-
-    // Set the policy THROUGH CONSENSUS (quorum = 2; both voters participate).
-    let result = a.set_capability_authz_via_consensus(
-        "rush", "worker", vec!["operator".into()], ConsensusConfig::default()).await;
-    assert!(matches!(result, ConsensusResult::Committed { .. }),
-        "G-D6: the policy must be agreed via consensus — got {result:?}");
-
-    // The agreed policy is committed (proves it went through consensus, not a bare LWW write).
-    assert!(a.consensus().consensus_get("capauthz/rush/worker").is_some(),
-        "the policy is recorded as a committed consensus value");
-
-    // …and is enforced at resolve exactly like D4: B routes around the unauthorized advertiser.
-    let mut converged = false;
-    for _ in 0..200 {
-        let r = b.capabilities().resolve(&filter);
-        if r.len() == 1 && r[0].0 == node_b {
-            converged = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    assert!(converged, "G-D6: the consensus-set policy is enforced at resolve");
-
-    a.shutdown_with_timeout(Duration::from_secs(5)).await;
     b.shutdown_with_timeout(Duration::from_secs(5)).await;
     let _ = std::fs::remove_dir_all(&cert_dir);
 }
@@ -16407,7 +16333,7 @@ mod identity_proof_default {
         let ack = |value: Vec<u8>| ConsensusMsg::PrepareAckTerm {
             slot: Arc::from("leader/g"), ballot: 2, voter: victim.clone(),
             accepted_ballot: 1, accepted_digest: Some([0u8; 32]),
-            accepted: Some(Bytes::from(value)), accepted_is_envelope: true, committed_digest: None,
+            accepted: Some(Bytes::from(value)), accepted_is_envelope: true, committed_digest: None, asked_by: 0,
         };
         // Where the value lands in the encoding, found with a marker rather than assumed.
         let marker = vec![0xABu8; 64];
@@ -19885,22 +19811,11 @@ async fn an_unjoined_group_yields_no_leadership() {
 mod member_removal {
     use super::*;
     use crate::config::TlsConfig;
-    use crate::knowledge::issuer::TrustedExternalIssuers;
-    use crate::knowledge::IssuerId;
-    use crate::membership::{MemberRemoval, RemovalOffer, SignedMemberRemoval};
-    use ed25519_dalek::{Signer, SigningKey};
+    use crate::test_util::{authority_line, removal_by};
 
-    fn removal(key: &SigningKey, authority: &str, node: &NodeId, keys: Vec<[u8; 32]>) -> SignedMemberRemoval {
-        let removal = MemberRemoval {
-            authority: IssuerId::new(authority).unwrap(),
-            node: node.clone(),
-            keys,
-            seq: 1,
-            issued_at_ms: 1_000,
-            reason: "compromised".into(),
-        };
-        SignedMemberRemoval { signature: key.sign(&removal.canonical_bytes()).to_bytes().to_vec(), removal }
-    }
+    /// The authority the nodes list, and one they do not.
+    const OPERATOR: u8 = 51;
+    const ROGUE: u8 = 52;
 
     async fn poll(mut ok: impl FnMut() -> bool) -> bool {
         for _ in 0..200 {
@@ -19931,6 +19846,7 @@ mod member_removal {
                 tls.auto_cert_dir = cert_dir.clone();
                 tls
             });
+            cfg.membership_authorities = vec![authority_line(OPERATOR)];
             Arc::new(GossipAgent::new(id(port), cfg))
         };
         let a = mk(ports[0], vec![]);
@@ -19940,17 +19856,6 @@ mod member_removal {
         b.start().await.unwrap();
         c.start().await.unwrap();
         assert!(poll(|| a.peers().len() == 2 && !b.peers().is_empty() && !c.peers().is_empty()).await, "fleet failed to peer");
-
-        let operator = SigningKey::from_bytes(&[51u8; 32]);
-        let rogue = SigningKey::from_bytes(&[52u8; 32]);
-        let authorities = || {
-            let mut external = TrustedExternalIssuers::new();
-            external.trust(IssuerId::new("operator:membership").unwrap(), operator.verifying_key().to_bytes()).unwrap();
-            external.trust(IssuerId::new("operator:other").unwrap(), rogue.verifying_key().to_bytes()).unwrap();
-            external
-        };
-        a.with_membership_authorities([IssuerId::new("operator:membership").unwrap()], authorities());
-        c.with_membership_authorities([IssuerId::new("operator:membership").unwrap()], authorities());
 
         // B's identity key, as A has seen it.
         let key_b = {
@@ -19965,18 +19870,19 @@ mod member_removal {
         let _ = b.kv().set("c5/before", b"b".to_vec());
         assert!(poll(|| a.kv().get("c5/before").is_some()).await, "B's write never reached A before removal");
 
-        // The plant's opposites: an issuer that is not a membership authority, and a forgery.
-        assert_eq!(a.offer_member_removal(&removal(&rogue, "operator:other", &node_b, vec![key_b])), Some(RemovalOffer::UntrustedAuthority));
-        let mut forged = removal(&operator, "operator:membership", &node_c, vec![]);
-        forged.removal.node = node_b.clone();
-        assert!(matches!(a.offer_member_removal(&forged), Some(RemovalOffer::Unverifiable(_))));
+        // The plant's opposites: an authority that no node lists, and a forgery.
+        let fleet = a.task_ctx.tls.get().unwrap().fleet();
+        assert!(a.carry_standing_record(&removal_by(ROGUE, fleet, &node_b, vec![key_b]).to_text()).unwrap_err().to_string().contains("does not list"));
+        let mut other = removal_by(OPERATOR, fleet, &node_c, vec![]);
+        if let crate::Statement::Removal(r) = &mut other.statement { r.node = node_b.clone(); r.reason = "changed".into(); }
+        assert!(a.carry_standing_record(&other.to_text()).unwrap_err().to_string().contains("signature"));
         assert!(a.removed_members().is_empty(), "a refused removal removes nobody");
 
         // The operator removes B, naming a retained key it held before a rotation as well.
         let retained = [9u8; 32];
-        let signed = removal(&operator, "operator:membership", &node_b, vec![key_b, retained]);
-        assert_eq!(a.offer_member_removal(&signed), Some(RemovalOffer::Accepted));
-        assert_eq!(a.offer_member_removal(&signed), Some(RemovalOffer::AlreadyRemoved), "monotonic: a repeat is a no-op");
+        let signed = removal_by(OPERATOR, fleet, &node_b, vec![key_b, retained]).to_text();
+        a.carry_standing_record(&signed).unwrap();
+        a.carry_standing_record(&signed).expect("a repeat is no error");
         assert_eq!(a.removed_members(), vec![node_b.clone()]);
 
         // Its keys, current and retained, now read as revoked at A.
@@ -20035,6 +19941,7 @@ mod member_removal {
                 tls.auto_cert_dir = cert_dir.clone();
                 tls
             });
+            cfg.membership_authorities = vec![authority_line(OPERATOR)];
             Arc::new(GossipAgent::new(id(port), cfg))
         };
         let a = mk(ports[0], vec![]);
@@ -20052,11 +19959,7 @@ mod member_removal {
         let task = a.peer_writers.pin().get(&node_b).and_then(|e| e.abort_handle.clone()).expect("A holds a running writer to B");
         assert!(!task.is_finished());
 
-        let operator = SigningKey::from_bytes(&[53u8; 32]);
-        let mut external = TrustedExternalIssuers::new();
-        external.trust(IssuerId::new("operator:membership").unwrap(), operator.verifying_key().to_bytes()).unwrap();
-        a.with_membership_authorities([IssuerId::new("operator:membership").unwrap()], external);
-        assert_eq!(a.offer_member_removal(&removal(&operator, "operator:membership", &node_b, vec![key_b])), Some(RemovalOffer::Accepted));
+        a.carry_standing_record(&removal_by(OPERATOR, a.task_ctx.tls.get().unwrap().fleet(), &node_b, vec![key_b]).to_text()).unwrap();
 
         assert!(poll(|| task.is_finished()).await, "ORPHAN: the removed member's data writer was never shut down");
         let _ = a.kv().set("c5w/after", b"a".to_vec());
@@ -21224,15 +21127,15 @@ async fn votes_from_outside_the_electorate_are_not_counted() {
     let value = Bytes::from_static(b"forged-quorum");
     let forger = crate::agent::electorate::engine(&d.task_ctx);
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let (dctx, aid, v, halt) = (Arc::clone(&d.task_ctx), a.node_id().clone(), value.clone(), Arc::clone(&stop));
+    let (dctx, aid, v, halt, asked_by) = (Arc::clone(&d.task_ctx), a.node_id().clone(), value.clone(), Arc::clone(&stop), a.task_ctx.names.mine());
     let forging = tokio::spawn(async move {
         while !halt.load(std::sync::atomic::Ordering::Relaxed) {
             for ballot in 1..=8u64 {
                 for msg in [
                     ConsensusMsg::PrepareAckTerm { slot: Arc::from("work/w"), ballot, voter: dctx.node_id.clone(),
-                        accepted_ballot: 0, accepted_digest: None, accepted: None, accepted_is_envelope: false, committed_digest: None },
+                        accepted_ballot: 0, accepted_digest: None, accepted: None, accepted_is_envelope: false, committed_digest: None, asked_by },
                     ConsensusMsg::VoteForValue { slot: Arc::from("work/w"), ballot, voter: dctx.node_id.clone(),
-                        value_digest: value_digest(&v), locality: None },
+                        value_digest: value_digest(&v), locality: None, asked_by },
                 ] {
                     mycelium_core::ops::emit_signal(&dctx, Arc::from(consensus_kind::VOTE),
                         SignalScope::Individual(aid.clone()), forger.sign_payload(encode_consensus_msg(&msg)));
@@ -21409,7 +21312,7 @@ async fn an_electorate_certificate_verifies_under_tls() {
     let votes: Vec<Bytes> = [a, b].iter().map(|named| {
         let vote = crate::consensus::ConsensusMsg::VoteForValue {
             slot: Arc::from(slot.as_str()), ballot: 1, voter: named.node_id().clone(),
-            value_digest: crate::consensus::value_digest(&envelope), locality: None,
+            value_digest: crate::consensus::value_digest(&envelope), locality: None, asked_by: 1,
         };
         c_engine.sign_payload(crate::consensus::encode_consensus_msg(&vote))
     }).collect();
@@ -21670,7 +21573,7 @@ async fn a_slot_that_names_a_group_is_decided_only_in_that_group() {
     if let Some((ballot, crate::consensus::Accepted::Envelope(env))) = held {
         let vote = crate::consensus::ConsensusMsg::VoteForValue {
             slot: Arc::from(slot.as_str()), ballot, voter: a.node_id().clone(),
-            value_digest: crate::consensus::value_digest(&env), locality: None,
+            value_digest: crate::consensus::value_digest(&env), locality: None, asked_by: 1,
         };
         let signed = engine.sign_payload(crate::consensus::encode_consensus_msg(&vote));
         let cert = mycelium_core::serde_fixint::to_vec(&(env, vec![signed])).unwrap();

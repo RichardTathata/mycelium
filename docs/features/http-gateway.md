@@ -93,8 +93,8 @@ token resolves to its own principal is `token_identities_are_qualified_by_the_is
   under `log/cn/`, `log/wiki/`, `log/reason/` and the same three under `clog/`, derived from the same table
   (`the_raw_listing_hides_a_component_streams_key_names`; [deprecations §101](../guide/deprecations.md)).
 - **The slot routes are for application slots, in both directions.** `GET /consensus/{slot}` refuses a slot a
-  component owns — `cn/` (a commitment's award), `clog/` (a consumer group's claim), `electorate/`, `ae-seat/`,
-  `capauthz/`, and `consistent/{key}` for an owned key — **403** `protected_slot`, whatever the scopes, before the
+  component owns — `cn/` (a commitment's award), `clog/` (a consumer group's claim), `electorate/`, `ae-seat/`
+  and `consistent/{key}` for an owned key — **403** `protected_slot`, whatever the scopes, before the
   store is read, so the answer is the same whether or not anything was decided; the refusal says how the decision
   is read (an electorate: `GET /gateway/govern`, `govern:read`). It still reads a lock's slot and a leader's — the
   operator's read of a holder — and every application slot. `POST /gateway/consensus/cross_group_propose`, the one
@@ -112,7 +112,7 @@ token resolves to its own principal is `token_identities_are_qualified_by_the_is
 - **A kind the caller names is never the substrate's own.** Ten doors take a signal kind from the request: the two
   signal streams, the serve stream, the mailbox stream and the six raw send routes. Each refuses the consensus
   protocol's kinds (`consensus.propose`, `consensus.vote`, `consensus.commit`, `consensus.nack`), the node-to-node
-  `sys.explain` and `sys.replica-sync.v1`, `sys.call-cancel.v1`, the bulk transport's ticket `invoke.bulk`, and any kind starting
+  `sys.explain` and `sys.replica-sync.v1`, `sys.call-cancel.v1`, `sys.process-ask.v1`, `sys.process-is.v1`, the bulk transport's ticket `invoke.bulk`, and any kind starting
   `consensus.` or `sys.` — **403** `protected_kind`, for every token. The send routes and the mailbox stream
   refuse the reply kinds `rpc.result` and `bulk.result`; and the signal streams, the mailbox stream and the send
   routes refuse a hosted capability's `cap.invoke/…`, which is called as a tool through `/mcp` (a capability in

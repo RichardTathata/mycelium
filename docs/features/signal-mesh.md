@@ -89,10 +89,21 @@ does not depend on membership).
   close it, and dials again for the next frame. While the peer is still down, an `Individual` frame (or a `Ping` or
   anti-entropy frame) makes the writer dial again, whatever is left of `reconnect_backoff_secs`: after about 100 ms, then at
   gaps that grow to about a second. A write waits the backoff out and is repaired by anti-entropy. Nothing already written
-  is sent again, because the old process may have acted on it; nor is a frame this node only relays carried over the restart.
+  is sent again, because the old process may have acted on it. A frame it relays goes on as well: it names the process it is for,
+  and another refuses it ([service calls](service-calls.md#a-request-the-node-could-not-send)).
+- **A signal to a group or to all can reach a member twice when that member restarts:** its new process has not seen it, and it names no
+  process. Whoever acts on one must be able to take it again.
 - **An `Individual` frame with no peer to go to is held** by the node that emitted it, and goes out when the node learns of
   one: a reply to a caller the node has not yet heard from, or a first call after a restart. A request is held while its
   caller waits, anything else for up to 10 s; up to 64 frames or 1 MiB per gossip shard.
+- **So is one that can go by relays only, while the node does not know which process of the target it is for.** By relays it leaves in several
+  copies, and without a name one of them could run in the target's next process as well. The node asks the target as long as it holds
+  the signal, after a quarter of a second and then ever later, up to two seconds, and takes the target's record if that comes first; most often it knows the name already, from the record or
+  from any signal of the target's. The signals of one kind to one target leave in the order they were sent; by two relays they can arrive in another, as any signal can. One whose target is not heard from in
+  ten seconds is lost, and counted `unnamed` in `individual_frames_dropped`. Of the 64 places of a shard
+  such signals take 48 at most, and those for one target 16; when the 48 are taken, the oldest gives way to a newcomer. A target with a direct link
+  is sent to at once. **So a burst of more than 16 signals to one node not yet heard from can lose the rest**, if the name has not come by then. It takes
+  milliseconds in a healthy fleet, where the record is usually there already. Make a call first, or spread the burst, where each signal counts.
 - **A copy of a request, reply or vote this node drops is counted by name**: `individual_frames_dropped` on `GET /stats`,
   by door ([observability](../operations/observability.md)). What a peer had not read when it closed a connection is not
   known here, and is not among them.
@@ -174,7 +185,7 @@ does not depend on membership).
 - **At the gateway, a client's kinds are not the substrate's.** The doors that take a kind from an HTTP caller — the
   two signal streams, the serve stream, the mailbox stream and the six raw send routes — refuse the substrate's own
   kinds (`consensus.propose`, `consensus.vote`, `consensus.commit`, `consensus.nack`, `sys.explain`,
-  `sys.replica-sync.v1`, `sys.call-cancel.v1`, `invoke.bulk`, and any kind starting `consensus.` or `sys.`) `403 protected_kind` for
+  `sys.replica-sync.v1`, `sys.call-cancel.v1`, `sys.process-ask.v1`, `sys.process-is.v1`, `invoke.bulk`, and any kind starting `consensus.` or `sys.`) `403 protected_kind` for
   every token; the send routes refuse the RPC reply kinds, and the streams and the send routes a hosted
   capability's `cap.invoke/…`
   ([deprecations §103](../guide/deprecations.md), `src/agent/http/substrate_kind_tests.rs`). A member in the mesh

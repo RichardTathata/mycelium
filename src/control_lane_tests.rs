@@ -301,6 +301,8 @@ async fn a_refused_lane_connect_falls_back_and_backs_off() {
     assert!(until(Duration::from_secs(15), || data_connected(&a, &nb) && b.peers().contains(&na)).await, "A and B never connected");
     let mut rx = b.mesh().signal_rx_with_capacity(TEST_CONTROL_KIND, 64);
     let stats = &a.task_ctx.control_lane.stats;
+    // With no name known a frame goes in one copy only.
+    assert!(until(Duration::from_secs(30), || mycelium_core::ops::known_process(&a.task_ctx, &nb).is_some()).await, "A never heard B's name");
 
     assert_eq!(emit(&a, &nb, 1).lane, LaneVerdict::Sent, "the lane opens: A's data writer is connected");
     assert!(until(Duration::from_secs(15), || stats.connect_failed.load(Ordering::Relaxed) == 1).await, "the refused lane connect was not counted");
@@ -571,30 +573,13 @@ impl Drop for GaugeTestAgent {
 #[cfg(all(feature = "tls", feature = "compliance"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn every_writer_site_handles_the_lane_member_removal() {
-    use crate::knowledge::issuer::TrustedExternalIssuers;
-    use crate::knowledge::IssuerId;
-    use crate::membership::{MemberRemoval, RemovalOffer, SignedMemberRemoval};
-    use ed25519_dalek::{Signer, SigningKey};
-    let (a, b, na, nb, dir) = tls_pair("t7-c5", true, |_| {}).await;
+    let (a, b, na, nb, dir) = tls_pair_with("t7-c5", true, |cfg| cfg.membership_authorities = vec![crate::test_util::authority_line(61)], |_| {}).await;
     assert!(until(Duration::from_secs(15), || data_connected(&a, &nb) && b.peers().contains(&na)).await, "A and B never connected");
     let _rx = b.mesh().signal_rx(TEST_CONTROL_KIND);
     assert_eq!(emit(&a, &nb, 1).lane, LaneVerdict::Sent);
     assert!(until(Duration::from_secs(15), || lane_connected(&a, &nb)).await, "the lane never connected");
 
-    let operator = SigningKey::from_bytes(&[61u8; 32]);
-    let mut external = TrustedExternalIssuers::new();
-    external.trust(IssuerId::new("operator:membership").unwrap(), operator.verifying_key().to_bytes()).unwrap();
-    a.with_membership_authorities([IssuerId::new("operator:membership").unwrap()], external);
-    let removal = MemberRemoval {
-        authority: IssuerId::new("operator:membership").unwrap(),
-        node: nb.clone(),
-        keys: vec![],
-        seq: 1,
-        issued_at_ms: 1_000,
-        reason: "b1-t7".into(),
-    };
-    let signed = SignedMemberRemoval { signature: operator.sign(&removal.canonical_bytes()).to_bytes().to_vec(), removal };
-    assert_eq!(a.offer_member_removal(&signed), Some(RemovalOffer::Accepted));
+    a.carry_standing_record(&crate::test_util::removal_by(61, a.task_ctx.tls.get().unwrap().fleet(), &nb, vec![]).to_text()).unwrap();
     assert!(!lane_present(&a, &nb), "SITE: a removed member kept its control lane");
     // #832's review, F1: the next control frame toward the removed member opens no lane, and no connection.
     // As if A's data writer to B had idled out and been reaped: no data writer, the case where M7 opens a lane.
@@ -627,7 +612,7 @@ async fn a_late_twin_of_a_control_request_is_a_late_duplicate_not_a_replay() {
             scope: crate::SignalScope::Individual(a.node_id().clone()),
             payload: buf.freeze(),
             sender: a.node_id().clone(),
-            nonce: 7,
+            nonce: 7, process: 0, named: 0
         })
     };
     let replayed = || a.task_ctx.caller_replay.replayed.load(Ordering::Relaxed);
@@ -779,7 +764,7 @@ async fn what_the_lane_does_not_carry_is_refused_and_counted() {
     assert_eq!(big.lane, LaneVerdict::Refused, "REFUSED: a frame over 64 KiB rode the lane");
     let req = |kind: &str, from: &NodeId| crate::Signal {
         kind: Arc::from(kind), scope: crate::SignalScope::Individual(a.node_id().clone()),
-        payload: Bytes::new(), sender: from.clone(), nonce: 9,
+        payload: Bytes::new(), sender: from.clone(), nonce: 9, process: 0, named: 0
     };
     let reply_to_other = send("rpc.result", small(), ControlFrame::ReplyTo(&req("mcp.invoke", &nb)), &nb);
     assert_eq!(reply_to_other.lane, LaneVerdict::Refused, "REFUSED: the reply to a non-control request rode the lane");
@@ -935,7 +920,7 @@ async fn a_reply_to_an_unknown_sender_opens_no_lane() {
     let forged = id(alloc_port());
     let req = crate::Signal {
         kind: Arc::from(TEST_CONTROL_KIND), scope: crate::SignalScope::Individual(a.node_id().clone()),
-        payload: Bytes::new(), sender: forged.clone(), nonce: 11,
+        payload: Bytes::new(), sender: forged.clone(), nonce: 11, process: 0, named: 0
     };
     let sent = emit_signal_control(&a.task_ctx, Arc::from("rpc.result"), forged.clone(), Bytes::from_static(b"r"), ControlFrame::ReplyTo(&req));
     assert_eq!(sent.lane, LaneVerdict::UnknownPeer, "DIALLED: a reply opened a lane to an unknown sender");

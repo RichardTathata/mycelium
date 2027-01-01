@@ -321,11 +321,11 @@ the `secure-single-domain` profile requires it, rev 4). A **safety-sensitive** p
 `distributed_lock`, `LockService`, `elect_leader`, `consistent_set` and their gateway routes use — is
 then refused `ElectorateNotGoverned` (gateway `403 electorate_not_governed`) unless its scope is an
 electorate group. The cluster-scoped exclusive verbs (locks, `consistent_set`, the log claim,
-`mycelium-commitment`'s award, `set_capability_authz_via_consensus`) decide in the live default — the
+`mycelium-commitment`'s award) decide in the live default — the
 group that declared `exclusive_default`, or the successor it retired to: a fleet record, so every node
 agrees; `consensus_electorate` may only restate
 it, and a node whose setting disagrees refuses them by name. Those slots have one home: a `lock/`,
-`consistent/`, `capauthz/`, commitment-award or log-claim slot proposed on any other group — and a
+`consistent/`, commitment-award or log-claim slot proposed on any other group — and a
 `leader/{g}` slot on any group but `g` — is refused `ElectorateMismatch`. The proposer must be a member, so a lock
 is taken by an electorate member (a non-member asks through a member's gateway). Off — the default —
 nothing changes, and such a proposal is counted (`mycelium_consensus_ungoverned_safety_total`). So for

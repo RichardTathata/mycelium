@@ -45,9 +45,9 @@ certificate where the CA key is. The two-domain scaffold's
 - **The fleet's CA can end any key it certified**, also the one a node signs with now, or one a thief holds that ranks higher:
   `mycelium tls revoke` on the CA's host, then `mycelium identity carry <file>` to any member
   ([the steps](../operations/cert-rotation.md#when-the-node-cannot-the-ca-revokes)).
-- [`with_membership_authorities`](../../src/agent/membership_ops.rs) and
-  [`offer_member_removal`](../../src/agent/membership_ops.rs): an operator's signed
-  [`MemberRemoval`](../../src/membership.rs), refused at the handshake once seen. Each refused handshake is counted by
+- **A member is removed by an authority**, a key pair the nodes list (`membership_authorities`) and nobody's node key: `mycelium authority
+  remove-member`, then `mycelium authority carry <file>` to any member ([the steps](../operations/cert-rotation.md#removing-a-member)). It
+  cannot be undone. The node is refused at the handshake once seen. Each refused handshake is counted by
   reason — `removed`, and beside it the other mesh refusals `no_identity_key`, `unreadable_names`, `client`, `consent`,
   `revoked`, `other_fleet` and `ended` — as `mesh_handshakes_refused` / `mesh_handshakes_refused_by_reason` on
   [`/stats`](../operations/observability.md#reading-stats) and `gossip_mesh_handshakes_refused_total{reason}`. A removed
@@ -98,8 +98,9 @@ which needs two processes and lives in the Docker suites.
 - **Not covered:** a holder of the CA's key; a copy of the CA, which is the same fleet; the history of a node nobody here has met,
   taken on first sight and read by audit verification alone, where a record forged today verifies as an old one does.
 - **Guarantees:** [`id.proofs_required`](../reference/guarantee-catalogue.md#id.proofs_required),
-  [`id.ca_key_off_node`](../reference/guarantee-catalogue.md#id.ca_key_off_node) and
-  [`id.revocation_authority`](../reference/guarantee-catalogue.md#id.revocation_authority).
+  [`id.ca_key_off_node`](../reference/guarantee-catalogue.md#id.ca_key_off_node),
+  [`id.revocation_authority`](../reference/guarantee-catalogue.md#id.revocation_authority) and
+  [`id.removal_authority`](../reference/guarantee-catalogue.md#id.removal_authority).
 - **Under a change of roots** (plan row I2, PRs 1 and 2a): a node changes only its own trust (under one owner with
   `rotate_identity`), and everything it judged under the old roots is judged again — and a certificate's expiry is
   judged while the node runs, as at a restart. An anchored key keeps its certificates — one per issuer, journaled under `[persistence]` — and
@@ -133,7 +134,7 @@ which needs two processes and lives in the Docker suites.
   and its compromise is recovered by re-issue only — CA succession (plan row I2) has its reload path, its standing
   rules, the commitment and the pin in the library and nothing yet that changes a node's roots: the successor-signed
   record, its phases under `succession/` (PRs 2b-2 to 2b-4) and `tls succeed` (PR 3) are I2's next PRs; a removed member's gateway tokens are a
-  separate revocation ([cert rotation § Removing a member](../operations/cert-rotation.md#removing-a-member-an-operators-authority-c5)).
+  separate revocation ([cert rotation § Removing a member](../operations/cert-rotation.md#removing-a-member)).
 - **Evidence:** the ledger rows
   [identity proofs required by default](../operations/what-is-proven.md#identity-proofs-required-default-so-member),
   [a revoked key stops verifying](../operations/what-is-proven.md#key-node-has-revoked-stops-verifying) and
@@ -151,5 +152,5 @@ which needs two processes and lives in the Docker suites.
 - **Design:** [`identity-authentication.md`](../design/identity-authentication.md),
   [`revocation-authority.md`](../design/revocation-authority.md) and [`member-removal.md`](../design/member-removal.md).
 - **Code:** [`src/agent/revocation.rs`](../../src/agent/revocation.rs), [`src/agent/revocation_record.rs`](../../src/agent/revocation_record.rs),
-  [`src/agent/signed_stamps.rs`](../../src/agent/signed_stamps.rs), [`src/membership.rs`](../../src/membership.rs),
+  [`src/agent/signed_stamps.rs`](../../src/agent/signed_stamps.rs), [`src/agent/standing.rs`](../../src/agent/standing.rs),
   [`mycelium-core/src/tls.rs`](../../mycelium-core/src/tls.rs).

@@ -247,6 +247,15 @@ impl GossipAgent {
         // accepted and ignored. `[oidc]` was dropped at parse time and left the gateway open; `[tls]`
         // and `[gateway_tls]` were kept and ignored — unauthenticated gossip, bearers in cleartext.
         #[cfg(not(feature = "compliance"))]
+        if !self.config.capability_authorities.is_empty() {
+            return Err(GossipError::InvalidField {
+                field: "capability_authorities",
+                reason: "a policy over who may provide a capability is applied only in a build with the `compliance` feature; this \
+                         build would admit every provider. Build with `--features compliance`"
+                    .into(),
+            });
+        }
+        #[cfg(not(feature = "compliance"))]
         for set in [self.config.oidc.is_some()] {
             if set {
                 return Err(GossipError::InvalidField {
@@ -1189,6 +1198,8 @@ impl GossipAgent {
             #[cfg(feature = "compliance")]
             audit_sink,
         } = prepared;
+        // Before any listener runs, and at each start: a call for the last process is not this one's.
+        self.task_ctx.names.draw(self.task_ctx.hlc.decision_now_ms());
         if let Some(handle) = wal {
             let _ = self.task_ctx.wal.set(handle);
         }
@@ -1283,6 +1294,8 @@ impl GossipAgent {
             }
             // Identity-and-lifecycle I1: fold the client certificate records already in the store.
             super::client_cert::refresh(&self.task_ctx);
+            // The members removed, from the journal and the store, before the first connection.
+            super::standing::start(&self.task_ctx, &self.peer_writers, self.shutdown_tx.subscribe());
             // Watch for future identity publications from peers.
             self.start_identity_watcher();
             self.start_identity_maintenance();
@@ -1558,6 +1571,8 @@ impl GossipAgent {
                 if *srx.borrow() { return; }
                 // Already written by an advertisement, if one came first (#794's review, K2).
                 let _ = key;
+                // The name first: whoever chooses this node by its marker then knows which process a call is for.
+                super::gateway_caller::publish_process_name(&ctx);
                 super::gateway_caller::publish_caller_context_marker(&ctx);
                 // #802's review, M1: the marker now decides whether a gateway chooses this node at all, and any member
                 // can tombstone it. This node keeps its own promise visible: each tick re-asserts it (a no-op while the
@@ -1572,6 +1587,7 @@ impl GossipAgent {
                         _ = srx.wait_for(|v| *v) => return,
                         _ = ticker.tick() => {
                             super::gateway_caller::publish_caller_context_marker(&ctx);
+                            super::gateway_caller::publish_process_name(&ctx);
                         }
                     }
                 }
@@ -1679,6 +1695,8 @@ impl GossipAgent {
     fn start_gossip_loop(&self) {
         let ctx = super::tasks::GossipShardContext {
             self_id:         self.node_id.clone(),
+            names:           Arc::clone(&self.task_ctx.names),
+            seek_name:       { let ctx = Arc::clone(&self.task_ctx); Arc::new(move |peer: &crate::node_id::NodeId| mycelium_core::ops::seek_process(&ctx, peer)) },
             bootstrap_peers: Arc::clone(&self.bootstrap_peers),
             peer_writers:    Arc::clone(&self.peer_writers),
             pinned_peers:    Arc::clone(&self.pinned_peers),
@@ -1990,6 +2008,7 @@ impl GossipAgent {
                 }
                 super::renewal::round(&ctx);
                 super::ca_ended::republish(&ctx);
+                super::standing::republish(&ctx);
                 super::revocation::republish_own(&ctx, &ctx.identity_ledger);
                 super::revocation::refresh(&ctx);
                 super::revocation::retire_replaced(&ctx);

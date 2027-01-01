@@ -25,6 +25,7 @@
   ],
   "fleet_id": "<sha256>",
   "removed_members": [],
+  "standing": [],
   "node": "${NODE}",
   "listed_at_ms": "<ms>"
 }

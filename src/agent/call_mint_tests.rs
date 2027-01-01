@@ -381,6 +381,9 @@ async fn pair_with(gopts: Opts, provider_runtime: bool) -> (N, N, std::path::Pat
     // either order: this wait, missing, is what the -32021 sightings of this file were (before #802 the gateway sent
     // and was refused `provider_without_caller_context`).
     assert!(until(|| super::gateway_caller::gateway_sends_to(g.ctx(), p.a.node_id()), Duration::from_secs(20)).await, "the gateway holds the provider's marker");
+    // And the name of the provider's process: until then a call or a cancel goes straight only, and a cancel in one copy.
+    let names = |x: &N, n: &NodeId| mycelium_core::ops::known_process(x.ctx(), n).is_some();
+    assert!(until(|| names(&g, p.a.node_id()) && names(&p, g.a.node_id()), Duration::from_secs(20)).await, "the nodes learned the names of each other's process");
     (g, p, cert_dir)
 }
 

@@ -221,7 +221,9 @@ for await (const sig of agent.onSignal("render-job")) {
 #### `rpcCall(target, method, payload?, options?) → Promise<Buffer>`
 
 Blocking point-to-point RPC call. Throws an error named `TimeoutError` if no reply arrives — the
-gateway answers an expired deadline with 504 (0.2.1; before it, a plain `Error` naming the 504).
+gateway answers an expired deadline with 504 (0.2.1; before it, a plain `Error` naming the 504). <!-- history-ok: which SDK version answers so -->
+If the target
+restarted meanwhile it is a `CalleeRestartedError`, of the same name. Either way the call may have run.
 
 ```typescript
 const result = await agent.rpcCall("127.0.0.1:57001", "echo", Buffer.from("hello"), {

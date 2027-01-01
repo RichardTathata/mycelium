@@ -131,6 +131,12 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   they end or after. A running node takes the new file without a restart, and peers keep the certificate that ends last. A node that signs for
   itself keeps its certificate over restarts and renews it 60 days before its end. `/health`, `/stats`, the log and `doctor` say when a
   certificate is about to end.
+- **`mycelium authority`** (`deprecations.md` §290): an authority over a fleet makes its key offline, signs a member's removal or a policy
+  over who may provide a capability into a file that a person can read, and any member carries it in. Nodes list the key
+  (`membership_authorities`, `capability_authorities`). Guarantees `id.removal_authority` and `cap.provider_policy`.
+- **Breaking: a node's own key is no authority over the fleet** (§290), and a policy that no listed authority signed closes its
+  capability. `with_membership_authorities`, `offer_member_removal` and the `set_capability_authz` family are gone.
+- **A removal and a policy outlive a restart and a deletion from the shared store** (§290), at every node that has counted them.
 - **The fleet's CA can revoke a key** (§277): `mycelium tls revoke` on the CA's host, for a key its node cannot end itself, such as
   the one it signs with now, or a stolen one certified later. `mycelium identity carry <file>` (`POST /gateway/identity/carry`) hands
   the file to any member. It counts whatever the certificates' dates, and the CA certifies the key no more.
@@ -365,6 +371,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Certificates are issued with rcgen 0.14** (0.13.2 → 0.14.12, 2026-12-26). The upgrade moved no byte of a certificate; what
   3.0 changes in one is §268's.
 
+- **Breaking: a call to one node runs in one process of it, also over a restart** (2026-12-27, `deprecations.md` §297). A call that
+  leaves by relays names the process it is for, and another refuses it; the caller hears `CalleeRestarted`, unknown as a timeout is (`504
+  callee_restarted`; `CalleeRestartedError` in both SDKs). Before, about one relayed call in ten around a restart ran twice on `main`. Signals to a
+  group or to all name nobody and can still reach a restarted member twice. **Source breaks:** `Signal` literals, a full match on `BulkError`.
+
 ### Fixed
 
 - **A federated call that the partner does not know the end of is no longer recorded as failed** (#1226, `deprecations.md`
@@ -515,7 +526,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   try waits for other acquirers at most 1 s. A proposal that had adopted another's value is no longer told
   `AlreadyDecided`, "decided for your value", when that other value wins: it is `Superseded`. A lock acquire that gives up
   releases a lock decided for it meanwhile. An election that another member won waits up to 1 s for the decision's record and names the
-  winner; it is `Superseded` when the record has not come. `commit_award_linearizable` waits the same, then answers `AwardUnknown`. A seat claim (#1125) and an authorization policy (#1127) still count only for
+  winner; it is `Superseded` when the record has not come. `commit_award_linearizable` waits the same, then answers `AwardUnknown`. A seat claim (#1125) still counts only for
   votes this node counted. What a caller with a short deadline does: `deprecations.md` §278. Both SDKs now give the
   calls that wait on consensus 45 s, above the gateway's own bound of 38 s, unless the caller set a timeout.
 - **`mycelium test --faults`: the `revoke` class no longer passes a write nobody judged** (#1117). It sent a write signed by

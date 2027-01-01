@@ -241,8 +241,8 @@ pub enum ConsensusResult {
     /// **The two rest on different evidence.** In the first this node counted the votes. In the second it has its own
     /// acceptor's acceptance of the proposal, and one gossiped decision record that names it: that record carries no votes,
     /// is not signed, and could have been written by any member that heard the proposal. Where that difference matters, fence
-    /// on the token at the resource. `elect_leader` answers `Decided` only for votes it counted, and a seat claim and an
-    /// authorization policy take effect only for them.
+    /// on the token at the resource. `elect_leader` answers `Decided` only for votes it counted, and a seat claim takes effect
+    /// only for them.
     ///
     /// This says what the electorate decided, and nothing about **this node's disk**: the commit's local durability is
     /// on the receipt, [`cluster_propose_receipt`](crate::ConsensusHandle::cluster_propose_receipt) and its siblings
@@ -621,6 +621,10 @@ pub(crate) enum ConsensusMsg {
         /// SHA-256 over the exact value bytes this voter accepted.
         value_digest: [u8; 32],
         locality:     Option<LocalityPath>,
+        /// The process of the proposer that asked for it (`mycelium_core::process`; the proposal's
+        /// [`Signal::process`](crate::signal::Signal::process)), and the only one that counts it. A vote to a group's scope names nobody in its
+        /// header, so it says so here.
+        asked_by:     u64,
     },
     /// **Phase 1: ask before proposing.** A proposer asks the scope's acceptors to *promise*
     /// `ballot` and to report what they have already accepted, and proposes only once a quorum has
@@ -661,6 +665,8 @@ pub(crate) enum ConsensusMsg {
         /// Digest of the live committed **value** (not envelope) on this acceptor, if any — a digest, because the
         /// proposer only asks whether it is its own value, and a full value here would double the reply for a large slot.
         committed_digest:     Option<[u8; 32]>,
+        /// As in [`VoteForValue`](Self::VoteForValue): inside the signature, so that a relay cannot keep a promise for the proposer's next process.
+        asked_by:             u64,
     },
     /// Phase 2 with the decision envelope (`consensus_life::Envelope`) as the value.
     ProposeTerm {
@@ -794,6 +800,8 @@ pub(crate) enum ConsensusMsg {
         accepted_is_envelope: bool,
         committed_digest:     Option<[u8; 32]>,
         made_in:              MadeIn,
+        /// As in [`PrepareAckTerm`](Self::PrepareAckTerm).
+        asked_by:             u64,
     },
 }
 
@@ -1638,6 +1646,11 @@ impl ConsensusEngine {
         crate::agent::opacity::is_self_opaque(&self.task_ctx.kv_state, &self.task_ctx.node_id)
     }
 
+    /// To `proposer`, for the process of it that asked: the promise or the vote is no answer to its next one.
+    fn answer(&self, kind: &str, proposer: NodeId, process: u64, payload: Bytes) {
+        mycelium_core::ops::emit_answer(&self.task_ctx, Arc::from(kind), proposer, process, payload);
+    }
+
     fn emit(&self, kind: Arc<str>, scope: SignalScope, payload: Bytes) {
         emit_signal(&self.task_ctx, kind, scope, payload);
     }
@@ -2143,7 +2156,7 @@ impl ConsensusEngine {
             let mut cert: Option<Vec<Bytes>> = tag.as_ref().filter(|t| t.certified(&slot)).map(|_| {
                 let own = ConsensusMsg::VoteForValue {
                     slot: Arc::clone(&slot), ballot, voter: self.task_ctx.node_id.clone(),
-                    value_digest: value_digest(&value), locality: None,
+                    value_digest: value_digest(&value), locality: None, asked_by: self.task_ctx.names.mine(),
                 };
                 vec![self.sign_payload(encode_consensus_msg(&own))]
             });
@@ -3440,7 +3453,7 @@ impl ConsensusEngine {
     }
 
     /// **Which group may decide a slot** (round 2, finding 2c): a fleet-exclusive slot (`lock/`, `consistent/`,
-    /// `capauthz/`, a commitment award) only in the fleet's exclusive electorate, and a slot that names its
+    /// a commitment award) only in the fleet's exclusive electorate, and a slot that names its
     /// group (`leader/{g}`, `electorate/{g}/…`) only in that group — so two groups never decide one
     /// `consensus/committed/{slot}`. `Err` says why not.
     pub(crate) fn check_slot_family(&self, slot: &str, group: &str) -> Result<(), String> {
@@ -3502,7 +3515,7 @@ impl ConsensusEngine {
                 };
             }
             _ => {
-                // A cluster-scoped proposal for an exclusive slot — every family, `capauthz/` and commitment
+                // A cluster-scoped proposal for an exclusive slot — every family, commitment
                 // awards included (round 2, finding 2b) — while the fleet decides those in an electorate group,
                 // is not answered: a lagging or pre-P2 proposer cannot decide one across the cluster.
                 let exclusive = crate::agent::electorate::SAFETY_SLOT_FAMILIES.iter().any(|f| slot.starts_with(f))
@@ -3906,8 +3919,8 @@ impl ConsensusEngine {
                         let want = value_digest(&value);
                         let (s, b, voter) = match self.decode_verify(&sig) {
                             Some(ConsensusMsg::VoteForValue {
-                                slot: s, ballot: b, voter, value_digest: d, ..
-                            }) if d == want => (s, b, voter),
+                                slot: s, ballot: b, voter, value_digest: d, asked_by, ..
+                            }) if d == want && asked_by == self.task_ctx.names.mine() => (s, b, voter),
                             _ => continue 'collect,
                         };
                         if s != slot || b != ballot { continue 'collect; }
@@ -4078,13 +4091,13 @@ impl ConsensusEngine {
                         let ack = match self.decode_verify(&sig) {
                             Some(ConsensusMsg::PrepareAckTerm {
                                 slot: s, ballot: b, voter, accepted_ballot, accepted_digest,
-                                accepted, accepted_is_envelope, committed_digest,
-                            }) if tagged.is_none() => Some((s, b, voter, accepted_ballot, accepted_digest, accepted,
+                                accepted, accepted_is_envelope, committed_digest, asked_by,
+                            }) if tagged.is_none() && asked_by == self.task_ctx.names.mine() => Some((s, b, voter, accepted_ballot, accepted_digest, accepted,
                                 accepted_is_envelope, committed_digest, MadeIn::Unknown)),
                             Some(ConsensusMsg::PrepareAckTagged {
                                 slot: s, ballot: b, voter, accepted_ballot, accepted_digest,
-                                accepted, accepted_is_envelope, committed_digest, made_in,
-                            }) if tagged.is_some() => Some((s, b, voter, accepted_ballot, accepted_digest, accepted,
+                                accepted, accepted_is_envelope, committed_digest, made_in, asked_by,
+                            }) if tagged.is_some() && asked_by == self.task_ctx.names.mine() => Some((s, b, voter, accepted_ballot, accepted_digest, accepted,
                                 accepted_is_envelope, committed_digest, made_in)),
                             _ => None,
                         };
@@ -4440,8 +4453,8 @@ impl ConsensusEngine {
                     let want = value_digest(value);
                     let (s, b, voter, locality) = match self.decode_verify(&sig) {
                         Some(ConsensusMsg::VoteForValue {
-                            slot: s, ballot: b, voter, value_digest: d, locality,
-                        }) if d == want => (s, b, voter, locality),
+                            slot: s, ballot: b, voter, value_digest: d, locality, asked_by,
+                        }) if d == want && asked_by == self.task_ctx.names.mine() => (s, b, voter, locality),
                         _ => continue,
                     };
                     if s == *slot && b == ballot {
@@ -5840,7 +5853,7 @@ async fn test_hold_proposal(node: &NodeId, slot: &str) {
 /// the withheld answer is counted (`acceptor_answers_unrecorded`).
 #[cfg(feature = "consensus")]
 async fn answer_prepare(
-    ctx: &ConsensusEngine, slot: Arc<str>, ballot: u64, proposer: NodeId, gate: Option<Gate>, tagged: bool,
+    ctx: &ConsensusEngine, slot: Arc<str>, ballot: u64, (proposer, process): (NodeId, u64), gate: Option<Gate>, tagged: bool,
 ) {
     // A slot whose forgotten promise was detected is not answered until the next start (`acceptor_guard`).
     if crate::agent::acceptor_guard::withheld(&ctx.task_ctx, &slot) { return; }
@@ -5874,7 +5887,7 @@ async fn answer_prepare(
                     accepted_ballot, accepted_digest,
                     accepted_is_envelope: matches!(acc, Some((_, Accepted::Envelope(_)))),
                     accepted: acc.and_then(|(_, a)| a.value()),
-                    committed_digest, made_in,
+                    committed_digest, made_in, asked_by: process,
                 }
             } else {
                 ConsensusMsg::PrepareAckTerm {
@@ -5882,14 +5895,10 @@ async fn answer_prepare(
                     accepted_ballot, accepted_digest,
                     accepted_is_envelope: matches!(acc, Some((_, Accepted::Envelope(_)))),
                     accepted: acc.and_then(|(_, a)| a.value()),
-                    committed_digest,
+                    committed_digest, asked_by: process,
                 }
             };
-            ctx.emit(
-                Arc::from(consensus_kind::VOTE),
-                SignalScope::Individual(proposer),
-                ctx.sign_payload(encode_consensus_msg(&ack)),
-            );
+            ctx.answer(consensus_kind::VOTE, proposer, process, ctx.sign_payload(encode_consensus_msg(&ack)));
         }
         PrepareOutcome::Refused { promised, accepted } => {
             emit_refusal(ctx, &slot, promised, accepted, proposer, false);
@@ -6073,28 +6082,28 @@ pub(crate) async fn run_consensus_listener(
                 let (slot, ballot, value, proposer, gate) = match ctx.decode_verify(&sig) {
                     Some(ConsensusMsg::PrepareTerm { slot, ballot, proposer }) => {
                         match ctx.electorate_admits(&sig.scope, &slot, None, &proposer, None, None) {
-                            Ok(gate) => { ctx.warm_electorate_route(&sig.scope, &proposer); answer_prepare(&ctx, slot, ballot, proposer, gate, false).await },
+                            Ok(gate) => { ctx.warm_electorate_route(&sig.scope, &proposer); answer_prepare(&ctx, slot, ballot, (proposer, sig.process), gate, false).await },
                             Err(own) => refuse_stale(&ctx, slot, proposer, own),
                         }
                         continue;
                     }
                     Some(ConsensusMsg::PrepareIn { slot, ballot, proposer, epoch, electorate }) => {
                         match ctx.electorate_admits(&sig.scope, &slot, Some((epoch, electorate)), &proposer, None, None) {
-                            Ok(gate) => { ctx.warm_electorate_route(&sig.scope, &proposer); answer_prepare(&ctx, slot, ballot, proposer, gate, false).await },
+                            Ok(gate) => { ctx.warm_electorate_route(&sig.scope, &proposer); answer_prepare(&ctx, slot, ballot, (proposer, sig.process), gate, false).await },
                             Err(own) => refuse_stale(&ctx, slot, proposer, own),
                         }
                         continue;
                     }
                     Some(ConsensusMsg::CarryPrepare { slot, ballot, proposer, epoch, electorate, predecessor }) => {
                         match ctx.electorate_admits(&sig.scope, &slot, Some((epoch, electorate)), &proposer, None, Some(&predecessor)) {
-                            Ok(gate) => { ctx.warm_electorate_route(&sig.scope, &proposer); answer_prepare(&ctx, slot, ballot, proposer, gate, false).await },
+                            Ok(gate) => { ctx.warm_electorate_route(&sig.scope, &proposer); answer_prepare(&ctx, slot, ballot, (proposer, sig.process), gate, false).await },
                             Err(own) => refuse_stale(&ctx, slot, proposer, own),
                         }
                         continue;
                     }
                     Some(ConsensusMsg::CarryPrepareTagged { slot, ballot, proposer, epoch, electorate, predecessor }) => {
                         match ctx.electorate_admits(&sig.scope, &slot, Some((epoch, electorate)), &proposer, None, Some(&predecessor)) {
-                            Ok(gate) => { ctx.warm_electorate_route(&sig.scope, &proposer); answer_prepare(&ctx, slot, ballot, proposer, gate, true).await },
+                            Ok(gate) => { ctx.warm_electorate_route(&sig.scope, &proposer); answer_prepare(&ctx, slot, ballot, (proposer, sig.process), gate, true).await },
                             Err(own) => refuse_stale(&ctx, slot, proposer, own),
                         }
                         continue;
@@ -6196,14 +6205,15 @@ pub(crate) async fn run_consensus_listener(
                         voter:        ctx.task_ctx.node_id.clone(),
                         value_digest: value_digest(&value),
                         locality:     ctx.self_locality.clone(),
+                        asked_by:     sig.process,
                     };
                     // **Where the vote goes**: [`ConsensusEngine::phase2_vote_scope`], the one place it is chosen
                     // (#874; design note §9).
-                    ctx.emit(
-                        Arc::from(consensus_kind::VOTE),
-                        ctx.phase2_vote_scope(&sig.scope, &proposer),
-                        ctx.sign_payload(encode_consensus_msg(&bound)),
-                    );
+                    let vote = ctx.sign_payload(encode_consensus_msg(&bound));
+                    match ctx.phase2_vote_scope(&sig.scope, &proposer) {
+                        SignalScope::Individual(proposer) => ctx.answer(consensus_kind::VOTE, proposer, sig.process, vote),
+                        scope => ctx.emit(Arc::from(consensus_kind::VOTE), scope, vote),
+                    }
                 }
             }
             Some(sig) = rx_commit.recv() => {
@@ -6580,7 +6590,7 @@ mod consensus_msg_auth_tests {
 
         let vote_for_a = ConsensusMsg::VoteForValue {
             slot: Arc::clone(&slot), ballot: 1, voter: voter.clone(),
-            value_digest: value_digest(&v_a), locality: None,
+            value_digest: value_digest(&v_a), locality: None, asked_by: 1,
         };
 
         // The collector's predicate, stated once: a vote counts for `value` only when its digest
@@ -6614,7 +6624,7 @@ mod consensus_msg_auth_tests {
         let permanent = decision(crate::consensus_life::Term::Permanent);
         let tagged = |accepted_ballot, accepted_digest, accepted_is_envelope, made_in| M::PrepareAckTagged {
             slot: slot(), ballot: 5, voter: voter.clone(), accepted_ballot, accepted_digest, accepted: None,
-            accepted_is_envelope, committed_digest: None, made_in,
+            accepted_is_envelope, committed_digest: None, made_in, asked_by: 0x1122334455667788,
         };
         let entry = ManifestEntry {
             slot: slot(), tagged: false, promised: 6, promised_to: Some(77), accepted_ballot: 5, accepted_digest: Some(d1),
@@ -6623,11 +6633,11 @@ mod consensus_msg_auth_tests {
         let sent = [
             M::Nack { slot: slot(), seen_ballot: 9 },
             M::VoteForValue { slot: slot(), ballot: 5, voter: voter.clone(), value_digest: d1,
-                locality: Some(LocalityPath { segments: vec![Arc::from("eu"), Arc::from("eu-1")] }) },
-            M::VoteForValue { slot: slot(), ballot: 5, voter: voter.clone(), value_digest: d1, locality: None },
+                locality: Some(LocalityPath { segments: vec![Arc::from("eu"), Arc::from("eu-1")] }), asked_by: 0x1122334455667788 },
+            M::VoteForValue { slot: slot(), ballot: 5, voter: voter.clone(), value_digest: d1, locality: None, asked_by: 0 },
             M::PrepareTerm { slot: slot(), ballot: 5, proposer: proposer.clone() },
             M::PrepareAckTerm { slot: slot(), ballot: 5, voter: voter.clone(), accepted_ballot: 4, accepted_digest: Some(d1),
-                accepted: Some(v.clone()), accepted_is_envelope: true, committed_digest: Some(d2) },
+                accepted: Some(v.clone()), accepted_is_envelope: true, committed_digest: Some(d2), asked_by: 0x1122334455667788 },
             M::ProposeTerm { slot: slot(), ballot: 5, envelope: v.clone(), proposer: proposer.clone() },
             M::PromiseTerm { slot: slot(), seen_ballot: 9, accepted_ballot: 4, accepted: Some(v.clone()), accepted_is_envelope: false },
             M::CommitTerm { slot: slot(), ballot: 5, envelope: v.clone() },
@@ -6841,7 +6851,7 @@ mod consensus_msg_auth_tests {
         let b = id(2);
         let msg = ConsensusMsg::VoteForValue {
             slot: Arc::from("s"), ballot: 1, voter: b.clone(),
-            value_digest: value_digest(&Bytes::from_static(b"v")), locality: None,
+            value_digest: value_digest(&Bytes::from_static(b"v")), locality: None, asked_by: 0x1122334455667788,
         };
         assert!(signer_authorized(&msg, &b), "signed by its own voter");
         assert!(!signer_authorized(&msg, &a), "one key must not sign another node's bound vote");
@@ -6856,7 +6866,7 @@ mod consensus_msg_auth_tests {
         // (signed by `a`, claiming voter `b`) is rejected, which is what killed the forged-quorum
         // vector (one key signing N distinct voters).
         let vote = ConsensusMsg::VoteForValue {
-            slot: "s".into(), ballot: 1, voter: b.clone(), value_digest: [0; 32], locality: None,
+            slot: "s".into(), ballot: 1, voter: b.clone(), value_digest: [0; 32], locality: None, asked_by: 0x1122334455667788,
         };
         assert!(signer_authorized(&vote, &b), "a node may vote as itself");
         assert!(!signer_authorized(&vote, &a), "a node may NOT vote as another identity");
@@ -6911,6 +6921,32 @@ mod consensus_msg_auth_tests {
         let b = round(200, &[4, 2, 3], 2, &v2);
         assert_eq!(a.as_ref(), Some(&v1), "A's quorum chose v1");
         assert_eq!(b.as_ref(), Some(&v1), "B's intersecting quorum must choose v1, not v2");
+    }
+
+    /// **A promise to a proposer's last process cannot change a decision, if the node keeps its acceptor's record** (`[persistence]`): the
+    /// record of the proposer's own acceptance, on disk before its proposal leaves, speaks against it. Without the record it can, so a
+    /// promise and a vote count only for the process that asked (`VoteForValue::asked_by`, and the frame's name for a promise).
+    ///
+    /// P's process asks at ballot 1; acceptors 1 and 2 promise, having accepted nothing, and those two promises are late. On others P proposes `v1`,
+    /// which P, 1 and 2 accept: it is chosen. P restarts and asks again at ballot 1 for `v2`, and hears the two late promises.
+    #[test]
+    fn a_late_promise_to_a_proposers_next_process_is_answered_by_its_own_record() {
+        const P: u64 = 100;
+        let slot: Arc<str> = Arc::from("leader/g");
+        let (v1, v2) = (Bytes::from_static(b"v1"), Bytes::from_static(b"v2"));
+        let acceptors: Vec<AcceptorMemory> = (0..5).map(|_| AcceptorMemory::new()).collect();
+        for a in &acceptors[..3] { assert!(matches!(prepare_slot(a, &slot, 1, P, 0), PrepareOutcome::Promised(None))); }
+        for a in &acceptors[..3] { assert!(claim_vote(a, &slot, 1, &v1, P, 0)); }
+
+        // The next process of P: what it reports of itself, and nothing from the two late promises.
+        let next = |own: &AcceptorMemory| match prepare_slot(own, &slot, 1, P, 0) {
+            PrepareOutcome::Promised(acc) => acc.map(|(b, a)| (b, a.digest(), a.value())).into_iter().collect::<Vec<_>>(),
+            PrepareOutcome::Refused { .. } => panic!("the ballot was promised to P"),
+        };
+        assert_eq!(choose_after_prepare(&v2, &next(&acceptors[0])), Phase1Choice::Adopt(1, v1), "its record holds v1");
+        // With no record it would propose a second value at the ballot v1 was chosen at.
+        assert_eq!(choose_after_prepare(&v2, &next(&AcceptorMemory::new())), Phase1Choice::Keep);
+        assert!(claim_vote(&acceptors[3], &slot, 1, &v2, P, 0), "TWO: another acceptor takes it");
     }
 
     /// **A promise binds the acceptor.** After promising ballot 5 to P it refuses any lower
@@ -7177,6 +7213,7 @@ mod consensus_msg_auth_tests {
             slot: Arc::from("work/x"), ballot: 3, voter: NodeId::new("127.0.0.1", 1).unwrap(), accepted_ballot: 1,
             accepted_digest: Some(value_digest(&v1)), accepted: Some(v1.clone()), accepted_is_envelope: true,
             committed_digest: None, made_in: old.clone(),
+            asked_by: 1,
         };
         match decode_consensus_msg(&encode_consensus_msg(&ack)) {
             Some(ConsensusMsg::PrepareAckTagged { ballot: 3, accepted_ballot: 1, made_in, .. }) => assert_eq!(made_in, old),
@@ -7394,6 +7431,7 @@ mod consensus_msg_auth_tests {
         let ack = ConsensusMsg::PrepareAckTerm {
             slot: "s".into(), ballot: 1, voter: b.clone(), accepted_ballot: 0,
             accepted_digest: None, accepted: None, accepted_is_envelope: false, committed_digest: None,
+            asked_by: 1,
         };
         assert!(signer_authorized(&ack, &b));
         assert!(!signer_authorized(&ack, &a), "one key must not promise for another node");

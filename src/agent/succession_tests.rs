@@ -1315,6 +1315,51 @@ async fn a_change_of_roots_checks_no_endorsement_again() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// **A key that ended stays ended when the CA behind its revocation is trusted no more.** Neither certificate in the record proves
+/// anything then, so it would not count if it came now; what this node has counted stands.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_key_stays_ended_after_the_ca_behind_its_revocation_is_gone() {
+    let base = fresh_dir("ended-stays");
+    let (ctx, t, ia, [(ca1, _), (ca2, der2)], _) = quiet_node_with_members(&base, 0).await;
+    let n = NodeId::new("10.0.0.9", 7000).unwrap();
+    let key = |seed: u8| ed25519_dalek::SigningKey::from_bytes(&[seed; 32]);
+    let ended = key(1).verifying_key().to_bytes();
+    let old = crate::test_util::certified(&ca1, &n, ended);
+    std::thread::sleep(Duration::from_millis(5));
+    let next = crate::test_util::certified(&ca1, &n, key(2).verifying_key().to_bytes());
+    let (path, bytes) = crate::test_util::revocation_by(&n, t.fleet(), (&crate::test_util::secret_pair(&key(2)), &next), (ended, &old), crate::RevocationKind::Stolen, 1);
+    put(&ctx, &path, &bytes);
+    refold(&ctx);
+    let before = ctx.key_standing.end_of(&n, &ended).is_some();
+    let own2 = crate::test_util::certified_again(&ca2, &ia, &t);
+    t.activate(t.reroot_material(own2, vec![der2]).unwrap()).unwrap();
+    refold(&ctx);
+    let after = ctx.key_standing.end_of(&n, &ended).is_some();
+    let _ = std::fs::remove_dir_all(&base);
+    assert!(before, "setup: counted");
+    assert!(after, "BACK: the ended key, with the CA that certified both");
+}
+
+/// **A kept key is judged again though its record is gone from the store.** A member's certificate record is deleted there, which takes
+/// no trust away; then its CA is trusted no more, and that does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_kept_key_without_a_record_is_judged_again_when_the_roots_change() {
+    let base = fresh_dir("kept-alone");
+    let (ctx, t, ia, [_, (ca2, der2)], members) = quiet_node_with_members(&base, 1).await;
+    let (n, key, _) = &members[0];
+    refold(&ctx);
+    let _ = mycelium_core::ops::kv_delete(&ctx, Arc::from(revocation::cert_record_key(n, key).as_str()));
+    refold(&ctx);
+    let kept = ctx.trusted_keys(n).len();
+    let own2 = crate::test_util::certified_again(&ca2, &ia, &t);
+    t.activate(t.reroot_material(own2, vec![der2]).unwrap()).unwrap();
+    refold(&ctx);
+    let after = ctx.trusted_keys(n).len();
+    let _ = std::fs::remove_dir_all(&base);
+    assert_eq!(kept, 1, "a deletion takes no trust away");
+    assert_eq!(after, 0, "TRUSTED: a key whose CA is trusted no more, because its record is gone");
+}
+
 /// **Nor a revocation.** What a node's key signed is known for good, whether it holds or not; the certificates beside it are judged
 /// again and their endorsements are not. A record that no CA here signed is tried again only when the CA keys changed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

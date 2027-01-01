@@ -932,6 +932,90 @@ mod identity {
         assert_eq!(refused.status.code(), Some(1));
         assert!(err(&refused).contains("Replace it first"), "{}", err(&refused));
     }
+    /// **An authority, from its key to a member removed**: made and used offline, listed at a node, its file read by a person, carried
+    /// in by any member, and its key replaced from the list of what it signed. A node takes no file whose text was changed.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_authority_works_offline_and_its_files_are_carried_in() {
+        let dir = std::env::temp_dir().join(format!("mycelium-cli-authority-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let at = |name: &str| dir.join(name).display().to_string();
+        let run = async |args: &[&str]| {
+            let all: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+            tokio::task::spawn_blocking(move || mycelium().args(&all).output().unwrap()).await.unwrap()
+        };
+        let err = |o: &Output| String::from_utf8_lossy(&o.stderr).into_owned();
+        let json = |o: &Output| -> Value { serde_json::from_str(&stdout(o)).unwrap_or_else(|e| panic!("{e}: {}", err(o))) };
+        let (ca, ops) = (at("ca"), at("ops"));
+        assert!(run(&["tls", "ca", "--out", &ca]).await.status.success());
+        let ca_pem = at("ca/ca-cert.pem");
+        let made = json(&run(&["authority", "keygen", "--ca", &ca_pem, "--out", &ops, "--format", "json"]).await);
+        let line = made["authority"].as_str().unwrap().to_string();
+        let again = run(&["authority", "keygen", "--ca", &ca_pem, "--out", &ops]).await;
+
+        let (port, http) = (alloc_port(), alloc_port());
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = port;
+        cfg.http_port = Some(http);
+        cfg.gateway_auth_token = Some("s3cret".into());
+        let mut tls = TlsConfig::default();
+        tls.auto_cert_dir = dir.join("ca");
+        cfg.tls = Some(tls);
+        cfg.membership_authorities = vec![line.clone()];
+        cfg.capability_authorities = vec![line.clone()];
+        let agent = GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg);
+        agent.start().await.expect("starts");
+        let base = format!("http://127.0.0.1:{http}");
+        let gateway = ["--gateway", base.as_str(), "--token", "s3cret", "--format", "json"];
+
+        let (key, removal, policy) = ("07".repeat(32), at("remove.txt"), at("policy.txt"));
+        let remove = ["authority", "remove-member", "--authority", &ops, "--node", "10.0.0.9:7000", "--key", &key, "--reason", "its disk was sold", "--out", &removal];
+        let plain = run(&remove).await;
+        let over = run(&remove).await;
+        let removed_json = at("remove-2.txt");
+        let as_json = json(&run(&["authority", "remove-member", "--authority", &ops, "--node", "10.0.0.8:7000", "--key", &key, "--reason", "its disk was sold", "--out", &removed_json, "--format", "json"]).await);
+        let neither = run(&["authority", "capability-policy", "--authority", &ops, "--capability", "grid/forecast", "--reason", "agreed", "--out", &policy]).await;
+        let set = json(&run(&["authority", "capability-policy", "--authority", &ops, "--capability", "grid/forecast", "--role", "forecaster", "--reason", "agreed", "--out", &policy, "--format", "json"]).await);
+        let nobody_yet = agent.removed_members();
+        let shown = run(&["authority", "show", &removal]).await;
+        let text = std::fs::read_to_string(&removal).unwrap();
+        let forged = at("forged.txt");
+        std::fs::write(&forged, text.replacen("10.0.0.9", "10.0.0.7", 1)).unwrap();
+        let refused = [run(&["authority", "show", &forged]).await, run(&[&["authority", "carry", &forged], &gateway[..]].concat()).await];
+        let carried = json(&run(&[&["authority", "carry", &removal], &gateway[..]].concat()).await);
+        let policy_in = run(&[&["authority", "carry", &policy], &gateway[..]].concat()).await;
+        let removed = agent.removed_members();
+        let in_force = json(&run(&[&["identity", "revocations"], &gateway[..]].concat()).await);
+        // Another authority, which no node lists yet.
+        let (next, out) = (at("next"), at("again"));
+        run(&["authority", "keygen", "--ca", &ca_pem, "--out", &next]).await;
+        let signed_again = json(&run(&["authority", "sign-again", "--authority", &next, "--from", &ops, "--out", &out, "--format", "json"]).await);
+        let first = signed_again["records"][0]["file"].as_str().unwrap().to_string();
+        let unlisted = run(&[&["authority", "carry", &first], &gateway[..]].concat()).await;
+        agent.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let vars: Vars<'_> = &[("OUT", dir.to_str().unwrap()), ("BY", &line), ("FLEET", made["fleet_id"].as_str().unwrap()), ("KEY", &key), ("NEXT", signed_again["authority"].as_str().unwrap())];
+        assert!(again.status.code() == Some(2) && err(&again).contains("exists"), "OVERWRITTEN: an authority's key: {}", err(&again));
+        assert_golden("authority-keygen.json", &made, vars);
+        assert_golden("authority-remove-member.json", &as_json, vars);
+        assert_golden("authority-capability-policy.json", &set, vars);
+        assert_golden("authority-carry.json", &carried, vars);
+        assert_golden("authority-sign-again.json", &signed_again, vars);
+        assert!(plain.status.success() && err(&plain).contains("cannot be undone") && stdout(&plain).contains("NOT IN FORCE YET") && stdout(&plain).contains("10.0.0.9:7000 is removed"), "{plain:?}");
+        assert!(over.status.code() == Some(2) && err(&over).contains("exists"), "never written over: {}", err(&over));
+        assert!(neither.status.code() == Some(2) && err(&neither).contains("--open"), "{}", err(&neither));
+        assert!(nobody_yet.is_empty(), "NOT CARRIED: and already in force");
+        assert!(shown.status.success() && stdout(&shown).contains("This cannot be undone"), "{}", stdout(&shown));
+        for r in &refused {
+            assert!(r.status.code() == Some(2) && err(r).contains("not what the signed record below it says"), "{}", err(r));
+        }
+        assert!(policy_in.status.success(), "{}", err(&policy_in));
+        assert_eq!(removed, ["10.0.0.9:7000".parse::<NodeId>().unwrap()]);
+        let by: Vec<_> = in_force["standing"].as_array().unwrap().iter().map(|r| (r["says"].as_str().unwrap(), r["authority"].as_str().unwrap())).collect();
+        assert_eq!(by, [("capability_policy", line.as_str()), ("member_removed", line.as_str())], "each with the key it rests on");
+        assert!(unlisted.status.code() == Some(2) && err(&unlisted).contains("422") && err(&unlisted).contains("does not list"), "{}", err(&unlisted));
+    }
     /// The CA's own revocation, from its directory into the fleet: `tls revoke` writes a file and changes nothing at the node,
     /// `identity carry` puts it in force, and `identity revocations` lists it as the CA's.
     #[tokio::test(flavor = "multi_thread")]

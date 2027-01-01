@@ -94,6 +94,11 @@ pub struct Signal {
     pub sender:  NodeId,
     /// Random u64 used for network-level deduplication.
     pub nonce:   u64,
+    /// The name of the process that emitted it ([`process`](crate::process)): an answer names it, so that the emitter's next process
+    /// does not take it for its own. 0 if it had none.
+    pub process: u64,
+    /// The process of this node it named, or 0: it came by the straight road, for whoever is there.
+    pub named:   u64,
 }
 
 /// If `key` is a group-membership key belonging to `node_id_str`, returns the group name.
@@ -1808,11 +1813,14 @@ pub mod kv_ns {
     /// it is a pre-item-7 provider that would run the call as the gateway node, and the call is
     /// refused instead. Self-owned (`sys/` tripwire), never written for another node.
     pub const CALLER_CONTEXT: &str = "sys/caller-context/";
+    /// The name of a node's process ([`process`](crate::process)). Key: `sys/process/{node}`, value: 16 hexadecimal digits and the time of its
+    /// start; under `[tls]` signed by the node (`identity/process`), and read as absent if it is not. A wrong one costs a relayed call its answer and
+    /// never runs one twice.
+    pub const PROCESS: &str = "sys/process/";
 
-    /// Member removals (closure plan C5). Key: `sys/membership/removed/{node}`, value: the
-    /// operator-signed `SignedMemberRemoval` as JSON. Written by the node that accepted it, so the
-    /// removal spreads by gossip as well as by direct offer; every reader verifies it before
-    /// applying it, so a forged entry does nothing.
+    /// Members removed. Key: `sys/membership/removed/{node}/{digest of the record}`, value: the
+    /// [`StandingRecord`](crate::tls::standing::StandingRecord) an authority signed. Written by the node it was handed
+    /// to, and again by any that has counted it and finds it gone; a reader counts one only under a key on its own list.
     pub const MEMBERSHIP_REMOVED: &str = "sys/membership/removed/";
 
     /// Persistent quorum evidence namespace (library-internal — do not write from application code).
@@ -2021,7 +2029,7 @@ mod reorder_tests {
             scope:   crate::signal::SignalScope::Cluster,
             payload: Bytes::new(),
             sender:  sender.clone(),
-            nonce,
+            nonce, process: 0, named: 0
         }
     }
 
@@ -2160,7 +2168,7 @@ mod bound_tests {
     fn sig(kind: &str, sender: NodeId) -> Signal {
         Signal {
             kind: Arc::from(kind), scope: SignalScope::Cluster,
-            payload: Bytes::from_static(b"x"), sender, nonce: 0,
+            payload: Bytes::from_static(b"x"), sender, nonce: 0, process: 0, named: 0
         }
     }
 

@@ -34,7 +34,7 @@ impl GossipAgent {
     /// Includes this node itself, with its current key, even before its own `sys/identity` write has
     /// cycled back through the watcher.
     pub fn knowledge_member_keys(&self) -> HashMap<NodeId, MemberKeys> {
-        keys_of(&self.task_ctx, Past::AndEndedCertificates)
+        member_keys_of(&self.task_ctx)
     }
     /// Sign `record` with this node's identity key — **only if the record is issued by this node**
     /// ([`IssuerId::for_node`] of this node's id).
@@ -95,25 +95,14 @@ impl GossipAgent {
 /// verifies one, so a routine rotation takes none of them back; `retired` says until when, which the knowledge layer holds a record's
 /// date against. One it called stolen does not.
 pub(crate) fn member_keys_of(ctx: &super::TaskCtx) -> HashMap<NodeId, MemberKeys> {
-    keys_of(ctx, Past::Keys)
+    keys_of(ctx, true)
 }
 
 /// The same for what takes effect **now** — a mandate, a grant, a possession proof, a revocation checkpoint — where a retired
 /// key is refused as a stolen one is: whoever kept a copy of it could sign one.
 #[cfg(feature = "gateway")]
 pub(crate) fn live_member_keys_of(ctx: &super::TaskCtx) -> HashMap<NodeId, MemberKeys> {
-    keys_of(ctx, Past::No)
-}
-
-/// Which keys count besides those a member has now.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Past {
-    #[cfg(feature = "gateway")]
-    No,
-    /// Those it replaced, while their certificates last.
-    Keys,
-    /// Those, and every key whose certificate has ended. For a reader that holds a record's date against the end.
-    AndEndedCertificates,
+    keys_of(ctx, false)
 }
 
 /// The keys whose certificate has ended, by member, with the end.
@@ -126,9 +115,9 @@ fn ended_certificates(ctx: &super::TaskCtx) -> HashMap<NodeId, HashMap<[u8; 32],
     rows.nodes().map(|node| (node.clone(), ended(node))).filter(|(_, keys)| !keys.is_empty()).collect()
 }
 
-fn keys_of(ctx: &super::TaskCtx, which: Past) -> HashMap<NodeId, MemberKeys> {
-    let past = which == Past::Keys || which == Past::AndEndedCertificates;
-    let ended_of = if which == Past::AndEndedCertificates { ended_certificates(ctx) } else { HashMap::new() };
+/// `past`: also the keys a member replaced, and those whose certificate has ended, for a reader that holds a record's date against the end.
+fn keys_of(ctx: &super::TaskCtx, past: bool) -> HashMap<NodeId, MemberKeys> {
+    let ended_of = if past { ended_certificates(ctx) } else { HashMap::new() };
     let mut out: HashMap<NodeId, MemberKeys> = HashMap::new();
     for (node, keys) in ctx.peer_keys.pin().iter() {
         let entry = out.entry(node.clone()).or_default();

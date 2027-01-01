@@ -4841,6 +4841,8 @@ pub mod issue_list;
 #[cfg(feature = "tls")]
 pub mod ca_revocation;
 #[cfg(feature = "tls")]
+pub mod standing;
+#[cfg(feature = "tls")]
 pub mod node_record;
 #[cfg(feature = "tls")]
 pub use node_record::{NodeRecord, NodeRecordError};
