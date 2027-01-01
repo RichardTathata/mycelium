@@ -432,8 +432,8 @@ pub(super) async fn llm_stream_event(
             let data = serde_json::json!({"type":"done","output":output}).to_string();
             Event::default().data(data)
         }
-        Err(GatewayDispatchError::Rpc(_)) => {
-            let data = serde_json::json!({"type":"error","error":"timeout"}).to_string();
+        Err(e @ GatewayDispatchError::Rpc(_)) => {
+            let data = serde_json::json!({"type":"error","error":e.reason()}).to_string();
             Event::default().data(data)
         }
         Err(e) => {

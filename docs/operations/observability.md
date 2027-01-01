@@ -48,10 +48,14 @@ curl -s http://node:8080/stats | jq
   peer that stops reading.
 - `individual_frames_dropped` — copies of requests, replies and votes this node dropped, by door: `no_route`,
   `relay_no_route`, `shard_full`, `writer_full`, `backoff`, `dial_failed`, `writer_stopped`, `fate_unknown`, `hops_spent`,
-  `oversize`, `rate_limited`, `relay_late`, `left_to_relays`. Read it first when a call times out: the sender sees only the timeout, and nothing re-sends
+  `oversize`, `rate_limited`, `unnamed`, `left_to_relays`, `question`. Read it first when a call times out: the sender sees only the timeout, and nothing re-sends
   the frame. It counts copies, and a frame that flooded may have arrived by another. Each door also logs a warning, at most
   one every ten seconds, with the number since the last. A frame lost at its target is counted there: `rate_limited` here,
   or `signal_handler_drops` when the handler's queue was full.
+- `process_names` — calls that name a process ([service calls](../features/service-calls.md)): `refused`, here, for another process of this node;
+  `turned_away`, this node's calls that a peer refused so, each answered `callee_restarted`; `asked`, questions sent for a name this node did not
+  know; `records_refused`, records of a name that their node had not signed (`[tls]`), read as absent. All stand still in a fleet where
+  nothing restarts; `records_refused` that rises steadily is a member that writes another's record.
 - `connections_closed_by_peer` — connections the peer closed under this node's writers. What was written just before may not
   have been read; this node cannot tell, so no frame is counted lost. A few when a peer restarts is expected.
 - `outbound_self_connects_refused` — dials to a down peer on this host that connected to themselves (Linux, TCP
