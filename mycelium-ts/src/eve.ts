@@ -56,23 +56,23 @@ export interface EveSlot {
  * this table and a test checks the two agree (`tests/eve.test.ts`).
  */
 export const EVE_SLOTS: readonly EveSlot[] = [
-  { slot: "agent.ts", status: "loaded", onTheFleet: "the unit; its `model` is read and not routed, because the fleet routes inference through its own router (row R); any other key is refused by name" },
+  { slot: "agent.ts", status: "loaded", onTheFleet: "the unit; its `model` is read and not routed, because the fleet routes inference through its own router; any other key is refused by name" },
   { slot: "instructions.md", status: "loaded", onTheFleet: "a prompt skill `<agent>/instructions`, the text as its system prompt" },
   { slot: "instructions.ts", status: "not built", onTheFleet: "a module-backed instructions source; the Markdown form is the one loaded" },
   { slot: "instructions/", status: "not built", onTheFleet: "a directory of instruction fragments; the single Markdown file is the one loaded" },
-  { slot: "instrumentation/", status: "not built", onTheFleet: "Eve's telemetry providers; the fleet's records are its own (X4)" },
+  { slot: "instrumentation/", status: "not built", onTheFleet: "Eve's telemetry providers; the fleet's records are its own" },
   { slot: "channels/", status: "not built", onTheFleet: "maps to the gateway and the A2A door, by hand; this loader does not translate a channel (Slack does not map)" },
-  { slot: "connections/", status: "not built", onTheFleet: "maps to tool discovery (guide 06), by hand; this loader does not translate a connection" },
+  { slot: "connections/", status: "not built", onTheFleet: "maps to tool discovery, by hand; this loader does not translate a connection" },
   { slot: "extensions/", status: "not built", onTheFleet: "mounted packages; the loader reads only the agent's own files" },
   { slot: "hooks/", status: "does not map", onTheFleet: "lifecycle and stream-event subscribers; the fleet has nothing they could subscribe to" },
   { slot: "skills/", status: "loaded", onTheFleet: "each flat `skills/<name>.md` a prompt skill `<agent>/<name>`; a module-backed or packaged skill is refused by name" },
   { slot: "lib/", status: "loaded", onTheFleet: "nothing declared: helper code the tools import, as in Eve" },
   { slot: "memory.ts", status: "not built", onTheFleet: "cross-session memory; the fleet's KV could hold it, and this loader does not translate it" },
   { slot: "memory/", status: "not built", onTheFleet: "cross-session memory; the fleet's KV could hold it, and this loader does not translate it" },
-  { slot: "sandbox.ts", status: "does not map", onTheFleet: "the Vercel Sandbox API has no counterpart; confined activations (row M) are a stem's, not a tool's" },
-  { slot: "sandbox/", status: "does not map", onTheFleet: "the Vercel Sandbox API has no counterpart; confined activations (row M) are a stem's, not a tool's" },
-  { slot: "tools/", status: "loaded", onTheFleet: "each `defineTool` module an MCP tool, its schema the tool's, served for a node to bridge; a workflow tool (`task`, `serve`) does not map, and a tool with `approval` is refused — declare a `[[rule]]` with `requires_grant` (X3) instead" },
-  { slot: "schedules/", status: "loaded", onTheFleet: "each `schedules/<name>.md` (frontmatter `cron`, the body its prompt) or `<name>.ts` (`defineSchedule`) a `[[schedule]]` run through the gateway (Y12), when its cron is a period and a phase in UTC; any other cron, a nested schedule or a `.ts` key besides `cron`, `markdown` and `run` is refused by name" },
+  { slot: "sandbox.ts", status: "does not map", onTheFleet: "the Vercel Sandbox API has no counterpart; a confined command is a host's, not a tool's" },
+  { slot: "sandbox/", status: "does not map", onTheFleet: "the Vercel Sandbox API has no counterpart; a confined command is a host's, not a tool's" },
+  { slot: "tools/", status: "loaded", onTheFleet: "each `defineTool` module an MCP tool, its schema the tool's, served for a node to bridge; a workflow tool (`task`, `serve`) does not map, and a tool with `approval` is refused — declare a `[[rule]]` with `requires_grant` instead" },
+  { slot: "schedules/", status: "loaded", onTheFleet: "each `schedules/<name>.md` (frontmatter `cron`, the body its prompt) or `<name>.ts` (`defineSchedule`) a `[[schedule]]` run through the gateway, when its cron is a period and a phase in UTC; any other cron, a nested schedule or a `.ts` key besides `cron`, `markdown` and `run` is refused by name" },
   { slot: "subagents/", status: "not built", onTheFleet: "maps differently: another unit found by capability, discovery rather than a parent calling a child; this loader does not translate one" },
 ];
 
@@ -418,7 +418,7 @@ function toolRefusal(name: string, def: unknown): string | null {
   if (d.kind === "eve:dynamic") return "`defineDynamic` resolves per session; not built";
   if (d[WORKFLOW_TOOL_BRAND] === true || "task" in d || "serve" in d) return "a workflow tool (Workflow hooks) does not map";
   if ("approval" in d || "approvalKey" in d) {
-    return "an Eve approval policy is not carried; declare a `[[rule]]` with `requires_grant` for the tool (X3)";
+    return "an Eve approval policy is not carried; declare a `[[rule]]` with `requires_grant` for the tool";
   }
   const extra = Object.keys(d).filter((k) => !TOOL_FIELDS.has(k));
   if (extra.length > 0) {

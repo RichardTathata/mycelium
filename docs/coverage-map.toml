@@ -12,9 +12,9 @@
 "CONTRIBUTING.md" = { state = "old", fate = "kept" }
 "README.md" = { state = "old", fate = "kept", off_site = "the repository's own front page; the site has docs/index.md" }
 "SECURITY.md" = { state = "old", fate = "kept" }
-"deploy/confined-fleet/README.md" = { state = "old", fate = "kept" }
-"deploy/kubernetes/README.md" = { state = "old", fate = "kept" }
-"deploy/terraform/README.md" = { state = "old", fate = "kept" }
+"deploy/confined-fleet/README.md" = { state = "refreshed", fate = "kept" }
+"deploy/kubernetes/README.md" = { state = "refreshed", fate = "kept" }
+"deploy/terraform/README.md" = { state = "refreshed", fate = "kept" }
 "docs/README.md" = { state = "refreshed", fate = "kept" }
 "docs/audit/README.md" = { state = "refreshed", fate = "new" }
 "docs/audit/decisions-and-evidence.md" = { state = "refreshed", fate = "new" }
@@ -194,7 +194,7 @@
 "docs/guide/24-commitments.md" = { state = "old", fate = "merged", into = ["docs/develop/coordinating-work.md"] }
 "docs/guide/README.md" = { state = "refreshed", fate = "merged", into = ["docs/develop/README.md", "docs/journey/README.md"] }
 "docs/guide/agentic-control-plane.md" = { state = "refreshed", fate = "merged", into = ["docs/develop/one-picture.md"] }
-"docs/guide/building-on-mycelium.md" = { state = "old", fate = "kept" }
+"docs/guide/building-on-mycelium.md" = { state = "refreshed", fate = "kept" }
 "docs/guide/cookbook.md" = { state = "refreshed", fate = "merged", into = ["docs/develop/building-on-it.md"] }
 "docs/guide/error-handling.md" = { state = "refreshed", fate = "merged", into = ["docs/develop/building-on-it.md"] }
 "docs/guide/faq.md" = { state = "refreshed", fate = "kept" }
@@ -270,53 +270,53 @@
 "docs/sovereignty.md" = { state = "old", fate = "kept" }
 "docs/start-here.md" = { state = "refreshed", fate = "new" }
 "docs/threat-model.md" = { state = "old", fate = "kept" }
-"examples/README.md" = { state = "old", fate = "kept" }
-"examples/a2a_langchain/README.md" = { state = "old", fate = "kept" }
-"examples/chat/README.md" = { state = "old", fate = "kept" }
-"examples/community/README.md" = { state = "old", fate = "kept" }
+"examples/README.md" = { state = "refreshed", fate = "kept" }
+"examples/a2a_langchain/README.md" = { state = "refreshed", fate = "kept" }
+"examples/chat/README.md" = { state = "refreshed", fate = "kept" }
+"examples/community/README.md" = { state = "refreshed", fate = "kept" }
 "examples/control_envelope_viz.html" = { state = "old", fate = "kept" }
-"examples/conway-gpu/README.md" = { state = "old", fate = "kept" }
+"examples/conway-gpu/README.md" = { state = "refreshed", fate = "kept" }
 "examples/conway-gpu/src/conway_gpu.html" = { state = "old", fate = "kept" }
 "examples/conway.html" = { state = "old", fate = "kept" }
-"examples/coop/README.md" = { state = "old", fate = "kept" }
+"examples/coop/README.md" = { state = "refreshed", fate = "kept" }
 "examples/coop/src/bin/catalog_viz.html" = { state = "old", fate = "kept" }
 "examples/coop/src/bin/llm_council_viz.html" = { state = "old", fate = "kept" }
 "examples/coop/src/bin/provisioning_viz.html" = { state = "old", fate = "kept" }
 "examples/coop/src/bin/stigmergy_viz.html" = { state = "old", fate = "kept" }
 "examples/coordination_viz.html" = { state = "old", fate = "kept" }
-"examples/eve_weather/README.md" = { state = "old", fate = "kept" }
-"examples/fluid_pipeline/README.md" = { state = "old", fate = "kept" }
+"examples/eve_weather/README.md" = { state = "refreshed", fate = "kept" }
+"examples/fluid_pipeline/README.md" = { state = "refreshed", fate = "kept" }
 "examples/fluid_pipeline/flow_networks.html" = { state = "old", fate = "kept" }
 "examples/fluid_pipeline/fluid_pipeline_viz.html" = { state = "old", fate = "kept" }
-"examples/langgraph/README.md" = { state = "old", fate = "kept" }
+"examples/langgraph/README.md" = { state = "refreshed", fate = "kept" }
 "examples/mesh_control.html" = { state = "old", fate = "kept" }
-"examples/ops_console/README.md" = { state = "old", fate = "kept" }
+"examples/ops_console/README.md" = { state = "refreshed", fate = "kept" }
 "examples/ops_console/index.html" = { state = "old", fate = "kept" }
-"examples/strands_fleet/README.md" = { state = "old", fate = "kept" }
-"examples/units/README.md" = { state = "old", fate = "kept" }
-"examples/units/catalog/README.md" = { state = "old", fate = "kept" }
+"examples/strands_fleet/README.md" = { state = "refreshed", fate = "kept" }
+"examples/units/README.md" = { state = "refreshed", fate = "kept" }
+"examples/units/catalog/README.md" = { state = "refreshed", fate = "kept" }
 "langgraph-checkpoint-mycelium/README.md" = { state = "old", fate = "kept" }
 "mycelium-agentfacts/README.md" = { state = "old", fate = "kept" }
-"mycelium-blackboard/examples/README.md" = { state = "old", fate = "kept" }
+"mycelium-blackboard/examples/README.md" = { state = "refreshed", fate = "kept" }
 "mycelium-blackboard/examples/microgrid_viz.html" = { state = "old", fate = "kept" }
 "mycelium-commitment/README.md" = { state = "old", fate = "kept" }
-"mycelium-guardrails/examples/README.md" = { state = "old", fate = "kept" }
+"mycelium-guardrails/examples/README.md" = { state = "refreshed", fate = "kept" }
 "mycelium-guardrails/examples/guardrail_viz.html" = { state = "old", fate = "kept" }
 "mycelium-py/README.md" = { state = "old", fate = "kept" }
-"mycelium-reason/examples/README.md" = { state = "old", fate = "kept" }
+"mycelium-reason/examples/README.md" = { state = "refreshed", fate = "kept" }
 "mycelium-ts/README.md" = { state = "old", fate = "kept" }
-"mycelium-tuple-space/examples/README.md" = { state = "old", fate = "kept" }
+"mycelium-tuple-space/examples/README.md" = { state = "refreshed", fate = "kept" }
 "mycelium-tuple-space/examples/redistribution_viz.html" = { state = "old", fate = "kept" }
 "mycelium-wasm-host/README.md" = { state = "old", fate = "kept" }
-"mycelium-wasm-host/examples/README.md" = { state = "old", fate = "kept" }
-"mycelium-wiki/examples/README.md" = { state = "old", fate = "kept" }
+"mycelium-wasm-host/examples/README.md" = { state = "refreshed", fate = "kept" }
+"mycelium-wiki/examples/README.md" = { state = "refreshed", fate = "kept" }
 "mycelium-wiki/examples/wiki_council_viz.html" = { state = "old", fate = "kept" }
 "strands-session-mycelium/README.md" = { state = "old", fate = "kept" }
-"templates/README.md" = { state = "old", fate = "kept" }
+"templates/README.md" = { state = "refreshed", fate = "kept" }
 "templates/seed-library/README.md" = { state = "refreshed", fate = "new" }
-"templates/governed-call-py/README.md" = { state = "old", fate = "kept" }
-"templates/governed-call/README.md" = { state = "old", fate = "kept" }
-"templates/two-domains/README.md" = { state = "old", fate = "kept" }
+"templates/governed-call-py/README.md" = { state = "refreshed", fate = "kept" }
+"templates/governed-call/README.md" = { state = "refreshed", fate = "kept" }
+"templates/two-domains/README.md" = { state = "refreshed", fate = "kept" }
 
 # Pages still to be written, and what each is about. A page leaves this list when it exists.
 [planned]

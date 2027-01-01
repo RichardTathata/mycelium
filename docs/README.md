@@ -35,7 +35,6 @@ Mycelium is a library. What its users see is your application, and the instructi
 | [Philosophy](philosophy.md) | what Mycelium is for, and why nobody is in charge |
 | [Sovereignty](sovereignty.md) | the same thought for an organisation and the platforms it uses |
 | [Design records](design/) | single decisions, each with its reasons and its date |
-| `docs/plans/` | what we mean to do. A plan shows nothing about what there is |
 | [How we examine ourselves](analysis/README.md) | our own reviews of the project |
 | [The look of these pages](brand/README.md) | colours, type, diagrams |
 

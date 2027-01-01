@@ -55,7 +55,7 @@ case('broken-anchor')
 mutated('examples/README.md', '## What do you want to see?', '## What would you like to see?',
         'names an anchor examples/README.md does not have')
 case('see-differs-from-chooser')
-mutated('examples/README.md', '[`diagnostics`](coop/README.md#12--diagnostics)',
+mutated('examples/README.md', '[`diagnostics`](../docs/examples/diagnostics.md)',
         '[`rotation`](coop/README.md#06--rotation)', 'the examples chooser names')
 case('chooser-after-path')
 mutated('examples/README.md', '\n## Learning path\n', '\n## Learning steps\n', 'expected the chooser, then')
