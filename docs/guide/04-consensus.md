@@ -739,7 +739,7 @@ machines, and takes about 5 s to arrive. A leader whose renewal was not decided 
 or a lock nothing else is needed, and for a value of yours, read the slot first. A caller that cannot wait that long sets
 `rival_wait` in `ConsensusConfig`, and then hears `Timeout` more often. `LockService::lock` tries again for you, within its
 `wait`. A single try (`try_lock`, `distributed_lock`, the gateway's lock route) waits for other acquirers at most 1 s in
-all.
+all, 1.5 s with the pauses between its ballots. When many try at the same moment, each of them can hear `Timeout` and nobody hold the lock: try again, or use `lock` with a `wait`.
 
 #### Consensus KV (`consistent_set` / `consistent_get`)
 

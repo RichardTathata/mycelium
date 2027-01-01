@@ -103,7 +103,8 @@ pub struct ConsensusConfig {
     /// other. Two proposers sleeping for independent durations in `[0, N)` ms will
     /// rarely collide on the next retry; the first to wake succeeds.
     ///
-    /// `0` disables jitter (not recommended outside tests). Default: `50`.
+    /// `0` disables jitter (not recommended outside tests). Default: `250`, several times a ballot whose promises and votes go to disk
+    /// before they are answered; with less, rivals stay in step until their ballots are spent. Nothing waits after the last ballot, nor a proposal that wins its first.
     pub ballot_retry_jitter_ms: u64,
 
     /// When `true`, group members that have a fresh `is_opaque: true` pheromone
@@ -139,7 +140,7 @@ pub struct ConsensusConfig {
 
     /// When `true`, `group_propose` calls [`suggest_leader`](crate::ConsensusHandle::suggest_leader)
     /// before entering the ballot loop. If the suggested leader is not this node, an additional
-    /// deferral of `ballot_retry_jitter_ms` is applied, giving the healthier peer a window to
+    /// deferral of `ballot_retry_jitter_ms`, 50 ms at most, is applied, giving the healthier peer a window to
     /// win the first ballot unopposed.
     ///
     /// Uses [`SENDER_LOG_WINDOW`](crate::signal::SENDER_LOG_WINDOW) as the `max_age` for
@@ -195,7 +196,7 @@ impl Default for ConsensusConfig {
             max_ballots:             3,
             rival_wait:              Duration::MAX,
             counted_here:            false,
-            ballot_retry_jitter_ms:  50,
+            ballot_retry_jitter_ms:  250,
             count_opaque_as_absent:  false,
             abstain_when_opaque:     false,
             use_trust_slices:        false,
@@ -2065,7 +2066,7 @@ impl ConsensusEngine {
             };
             if let Some(floor) = retry_floor {
                 if last == LastAttempt::Contended && _attempt + 1 < config.max_ballots { self.stand_back(&slot, (ballot, floor), &mut rivals, end).await; }
-                ballot_retry_pause(config.ballot_retry_jitter_ms).await;
+                if _attempt + 1 < config.max_ballots { ballot_retry_pause(config.ballot_retry_jitter_ms).await; }
                 let Some(next) = next_ballot(floor.max(self.read_ballot(&ballot_key)).max(ballot)) else {
                     return Err(self.ballots_exhausted(slot, _attempt + 1, quorum_size));
                 };
@@ -2245,7 +2246,7 @@ impl ConsensusEngine {
             }
 
             if nack_ballot > 0 && _attempt + 1 < config.max_ballots { self.stand_back(&slot, (ballot, nack_ballot), &mut rivals, end).await; }
-            ballot_retry_pause(config.ballot_retry_jitter_ms).await;
+            if _attempt + 1 < config.max_ballots { ballot_retry_pause(config.ballot_retry_jitter_ms).await; }
             let Some(next) = next_ballot(nack_ballot.max(self.read_ballot(&ballot_key)).max(ballot)) else {
                 return Err(self.ballots_exhausted(slot, _attempt + 1, quorum_size));
             };
@@ -3862,7 +3863,7 @@ impl ConsensusEngine {
             };
             if let Some(floor) = retry_floor {
                 if last == LastAttempt::Contended && _attempt + 1 < config.max_ballots { self.stand_back(&slot, (ballot, floor), &mut rivals, end).await; }
-                ballot_retry_pause(config.ballot_retry_jitter_ms).await;
+                if _attempt + 1 < config.max_ballots { ballot_retry_pause(config.ballot_retry_jitter_ms).await; }
                 let Some(next) = next_ballot(floor.max(self.read_ballot(&ballot_key)).max(ballot)) else {
                     return Err(self.ballots_exhausted(slot, _attempt + 1, quorum_required));
                 };
@@ -3989,7 +3990,7 @@ impl ConsensusEngine {
                 }
 
             if nack_ballot > 0 && _attempt + 1 < config.max_ballots { self.stand_back(&slot, (ballot, nack_ballot), &mut rivals, end).await; }
-            ballot_retry_pause(config.ballot_retry_jitter_ms).await;
+            if _attempt + 1 < config.max_ballots { ballot_retry_pause(config.ballot_retry_jitter_ms).await; }
             // Adopt before retrying: a value an acceptor already holds outranks ours.
             if let Some((ab, v, is_env)) = learned.take()
                 && ab >= adopted_from

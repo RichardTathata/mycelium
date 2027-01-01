@@ -91,6 +91,9 @@ pub(crate) struct NotAcquired {
     pub(crate) contended: bool,
 }
 
+/// A node that is not free lets others go ahead: a proposal of its own waits up to twice this, by how full it is. So does one that is not the suggested leader, once this.
+const SELF_DEFER_MS: u64 = 50;
+
 impl ConsensusHandle {
     // ── Signal window helper ─────────────────────────────────────────────────
 
@@ -234,13 +237,13 @@ impl ConsensusHandle {
     ) -> Proposed {
         let local_opacity = effective_opacity_ctx(&self.ctx, consensus_kind::PROPOSE);
         if local_opacity > 0.0 && config.ballot_retry_jitter_ms > 0 {
-            let defer_ms = (local_opacity * config.ballot_retry_jitter_ms as f32 * 2.0) as u64;
+            let defer_ms = (local_opacity * config.ballot_retry_jitter_ms.min(SELF_DEFER_MS) as f32 * 2.0) as u64;
             mycelium_core::sim_seam::sleep_ms("consensus/defer", defer_ms).await;
         }
         if config.use_suggest_leader && config.ballot_retry_jitter_ms > 0 {
             let suggested = suggest_leader_ctx(&self.ctx, group, consensus_kind::PROPOSE, self.signal_window());
             if suggested != self.ctx.node_id {
-                mycelium_core::sim_seam::sleep_ms("consensus/suggest-defer", config.ballot_retry_jitter_ms).await;
+                mycelium_core::sim_seam::sleep_ms("consensus/suggest-defer", config.ballot_retry_jitter_ms.min(SELF_DEFER_MS)).await;
             }
         }
         let roster_ttl = Duration::from_secs(self.ctx.config.health_check_interval_secs);
@@ -359,7 +362,7 @@ impl ConsensusHandle {
     ) -> Proposed {
         let local_opacity = effective_opacity_ctx(&self.ctx, consensus_kind::PROPOSE);
         if local_opacity > 0.0 && config.ballot_retry_jitter_ms > 0 {
-            let defer_ms = (local_opacity * config.ballot_retry_jitter_ms as f32 * 2.0) as u64;
+            let defer_ms = (local_opacity * config.ballot_retry_jitter_ms.min(SELF_DEFER_MS) as f32 * 2.0) as u64;
             mycelium_core::sim_seam::sleep_ms("consensus/defer", defer_ms).await;
         }
         if config.use_suggest_leader && config.ballot_retry_jitter_ms > 0 {
@@ -369,7 +372,7 @@ impl ConsensusHandle {
                 .filter(|(_, k, _)| k.as_ref() == consensus_kind::PROPOSE)
                 .all(|(_, _, s)| s.fill_ratio >= my_fill);
             if !is_lightest {
-                mycelium_core::sim_seam::sleep_ms("consensus/suggest-defer", config.ballot_retry_jitter_ms).await;
+                mycelium_core::sim_seam::sleep_ms("consensus/suggest-defer", config.ballot_retry_jitter_ms.min(SELF_DEFER_MS)).await;
             }
         }
         let n_nodes = (self.ctx.peers.len() + 1).max(1);
@@ -602,7 +605,7 @@ impl ConsensusHandle {
     /// Coarse-grained by design (a consensus round per acquire, ~1 s to let the commit converge) —
     /// suited to leader election, shard/config ownership, not high-rate fine-grained locking.
     ///
-    /// One try. While others try for the same free lock it lets the one that is ahead finish, for at most 1 s in all.
+    /// One try. While others try for the same free lock it lets the one that is ahead finish, for at most 1 s in all, and pauses up to 0.25 s before each of its two further ballots.
     ///
     /// Returns [`ConsistencyError::Superseded`] if another holder won the lock (or a live lease is
     /// held elsewhere). #164: the pre-2026-07-10 implementation returned on the *local* optimistic
