@@ -62,6 +62,7 @@
 1 src/agent/revocation.rs
 5 src/agent/rpc.rs
 1 src/agent/signed_stamps.rs
+1 src/agent/standing.rs
 3 src/agent/state_machine.rs
 5 src/agent/tasks.rs
 5 src/authority.rs

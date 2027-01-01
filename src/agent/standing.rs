@@ -278,8 +278,12 @@ fn write(ctx: &TaskCtx, h: &Held) -> bool {
         mycelium_core::hlc::physical_ms(e.timestamp) > mycelium_core::sim_seam::wall_now_ms().saturating_add(skew_ms(ctx))
     });
     if stuck {
-        let Ok(ending) = mycelium_core::sim_seam::os_random_u64() else { return false };
-        path = format!("{path}/{ending:016x}");
+        // Empty without a source of randomness: no copy then, rather than one at a key that can be known.
+        let ending = mycelium_core::sim_seam::input("standing/copy-ending", "os_random_u64", || mycelium_core::sim_seam::os_random_u64().map(|n| format!("{n:016x}")).unwrap_or_default());
+        if ending.is_empty() {
+            return false;
+        }
+        path = format!("{path}/{ending}");
     }
     let _ = mycelium_core::ops::kv_set_over(ctx, path.as_str().into(), h.bytes.clone());
     mycelium_core::ops::kv_get(ctx, &path).as_ref() == Some(&h.bytes)

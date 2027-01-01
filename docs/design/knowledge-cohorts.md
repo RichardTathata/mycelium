@@ -31,7 +31,8 @@ are one voice. Three things were missing.
 **Declarations.**
 - A `CohortDeclaration { operator, cohort, seq, members, valid_from_ms, valid_until_ms }` has its own tagged
   canonical bytes. Members are listed by issuer identity, not by key, and in sorted order.
-- It is signed by the operator and verified through P1's configured-external path.
+- It is signed by the operator, for the fleet that is to read it, and verified through P1's configured-external path. An operator of
+  two fleets signs for each, since a cohort of one says nothing of the other.
 - A reader accepts declarations only from the operators in its `CohortView::trusting(…)` set.
 
 **Grouping as connected components.** The graph's nodes are issuers, configured groups and declared cohorts. Its

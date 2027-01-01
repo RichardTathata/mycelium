@@ -25,6 +25,7 @@ ae/tally-heartbeat    # agent/fleet_history.rs GRACE_STREAM / TICK_STREAM: the t
 rights/journal        # control/ledger.rs STREAM: the rights ledger journal's seam stream (node-local, never gossiped)
 knowledge/records     # knowledge/durable.rs RECORDS_STREAM: the durable record journal's seam stream (node-local)
 knowledge/heads       # knowledge/durable.rs HEADS_STREAM: the head-checkpoint journal's seam stream (node-local)
+knowledge/own-heads   # agent/own_heads.rs STREAM: the journal of the heads this node signed, its seam stream (node-local)
 
 # ── consensus slot names (the key is consensus/{committed,ballot,decided,lease}/{slot}, which has rows)
 consistent/           # consensus_handle.rs + http/overlay.rs: the overlay-consistent KV write's slot

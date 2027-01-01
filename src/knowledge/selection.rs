@@ -93,6 +93,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::mandate::{Mandate, MandateRefusal};
 
 use super::correction::{standing, DependencyIndex, Standing};
+use mycelium_core::sig;
+
 use super::issuer::{verify_issuer, Authenticity, MemberKeySource, TrustedExternalIssuers};
 use super::resolution::Verdict;
 use super::store::{Attribution, KnowledgeStore, PutRefusal, SignedRecord};
@@ -282,7 +284,7 @@ impl<'a> ScopedView<'a> {
             let attribution = self.store.attribution(record.id());
             match (attribution, self.store.signature(record.id())) {
                 (Some(a @ Attribution::Verified { .. }), Some(sig)) => {
-                    out.insert_verified(SignedRecord { record: record.clone(), signature: sig.to_vec() }, a.clone());
+                    out.insert_verified(SignedRecord { record: record.clone(), signature: sig.clone() }, a.clone());
                 }
                 _ => out.put(record.clone()),
             }
@@ -726,16 +728,17 @@ impl<'v> Selector<'v> {
         &self,
         store: &KnowledgeStore,
         signed: &SignedRecord,
+        fleet: Option<sig::FleetId>,
         members: &impl MemberKeySource,
         external: &TrustedExternalIssuers,
     ) -> Result<(), CondenseRefusal> {
         // Integrity (the id is the content's digest) — and, for a record not yet held, attribution.
-        store.verify_signed(signed, members, external).map_err(CondenseRefusal::Unattributed)?;
+        store.verify_signed(signed, fleet, members, external).map_err(CondenseRefusal::Unattributed)?;
         // The signature presented now, whether or not the store already holds the record: a held
-        // condensation re-presented unsigned is not a write by its issuer.
-        match verify_issuer(&signed.record, &signed.signature, members, external) {
+        // condensation re-presented under another's signature is not a write by its issuer.
+        match verify_issuer(&signed.record, &signed.signature, fleet, members, external) {
             Authenticity::Current { .. } => {}
-            Authenticity::Revoked { .. } => return Err(CondenseRefusal::RevokedKey),
+            Authenticity::Revoked { .. } | Authenticity::Retired { .. } => return Err(CondenseRefusal::RevokedKey),
             Authenticity::Unverifiable(reason) => {
                 return Err(CondenseRefusal::Unattributed(PutRefusal::Unverifiable(reason)))
             }
@@ -777,12 +780,13 @@ impl<'v> Selector<'v> {
         &self,
         store: &mut KnowledgeStore,
         signed: SignedRecord,
+        fleet: Option<sig::FleetId>,
         members: &impl MemberKeySource,
         external: &TrustedExternalIssuers,
     ) -> Result<RecordId, CondenseRefusal> {
-        self.check_condensed(store, &signed, members, external)?;
+        self.check_condensed(store, &signed, fleet, members, external)?;
         let id = signed.record.id().clone();
-        store.put_signed(signed, members, external).map_err(CondenseRefusal::Unattributed)?;
+        store.put_signed(signed, fleet, members, external).map_err(CondenseRefusal::Unattributed)?;
         Ok(id)
     }
 }
@@ -792,6 +796,7 @@ mod tests {
     use super::*;
     use crate::mandate::{PrincipalId, TermId};
     use ed25519_dalek::SigningKey;
+    use crate::mandate::test_sign::FLEET;
     use std::collections::HashMap;
 
     use crate::node_id::NodeId;
@@ -848,8 +853,7 @@ mod tests {
 
         fn sign(&self, record: KnowledgeRecord) -> SignedRecord {
             let sk = &self.keys[record.issuer().as_str()];
-            let signature = mycelium_core::tls::sign_bytes(sk, &record.canonical_bytes()).to_vec();
-            SignedRecord { record, signature }
+            SignedRecord::sign(record, &sig::SecretKey::ed25519(sk), None).unwrap()
         }
 
         fn put(&mut self, issuer: &str, kind: RecordKind, subject: &str, body: &str, links: Vec<Link>) -> RecordId {
@@ -857,13 +861,13 @@ mod tests {
                 .unwrap();
             let signed = self.sign(r);
             let id = signed.record.id().clone();
-            self.store.put_signed(signed, &self.members, &self.external).unwrap();
+            self.store.put_signed(signed, Some(FLEET), &self.members, &self.external).unwrap();
             id
         }
 
         fn write(&mut self, selector: &Selector<'_>, record: KnowledgeRecord) -> Result<RecordId, CondenseRefusal> {
             let signed = self.sign(record);
-            selector.write_condensed(&mut self.store, signed, &self.members, &self.external)
+            selector.write_condensed(&mut self.store, signed, Some(FLEET), &self.members, &self.external)
         }
 
         fn condensation(&self, issuer: &str, subject: &str, sources: &[&RecordId]) -> KnowledgeRecord {
@@ -1080,7 +1084,7 @@ mod tests {
         let old = KnowledgeRecord::new(iss("observer"), RecordKind::Observation, NOW - 3 * DAY, "svc/c", b"old".to_vec(), vec![]).unwrap();
         let old_id = old.id().clone();
         let signed = w.sign(old);
-        w.store.put_signed(signed, &w.members, &w.external).unwrap();
+        w.store.put_signed(signed, Some(FLEET), &w.members, &w.external).unwrap();
         let selector = Selector::new(read("svc"), NOW, DAY, &verdicts).unwrap();
         assert_eq!(
             w.write(&selector, w.condensation("condenser", "svc/c", &[&old_id])),
@@ -1096,30 +1100,31 @@ mod tests {
         let sk = SigningKey::from_bytes(&[99; 32]);
         let pk = sk.verifying_key().to_bytes();
         let n = NodeId::new("127.0.0.1", 7001).unwrap();
-        w.members.insert(n.clone(), MemberKeys { retained: vec![pk], revoked: [pk].into_iter().collect() });
+        w.members.insert(n.clone(), MemberKeys { retained: vec![pk], revoked: [pk].into_iter().collect(), ..Default::default() });
         let rec = KnowledgeRecord::new(IssuerId::for_node(&n), RecordKind::Claim, NOW, "svc/a", b"x".to_vec(),
             vec![Link { kind: LinkKind::DerivedFrom, target: a.clone() }]).unwrap();
-        let sig = mycelium_core::tls::sign_bytes(&sk, &rec.canonical_bytes()).to_vec();
+        let signed = SignedRecord::sign(rec, &sig::SecretKey::ed25519(&sk), Some(FLEET)).unwrap();
         let selector = Selector::new(read("svc"), NOW, DAY, &verdicts).unwrap();
         let before = w.store.len();
         assert_eq!(
-            selector.write_condensed(&mut w.store, SignedRecord { record: rec, signature: sig }, &w.members, &w.external),
+            selector.write_condensed(&mut w.store, signed, Some(FLEET), &w.members, &w.external),
             Err(CondenseRefusal::RevokedKey)
         );
         assert_eq!(w.store.len(), before);
     }
 
-    /// Review finding 9: an already-held condensation presented again with no signature passed as a write.
+    /// Review finding 9: an already-held condensation presented again under a signature that is not its issuer's passed as a
+    /// write.
     #[test]
-    fn a_held_condensation_presented_unsigned_is_refused() {
+    fn a_held_condensation_presented_under_anothers_signature_is_refused() {
         let mut w = World::new();
         let a = w.put("observer", RecordKind::Observation, "svc/a", "slow", vec![]);
         let selector = Selector::new(read("svc"), NOW, DAY, &verdicts).unwrap();
         let draft = w.condensation("condenser", "svc/a", &[&a]);
         w.write(&selector, draft.clone()).unwrap();
-        let unsigned = SignedRecord { record: draft, signature: vec![] };
+        let forged = SignedRecord::sign(draft, &sig::SecretKey::ed25519(&w.keys["auditor-1"]), None).unwrap();
         assert!(matches!(
-            selector.write_condensed(&mut w.store, unsigned, &w.members, &w.external),
+            selector.write_condensed(&mut w.store, forged, Some(FLEET), &w.members, &w.external),
             Err(CondenseRefusal::Unattributed(_))
         ));
     }
@@ -1261,7 +1266,7 @@ mod tests {
         let src = KnowledgeRecord::new(iss("observer"), RecordKind::Observation, NOW - DAY / 2, "svc/c", b"x".to_vec(), vec![]).unwrap();
         let src_id = src.id().clone();
         let signed = w.sign(src);
-        w.store.put_signed(signed, &w.members, &w.external).unwrap();
+        w.store.put_signed(signed, Some(FLEET), &w.members, &w.external).unwrap();
         let selector = Selector::new(read("svc"), NOW, DAY, &verdicts).unwrap();
         let c = w.write(&selector, w.condensation("condenser", "svc/c", &[&src_id])).unwrap();
         let later = Selector::new(read("svc"), NOW + 3 * DAY / 4, DAY, &verdicts).unwrap();
@@ -1273,8 +1278,8 @@ mod tests {
 
     // ── writing a condensation back ─────────────────────────────────────────────────────────────
 
-    /// **The exit's first case:** a condensation nobody signed is refused, and so is one signed by
-    /// someone other than the issuer it names.
+    /// **The exit's first case:** a condensation signed by someone other than the issuer it names is refused, and so is one of
+    /// an issuer nobody configured.
     #[test]
     fn a_condensed_record_is_refused_without_its_issuers_signature() {
         let mut w = World::new();
@@ -1283,25 +1288,17 @@ mod tests {
         let selector = Selector::new(read("svc"), NOW, DAY, &verdicts).unwrap();
         let draft = w.condensation("condenser", "svc/a", &[&a1, &a2]);
 
-        let unsigned = SignedRecord { record: draft.clone(), signature: vec![] };
         let before = w.store.len();
+        let forged = SignedRecord::sign(draft.clone(), &sig::SecretKey::ed25519(&w.keys["auditor-1"]), None).unwrap();
         assert!(matches!(
-            selector.write_condensed(&mut w.store, unsigned, &w.members, &w.external),
-            Err(CondenseRefusal::Unattributed(_))
-        ));
-        let forged = SignedRecord {
-            record: draft.clone(),
-            signature: mycelium_core::tls::sign_bytes(&w.keys["auditor-1"], &draft.canonical_bytes()).to_vec(),
-        };
-        assert!(matches!(
-            selector.write_condensed(&mut w.store, forged, &w.members, &w.external),
+            selector.write_condensed(&mut w.store, forged, Some(FLEET), &w.members, &w.external),
             Err(CondenseRefusal::Unattributed(_))
         ));
         let stranger = KnowledgeRecord::new(iss("someone"), RecordKind::Claim, NOW, "svc/a", vec![],
             draft.links().to_vec()).unwrap();
-        let stranger = SignedRecord { record: stranger, signature: vec![0; 64] };
+        let stranger = SignedRecord::sign(stranger, &sig::SecretKey::ed25519(&SigningKey::from_bytes(&[98; 32])), None).unwrap();
         assert!(matches!(
-            selector.write_condensed(&mut w.store, stranger, &w.members, &w.external),
+            selector.write_condensed(&mut w.store, stranger, Some(FLEET), &w.members, &w.external),
             Err(CondenseRefusal::Unattributed(_))
         ));
         assert_eq!(w.store.len(), before, "nothing refused was stored");

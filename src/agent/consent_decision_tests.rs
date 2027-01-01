@@ -755,8 +755,10 @@ async fn a_consent_key_is_refused_or_ignored_wherever_an_ed25519_key_is_read() {
     // ProviderBudget: a cohort declaration the consent key signed, from the consent principal it is told to trust.
     crate::agent::client_cert::refresh_through_for_test(&a.task_ctx);
     let declaration = crate::knowledge::cohort::CohortDeclaration { operator: consent.clone(), cohort: "night".into(), seq: 1, members: Default::default(), valid_from_ms: 0, valid_until_ms: u64::MAX };
-    let signed = crate::knowledge::cohort::SignedCohortDeclaration { signature: raw(&declaration.canonical_bytes()), declaration };
-    let offer = budget.offer(&signed, &members);
+    // A cohort's domain is Ed25519's. The key's bytes, carried as if they were such a signature.
+    let signature = sig::forge::carry(sig::Suite::Ed25519, [0; 8], &raw(&declaration.canonical_bytes()));
+    let signed = crate::knowledge::cohort::SignedCohortDeclaration { signature, declaration };
+    let offer = budget.offer(&signed, a.fleet_id(), &members);
     assert!(matches!(offer, crate::knowledge::cohort::CohortOffer::Unverifiable(_)), "BUDGET: a consent key's cohort declaration: {offer:?}");
     assert_eq!(fed.read().client_key(&consent), None, "BUDGET: a consent principal's key in the set ProviderBudget reads");
     a.shutdown().await;
