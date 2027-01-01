@@ -673,6 +673,8 @@ def check_page(root, feature, rows, fields, patterns, errors, tests_named):
         path = url.partition('#')[0]
         if not code or not path.endswith('.rs'):
             continue
+        if '/examples/' in path and code.group(1) == Path(path).stem:
+            continue  # an example is called by its file's name
         target = (root / rel).parent / path
         if not target.exists():
             continue
