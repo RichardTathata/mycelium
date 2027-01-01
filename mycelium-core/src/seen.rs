@@ -287,13 +287,14 @@ mod tests {
     fn measure_a_frame_through_the_seen_set() {
         const N: u64 = 2_000_000;
         let rss = || String::from_utf8(std::process::Command::new("ps").args(["-o", "rss=", "-p", &std::process::id().to_string()]).output().unwrap().stdout).unwrap().trim().parse::<u64>().unwrap();
-        let hlc = crate::hlc::Hlc::new();
+        // The clock it had: the last value of the HLC, one atomic load.
+        let last = std::sync::atomic::AtomicU64::new(1 << 20);
         for round in 0..3 {
-            for (what, by_hlc) in [("the HLC's last value", true), ("the monotonic clock", false)] {
+            for (what, by_load) in [("an atomic load", true), ("the monotonic clock", false)] {
                 let seen = ShardedSeen::new(16);
                 let (before, t) = (rss(), std::time::Instant::now());
                 for n in 0..N {
-                    let ts = if by_hlc { crate::hlc::physical_ms(hlc.current()) } else { now_ms() };
+                    let ts = if by_load { last.load(std::sync::atomic::Ordering::Acquire) >> 16 } else { now_ms() };
                     std::hint::black_box(seen.mark_and_check(n.wrapping_mul(0x9E37_79B9_7F4A_7C15), ts));
                 }
                 let took = t.elapsed();

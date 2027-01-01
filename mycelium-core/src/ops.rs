@@ -352,7 +352,7 @@ pub fn emit_signal_control(
 ) -> crate::control_lane::ControlSend {
     use crate::control_lane::{ControlFrame, LaneVerdict, CONTROL_LANE_MAX_FRAME_BYTES};
     // A request's is the call's, as in [`emit_request`].
-    let nonce = Some(&payload).filter(|_| matches!(frame_of, ControlFrame::Request | ControlFrame::RequestFor(_))).and_then(|p| crate::busy::correlation_nonce(p))
+    let nonce = matches!(frame_of, ControlFrame::Request | ControlFrame::RequestFor(_)).then_some(&payload).and_then(|p| crate::busy::correlation_nonce(p))
         .unwrap_or_else(|| crate::sim_seam::rng_u64_from(NONCE_STREAM, 1));
     let ts = crate::seen::now_ms();
     ctx.seen.mark_and_check(nonce, ts);
