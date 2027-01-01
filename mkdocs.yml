@@ -29,7 +29,7 @@ nav:
       - All documentation by area: docs/README.md
   - Start here:
       - Start here: docs/start-here.md
-      - The first hour: docs/guide/tutorials/07-the-first-hour.md
+      - The first hour: docs/develop/first-hour.md
       - Installation: docs/guide/installation.md
   - The journey:
       - Ten chapters: docs/journey/README.md
@@ -65,11 +65,11 @@ nav:
           - Share state: docs/develop/sharing-state.md
           - Contracts and receipts: docs/guide/18-contracts-and-receipts.md
           - Logs and schemas: docs/develop/logs-and-schemas.md
-          - Errors: docs/guide/error-handling.md
+          - Errors, tests and habits: docs/develop/building-on-it.md
       - Signal and call:
           - Events and scopes: docs/develop/events-and-scopes.md
           - Service calls: docs/develop/service-calls.md
-          - Coordinate by meaning: docs/guide/11-semantic-coordination.md
+          - Meaning and knowledge: docs/develop/meaning-and-knowledge.md
       - Agree and share work:
           - Agreement: docs/develop/agreeing.md
           - Pipelines: docs/guide/07-pipelines.md
@@ -82,14 +82,10 @@ nav:
           - Declaring a fleet: docs/operate/declaring-a-fleet.md
           - The stem host: mycelium-wasm-host/README.md
       - Agents and tools:
-          - Skills: docs/guide/05-skills.md
-          - MCP tools: docs/guide/06-tool-discovery.md
-          - A2A: docs/guide/08-a2a-interop.md
-          - Reasoning and LangGraph: docs/guide/15-reasoning-and-langgraph.md
-          - Knowledge: docs/guide/23-knowledge.md
-          - The agentic control plane: docs/guide/agentic-control-plane.md
+          - Tools and agents: docs/develop/tools-and-agents.md
+          - SDKs and frameworks: docs/develop/sdks-and-frameworks.md
+          - The library in one picture: docs/develop/one-picture.md
       - SDKs and adapters:
-          - Other languages: docs/guide/10-language-bridges.md
           - Python: mycelium-py/README.md
           - TypeScript: mycelium-ts/README.md
           - LangGraph checkpoints: langgraph-checkpoint-mycelium/README.md
@@ -98,7 +94,6 @@ nav:
           - Commitments crate: mycelium-commitment/README.md
       - Build on it:
           - Integrator contract: docs/guide/building-on-mycelium.md
-          - Cookbook: docs/guide/cookbook.md
           - Scaffolds: templates/README.md
           - Governed call, Rust: templates/governed-call/README.md
           - Governed call, Python: templates/governed-call-py/README.md
