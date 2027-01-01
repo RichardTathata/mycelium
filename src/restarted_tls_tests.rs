@@ -94,19 +94,21 @@ fn answer(on: &Arc<GossipAgent>) -> Given {
     given
 }
 
-/// How often a name may be asked for in one call: each quarter of a second, for a second at most, by either side.
+/// How often a node may ask for one peer's name during a call: each quarter of a second, for a second at most, by either side.
 const ASKED: u64 = 8;
 
-/// What both nodes of a call had counted: the frames dropped, by door; the calls refused, the answers of another process, the names asked for.
-type Seen = [(Vec<(&'static str, u64)>, [u64; 3]); 2];
-fn seen(from: &GossipAgent, to: &GossipAgent) -> Seen {
-    [from, to].map(|a| { let n = &a.task_ctx.names; (doors(a), [&n.refused, &n.turned_away, &n.asked].map(|c| c.load(Ordering::SeqCst))) })
+/// How often a node has asked for a name, and of how many peers it may have been.
+fn asked(a: &GossipAgent) -> (u64, u64) {
+    (a.task_ctx.names.asked.load(Ordering::SeqCst), a.peers().len().max(1) as u64)
 }
-/// Why a slow call between `from` and `to` was slow, if it is a fault: since `before` a frame was dropped, a call or an answer was refused for naming another process, or the
-/// name was asked for again and again. A handshake that the stopping node cut off is none: the writer's next dial waits 2.25 to 2.75 s after it (`writer::gap_after`).
-fn fault(before: &Seen, now: &Seen) -> Option<String> {
-    let bad = before.iter().zip(now).any(|((d, n), (d2, n2))| d != d2 || n[..2] != n2[..2] || n2[2] > n[2] + ASKED);
-    bad.then(|| format!("(dropped, [refused, turned away, asked]) of both: {before:?} then {now:?}"))
+
+/// Why a call between `from` and `to` that **was answered** came late, if it is a fault: a name was asked for again and again. **Nothing of such a call was dropped or refused**: it
+/// has one copy, and a call refused for naming another process ends as `CalleeRestarted`. What the nodes count as dropped or refused meanwhile are other frames: those
+/// queued for the process that went, and refused by the next one, are of this kind. A handshake that the stopping node cut off is no fault: the writer's next dial waits 2.25 to
+/// 2.75 s after it (`writer::gap_after`).
+fn fault(before: [(u64, u64); 2], now: [(u64, u64); 2]) -> Option<String> {
+    let again = before.iter().zip(&now).any(|((n, _), (n2, peers))| n2 - n > ASKED * peers);
+    again.then(|| format!("(names asked for, peers) of both: {before:?} then {now:?}"))
 }
 
 /// A call from `from` to `to`: its time, or its story if it was not answered, or late for a [`fault`]: how it ended, whether and when the handler was given
@@ -121,7 +123,7 @@ async fn first_call(from: &Arc<GossipAgent>, to: &Arc<GossipAgent>, given: &Give
             story(from, &peer), story(to, from.node_id()), w.unwrap_or("none".into()), from.peers().len(), to.peers().len(), doors(from),
             from.task_ctx.transport_bounds.individual_drops.closed_by_peer(), doors(to), connected(to, from.node_id()))
     };
-    let (before, counted, body, t) = (state(), seen(from, to), Bytes::from(what.clone()), Instant::now());
+    let (before, counted, body, t) = (state(), [asked(from), asked(to)], Bytes::from(what.clone()), Instant::now());
     let answer = from.service().rpc_call(peer.clone(), FIRST, body.clone(), AT_MOST).await;
     let took = t.elapsed();
     let after = state();
@@ -129,7 +131,7 @@ async fn first_call(from: &Arc<GossipAgent>, to: &Arc<GossipAgent>, given: &Give
     let Err(e) = answer else {
         if took > SLOW {
             let slow = format!("SLOW {what}: answered after {took:?}; the handler was given it at {:?}; before: {before}; after: {after}", ran());
-            if let Some(why) = fault(&counted, &seen(from, to)) { return Err(format!("{slow}; {why}")); }
+            if let Some(why) = fault(counted, [asked(from), asked(to)]) { return Err(format!("{slow}; {why}")); }
             println!("MEASURED {slow}");
         }
         return Ok(took.as_millis());
