@@ -41,7 +41,8 @@ Conventions:
   and ignoring it would run the node in a way its operator opted out of. Refused:
   `gateway_caller_profile` / `GOSSIP_GATEWAY_CALLER_PROFILE` at any value but `secure`, which has no effect
   ([upgrade note](../guide/deprecations.md#261-a-gateway-never-makes-a-clients-call-as-itself-gateway_caller_profile-is-removed-300)),
-  `kv_require_signed_frames` / `GOSSIP_KV_REQUIRE_SIGNED_FRAMES` at any value: with `[tls]` every write is checked, without it none is
+  `kv_require_signed_frames` / `GOSSIP_KV_REQUIRE_SIGNED_FRAMES` at any value: with `[tls]` a node refuses every unsigned write
+  that is gossiped to it, without it none; entries taken over when stores are compared [are not covered](../operations/what-is-proven.md#anti-entropy-entries-authenticated)
   ([upgrade note](../guide/deprecations.md#260-what-2x-deprecated-is-removed-the-plain-items-300)), and
   `consensus_votes_to_proposer` / `GOSSIP_CONSENSUS_VOTES_TO_PROPOSER` at any value
   ([upgrade note](../guide/deprecations.md#262-consensus_votes_to_proposer-is-removed-a-vote-always-goes-where-2440s-default-sent-it-and-there-is-one-vote-form-300-874)). A program that deserialises `GossipConfig` itself, through

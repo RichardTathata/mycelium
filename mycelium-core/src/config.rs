@@ -3504,8 +3504,8 @@ impl GossipConfig {
         (
             "kv_require_signed_frames",
             "GOSSIP_KV_REQUIRE_SIGNED_FRAMES",
-            "It did nothing: with [tls] every write is checked, and without [tls] none is, whatever it said. Take the line out, \
-             and set [tls] where writes must be checked (docs/guide/deprecations.md section 260)",
+            "It did nothing. With [tls] a node refuses every unsigned write that is gossiped to it, and without [tls] none, whatever \
+             this said. Take the line out, and set [tls] where such writes must be refused (docs/guide/deprecations.md section 260)",
             None,
         ),
     ];
@@ -4978,15 +4978,15 @@ mod tests {
     /// `deprecations.md` §262), at every value: the one that asked for what the node now always does as well as the
     /// one that opted out. An unknown key is only warned about (§221), which would let a node that opted out start and
     /// vote the other way with one log line. The controls: a misspelt key and an unrelated newer one are still warned
-    /// about, and a file that names neither loads. `kv_require_signed_frames` (§260) the same, and its refusal says what checks
-    /// writes: with `true` and no `[tls]` an operator believed they were checked. Seen failing first for each with the removal
+    /// about, and a file that names neither loads. `kv_require_signed_frames` (§260) the same, and its refusal says what refuses
+    /// unsigned writes: with `true` and no `[tls]` an operator believed they were checked. Seen failing first for each with the removal
     /// alone: the file loaded, the key listed as unknown.
     #[test]
     fn a_removed_setting_is_refused_by_name_from_the_file_and_from_the_environment() {
         let _lock = env_test_lock();
         let settings = [
             ("consensus_votes_to_proposer", "GOSSIP_CONSENSUS_VOTES_TO_PROPOSER", "there is no opt-out"),
-            ("kv_require_signed_frames", "GOSSIP_KV_REQUIRE_SIGNED_FRAMES", "with [tls] every write is checked, and without [tls] none is"),
+            ("kv_require_signed_frames", "GOSSIP_KV_REQUIRE_SIGNED_FRAMES", "With [tls] a node refuses every unsigned write that is gossiped to it, and without [tls] none"),
         ];
         let _guards = settings.map(|(_, var, _)| {
             let guard = EnvGuard(&_lock, var, std::env::var(var).ok());

@@ -12046,7 +12046,8 @@ TypeScript `set_with_min_acks` / `setWithMinAcks` methods and `POST /gateway/kv/
 
 **Will the compiler tell me?** **Yes**, for the Rust items. **No** for the scope string (HTTP 400). **A node does not start** while its file names
 `kv_require_signed_frames`, or its environment `GOSSIP_KV_REQUIRE_SIGNED_FRAMES`, at any value: whoever set it to `true` without `[tls]` believed that writes
-are checked, and none is. With `[tls]` every one is. Take the line out.
+are checked, and none is. With `[tls]` a node refuses every unsigned write that is gossiped to it. Entries it takes over when two nodes compare their stores carry no
+signature and [are not covered](../operations/what-is-proven.md#anti-entropy-entries-authenticated). Take the line out.
 
 - ***Check:*** `cargo test --lib --features tls -- regression_gateway_rejects_hostile_inputs_without_crashing
   an_unsigned_data_frame_is_refused`.
