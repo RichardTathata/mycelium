@@ -312,7 +312,7 @@ async fn no_memory_keeps_a_record_in_a_file_moved_away() {
     for n in ["1", "2"] {
         said.push([
             uses.record_use(&format!("grant/h/{n}/used/gateway"), n, now, now + 300_000).await.is_ok(),
-            answers.record(&format!("grant/h/{n}"), grant_spent::Answer::Issued, now + 300_000, now).await.is_ok(),
+            answers.record(&format!("grant/h/{n}"), grant_spent::Answer::Refused, now + 300_000, now).await.is_ok(),
             evidence.append(n.into()).await.is_ok(),
         ]);
         for file in ["uses", "answers", "evidence"] {
