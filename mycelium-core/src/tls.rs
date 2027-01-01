@@ -2038,8 +2038,8 @@ impl CaCommitment {
         let Some((predecessor, signature)) = rest.split_first_chunk::<32>() else {
             return Err(bad("its commitment section is cut short"));
         };
-        if !crate::sig::Signature::from_bytes(signature).is_ok_and(|s| s.suite() == crate::sig::Suite::Pair) {
-            return Err(bad("it carries no signature of a key pair"));
+        if !crate::sig::Signature::from_bytes(signature).is_ok_and(|s| s.suite() == crate::sig::Suite::Pair && s.is_whole()) {
+            return Err(bad("it carries no whole signature of a key pair"));
         }
         Ok(CaCommitment { predecessor: *predecessor, successor_der: successor_der.clone(), signature: signature.to_vec() })
     }
@@ -7131,6 +7131,13 @@ mod ca_commit_tests {
         assert!(malformed(&format!("{pem}{section}")), "two commitment sections");
         assert!(malformed(&format!("{pem}{}", std::fs::read_to_string(d1.join("ca-key.pem")).unwrap())), "a private key beside it");
         assert!(malformed(&pem.replace("-----END MYCELIUM CA COMMITMENT-----", "")), "no END line");
+        // A signature cut short, or with more after it: every length but its own.
+        let whole = c.signature.len();
+        for n in (0..whole).chain([whole + 1]) {
+            let mut signature = c.signature.clone();
+            signature.resize(n, 0);
+            assert!(malformed(&CaCommitment { signature, ..c.clone() }.to_pem()), "READ: with {n} of its {whole} bytes of signature");
+        }
         let short = pem.replace(section, "-----BEGIN MYCELIUM CA COMMITMENT-----\nAQID\n-----END MYCELIUM CA COMMITMENT-----\n");
         assert!(malformed(&short), "a section of the wrong length");
         let _ = std::fs::remove_dir_all(&base);
