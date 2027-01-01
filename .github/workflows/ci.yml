@@ -48,14 +48,16 @@ jobs:
       - run: python3 scripts/test-check-identifiers.py
       - run: python3 scripts/check-pilot-kit.py
 
-  test:
-    name: Test
+  test-default:
+    # The tests run in five jobs beside each other, each about as long as the longest suite: this one, `test-full`, `test-strict`,
+    # `test-single` and `test-rest`. `test` below answers for all five. A new step goes to the job whose features it shares, or to the shortest.
+    name: Test (library, default features)
     runs-on: ubuntu-latest
     # The opt-in the provisional OID features need (`provisional-consent-grade`, `provisional-ca-generation`; test-only
     # switches since the registered PEN 67762): without
     # `--cfg mycelium_unstable_provisional_oids` mycelium-core refuses to compile either (RELEASING.md § 2). Set for the
     # whole job, not per step, so every step shares one build (cargo keys its artifacts by RUSTFLAGS) — it changes
-    # nothing but that refusal. No other job sets it, so the shipped-binary checks build without it.
+    # nothing but that refusal. The jobs that build what ships do not set it, so the shipped-binary checks build without it.
     env:
       RUSTFLAGS: --cfg mycelium_unstable_provisional_oids
       RUSTDOCFLAGS: --cfg mycelium_unstable_provisional_oids
@@ -63,12 +65,28 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.97.0
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: test   # the five build the same dependencies: one cache, written by `test-full`
+          save-if: "false"
       # Socket-binding suites go through the flake tier (scripts/ci-retest.sh): a wall-clock
       # flake no longer reds main, but every flake is a loud annotation — never silent.
       # `test-frame-filter`: the test-only receive-path frame filter the row-A interleaving tests withhold
       # real frames with (`agent::lock_lifecycle_tests`, `agent::lock_lifecycle_review_tests`). Only lib
       # test runs enable it — never `test-support` — so examples and demo images do not compile it.
       - run: ./scripts/ci-retest.sh --lib --features test-frame-filter
+
+  test-full:
+    name: Test (library, full features)
+    runs-on: ubuntu-latest
+    env:
+      RUSTFLAGS: --cfg mycelium_unstable_provisional_oids
+      RUSTDOCFLAGS: --cfg mycelium_unstable_provisional_oids
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.97.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: test   # the five build the same dependencies: one cache, written by `test-full`
       # `provisional-consent-grade` (I7, #800's review) and `provisional-ca-generation` (I2, PR 2a): test-only switches. Since the registered PEN arc (67762) every
       # build issues and reads both extensions; the features expose the switch that closes a gate on one thread and the test signer, and select the tests that use them.
       - run: ./scripts/ci-retest.sh --lib --features tls,metrics,a2a,llm,test-frame-filter,provisional-consent-grade,provisional-ca-generation
@@ -94,7 +112,7 @@ jobs:
           cargo test --lib --features tls,metrics,a2a,llm,test-frame-filter -- --exact $(for n in $names; do echo "lib_tests::$n"; done) 2>&1 | tee shutdown-delivery.log
           for n in $names; do grep -q "^test lib_tests::$n ... ok$" shutdown-delivery.log || { echo "::error::shutdown-delivery test $n did not pass"; exit 1; }; done
       # STRICT, no retry: #837's live test of a returning node against a collector. It needs `test-frame-filter`, so it
-      # left the strict compliance line below; the line above runs it in the flake tier, and here a pass on retry fails
+      # left the strict compliance line (`test-strict`); the line above runs it in the flake tier, and here a pass on retry fails
       # the step. On that line's features, so it reuses the build. The name must report `ok`, so a rename fails the step
       # instead of matching nothing.
       - run: |
@@ -102,6 +120,20 @@ jobs:
           t=agent::fleet_history::tests::a_returning_nodes_newer_records_survive_a_collector
           CI_RETEST_STRICT=1 ./scripts/ci-retest.sh --lib --features tls,metrics,a2a,llm,test-frame-filter,provisional-consent-grade,provisional-ca-generation -- --exact "$t" 2>&1 | tee collector-returning.log
           grep -q "^test $t ... ok$" collector-returning.log || { echo "::error::$t did not pass"; exit 1; }
+
+  test-strict:
+    name: Test (library, compliance, strict)
+    runs-on: ubuntu-latest
+    env:
+      RUSTFLAGS: --cfg mycelium_unstable_provisional_oids
+      RUSTDOCFLAGS: --cfg mycelium_unstable_provisional_oids
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.97.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: test   # the five build the same dependencies: one cache, written by `test-full`
+          save-if: "false"
       # WS1 RBAC + WS2 audit + WS4 OIDC + WS5 rotation. Listed as a gate in
       # testing.md and run by `make check` since v2.1 — but never in CI until
       # 2026-07-21 (wiki-lint finding: local green masked the gap, the exact
@@ -114,13 +146,56 @@ jobs:
       # security gate that goes green on an isolated retry has not passed. The retry still runs
       # (it is diagnostic) and is still annotated, but it fails the job.
       - run: CI_RETEST_STRICT=1 ./scripts/ci-retest.sh --lib --features compliance,a2a,provisional-consent-grade,provisional-ca-generation
+
+  test-single:
+    # Feature sets no other library line builds.
+    name: Test (library, one feature at a time)
+    runs-on: ubuntu-latest
+    env:
+      RUSTFLAGS: --cfg mycelium_unstable_provisional_oids
+      RUSTDOCFLAGS: --cfg mycelium_unstable_provisional_oids
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.97.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: test   # the five build the same dependencies: one cache, written by `test-full`
+          save-if: "false"
       # Consensus-free embed: gateway without the consensus feature must still
       # test green (a minimal-embed node forwards PROPOSE/VOTE/COMMIT without
       # running them). Same 2026-07-21 gap closure.
       - run: ./scripts/ci-retest.sh --lib --no-default-features --features gateway
+      # `tls` as well as `fuzz-internals`: two of the trust-edge parsers (the presented
+      # credential, the catalogue reply) live behind it, so without it they are not
+      # compiled and the mini-fuzz would silently cover two of four.
+      - run: cargo test --lib --features fuzz-internals,tls mini_fuzz_decoders_survive_adversarial_bytes
+      # Adopter-surface Y4: the span exporter's OTLP side is under `otel`, which no other test line enables — without
+      # this its test (`what_reaches_the_exporter_is_the_pinned_set_and_no_input`) compiles in the universe and runs
+      # nowhere. `tls` for the evidence half (the journal exists only where the evaluator seam does).
+      - run: cargo test --lib --features otel,tls span_export
+      # #781's review, F1: the built-in `llm.invoke` provider runs the provider check. Three of its tests present a
+      # `call:` mandate or a gateway token, which need `compliance` (a node's key is verified only through the
+      # member-key view it builds) as well as `llm` — a pair no lib line above builds, so without this step they
+      # compile in the universe and run nowhere. The suite's others run here too, and on the `llm` line above.
+      # Strict, as the `compliance,a2a` line is: this is an enforcement point, and a pass on retry is a failure.
+      - run: CI_RETEST_STRICT=1 ./scripts/ci-retest.sh --lib --features compliance,llm llm_door_tests
+
+  test-rest:
+    name: Test (core, binaries, integration, examples)
+    runs-on: ubuntu-latest
+    env:
+      RUSTFLAGS: --cfg mycelium_unstable_provisional_oids
+      RUSTDOCFLAGS: --cfg mycelium_unstable_provisional_oids
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.97.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: test   # the five build the same dependencies: one cache, written by `test-full`
+          save-if: "false"
       # mycelium-core (the substrate: codec/framing/hlc/store/swim) — its unit suite was
-      # clippy-COMPILED (`clippy -p mycelium-core --lib --tests`) but never RUN: `--lib` above
-      # tests only the root `mycelium` package (core is a compiled dependency there, so its
+      # clippy-COMPILED (`clippy -p mycelium-core --lib --tests`) but never RUN: `--lib` in the
+      # other test jobs tests only the root `mycelium` package (core is a compiled dependency there, so its
       # `#[cfg(test)]` code is invisible). Same class of gap as the mini-fuzz below (M2 Run-20).
       # Includes the bytes of every frame and datagram (`*_is_the_pinned_bytes`, `tests/fixtures/wire/13.txt`).
       - run: ./scripts/ci-retest.sh -p mycelium-core
@@ -167,20 +242,6 @@ jobs:
       - run: cargo test --features tls,a2a,provisional-consent-grade --bins
       - run: cargo test --features tls,a2a --doc
       - run: cargo test -p mycelium-coop-examples --doc
-      # `tls` as well as `fuzz-internals`: two of the trust-edge parsers (the presented
-      # credential, the catalogue reply) live behind it, so without it they are not
-      # compiled and the mini-fuzz would silently cover two of four.
-      - run: cargo test --lib --features fuzz-internals,tls mini_fuzz_decoders_survive_adversarial_bytes
-      # Adopter-surface Y4: the span exporter's OTLP side is under `otel`, which no other test line enables — without
-      # this its test (`what_reaches_the_exporter_is_the_pinned_set_and_no_input`) compiles in the universe and runs
-      # nowhere. `tls` for the evidence half (the journal exists only where the evaluator seam does).
-      - run: cargo test --lib --features otel,tls span_export
-      # #781's review, F1: the built-in `llm.invoke` provider runs the provider check. Three of its tests present a
-      # `call:` mandate or a gateway token, which need `compliance` (a node's key is verified only through the
-      # member-key view it builds) as well as `llm` — a pair no lib line above builds, so without this step they
-      # compile in the universe and run nowhere. The suite's others run here too, and on the `llm` line above.
-      # Strict, as the `compliance,a2a` line is: this is an enforcement point, and a pass on retry is a failure.
-      - run: CI_RETEST_STRICT=1 ./scripts/ci-retest.sh --lib --features compliance,llm llm_door_tests
       - run: ./scripts/ci-retest.sh -p mycelium-tuple-space --features gateway
       # Examples are the documented contract for the guide chapters; an
       # examples-free CI let a stale include_str! path hide behind cargo's
@@ -226,6 +287,19 @@ jobs:
       # not compose" stays a property rather than a paragraph.
       - run: scripts/example-case.sh cargo run --example federation_trust_is_not_transitive --features tls
 
+  test:
+    # One answer for the five, under the name a rule or a script may ask for. It always runs: a job that was skipped would
+    # read as passed, so one of the five that failed, was cancelled or did not run fails this one.
+    name: Test
+    runs-on: ubuntu-latest
+    if: always()
+    needs: [test-default, test-full, test-strict, test-single, test-rest]
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 scripts/ci-gate.py
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+
   clippy:
     name: Clippy
     runs-on: ubuntu-latest
@@ -233,7 +307,7 @@ jobs:
     # switches since the registered PEN 67762): without
     # `--cfg mycelium_unstable_provisional_oids` mycelium-core refuses to compile either (RELEASING.md § 2). Set for the
     # whole job, not per step, so every step shares one build (cargo keys its artifacts by RUSTFLAGS) — it changes
-    # nothing but that refusal. No other job sets it, so the shipped-binary checks build without it.
+    # nothing but that refusal. The jobs that build what ships do not set it, so the shipped-binary checks build without it.
     env:
       RUSTFLAGS: --cfg mycelium_unstable_provisional_oids
       RUSTDOCFLAGS: --cfg mycelium_unstable_provisional_oids
@@ -266,7 +340,7 @@ jobs:
       - run: cargo clippy --benches --features gateway,test-util -- -D warnings
       - run: cargo clippy -p mycelium-tuple-space --features gateway,metrics --all-targets -- -D warnings
       # Core's own test code is a separate lint scope (`-p mycelium-core --lib
-      # --tests`): the Test job RUNS core's suite but nothing linted it after
+      # --tests`): `test-rest` RUNS core's suite but nothing linted it after
       # the 2026-07-11 restructure left this only in a comment (2026-07-21
       # wiki-lint finding; `make check` had it all along).
       - run: cargo clippy -p mycelium-core --lib --tests -- -D warnings
@@ -274,8 +348,8 @@ jobs:
       - run: cargo clippy -p mycelium-core --lib --tests --features tls -- -D warnings
       - run: cargo clippy -p mycelium-sim --all-targets -- -D warnings
       # The seams' OTHER arm. `mycelium-sim` is the harness; the code that ROUTES through it lives
-      # in `mycelium-core` behind `--features sim`, and until now nothing linted that arm — the Test
-      # job runs its suite, which is not the same claim. Third instance of this family (compliance
+      # in `mycelium-core` behind `--features sim`, and until now nothing linted that arm — `test-rest`
+      # runs its suite, which is not the same claim. Third instance of this family (compliance
       # 2026-09-04, core tests 2026-07-21): a feature whose code is tested but never linted.
       - run: cargo clippy -p mycelium-core --lib --tests --features sim -- -D warnings
       - run: cargo clippy -p mycelium-core --lib --tests --features sim,tls -- -D warnings
@@ -1575,7 +1649,7 @@ jobs:
     # switches since the registered PEN 67762): without
     # `--cfg mycelium_unstable_provisional_oids` mycelium-core refuses to compile either (RELEASING.md § 2). Set for the
     # whole job, not per step, so every step shares one build (cargo keys its artifacts by RUSTFLAGS) — it changes
-    # nothing but that refusal. No other job sets it, so the shipped-binary checks build without it.
+    # nothing but that refusal. The jobs that build what ships do not set it, so the shipped-binary checks build without it.
     env:
       RUSTFLAGS: --cfg mycelium_unstable_provisional_oids
       RUSTDOCFLAGS: --cfg mycelium_unstable_provisional_oids
@@ -1814,7 +1888,7 @@ jobs:
     name: Test coverage (observed)
     runs-on: ubuntu-latest
     if: ${{ !cancelled() }}   # runs after a failed or skipped need, as always() did; not in a cancelled (superseded) run
-    needs: [test, embedded, wasm-host, wasm-host-macos, agentfacts, blackboard, effects, commitment, wiki, reason, scaffold,
+    needs: [test-default, test-full, test-strict, test-single, test-rest, test, embedded, wasm-host, wasm-host-macos, agentfacts, blackboard, effects, commitment, wiki, reason, scaffold,
             guardrails, python-sdk, sdk-ts, loom, model, demo-smoke, afn-smoke, coop-smoke, conway-gpu, documentation, clippy,
             audit, test-universe, a2a-sdk, strands-fleet, eve-fleet, ops-console, oidc-exchange-live]
     permissions:
