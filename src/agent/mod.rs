@@ -648,8 +648,18 @@ impl AgentState {
 /// `the_watched_consensus_kinds_are_the_engines`.
 pub(crate) const CONSENSUS_SIGNAL_KINDS: [&str; 4] = mycelium_core::signal::signal_kind::CONSENSUS_KINDS;
 
+/// `{ kind: { door: count } }`, as `/stats` names them.
+fn drops_by_kind_and_door<S: serde::Serializer>(drops: &[mycelium_core::signal::WatchedSignalDrops], to: S) -> Result<S::Ok, S::Error> {
+    use mycelium_core::signal::SignalDropDoor;
+    to.collect_map(drops.iter().map(|w| {
+        (&w.kind, SignalDropDoor::ALL.iter().map(|d| (d.name(), w.at(*d))).collect::<std::collections::BTreeMap<_, _>>())
+    }))
+}
+
 /// Snapshot of live protocol state.
-#[derive(Debug)]
+///
+/// `GET /stats` serves every field, under the field's name, because it serializes this.
+#[derive(Debug, serde::Serialize)]
 pub struct SystemStats {
     pub peers: usize,
     /// Live entries this node holds (tombstones are not entries).
@@ -804,14 +814,17 @@ pub struct SystemStats {
     /// records. Both records and their arrivals are kept, bounded, in memory (`docs/operations/diagnostics.md`). A
     /// pending row confirms on the record collector's tick, which runs beside `start_consensus_listener`: a node without
     /// a listener keeps its `above_live` rows pending. `0` without the `consensus` feature.
+    #[cfg_attr(not(feature = "consensus"), serde(skip))] // absent from `/stats` in a build that cannot raise it
     pub consensus_split_decisions: u64,
     /// `above_live` rows waiting out their grace now — a gauge: a release marker in flight resolves one, the grace's end
     /// confirms it. `0` without the `consensus` feature.
+    #[cfg_attr(not(feature = "consensus"), serde(skip))] // absent from `/stats` in a build that cannot raise it
     pub consensus_split_decisions_pending: u64,
     /// The same value under another proposer or lineage above a live record of this slot (#1133): **not a split** —
     /// harmless for exclusivity, kept off the split count, gauge and alert — but the lower holder's release cannot end
     /// it. Confirmed after the same grace as `above_live`; reachable honestly only in a mixed fleet (a carry wrapping a
     /// pre-row-A acceptance of a value a live record holds). `0` without the `consensus` feature.
+    #[cfg_attr(not(feature = "consensus"), serde(skip))] // absent from `/stats` in a build that cannot raise it
     pub consensus_same_value_other_identity: u64,
 
     /// Cumulative count of inbound (remote) writes to a `sys/` key this node
@@ -1098,6 +1111,7 @@ pub struct SystemStats {
     /// emit, relay refused by a full shard, a full subscriber channel, emit not queued, relay refused by a dead shard
     /// (`forward_closed`, #953). Sorted by kind. The two shed doors are
     /// structurally 0: consensus kinds are never shed (`mycelium_core::signal::never_shed`).
+    #[serde(serialize_with = "drops_by_kind_and_door")]
     pub consensus_signal_drops: Vec<mycelium_core::signal::WatchedSignalDrops>,
 
     /// Cumulative client serve streams (`GET /gateway/rpc/serve/{kind}`) closed because a receiver this node
@@ -1144,11 +1158,33 @@ pub(crate) enum ReplyTo {
 // `Arc<CoreCtx>` and adds the Layer III+ fields; `GossipAgent` holds `Arc<TaskCtx>`
 // (and so do the tasks), breaking the agent↔task reference cycle.
 
+/// The loops a node cannot do without, each with a flag that its task's end clears, and its data writers: what
+/// [`SystemStats`] reads beside the layers' own state.
+#[derive(Default)]
+pub(crate) struct NodeLoops {
+    pub(super) shards: Vec<Arc<AtomicBool>>,
+    pub(super) gc: Arc<AtomicBool>,
+    pub(super) health_monitor: Arc<AtomicBool>,
+    pub(super) writers: Arc<papaya::HashMap<NodeId, WriterEntry>>,
+}
+
+impl NodeLoops {
+    /// How many of `gossip_shard`, `gc` and `health_monitor` have ended, if the node is `running`: one that ended because the
+    /// node stopped is no dead loop.
+    pub(crate) fn dead(&self, running: bool) -> [(&'static str, usize); 3] {
+        let ended = |a: &AtomicBool| usize::from(running && !a.load(Ordering::Relaxed));
+        [("gossip_shard", self.shards.iter().map(|a| ended(a)).sum()), ("gc", ended(&self.gc)), ("health_monitor", ended(&self.health_monitor))]
+    }
+}
+
 /// The full infrastructure bundle: [`CoreCtx`] (Layers I+II) plus the Layer III+ fields
 /// (capability / service / consensus / compliance). Held in a single `Arc`, cloned into
 /// every background task and typed handle. `Deref`s to `CoreCtx`, so the ~380 existing
 /// `ctx.<core-field>` access sites are unchanged.
 pub(crate) struct TaskCtx {
+    /// What [`SystemStats`] reads of the node itself.
+    pub(crate) loops: NodeLoops,
+
     /// Layers I + II substrate context. Will live in `mycelium-core` (M1).
     pub(crate) core: Arc<CoreCtx>,
 
@@ -2046,9 +2082,10 @@ impl GossipAgent {
         bootstrap_peers.retain(|p| p != &node_id);
         let bootstrap_peers: Arc<[NodeId]> = bootstrap_peers.into();
         let (peer_list_tx, _) = watch::channel(Arc::clone(&bootstrap_peers));
-        let shard_alive = (0..n_shards)
-            .map(|_| Arc::new(AtomicBool::new(false)))
-            .collect();
+        // Alive until their task ends: a loop the runtime has not polled yet is not a dead one.
+        let alive = || Arc::new(AtomicBool::new(true));
+        let shard_alive: Vec<Arc<AtomicBool>> = (0..n_shards).map(|_| alive()).collect();
+        let (gc_alive, health_monitor_alive) = (alive(), alive());
         let seen_shards = n_shards.max(16);
 
         let signal_window = std::time::Duration::from_secs(config.signal_window_secs);
@@ -2193,6 +2230,10 @@ impl GossipAgent {
             Arc::clone(&peer_writers_arc), Arc::clone(&pinned_peers), peer_list_tx.clone(), config.max_forwarding_peers,
         ));
         let task_ctx = Arc::new(TaskCtx {
+            loops: NodeLoops {
+                shards: shard_alive.clone(), gc: Arc::clone(&gc_alive), health_monitor: Arc::clone(&health_monitor_alive),
+                writers: Arc::clone(&peer_writers_arc),
+            },
             #[cfg(feature = "consensus")]
             consensus_accepted: Arc::new(papaya::HashMap::new()),
             #[cfg(feature = "consensus")]
@@ -2426,9 +2467,9 @@ impl GossipAgent {
             shutdown_tx: shutdown_tx_arc,
             shard_alive,
             listener_alive: Arc::new(AtomicUsize::new(0)),
-            health_monitor_alive: Arc::new(AtomicBool::new(false)),
+            health_monitor_alive,
             depin_rounds: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-            gc_alive: Arc::new(AtomicBool::new(false)),
+            gc_alive,
             kv_state,
             task_ctx,
             #[cfg(feature = "compliance")]

@@ -22,6 +22,10 @@ pub(super) async fn metrics_handler(State(ctx): State<Arc<HttpCtx>>) -> impl Int
         if vc.staleness_known() {
             metrics::gauge!("mycelium_emergent_max_staleness_ms").set(vc.max_staleness_ms as f64);
         }
+        // Read at the scrape: a loop that is dead publishes nothing itself.
+        for (kind, dead) in ctx.agent_ctx.loops.dead(running(&ctx)) {
+            metrics::gauge!("gossip_loops_dead", "loop" => kind).set(dead as f64);
+        }
         let mut body = ctx.prometheus.render();
         if !vc.staleness_known() {
             body = without_metric(&body, "mycelium_emergent_max_staleness_ms");
@@ -52,6 +56,11 @@ fn without_metric(body: &str, name: &str) -> String {
         .collect()
 }
 
+/// Whether the node still runs: a loop that ended because it is stopping is no dead loop.
+fn running(ctx: &HttpCtx) -> bool {
+    !*ctx.agent_ctx.shutdown_tx.borrow()
+}
+
 pub(super) async fn health_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoResponse {
     // The WAL writer's state, so a writer refusing appends after a failed write is visible here and
     // not only in the log (the adversarial review of #584). Liveness is unchanged: the process is
@@ -70,11 +79,14 @@ pub(super) async fn health_handler(State(ctx): State<Arc<HttpCtx>>) -> impl Into
             })
         }
     };
+    let [(_, shards), (_, gc), (_, monitor)] = ctx.agent_ctx.loops.dead(running(&ctx));
     #[allow(unused_mut)]
     let mut body = json!({
         "status":  "ok",
         "node_id": ctx.agent_ctx.node_id.to_string(),
         "persistence": persistence,
+        // A loop that ended while the node runs: nothing starts it again but a restart of the node.
+        "loops": { "dead_shards": shards, "gc_alive": gc == 0, "health_monitor_alive": monitor == 0 },
     });
     // Alive, and perhaps soon believed by nobody: `status` stays, as for the disk.
     #[cfg(feature = "tls")]
@@ -663,6 +675,12 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
             body["audit_head_journal_stalled"] = json!(journal_stalled);
             // #989: sealed records the attached sink never received (channel full or closed, or queued at shutdown).
             body["audit_sink_unmirrored"] = json!(ctx.agent_ctx.audit_sink_unmirrored.load(std::sync::atomic::Ordering::Relaxed));
+        }
+    }
+    // Every field of `SystemStats`, whether or not it is named above: a new one is here without being added.
+    if let (Some(body), Ok(serde_json::Value::Object(all))) = (body.as_object_mut(), serde_json::to_value(ctx.agent_ctx.system_stats(running(&ctx)))) {
+        for (name, value) in all {
+            body.entry(name).or_insert(value);
         }
     }
     Json(body)

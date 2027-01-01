@@ -225,6 +225,7 @@ fn spawn_handler_on(
         config: Arc::new(opts.config),
     });
     let task_ctx = Arc::new(TaskCtx {
+        loops: Default::default(),
         #[cfg(feature = "consensus")]
         consensus_accepted: Arc::new(papaya::HashMap::new()),
         #[cfg(feature = "consensus")]
@@ -5915,6 +5916,7 @@ async fn test_subscribe_notified_via_gossip() {
             hot: Arc::new(mycelium_core::context::HotConfig::from_config(&crate::config::GossipConfig::default())),
         });
         let task_ctx = Arc::new(TaskCtx {
+        loops: Default::default(),
         #[cfg(feature = "consensus")]
         consensus_accepted: Arc::new(papaya::HashMap::new()),
         #[cfg(feature = "consensus")]

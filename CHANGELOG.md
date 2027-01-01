@@ -369,6 +369,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **`GET /stats` serves every field of `SystemStats`.** Thirty-one were missing, `dead_shards`, `gc_alive` and `health_monitor_alive` among
+  them, and some that the pages said were there. Those three are also on `GET /health`, as `loops`, and on `/metrics`, as
+  `gossip_loops_dead{loop}`. A loop the runtime has not started yet no longer reads as dead.
 - **A group's definition stays when the node that declared it stops** (`deprecations.md` §307). The stopping node wrote a
   retraction that usually did not leave it, and could come out when it started again from its disk; a pool without its
   definition is healed by nobody. Now only a dropped `CapabilityGroupHandle` retracts it, and for certain when a stop follows at once.

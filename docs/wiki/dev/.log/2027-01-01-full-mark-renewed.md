@@ -6,3 +6,5 @@
   `docs/features/opacity.md`. Tests: `src/full_mark_tests.rs`.
 - A group's definition is the fleet's: a stop of its definer wrote a tombstone after the flush, at home only. Now a stop leaves it, and a handle
   dropped while the node runs retracts it synchronously. Tests: `src/group_definition_tests.rs`; `docs/features/governed-membership.md`.
+- `GET /stats` is completed from `SystemStats`' own serialization, so a new field is served without being added; `TaskCtx::system_stats` reads it
+  without the agent (`NodeLoops`). Dead loops are on `/health` and `/metrics` too. `mycelium doctor` starts no node, so it cannot say them.
