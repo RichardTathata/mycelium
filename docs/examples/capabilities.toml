@@ -34,7 +34,7 @@ SG4 = { chapter = 3, name = "Intents: a wanted state that fades when nobody rene
 SG5 = { chapter = 3, name = "A mailbox: delivered in order, and kept", features = ["mailbox"], surfaces = ["route:/gateway/mailbox/*", "py:mailbox", "py:deliver_event", "ts:deliverEvent"], examples = ["mailbox_llm"] }
 SG6 = { chapter = 3, name = "Calls: to one node, to many, and in bulk", features = ["service-calls"], surfaces = ["route:/bulk/{corr_id}", "route:/gateway/rpc/*", "route:/gateway/scatter", "py:rpc_*", "py:scatter_gather", "ts:rpc*", "ts:scatterGather"], examples = ["three_node_demo", "seed_exchange_calls"] }
 SG7 = { chapter = 3, name = "Signals that are confirmed, ordered or spread over shards", surfaces = ["route:/gateway/overlay/emit_reliable", "route:/gateway/shard/*", "py:emit_reliable", "py:shard_for", "py:emit_sharded", "ts:emitReliable", "ts:shardFor", "ts:emitSharded"], examples = ["three_node_demo", "ride_share_signals"] }
-SG8 = { chapter = 3, name = "Lanes, so that urgent traffic is not held up", examples = ["ride_share_signals"] }
+SG8 = { chapter = 3, name = "Lanes, so that urgent traffic is not held up", without_example = "the control lane carries the cancelling of calls and nothing of a program's own" }
 SG9 = { chapter = 3, name = "Coordinating by meaning instead of address", examples = ["semantic_coordination", "ride_share_signals"] }
 SG10 = { chapter = 3, name = "Signals over HTTP", surfaces = ["route:/gateway/signal/*", "py:emit", "py:on_signal", "ts:emit"], examples = ["sdk_quickstart_py", "sdk_quickstart_ts"] }
 AG1 = { chapter = 4, name = "Deciding one value: proposals, votes and a quorum", features = ["consensus-electorates"], surfaces = ["route:/consensus/{*slot}", "route:/gateway/consensus/*", "py:cross_group_propose", "ts:crossGroupPropose"], examples = ["consensus", "coordination_integrity", "battery_dispatch"] }
@@ -113,9 +113,9 @@ OP5 = { chapter = 8, name = "The report of what a node guarantees, and profiles"
 OP6 = { chapter = 8, name = "Changing limits while the fleet runs", surfaces = ["route:/gateway/govern*"], examples = ["kitchen_budgets"] }
 OP7 = { chapter = 8, name = "`mycelium test --faults`: a declaration against faults", features = ["test-faults"], surfaces = ["cli:test"], examples = ["operators_morning"] }
 OP8 = { chapter = 8, name = "A fleet that reports the model card its agent runs", examples = ["card_feed"] }
-OP9 = { chapter = 8, name = "Deploying with Compose or Kubernetes", examples = ["fluid_pipeline", "operators_morning"] }
+OP9 = { chapter = 8, name = "Deploying with Compose or Kubernetes", examples = ["fluid_pipeline"] }
 OP10 = { chapter = 8, name = "Advice on settings from the fleet itself", examples = ["operators_morning"] }
-OP11 = { chapter = 8, name = "Counters that say what the next release will refuse", examples = ["operators_morning"] }
+OP11 = { chapter = 8, name = "Counters that say what the next release will refuse", without_example = "what is counted changes with each release; the release notes name the counters" }
 AU1 = { chapter = 9, name = "The audit trail, and exporting it", features = ["audit-trail"], surfaces = ["route:/gateway/audit", "route:/gateway/audit/branch"], examples = ["auditor_questions"] }
 AU2 = { chapter = 9, name = "Every rule, and the trace of what each decided", features = ["rule-catalogue-and-decision-trace"], surfaces = ["cli:rules", "cli:explain"], examples = ["why_not_installed"] }
 AU3 = { chapter = 9, name = "Replaying a recorded run", features = ["replay"], examples = ["replay_a_bundle"] }
@@ -143,16 +143,13 @@ EX16 = { chapter = 10, name = "What each adapter carries", features = ["adapter-
 [planned]
 first_fleet = "from the published program to a fleet that installs what it lacks; takes the place of hello_capability as the first step"
 pledge_receipts = "donation pledges and their receipts; takes in receipt_ladder"
-ride_share_signals = "volunteer drivers and the four scopes; takes in semantic_coordination"
 seed_exchange_calls = "seed libraries answer each other"
-battery_dispatch = "three members declare who may vote, and the microgrid chooses a dispatcher; takes in distributed_lock, consensus, coordination_integrity"
 pantry_approvals = "a supervisor approves a restock"
 exactly_once_delivery = "a delivery booked once; takes in destination_commit, counting_destination, composed_commit"
 kitchen_budgets = "the kitchen's limits on its models; takes in control_envelope_viz, llm_agent"
 private_mesh = "two sites and one certificate authority; takes in identity_one_record"
 member_portal = "the co-op's member portal"
 egress_guard = "agents that may call one supplier"
-operators_morning = "an operator's first hour; takes in observed_fleet"
 seed_knowledge = "seed-saving knowledge; takes in knowledge_layer"
 local_models = "models on the kitchen's own machine; takes in ollama_serve, openai_serve"
 sdk_quickstart_py = "food matching in Python"

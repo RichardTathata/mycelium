@@ -84,21 +84,21 @@ flowchart LR
 
 ## Signal
 
-### A signal goes everywhere, and only some act
+### A signal for a group, and only its members act
 
-A signal for one group is passed on by every node. Only the members of the group act on it.
+A signal for one group goes to the members that the sender knows, and to a few other nodes that help to spread it. Only members act on it.
 
 <div class="flow-player" id="p4-flow"
      data-flow-renderer="generic"
      data-flow-scene="examples/scenes/p04-a-signal-and-its-scope.scene.jsonl"
-     data-flow-label="A signal goes everywhere, and only some act">
+     data-flow-label="A signal for a group, and only its members act">
 <p>On the documentation site an animated diagram plays here. The figure below shows the same steps.</p>
 </div>
 
 ```mermaid
 flowchart LR
-  accTitle: A signal goes everywhere, and only some act
-  accDescr: A signal for one group is passed on by every node. Only the members of the group act on it.
+  accTitle: A signal for a group, and only its members act
+  accDescr: A signal for one group goes to the members that the sender knows, and to a few other nodes that help to spread it. Only members act on it.
   subgraph c_g["group: drivers"]
     c_d1(("driver 1"))
     c_d2(("driver 2"))
