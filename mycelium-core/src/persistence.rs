@@ -7,8 +7,8 @@
 //!
 //! # How the two files are laid out
 //!
-//! In the frames of [`frames`](crate::frames), which carry checksums, so a byte that was changed is refused by its place. **The first frame of each says in what form
-//! the entries behind it are** ([`Beginning`]): a release that lays an entry out otherwise names another, and this one then refuses the file by name
+//! In the frames of [`crate::frames`], which carry checksums, so a byte that was changed is refused by its place. **The first frame of each says in what form
+//! the entries behind it are** (`Beginning`): a release that lays an entry out otherwise names another, and this one then refuses the file by name
 //! in place of reading it wrongly. A file that does not begin so is of a release before 3.0, or no file of a node's: refused as well,
 //! never read, moved or emptied, also under `on_unreadable = "quarantine"` ([`of_another_release`]).
 //!
