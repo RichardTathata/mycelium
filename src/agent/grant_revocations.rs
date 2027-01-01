@@ -471,6 +471,17 @@ mod tests {
         assert!((230..=260).contains(&in_an_hour), "{in_an_hour}");
     }
 
+    /// **A deletion at the revocation key refuses by itself** (#1167), before anything remembers it: this node has no execution authority, so no
+    /// memory of deletions runs. A key that was never written does not refuse.
+    #[test]
+    fn a_deletion_in_the_store_bars_without_the_memory_of_it() {
+        let a = crate::GossipAgent::new(NodeId::new("127.0.0.1", 0).unwrap(), crate::GossipConfig::default());
+        let base = "grant/node:127.0.0.1:1/r1";
+        let before = is_barred(&a.task_ctx, base);
+        let _ = a.kv().delete(revocation_key(base));
+        assert_eq!((before, is_barred(&a.task_ctx, base), a.task_ctx.grant_uses.remembers_ended(&revocation_key(base))), (false, true, false));
+    }
+
     /// **A revocation is kept as long as its grant can stand, however often it is made again** (#1167, the reviewer's probe): it bears the time
     /// it was first made, so that this node, which takes up its own from the store, does not begin another hour with each. And what is taken
     /// up has a bound. Seen failing first: 340 minutes on, it was still kept and written.
