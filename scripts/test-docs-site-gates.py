@@ -569,8 +569,13 @@ def the_capability_page_is_made_from_the_list():
 
 @case
 def final_wants_every_capability_on_a_page():
-    has(caps_problems(final=True), 'EX1: no example page shows it')
-    has(caps_problems(final=True), 'first_fleet is not written')
+    # A capability and an example of the case's own, so that it does not depend on which ones are still missing.
+    planted = ('\nEX99 = { chapter = 10, name = "Planted", examples = ["planted_example"] }\n\n'
+               '[planned]\nplanted_example = "an example nobody has written"\n')
+    problems = caps_problems('\n[planned]\n', planted, final=True)
+    has(problems, 'EX99: no example page shows it')
+    has(problems, '[planned] planted_example is not written')
+    assert not any('planted_example is not written' in p for p in caps_problems('\n[planned]\n', planted)), 'only at the end'
 
 
 # ── scene-to-mermaid ─────────────────────────────────────────────────────────────────────────────────────────────
