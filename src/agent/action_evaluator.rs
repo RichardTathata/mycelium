@@ -1276,7 +1276,10 @@ impl AeEvidence {
 
     /// `errors` as a record keeps them: a presenter's own text may be in them, and an evaluator may return any number.
     fn errors_to_keep(errors: &[String]) -> Vec<String> {
-        let hides = |c: char| c.is_control() || matches!(c, '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}');
+        let hides = |c: char| {
+            c.is_control()
+                || matches!(c, '\u{AD}' | '\u{61C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}' | '\u{E0000}'..='\u{E007F}')
+        };
         let line = |e: &String| {
             let mut out = String::new();
             for c in e.chars() {
@@ -1803,7 +1806,7 @@ pub fn preflight_with_history(
         // A permit that reports evaluation errors, or that covers an operation the catalogue does
         // not bind, establishes nothing: the seam downgrades rather than trusts.
         Verdict::Permit if !decision.errors.is_empty() => {
-            let reason = format!("evaluation errors under a permit verdict: {}", decision.errors.join("; "));
+            let reason = format!("evaluation errors under a permit verdict: {}", AeEvidence::errors_to_keep(&decision.errors).join("; "));
             Err(PreflightRefusal::NotEstablished(Decision { verdict: Verdict::Indeterminate, reason, ..decision }))
         }
         Verdict::Permit if envelope.mapping.status != MappingStatus::Mapped => {
@@ -3421,6 +3424,21 @@ mod tests {
         assert!(!serde_json::to_string(&plain).unwrap().contains("\"errors\""));
     }
 
+    /// **Nor does the reason grow with them**: the seam refuses a permit that comes with errors, and its reason quotes them. Seen failing first
+    /// at 1 MiB, the evaluator's own line whole.
+    #[test]
+    fn the_reason_that_quotes_an_evaluators_errors_is_bounded() {
+        struct Talks;
+        impl ActionEvaluator for Talks {
+            fn evaluate(&self, _: &ActionEnvelope) -> Decision { Decision::permit("ok", "rev-1").with_errors(["x".repeat(1 << 20)]) }
+        }
+        let env = envelope("oidc:idp/alice", "tools/call", "tool:post@n1");
+        let evaluator: Arc<dyn ActionEvaluator> = Arc::new(Talks);
+        let Err(refusal) = preflight(Some(&evaluator), &env, env.issued_at_ms) else { panic!("a permit with errors permits nothing") };
+        let record = AeEvidence::for_decision(&env, refusal.decision(), Execution::None, "gateway");
+        assert!(record.reason.contains("xxx…") && serde_json::to_vec(&record).unwrap().len() < 2_048, "{} bytes", record.reason.len());
+    }
+
     /// **What a record keeps of them is bounded, and shows as it is**: a presenter's text may be in a line.
     #[test]
     fn the_errors_on_a_record_are_bounded_and_show_every_character() {
@@ -3429,6 +3447,9 @@ mod tests {
             AeEvidence::for_decision(&env, &Decision::indeterminate("r", "rev-1").with_errors(errors), Execution::None, "gateway").errors
         };
         assert_eq!(kept(vec!["a\nb\u{1b}[2K\u{202e}é".into()]), ["a\\u{a}b\\u{1b}[2K\\u{202e}é"]);
+        for hidden in ['\u{ad}', '\u{61c}', '\u{180e}', '\u{feff}', '\u{e0000}', '\u{e007f}'] {
+            assert_eq!(kept(vec![format!("a{hidden}b")]), [format!("a{}b", hidden.escape_unicode())]);
+        }
         let (most, text) = (AeEvidence::MAX_ERRORS, AeEvidence::MAX_ERROR_BYTES);
         assert_eq!(kept(vec!["x".repeat(text)]), ["x".repeat(text)], "the whole of a line that fits");
         for long in ["x".repeat(1 << 20), "é".repeat(1 << 19), "\0".repeat(1 << 20)] {
