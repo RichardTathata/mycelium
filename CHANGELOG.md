@@ -105,6 +105,13 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **A gateway cancels the calls it sent before a restart** (#1207): under `[persistence]` and `gateway_mint_call_mandates` it keeps a
+  journal of its own, `<base_path>/<node>/calls/issued.journal`. A2A `tasks/cancel`, MCP `notifications/cancelled` and `cancel_call`
+  find the call again, for the principal that made it, and reach its provider at once. Before, the first two found nothing, and the
+  third relied on two KV records that any member can write over. The file holds no principal and no client's id, only a salted
+  digest of them. One synced write comes before a call is sent, where there were two. A file that cannot be read refuses no start:
+  `GET /stats` `call_journal` counts it and `mycelium doctor` names it. ***Check:*** `curl -s http://GATEWAY:PORT/stats | jq
+  .call_journal`: `open` is `true` and `unreadable` is `0`. ([mandates](docs/features/mandates.md))
 - **A catalogue line expires, and its size is signed** (2026-12-27, `deprecations.md` §282). A line is good for a year, or for
   `publish --expires-in-days`; then no node installs from it (`line_expired`), and what it installed stays. Hosts warn thirty days
   before (`mycelium_artifact_lines_expiring`, `mycelium_artifact_lines_expired`), and publishing again renews it.

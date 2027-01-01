@@ -460,7 +460,8 @@ How it is built is under *Engineering defaults* below.
   landing there is caught by the sweep (bound 1).
 - **D-4. No durable window table.** The KV is the restart record. A provider that crashes before the revoking checkpoint
   reaches its WAL stops a re-presented call within bound 1, once the revocation is re-delivered. This is stated, not
-  closed.
+  closed. **For the gateway it no longer holds** (2026-12-27, #1207): a gateway under `[persistence]` keeps the calls it issued in a
+  journal of its own, `calls/issued.journal`, and cancels them after a restart. The provider still keeps no window table.
 - **D-5. A retention floor for both key families.** A record is never collected while its mandate could still be
   presented: for `call:`, until `valid_until_ms` + 2·skew + `max_drain_secs`; for `grant/`, until `valid_until_ms` +
   2·skew. The floor holds whatever retention is configured, and `validate()` refuses a `grant_retention_secs` below the

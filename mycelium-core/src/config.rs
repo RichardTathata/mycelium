@@ -2159,8 +2159,9 @@ pub struct GossipConfig {
     /// **Mint a `call:` mandate for each protected call this gateway dispatches** (identity-and-lifecycle I4, D-6). On,
     /// every protected call the gateway frames carries, in its envelope's second mandate slot (`cm`), a mandate the
     /// gateway issues to itself for that one call (scope `call:c{n}`, `n` the envelope's id), with its first revocation
-    /// checkpoint; the checkpoint and a signed `window` record are written durably under `call/{gateway}/c{n}/` before the
-    /// envelope is sent. A provider registers the call's work under it, so the gateway can cancel the call. **What a
+    /// checkpoint. Before the envelope is sent the call is on this node's disk, in a journal of its own under `[persistence]`
+    /// (`calls/issued.journal`), from which a restart holds it again, and the checkpoint and a signed `window` record are written
+    /// under `call/{gateway}/c{n}/`. A provider registers the call's work under it, so the gateway can cancel the call. **What a
     /// cancellable rule needs** (`cancellable = true`): without a mint, an enforcing provider refuses every call such a
     /// rule permits.
     /// Default `false`. Env `GOSSIP_GATEWAY_MINT_CALL_MANDATES`.

@@ -588,7 +588,7 @@ impl Journal {
 
     /// Wait for `call`, at most `bound`; `None` when it ran out. Outside the recorder, as [`clock_ns`] is and for its reason: what a
     /// journal waits for here is this host's disk.
-    #[cfg(feature = "compliance")]
+    #[cfg(any(feature = "compliance", all(feature = "gateway", feature = "tls")))]
     pub(crate) async fn within<T>(bound: std::time::Duration, call: impl std::future::Future<Output = T>) -> Option<T> {
         tokio::time::timeout(bound, call).await.ok()
     }

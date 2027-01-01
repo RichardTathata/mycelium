@@ -68,6 +68,8 @@ pub(crate) mod provider_enforcement;
 pub(crate) mod grant_use;
 #[cfg(all(feature = "gateway", feature = "tls"))]
 pub(crate) mod grant_journals;
+#[cfg(all(feature = "gateway", feature = "tls"))]
+pub(crate) mod call_journal;
 /// Identity-and-lifecycle I7-S, PR 2: the addressed node's own record of the answers it gave to grant requests — the
 /// spent-decision memory, and the start fence where it cannot remember.
 #[cfg(all(feature = "gateway", feature = "tls"))]
@@ -294,6 +296,9 @@ mod call_mint_tests;
 /// Identity-and-lifecycle I4, PR 3: the cancel doors — the cancel-forward, the receipt, MCP and A2A.
 #[cfg(all(test, feature = "compliance"))]
 mod call_cancel_tests;
+/// The gateway's journal of the calls it issued, over restarts and through the doors.
+#[cfg(all(test, feature = "compliance"))]
+mod call_journal_tests;
 /// B1, PR 2: the cancel-forward and its reply on the control lane.
 #[cfg(all(test, feature = "compliance"))]
 mod call_cancel_lane_tests;

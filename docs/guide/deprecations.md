@@ -13171,7 +13171,8 @@ none: two fleets that held a certificate for one key took each other's.
    three; the file is public.
 2. **For a person's certificate**, `mycelium tls issue --client … --consent` writes `consent-{issuer}-{name}.json` too. Send it back
    with the certificate. `mycelium dev consent enrol --cert` reads it from beside the certificate; for a development node,
-   `--ca-dir <its certificate directory>` stands for it, and the certificate has to be that CA's. Without either, nothing is enrolled: `fleet_unknown`.
+   `--ca-dir <its certificate directory>` stands for it, and the certificate has to be that CA's. Without `--ca-dir` nothing at
+   hand can tell whose certificate it is: one of fleet A beside fleet B's `.json` is enrolled for B, and neither fleet takes what it signs. Without either, nothing is enrolled: `fleet_unknown`.
 3. **Upgrade the SDK packages with the gateways**: `mycelium-py` 1.0 and `mycelium-ts` 1.0. Neither older one signs a call that 3.0
    accepts.
 

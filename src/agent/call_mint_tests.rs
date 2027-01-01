@@ -453,9 +453,9 @@ async fn only_a_gateway_with_minting_on_mints_a_call_mandate() {
     let _ = std::fs::remove_dir_all(&cert_dir);
 }
 
-/// **Exit 11, the durable writes.** At a gateway with `[persistence]`, each mint's checkpoint and window record are
-/// on the WAL — fsynced — before the envelope is sent: the added admission latency is measured here (both writes, n =
-/// 20, printed). With the WAL writer poisoned, the client's call is refused **`call_mandate_not_durable`** (-32025): no
+/// **Exit 11, the durable writes.** At a gateway with `[persistence]`, each mint's entry is in the
+/// gateway's journal — fsynced — before the envelope is sent: the added admission latency is measured here (n = 20,
+/// printed). With the journal's disk gone, the client's call is refused **`call_mandate_not_durable`** (-32025): no
 /// envelope is sent (the tool never starts), no record is written, nothing is held as issued; and a revoke is
 /// answered `NotDurable`, never acknowledged, while the disk is gone (the same write). Seen failing first: with the
 /// writes on `kv_set_with_receipt` (no sync), the poisoned call was sent and ran.
@@ -469,10 +469,10 @@ async fn the_mints_records_are_on_disk_before_the_call_is_sent_or_nothing_is_sen
     let mut took = call_issuer::test_hooks::record_latencies(n.a.node_id());
     took.sort();
     assert_eq!(took.len(), 20);
-    eprintln!("i4-pr2 exit 11: the mint's two durable writes, SyncMode::Flush, n = 20: p50 {:?}, p95 {:?}, max {:?}", took[10], took[18], took[19]);
+    eprintln!("i4-pr2 exit 11: the mint's journal entry and its two KV records, n = 20: p50 {:?}, p95 {:?}, max {:?}", took[10], took[18], took[19]);
     let (keys, issued) = (n.call_keys().len(), n.ctx().call_issuer.issued_terms().len());
     assert_eq!((keys, issued), (40, 20), "two records per call, each held as issued");
-    n.ctx().wal.get().expect("persists").poison_for_test("the disk is gone").await.unwrap();
+    n.ctx().call_issuer.journal.fail_for_test(&n.dir);
     let v = n.client_call("quick").await;
     // `/mcp` answers a dispatch the gateway refused as a JSON-RPC error: -32025, its reason by name.
     assert_eq!((v["error"]["code"].as_i64(), v["error"]["data"]["reason"].as_str()), (Some(-32025), Some("call_mandate_not_durable")), "{v}");
@@ -513,17 +513,14 @@ async fn a_cancelled_call_presented_again_after_a_wal_only_restart_is_refused_an
     assert!(released(old).await, "the previous instance let go of its context (its WAL and journals)");
     restore_start_snapshot(&kv_dir);
     let n = node(opts).await;
-    assert!(n.ctx().call_issuer.issued_terms().is_empty(), "nothing issued is kept in memory across a restart (D-4)");
+    assert_eq!(n.ctx().call_issuer.issued_terms().len(), 2, "both calls are held again, from the gateway's journal");
     assert_eq!(n.authority.view_sizes().2, 0, "no window table is persisted");
     let v = n.send(&me, cancelled).await;
     assert_eq!((v["error"]["code"].as_i64(), v["error"]["data"]["cause"].as_str()), (Some(-32031), Some("revoked")), "{v}");
     let v = n.send(&me, kept).await;
     assert!(v["error"].is_null(), "the call minted before the restart is established after it: {v}");
     assert_eq!(n.finished.load(Ordering::SeqCst), 1, "only the kept call ran");
-    // The term is known again from the gateway's own verified records, so a cancel after the restart answers it — by
-    // writing the revoking checkpoint durably again: this process cannot know the KV's copy is on its disk (K1).
-    assert_eq!(call_issuer::revoke_call(n.ctx(), &term).await, Ok(true), "written again after the restart");
-    assert_eq!(call_issuer::revoke_call(n.ctx(), &term).await, Ok(false), "and then on record");
+    assert_eq!(call_issuer::revoke_call(n.ctx(), &term).await, Ok(false), "the cancel is on record, in the journal");
     n.a.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -765,6 +762,41 @@ async fn what_a_node_wrote_stays_its_own_over_a_rotation_and_not_over_a_theft() 
     assert_eq!((signed_before, signed_after), ([false; 2], [[true; 2], [false; 2]]), "a call that is held is signed again under the new key");
     assert_eq!((live, counted, cancel, swept), (0, 1, Ok(2), 2));
     assert_eq!(after_theft, [false; 2], "nothing under a stolen key");
+}
+
+/// **A rotation leaves no call records behind** (the review of point 6). A call's window ends, the gateway replaces its key, and only then are
+/// the call's records due: both are deleted, by the end the gateway remembers, also after a restart in between. Seen failing first:
+/// the gateway had forgotten the call at its window's end, and both stayed for good.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_that_ended_before_a_rotation_is_collected_after_it() {
+    for restart in [false, true] {
+        let port = crate::test_util::alloc_port();
+        let opts = Opts { mint: true, persist: true, tools: true, gossip_port: Some(port), ttl_secs: Some(1), ..Opts::default() };
+        let dir = test_dir(&port.to_string());
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut n = node(opts.clone()).await;
+        let me = n.a.node_id().clone();
+        let (_framed, term) = n.framed(&me, "quick").await;
+        let window = call_window_key(&n.gateway(), &term);
+        let ends = call_issuer::verified_window(n.ctx(), &window, &n.kv(&window).unwrap()).unwrap().valid_until_ms;
+        assert!(until(|| n.now() > ends + 2 * SKEW_MS, Duration::from_secs(20)).await);
+        assert_eq!(call_issuer::collect(n.ctx(), n.now()).await.call_records, 0, "over, and not due yet");
+        rotated(&n).await;
+        if restart {
+            n.a.shutdown().await;
+            let old = Arc::downgrade(&n.a.task_ctx);
+            drop(n);
+            assert!(released(old).await);
+            n = node(opts.clone()).await;
+        }
+        let unverifiable = n.ctx().call_issuer.call_records_unverifiable.load(Ordering::Relaxed);
+        let due = ends + 2 * SKEW_MS + n.ctx().config.max_drain_secs * 1_000;
+        let swept = [call_issuer::collect(n.ctx(), due).await.call_records, call_issuer::collect(n.ctx(), due + 1).await.call_records];
+        let unverifiable = n.ctx().call_issuer.call_records_unverifiable.load(Ordering::Relaxed) - unverifiable;
+        n.a.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!((swept, unverifiable), ([0, 2], 0), "restart: {restart}");
+    }
 }
 
 /// **Whoever kept a copy of a key this gateway has replaced hides no cancel** (the review of point 6, H1): a call runs, and a member writes
@@ -1177,7 +1209,7 @@ async fn rev794_a_revoke_is_not_acknowledged_while_the_disk_is_gone_whatever_the
     let me = n.a.node_id().clone();
     let (_framed, term) = n.framed(&me, "quick").await;
     let cp = call_checkpoint_key(&n.gateway(), &term);
-    n.ctx().wal.get().expect("persists").poison_for_test("the disk is gone").await.unwrap();
+    n.ctx().call_issuer.journal.fail_for_test(&n.dir);
     assert!(matches!(call_issuer::revoke_call(n.ctx(), &term).await, Err(call_issuer::RevokeRefusal::NotDurable(_))), "the first revoke is refused");
     // A member writes at the key (anything): the gateway's watcher re-asserts what it holds — the revoking checkpoint.
     let before = n.ctx().call_issuer.reasserted.load(Ordering::Relaxed);

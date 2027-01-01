@@ -1794,7 +1794,7 @@ pub(crate) fn tell_what_was_cut(ctx: &TaskCtx, others: Vec<std::sync::Arc<super:
     let mut journals = others;
     journals.extend([ctx.identity_ledger.journal(), ctx.client_certs.journal()].into_iter().flatten());
     #[cfg(all(feature = "gateway", feature = "tls"))]
-    journals.extend([ctx.grant_uses.journal(), ctx.grant_decisions_spent.journal()].into_iter().flatten());
+    journals.extend([ctx.grant_uses.journal(), ctx.grant_decisions_spent.journal(), ctx.call_issuer.journal.journal()].into_iter().flatten());
     let evidence = ctx.evidence_journal.get().and_then(|j| j.untold_cut());
     for (journal, cut) in journals.iter().filter_map(|j| j.untold_cut()).chain(evidence) {
         let detail = serde_json::json!({ "records_kept": cut.records, "at_byte": cut.at, "bytes_cut": cut.bytes }).to_string();
