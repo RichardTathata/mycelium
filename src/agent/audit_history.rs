@@ -52,7 +52,7 @@ pub enum AuditBasis {
     /// This node saw it in the stream, linked under a key that was good then, at this time (Unix ms, by its own clock).
     SeenHere { at_ms: u64 },
     /// This many other nodes say that they saw it in the stream, the first of them at this time (Unix ms, by its own clock), and the
-    /// note of each stands in its own stream ([`audit_witness`](super::audit_witness)). It is their word: who they are is part of the answer
+    /// note of each stands in its own stream (`audit_witness`). It is their word: who they are is part of the answer
     /// ([`GossipAgent::audit_notes`](super::GossipAgent::audit_notes)).
     Witnessed { witnesses: u32, at_ms: u64 },
     /// The key that signed it was stolen since, and the node's newer key links it: **the node's own word**, given after the

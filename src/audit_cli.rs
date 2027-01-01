@@ -1,7 +1,7 @@
 //! `mycelium audit evidence`, `note`, `branch` and `verify`: a node's audit log as a file, a note on it by other nodes now, the node's word on a second
 //! history, and the check of such a file.
 //!
-//! **`verify` starts nothing and asks nobody.** It reads the file and the CA certificates it is given ([`check`]), and nothing else: no
+//! **`verify` starts nothing and asks nobody.** It reads the file and the CA certificates it is given (`check`), and nothing else: no
 //! configuration, no data directory, no network, no runtime. The others ask a gateway.
 
 use crate::identity_cli::Gateway;
