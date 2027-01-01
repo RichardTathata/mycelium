@@ -157,7 +157,7 @@ not to raw source. The suite READMEs carry the per-example walkthrough + the exa
 | [`destination_commit`](../docs/operations/companions.md#mycelium-effects--the-transactional-destination) · [src](../mycelium-effects/examples/destination_commit.rs) | ● | · | · | · | Adv | CLI | · | · | · | ✓ | · |
 | [`counting_destination`](../docs/operations/companions.md#mycelium-effects--the-transactional-destination) · [src](../mycelium-effects/examples/counting_destination.rs) | ● | · | · | · | Adv | CLI | · | · | · | · | · |
 | [`import_2_x`](../docs/guide/deprecations.md#305-an-external-effect-needs-its-history-and-2xs-is-imported-300) · [src](../mycelium-effects/examples/import_2_x.rs) | · | · | · | · | Intro | CLI | · | · | · | ✓ | · |
-| [`redistribution_cn`](../docs/guide/24-commitments.md#run-it) · [src](../mycelium-commitment/examples/redistribution_cn.rs) | · | ● | · | ● | Adv | CLI | · | · | · | ✓ | · |
+| [`redistribution_cn`](../docs/examples/redistribution-cn.md) · [src](../mycelium-commitment/examples/redistribution_cn.rs) | · | ● | · | ● | Adv | CLI | · | · | · | ✓ | · |
 | [`authority_drain`](../docs/design/authority-at-execution.md#4-what-this-does-not-claim) · [src](authority_drain.rs) | · | · | · | ● | Adv | CLI | · | ✓ | · | ✓ | · |
 | [`composed_commit`](../docs/design/composed-effect.md#9-enforced-at-the-destination-2026-09-29) · [src](composed_commit.rs) | · | · | · | ● | Adv | CLI | · | ✓ | · | ✓ | · |
 | [`confined_fleet_node`](../docs/operations/confined-fleet.md#1-before-you-start-does-your-cni-enforce-networkpolicy) · [src](confined_fleet_node.rs) | ○ | · | · | ● | Adv | CLI | · | ✓ | · | ✓ᵖ | [✓](units/confined_fleet_node/) |
@@ -320,6 +320,11 @@ pip install './mycelium-py[typed]' ./langgraph-checkpoint-mycelium   # + any per
 ---
 
 ## The doc template (for contributors)
+
+An example's own page is in [`docs/examples/`](../docs/examples/redistribution-cn.md) and starts from
+[the page template](../docs/templates/example-page.md): an animated diagram, one command, what the run shows and what it
+does not. A README beside the code then only links that page. What follows is for a README whose examples have no page
+yet.
 
 Example READMEs drifted into three names for the same section ("Run"/"Quick start", "What you'll
 see"/"What to observe") and re-typed setup. **New and edited example docs follow the layout below.**

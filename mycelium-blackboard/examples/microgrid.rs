@@ -10,7 +10,7 @@
 //!
 //! Run: `cargo run -p mycelium-blackboard --example microgrid`. Exits 0 on success.
 //!
-//! The `--8<--` section comments mark the regions the docs page `docs/examples/microgrid.md` quotes.
+//! The `ANCHOR` comments mark the regions the docs page `docs/examples/microgrid.md` quotes.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -43,7 +43,7 @@ async fn main() {
     .await
     .unwrap();
 
-    // --8<-- [start:post]
+    // ANCHOR: post
     // ── The inverter posts finite surplus facts (gossiped to all readers). ──
     for i in 0..SURPLUS_FACTS {
         let attrs = BTreeMap::from([
@@ -54,9 +54,9 @@ async fn main() {
         bb.post(attrs, Bytes::from(format!("surplus-{i}"))).await.unwrap();
     }
     println!("inverter: posted {SURPLUS_FACTS} surplus facts on feeder 4");
-    // --8<-- [end:post]
+    // ANCHOR_END: post
 
-    // --8<-- [start:read]
+    // ANCHOR: read
     // ── Non-destructive readers (rd): forecaster + tariff agent both see the pool. ──
     let surplus = Predicate::new().eq("kind", "surplus");
     let forecaster = bb.read(&surplus).await.unwrap().len();
@@ -65,9 +65,9 @@ async fn main() {
     assert_eq!(tariff, SURPLUS_FACTS as usize);
     println!("forecaster: sees {forecaster} surplus facts (shared, non-destructive)");
     println!("tariff agent: sees {tariff} surplus facts (same facts, concurrently)");
-    // --8<-- [end:read]
+    // ANCHOR_END: read
 
-    // --8<-- [start:claim]
+    // ANCHOR: claim
     // ── Two storage executors compete (in): each surplus claimed by exactly one. ──
     let claimed_ids: Arc<Mutex<Vec<mycelium_blackboard::ItemId>>> = Arc::new(Mutex::new(Vec::new()));
     let mut handles = Vec::new();
@@ -78,8 +78,8 @@ async fn main() {
             let mut empties = 0;
             loop {
                 match bb2.claim(&pred).await.unwrap() {
-                    // --8<-- [end:claim]
-                    // --8<-- [start:ack]
+                    // ANCHOR_END: claim
+                    // ANCHOR: ack
                     Some(Claimed { claim, fact }) => {
                         // ... charge against the finite surplus ...
                         ids.lock().await.push(fact.id);
@@ -87,8 +87,8 @@ async fn main() {
                         mine += 1;
                         empties = 0;
                     }
-                    // --8<-- [end:ack]
-                    // --8<-- [start:drain]
+                    // ANCHOR_END: ack
+                    // ANCHOR: drain
                     None => {
                         empties += 1;
                         if empties >= 3 {
@@ -96,7 +96,7 @@ async fn main() {
                         }
                         tokio::time::sleep(Duration::from_millis(20)).await;
                     }
-                    // --8<-- [end:drain]
+                    // ANCHOR_END: drain
                 }
             }
             println!("executor {name}: charged from {mine} surplus facts");
@@ -109,7 +109,7 @@ async fn main() {
         total += h.await.unwrap();
     }
 
-    // --8<-- [start:verify]
+    // ANCHOR: verify
     // ── Verify the exactly-once invariant. ──
     let mut ids = Arc::try_unwrap(claimed_ids).unwrap().into_inner();
     ids.sort_unstable();
@@ -121,7 +121,7 @@ async fn main() {
     assert_eq!(total, SURPLUS_FACTS, "every surplus fact is consumed");
     assert_eq!(unique, ids.len(), "no surplus fact is claimed twice");
     assert_eq!(ids.len(), SURPLUS_FACTS as usize, "exactly the posted facts, once each");
-    // --8<-- [end:verify]
+    // ANCHOR_END: verify
 
     println!(
         "microgrid: all {total} surplus facts consumed exactly once (rd shared, in competitive)"

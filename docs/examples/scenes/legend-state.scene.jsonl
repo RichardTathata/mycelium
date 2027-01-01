@@ -1,0 +1,27 @@
+{"format":"mycelium-flow-trace","version":2,"source":"authored","title":"Sharing state: the gossip KV","descr":"A write pulses its store and gossips to the other nodes; of two writes the later one wins; a cut link repairs itself by comparing digests.","patterns":["P1","P2","P10"],"anchors":["src/rules.rs","mycelium-core/src/receipt.rs"],"example":"legend","crate":"docs","duration_ms":16270,"components":[{"id":"a","kind":"node","label":"node a","layer":"I","x":0.14,"y":0.5,"x2":0.2,"y2":0.12},{"id":"sa","kind":"store","label":"a's store","layer":"I","x":0.36,"y":0.5,"x2":0.55,"y2":0.12,"decorations":[{"deco":"buckets","n":6,"stale":[],"differ":[]}]},{"id":"b","kind":"node","label":"node b","layer":"I","x":0.64,"y":0.22,"x2":0.25,"y2":0.8},{"id":"c","kind":"node","label":"node c","layer":"I","x":0.64,"y":0.78,"x2":0.75,"y2":0.8},{"id":"w","kind":"client","label":"writer","layer":"gateway","x":0.14,"y":0.14,"x2":0.2,"y2":0.45}],"edges":[{"id":"a-sa","from":"a","to":"sa"},{"id":"sa-b","from":"sa","to":"b"},{"id":"sa-c","from":"sa","to":"c"},{"id":"b-c","from":"b","to":"c"},{"id":"w-a","from":"w","to":"a"}],"steps":[{"n":1,"label":"write, gossip","t":0,"at":"sa","alt":"Blue is the gossip KV. A write makes its store pulse; nothing travels. Then the key travels to the other nodes as a small square."},{"n":2,"label":"the later wins","t":2720,"at":"b","alt":"Two writes cross. The one with the later stamp stays. The other arrives and is struck through: superseded, which is not a refusal (kv.propagation: older_or_equal)."},{"n":3,"label":"cut and repair","t":4820,"at":"c","alt":"A double slash is a cut link. When it heals, the nodes compare a striped digest of their buckets, and only the entries that differ travel."},{"n":4,"label":"receipts","t":9370,"at":"a","alt":"An answer carries the rung it reached: 1 applied here, 2 synced to disk here, 3 on replicas, 4 committed at the destination. A question mark means no answer came: the outcome is unknown, not failed."},{"n":5,"label":"a refusal","t":14170,"at":"a","alt":"Red is for a refusal or a failure, and for nothing else. The arrow stops at the glyph that refused, with a bar and the reason as the code names it."}]}
+{"t":0,"seq":1,"ev":"step","n":1}
+{"t":150,"seq":2,"ev":"state","on":"sa","set":{"value":"5"}}
+{"t":150,"seq":3,"ev":"msg","kind":"kv_write","from":"sa","to":"sa"}
+{"t":650,"seq":4,"ev":"msg","kind":"gossip","from":"sa","to":"b"}
+{"t":770,"seq":5,"ev":"msg","kind":"gossip","from":"sa","to":"c"}
+{"t":1400,"seq":6,"ev":"state","on":"b","set":{"value":"5"}}
+{"t":1520,"seq":7,"ev":"state","on":"c","set":{"value":"5"}}
+{"t":2720,"seq":8,"ev":"step","n":2}
+{"t":2870,"seq":9,"ev":"msg","kind":"gossip","from":"c","to":"b","outcome":"superseded"}
+{"t":4820,"seq":10,"ev":"step","n":3}
+{"t":4970,"seq":11,"ev":"partition","edges":["sa-c"]}
+{"t":5470,"seq":12,"ev":"state","on":"sa","set":{"value":"7"}}
+{"t":5470,"seq":13,"ev":"state","on":"sa","deco":"buckets","set":{"stale":[1],"differ":[4]}}
+{"t":5470,"seq":14,"ev":"msg","kind":"kv_write","from":"sa","to":"sa"}
+{"t":6370,"seq":15,"ev":"heal","edges":["sa-c"]}
+{"t":6470,"seq":16,"ev":"msg","kind":"anti_entropy","from":"sa","to":"c"}
+{"t":7370,"seq":17,"ev":"msg","kind":"gossip","from":"sa","to":"c"}
+{"t":8120,"seq":18,"ev":"state","on":"c","set":{"value":"7"}}
+{"t":8170,"seq":19,"ev":"state","on":"sa","deco":"buckets","set":{"stale":[],"differ":[]}}
+{"t":9370,"seq":20,"ev":"step","n":4}
+{"t":9520,"seq":21,"ev":"msg","kind":"receipt","from":"sa","to":"a","rung":1}
+{"t":10420,"seq":22,"ev":"msg","kind":"receipt","from":"sa","to":"a","rung":2}
+{"t":11320,"seq":23,"ev":"msg","kind":"receipt","from":"b","to":"sa","rung":3}
+{"t":12220,"seq":24,"ev":"msg","kind":"receipt","from":"c","to":"sa","rung":"unknown","established":[1,2],"outcome":"timeout"}
+{"t":14170,"seq":25,"ev":"step","n":5}
+{"t":14320,"seq":26,"ev":"msg","kind":"call","from":"w","to":"a","outcome":"refused","rule":"kv.propagation","reason":"frame_too_large"}
