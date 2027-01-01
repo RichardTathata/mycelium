@@ -1,0 +1,18 @@
+{"format":"mycelium-flow-trace","version":2,"source":"authored","title":"Sharing work: the companions","descr":"Work and facts are tiles that go into a store and come out of it: a queue with stages, a board of facts, offers for a job.","patterns":["P19","P20","P21"],"anchors":["src/rules.rs"],"example":"legend","crate":"docs","duration_ms":8950,"components":[{"id":"a","kind":"node","label":"producer","layer":"companion","x":0.1,"y":0.5,"x2":0.5,"y2":0.09},{"id":"q","kind":"store","label":"queue","layer":"companion","x":0.36,"y":0.2,"x2":0.22,"y2":0.32,"decorations":[{"deco":"bins","stages":["intake","sorted"],"counts":[0,0]}]},{"id":"bd","kind":"store","label":"board","layer":"companion","x":0.36,"y":0.52,"x2":0.22,"y2":0.52,"decorations":[{"deco":"cards","ids":["fact 1","fact 2"],"held":[]}]},{"id":"of","kind":"store","label":"job","layer":"companion","x":0.36,"y":0.84,"x2":0.22,"y2":0.72,"decorations":[{"deco":"offers","count":2}]},{"id":"w1","kind":"node","label":"worker 1","layer":"companion","x":0.84,"y":0.3,"x2":0.84,"y2":0.32},{"id":"w2","kind":"node","label":"worker 2","layer":"companion","x":0.84,"y":0.72,"x2":0.84,"y2":0.62}],"edges":[{"id":"a-q","from":"a","to":"q"},{"id":"a-bd","from":"a","to":"bd"},{"id":"a-of","from":"a","to":"of"},{"id":"q-w1","from":"q","to":"w1"},{"id":"q-w2","from":"q","to":"w2"},{"id":"bd-w1","from":"bd","to":"w1"},{"id":"bd-w2","from":"bd","to":"w2"},{"id":"of-w2","from":"of","to":"w2"}],"steps":[{"n":1,"label":"a queue","t":0,"at":"q","alt":"Teal is the companions. An item goes into a stage. Two workers ask for it: one gets it, and the other gets a hollow tile, because nothing was left."},{"n":2,"label":"a board","t":3100,"at":"bd","alt":"Everyone may read a fact, and it stays: the tile that leaves is a copy. One worker claims it, and the card is held, with a small square, until the work is done."},{"n":3,"label":"offers","t":6300,"at":"of","alt":"For a job, several workers offer. One offer is accepted: its tile fills."}]}
+{"t":0,"seq":1,"ev":"step","n":1}
+{"t":150,"seq":2,"ev":"msg","kind":"deposit","from":"a","to":"q"}
+{"t":900,"seq":3,"ev":"state","on":"q","deco":"bins","set":{"counts":[1,0]}}
+{"t":1050,"seq":4,"ev":"msg","kind":"withdraw","from":"q","to":"w1"}
+{"t":1050,"seq":5,"ev":"state","on":"q","deco":"bins","set":{"counts":[0,0]}}
+{"t":1150,"seq":6,"ev":"msg","kind":"withdraw","from":"q","to":"w2","outcome":"empty"}
+{"t":3100,"seq":7,"ev":"step","n":2}
+{"t":3250,"seq":8,"ev":"msg","kind":"withdraw","from":"bd","to":"w1","copy":true}
+{"t":3370,"seq":9,"ev":"msg","kind":"withdraw","from":"bd","to":"w2","copy":true}
+{"t":4350,"seq":10,"ev":"msg","kind":"withdraw","from":"bd","to":"w2"}
+{"t":4350,"seq":11,"ev":"state","on":"bd","deco":"cards","set":{"held":["fact 1"]}}
+{"t":5100,"seq":12,"ev":"state","on":"w2","set":{"held":true}}
+{"t":6300,"seq":13,"ev":"step","n":3}
+{"t":6450,"seq":14,"ev":"msg","kind":"deposit","from":"w2","to":"of"}
+{"t":7200,"seq":15,"ev":"state","on":"of","deco":"offers","set":{"count":3}}
+{"t":7750,"seq":16,"ev":"state","on":"of","deco":"offers","set":{"awarded":1}}
+{"t":7750,"seq":17,"ev":"state","on":"w2","set":{"held":false}}

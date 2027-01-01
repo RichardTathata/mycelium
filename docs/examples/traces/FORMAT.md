@@ -39,7 +39,7 @@ read, and shows the reason in place of the animation.
 Example (one line in the file):
 
 ```json
-{"format":"mycelium-flow-trace","version":1,"example":"microgrid_viz","git_sha":"0123abc…","cargo_lock_sha256":"9f2c…","features":[],"config":{"seed":"0x123456789abcdef0","ticks":120,"tick_ms":600,"phase_ms":200,"post_until_tick":72,"posts":"1 on tick 0, then per 16 ticks: 2 per tick for 8, 1 every 4th tick for 8","charge_ticks":[1,3]},"steps":5,"recorded_by":"ci"}
+{"format":"mycelium-flow-trace","version":1,"source":"recorded","example":"microgrid_viz","git_sha":"0123abc…","pr_head_sha":null,"crate_version":"…","target":"x86_64-linux","run":"cargo run -p mycelium-blackboard --example microgrid_viz -- --record …","cargo_lock_sha256":"9f2c…","features":[],"config":{"seed":"0x123456789abcdef0","ticks":120,"tick_ms":600,"phase_ms":200,"post_until_tick":72,"posts":"1 on tick 0, then per 16 ticks: 2 per tick for 8, 1 every 4th tick for 8","charge_ticks":[1,3]},"steps":5,"recorded_by":"ci"}
 ```
 
 ## Snapshot lines
@@ -71,7 +71,8 @@ the generic renderer meets it.
 ## What the recorder checks
 
 The recorder exits non-zero, and CI fails, when the run does not show what the example page says it
-shows, and it leaves no trace at the path (it writes beside it and renames only on success). For
+shows, and it writes no trace then: it writes beside the path and renames only on success, so a trace that an
+earlier run left there stays. For
 `microgrid_viz`: a step is missing or out of order; a read changed the pool; a claimed fact is still in the
 readable pool; a fact was handed out twice, or acked without being held; a fact is still held at the end;
 or the posted and consumed counts differ once the pool has drained. Its tests feed each of these checks a
@@ -88,6 +89,7 @@ Every line is a JSON object. Line 1 is the header; every later line is an **even
 | `format`, `version` | string, integer | `"mycelium-flow-trace"`, `2`. |
 | `source` | string | `"authored"` (captioned *Illustration of the pattern.*) or `"recorded"` (captioned *Recorded illustration of one run; not a replay.*, with the commit). |
 | `example`, `crate`, `title` | string | The example, its crate, and the diagram's accessible name. |
+| `descr` | string | Authored: one or two sentences on the whole scene. It is the static figure's description (`scripts/scene-to-mermaid.mjs`), which needs it. |
 | `patterns` | array of strings | The vocabulary's pattern ids the scene draws (`"P12"`). |
 | `concepts` | array | Optional `{tag, name, gloss}`, as an example's concepts box. |
 | `anchors` | array of paths | Authored: the source files whose names the scene uses; `scripts/check-scene-names.py` greps them. |
@@ -95,8 +97,9 @@ Every line is a JSON object. Line 1 is the header; every later line is an **even
 | `config` | object | Recorded: string → string, what fixed the run. |
 | `run` | string | The command that produced it. |
 | `duration_ms` | number | The scene's length. |
-| `components` | array | `{id, kind, label, layer, x, y, x2?, y2?, sealed?, hidden?, decorations?}`. `kind` is a glyph kind (`node`, `gateway`, `provider`, `capability`, `store`, `operator`, `client`); `layer` a colour token (`I`, `II`, `III`, `IV`, `companion`, `gateway`, `audit`); `x, y` the landscape position and `x2, y2` the portrait one, as fractions of the stage (portrait is derived by swapping the axes when absent); `decorations` from the closed table (below). At most 12 on stage at once. |
-| `groups` | array | `{id, label, layer, members, decorations?}`: a ring around its members; it carries only the `floor` decoration. *An addition to the vocabulary, which names the ring but gives it no id.* |
+| `components` | array | `{id, kind, label, layer, x, y, x2?, y2?, sealed?, durable?, hidden?, decorations?}`. `kind` is a glyph kind (`node`, `gateway`, `provider`, `capability`, `store`, `operator`, `client`); `layer` a colour token (`I`, `II`, `III`, `IV`, `companion`, `gateway`, `audit`); `x, y` the landscape position and `x2, y2` the portrait one, as fractions of the stage (portrait is derived by swapping the axes when absent); `decorations` from the closed table (below). At most 12 on stage at once. |
+| `groups` | array | `{id, label, layer, members, decorations?}`: a ring around its members; it carries only the `floor` decoration. |
+| `domains` | array | Optional `{id, label, members}`: a dashed region around one fleet or one trust domain. |
 | `edges` | array | `{id, from, to}`: the routes the scene uses, drawn idle until a glide is on them. |
 | `steps` | array | `{n, label, t, at?, alt}`, numbered from 1, in time order; `alt` (required) is the step's text alternative and the caption; `at` is the component whose numeral marks the step. |
 
@@ -108,8 +111,10 @@ keeps `obs_ms`, the recorder's own elapsed ms when it saw the event).
 
 | `ev` | Fields | Meaning |
 |---|---|---|
-| `msg` | `kind`, `from`, `to`, `outcome?`, `label?`, `layer?`, `rule?`, `reason?` | A glide of 750 ms. `kind` is one of the 14 motions (`kv_write`, `gossip`, `anti_entropy`, `signal`, `propose`, `vote`, `decide`, `install`, `call`, `receipt`, `seal`, `deposit`, `withdraw`, `command`); `outcome` one of `delivered` (default), `refused`, `superseded`, `suppressed`, `timeout`, `empty`. |
+| `msg` | `kind`, `from`, `to`, `outcome?`, `label?`, `layer?`, `rule?`, `reason?`, and for one kind only: `scope?`, `route?`, `relay?`, `copy?`, `reply?`, `rung?` | A glide of 750 ms (a `kv_write` pulses `to` and nothing glides). `kind` is one of the 14 motions (`kv_write`, `gossip`, `anti_entropy`, `signal`, `propose`, `vote`, `decide`, `install`, `call`, `receipt`, `seal`, `deposit`, `withdraw`, `command`); `outcome` one of `delivered` (default), `refused` (which needs a `reason`), `superseded`, `suppressed`, `timeout`, `empty`. What arrives changes nothing by itself: write a `state` event 750 ms later. |
 | `state` | `on`, `set`, `deco?`, `rule?`, `reason?` | Without `deco`: glyph properties `value`, `held`, `suspect`, `dead`, `ttl_ms`, `elected`. With `deco`: that decoration's properties. A `rule` is shown beside `on` until the step ends. |
+| `state` on a group | `on`, `set: {members}` | Who is in the ring from now on. |
+| `partition`, `heal` | `edges` | The named edges are cut, or whole again. |
 | `add`, `remove` | `on` | A component appears or leaves. |
 | `step` | `n` | Step `n` begins; its `t` equals the header's. |
 | `keyframe` | `state` | Optional: the folded state so far, so a seek need not fold from 0. The renderer refuses a keyframe whose state is not the fold of the events before it. |
@@ -118,18 +123,33 @@ keeps `obs_ms`, the recorder's own elapsed ms when it saw the event).
 Decorations (`deco`) and their properties: `chip` (`name`, `fill`: `none`, `hollow`, `installing`, `filled`),
 `slot`, `quorum`, `mandate`, `chain`, `buckets`, `trace`, `cards`, `bins`, `gauge`, `floor` (`name`, `floor`,
 `ceiling`, `count`), `cert`, `offers` — the vocabulary's closed table, with `name` added to `floor` so the ring
-can show the capability it counts, and `none` added to `chip` for no chip. The renderer refuses anything else.
+can show the capability it counts, and `none` added to `chip` for no chip. Each sits only on the glyph kinds that carry
+it (a chain on a store, a slot on a node), and the renderer refuses anything else, a value of the wrong type included.
+
+The fields of one message kind:
+
+| Field | On | Values |
+|---|---|---|
+| `scope` | `signal`, `propose` | `Cluster`, `Group:<name>`, `Groups:<a,b>`, `Individual:<node>` |
+| `route` | `signal` | `direct` (default) or `flood`: no direct route, drawn as a hollow dot |
+| `relay` | `signal` | `true` where the node passes the signal on and its handler does not run: a hollow tick |
+| `copy` | `withdraw` | `true` when the store keeps the item (a read) |
+| `reply` | `command` | `true` on the way back |
+| `rung` | `receipt` | `1` to `4`, or `"unknown"` |
+
+[How to read the diagrams](../reading-the-diagrams.md) shows every glyph, motion, outcome and mark. Its scenes are the
+closed lists' own test: `generic.test.mjs` fails when the renderer accepts a mark that no legend scene shows.
 
 ### Drawing is a pure function of time
 
 `frameAt(scene, t)` folds, from the latest keyframe at or before `t` (or the header), every event with a higher
 `seq` and `t_e ≤ t`; and draws every `msg` with `t − 750 < t_e ≤ t` from the whole file at `(t − t_e) / 750` of
 the way along its edge. `docs/assets/viz/generic.test.mjs` checks that a frame drawn from a keyframe equals the
-frame drawn from 0, at every step start, event, glide midpoint, keyframe and 50 seeded points, in both layouts.
+frame drawn from 0 (and, for the authored scenes, that nothing covers a glyph, a name or a decoration), at every step start, event, glide midpoint, keyframe and 50 seeded points, in both layouts.
 
 ### What `first_stem_fleet --record` checks
 
-It exits non-zero, and leaves no trace at the path, unless the six walkthrough steps are seen in order (the catalogue reaches the stems; a stem
+It exits non-zero, and writes no trace at the path, unless the six walkthrough steps are seen in order (the catalogue reaches the stems; a stem
 elects itself; an install starts; an install completes; a stem is stopped; another stem elects itself), the seed
 resolves two providers before the stop, a stem other than the stopped one completes an install after it, the
 seed ends with two providers and neither is the stopped one, and every rule the trace names is in the wasm
