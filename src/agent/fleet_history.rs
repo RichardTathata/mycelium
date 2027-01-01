@@ -77,7 +77,7 @@ pub(crate) const TALLY_PREFIX: &str = "sys/ae-tally/";
 pub(crate) const SEAT_SLOT_PREFIX: &str = "ae-seat/";
 
 /// The first 128 bits of a SHA-256, hex — the pseudonym a counter or an actor goes by in a fleet-visible key.
-fn digest16(s: &str) -> String {
+pub(super) fn digest16(s: &str) -> String {
     use sha2::Digest as _;
     let d: [u8; 32] = sha2::Sha256::digest(s.as_bytes()).into();
     super::action_evaluator::hex32(&d)[..32].to_string()
