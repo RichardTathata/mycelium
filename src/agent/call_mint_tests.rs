@@ -951,6 +951,8 @@ async fn a_forged_or_missing_record_at_a_calls_keys_moves_neither_the_gateway_no
     // The checkpoint key: forged, then tombstoned — each re-asserted.
     super::state_machine::write_owned_kv(n.ctx(), &cp, forged_checkpoint((&other, n.fleet()), &n.gateway(), &term, 9, n.now()));
     assert!(until(|| n.kv(&cp).as_ref() == Some(&ours), Duration::from_secs(5)).await, "the forged checkpoint was written over");
+    // Counted only when it still stands at the read after the write: a deletion in between takes the count with it.
+    assert!(until(|| n.ctx().call_issuer.reasserted.load(Ordering::Relaxed) == 1, Duration::from_secs(5)).await, "the first re-assertion counted");
     mycelium_core::ops::kv_delete(n.ctx(), Arc::from(cp.as_str()));
     assert!(until(|| n.kv(&cp).as_ref() == Some(&ours), Duration::from_secs(5)).await, "the tombstone was written over");
     // The count follows the write (`reassert` writes, then counts): wait on it, not on the value.
