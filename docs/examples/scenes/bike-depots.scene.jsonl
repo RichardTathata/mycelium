@@ -1,0 +1,20 @@
+{"format":"mycelium-flow-trace","version":2,"source":"authored","title":"What should be there is in files, and the fleet is compared with them","descr":"Three bike depots start from their files. One of them takes the round, and when it stops another goes on. The office compares the files with what it sees, and one depot is missing. Then a file is changed while the fleet runs, and a file with a mistake changes nothing.","patterns":["P1"],"anchors":["src/schedule.rs","src/wire_check.rs","src/capability_config.rs","src/declare.rs","src/lib.rs","examples/bike_depots.rs"],"example":"bike_depots","crate":"mycelium","concepts":[{"tag":"I","name":"unit file","gloss":"what one node offers, needs and may do"},{"tag":"I","name":"schedule","gloss":"work that is due once in each period"}],"run":"cargo run --example bike_depots","duration_ms":15200,"components":[{"id":"f","kind":"store","label":"unit files","layer":"I","x":0.12,"y":0.5,"x2":0.5,"y2":0.1},{"id":"o","kind":"gateway","label":"office","layer":"I","x":0.42,"y":0.5,"x2":0.5,"y2":0.36},{"id":"a","kind":"node","label":"depot","layer":"I","x":0.72,"y":0.16,"x2":0.18,"y2":0.62},{"id":"b","kind":"node","label":"depot","layer":"I","x":0.72,"y":0.5,"x2":0.5,"y2":0.62},{"id":"c","kind":"node","label":"depot","layer":"I","x":0.72,"y":0.84,"x2":0.82,"y2":0.62},{"id":"k","kind":"store","label":"book","layer":"I","x":0.94,"y":0.5,"x2":0.5,"y2":0.9}],"edges":[{"id":"a-o","from":"a","to":"o"},{"id":"b-o","from":"b","to":"o"},{"id":"c-o","from":"c","to":"o"},{"id":"b-k","from":"b","to":"k"},{"id":"a-k","from":"a","to":"k"},{"id":"f-o","from":"f","to":"o"}],"steps":[{"n":1,"label":"check","t":0,"at":"f","alt":"Before anything starts, a program reads the three files and compares them. Every need has somebody who offers it. A copy in which the round belongs to a workshop that nobody has is found at once."},{"n":2,"label":"start","t":2300,"at":"o","alt":"Three depots start, each from its file. Each one says what it offers, and the office sees all three."},{"n":3,"label":"take the round","t":4850,"at":"b","alt":"The depots agree on who takes the round, without a vote: each works out the same order. The one that is first takes each round (sched.run) and writes it in the book. It stops, and after a while another one goes on."},{"n":4,"label":"compare","t":8850,"at":"o","alt":"The office compares the names in the files with the depots it sees. One is in the files and not in the fleet."},{"n":5,"label":"change a file","t":11200,"at":"f","alt":"The office has a file too, with the hours of its helpline. The file is changed, and the fleet knows the new hours without a restart. A file with a mistake is refused, and the last good one stands."}]}
+{"t":0,"seq":1,"ev":"step","n":1}
+{"t":150,"seq":2,"ev":"state","on":"f","set":{"value":"ok"}}
+{"t":2300,"seq":3,"ev":"step","n":2}
+{"t":2450,"seq":4,"ev":"msg","kind":"gossip","from":"a","to":"o"}
+{"t":2550,"seq":5,"ev":"msg","kind":"gossip","from":"b","to":"o"}
+{"t":2650,"seq":6,"ev":"msg","kind":"gossip","from":"c","to":"o"}
+{"t":3450,"seq":7,"ev":"state","on":"o","set":{"value":"3"}}
+{"t":4850,"seq":8,"ev":"step","n":3}
+{"t":5000,"seq":9,"ev":"msg","kind":"deposit","from":"b","to":"k","label":"sched/{id}/{slot}","layer":"I"}
+{"t":5800,"seq":10,"ev":"state","on":"b","set":{"dead":true}}
+{"t":6700,"seq":11,"ev":"msg","kind":"deposit","from":"a","to":"k","label":"sched/{id}/{slot}","layer":"I"}
+{"t":8850,"seq":12,"ev":"step","n":4}
+{"t":9000,"seq":13,"ev":"msg","kind":"withdraw","from":"f","to":"o","layer":"I","copy":true}
+{"t":9800,"seq":14,"ev":"state","on":"o","set":{"value":"-1"}}
+{"t":11200,"seq":15,"ev":"step","n":5}
+{"t":11350,"seq":16,"ev":"state","on":"o","set":{"value":null}}
+{"t":11350,"seq":17,"ev":"msg","kind":"command","from":"f","to":"o"}
+{"t":12150,"seq":18,"ev":"msg","kind":"gossip","from":"o","to":"a"}
+{"t":13050,"seq":19,"ev":"msg","kind":"command","from":"f","to":"o","outcome":"refused","reason":"Refused"}
