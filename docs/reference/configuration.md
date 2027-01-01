@@ -53,7 +53,7 @@ mycelium doctor node.toml
 |---|---|---|---|
 | persistence | none | | <a id="persistence"></a>Write to the disk: [below](#the-table-persistence). **Without it, what all nodes forget is gone** |
 | max_store_entries | `0`, no limit | `GOSSIP_MAX_STORE_ENTRIES` | <a id="max_store_entries"></a>How many entries it holds. Beyond that, a new key is refused with `store_full`. What is there can still be changed and deleted |
-| propagation_window_secs | `60` | `GOSSIP_PROPAGATION_WINDOW_SECS` | <a id="propagation_window_secs"></a>How long it remembers that something was deleted. Longer than a node may be away without noticing |
+| propagation_window_secs | `60` | `GOSSIP_PROPAGATION_WINDOW_SECS` | <a id="propagation_window_secs"></a>How long the fleet takes to tell everybody something. That something was deleted is remembered for this × `default_ttl` × 10, which is 50 minutes with the defaults. **A node that was away for longer can bring deleted entries back.** At least `health_check_interval_secs` × `peer_eviction_intervals` |
 | wal_ack_timeout_ms | `5000` | `GOSSIP_WAL_ACK_TIMEOUT_MS` | <a id="wal_ack_timeout_ms"></a>How long a write waits for the disk, up to 300000. Then the answer says `unknown`. **Clients must wait longer** than this and `gossip_room_timeout_ms` together. With a large store, raise it ([how far](../operate/tuning-and-scaling.md#wal-ack-timeout-sizing)) |
 | gossip_room_timeout_ms | `2000` | `GOSSIP_GOSSIP_ROOM_TIMEOUT_MS` | <a id="gossip_room_timeout_ms"></a>How long a write waits for room in the queue to other nodes, up to 300000 |
 | intern_keys | `true` | `GOSSIP_INTERN_KEYS` | <a id="intern_keys"></a>Keep each key in memory only once |
@@ -83,8 +83,8 @@ mycelium doctor node.toml
 |---|---|---|---|
 | authority | none | | <a id="authority"></a>Enforce the rules of a [unit file](unit-file.md#rule): [below](#the-table-authority) |
 | protected_rpc_kinds | `[]` | `GOSSIP_PROTECTED_RPC_KINDS`, with commas | <a id="protected_rpc_kinds"></a>More kinds of calls that must go through the checks, besides tools, skills and models |
-| evidence_ack_timeout_ms | `5000` | `GOSSIP_EVIDENCE_ACK_TIMEOUT_MS` | <a id="evidence_ack_timeout_ms"></a>How long a decision waits to be written down, up to 300000. If it is not, the call is refused. Keep it well below 30 seconds, the time that a gateway waits for a provider |
-| evidence_refusals_per_minute | `600` | `GOSSIP_EVIDENCE_REFUSALS_PER_MINUTE` | <a id="evidence_refusals_per_minute"></a>How many refusals of one caller are written down in a minute. The others are refused too, and only counted. 0 is none |
+| evidence_ack_timeout_ms | `5000` | `GOSSIP_EVIDENCE_ACK_TIMEOUT_MS` | <a id="evidence_ack_timeout_ms"></a>How long a decision waits to be written down, up to 300000. If it is not, the call is refused, if the journal is strict, as `[authority]` opens it. Keep it well below 30 seconds, the time that a gateway waits for a provider |
+| evidence_refusals_per_minute | `600` | `GOSSIP_EVIDENCE_REFUSALS_PER_MINUTE` | <a id="evidence_refusals_per_minute"></a>How many refusals of one caller a gateway writes down in a minute. The others are refused too, and only counted. With 0, all are written down |
 | gateway_mint_call_mandates | `false` | `GOSSIP_GATEWAY_MINT_CALL_MANDATES` | <a id="gateway_mint_call_mandates"></a>Make calls so that they can be cancelled. A rule with `cancellable` needs it ([mandates](../features/mandates.md)) |
 | call_mandate_ttl_secs | `300` | `GOSSIP_CALL_MANDATE_TTL_SECS` | <a id="call_mandate_ttl_secs"></a>How long such a call may run, up to 3600. Then it is stopped |
 | cancel_answer_timeout_ms | `5000` | `GOSSIP_CANCEL_ANSWER_TIMEOUT_MS` | <a id="cancel_answer_timeout_ms"></a>How long who cancels waits for an answer, up to 300000. Then it is `delivery_unknown` |
@@ -203,7 +203,7 @@ There are two ways. Either the CA stays off the node, which is right for anythin
 | `sync_mode` | `"Async"` | `"Flush"`: each write is safe on the disk before it is confirmed. `"Async"`: a power cut can lose the last ones. `"Os"` does the same as `"Async"` |
 | `snapshot_interval_secs` | `300` | How often everything is written anew |
 | `snapshot_wal_threshold` | `10000` | Or after how many writes |
-| `on_unreadable` | `"refuse"` | If a file is damaged: do not start, or `"quarantine"`: put it aside and get the rest from others |
+| `on_unreadable` | `"refuse"` | If a file is damaged: do not start, or `"quarantine"`: put it aside and get the rest from others. Such a node votes no more under its name |
 
 [Keep state on disk](../operate/persistence-and-recovery.md) explains what each means for you.
 
@@ -234,7 +234,7 @@ There are two ways. Either the CA stays off the node, which is right for anythin
 | `exchange_audience` | none | Ask for a proof of the person at the provider too ([sign-on](../features/gateway-sso.md)) |
 | `exchange_client_id` | none | Required with that: the name of the gateway at the identity provider |
 | `exchange_token_endpoint` | none | Where the gateway gets that proof |
-| `exchange_client_secret_env` | | The name of the variable with its secret |
+| `exchange_client_secret_env` | `"MYCELIUM_OIDC_EXCHANGE_SECRET"` | The name of the variable with its secret |
 | `exchange_max_lifetime_secs` | `300` | How long the proof may last, up to 3600 |
 
 ### The table `[authority]`

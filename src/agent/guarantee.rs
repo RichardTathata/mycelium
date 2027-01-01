@@ -1233,7 +1233,7 @@ pub(crate) fn core_guarantees() -> Vec<GuaranteeDescriptor> {
           |c| if c.config.persistence.is_some() { Resolution::Enforced } else { Resolution::NotConfigured { missing: "[persistence]" } }),
         g("persist.sync_mode", 1, "persistence", Node,
           "a WAL acknowledgement is a durability claim: the write is on disk before the ack",
-          "`[persistence]` with `sync_mode = \"flush\"` — the writer syncs only in `flush` (or on `append_sync`); `os` is buffered like `async`",
+          "`[persistence]` with `sync_mode = \"Flush\"` — the writer syncs only in `Flush` (or on `append_sync`); `Os` is buffered like `Async`",
           &["wal::append (SyncMode)"], "docs/design/contracts-receipts.md",
           |c| if c.config.persistence.is_some() { None } else { Some("no `[persistence]` configured") },
           |c| match c.config.persistence.as_ref().map(|p| p.sync_mode) {

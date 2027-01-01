@@ -87,7 +87,7 @@ One is in each message, and counts how many more times it is passed on. The othe
 | What it is for | sending an event to some nodes only | finding, or keeping, a set of nodes |
 | How large it is | as many as join | as many as fit, or a number [that you set](../features/governed-membership.md) |
 
-Both can have the same name, and then they are still two.
+**Do not give both the same name.** They would then be one group: a signal to it reaches the members of both, and who calls `join_group` counts in its votes.
 
 ### Refused, unknown, and not proven
 
@@ -197,7 +197,7 @@ Each word links to the page that explains it.
 | <a id="evaluator"></a>Evaluator | Decides: permit, deny, or indeterminate ([authorisation](../features/action-authorisation.md)) |
 | <a id="action-envelope"></a>Action envelope | What the evaluator sees: who wants to do what, on what, with which arguments ([authorisation](../features/action-authorisation.md)) |
 | <a id="indeterminate"></a>`Indeterminate` | It could not be found out whether it is allowed. Then it is not done ([authorisation](../features/action-authorisation.md)) |
-| <a id="policy-revision"></a>Policy revision | The checksum of the rules that decided ([authorisation](../features/action-authorisation.md)) |
+| <a id="policy-revision"></a>Policy revision | Which rules decided: their checksum, if they come from a unit file, or the name that your program gave them ([authorisation](../features/action-authorisation.md)) |
 | <a id="gateway-caller"></a>Gateway caller | The client behind a call that came in through a gateway. The provider judges this client, and not the gateway. In the code also *caller context* and, as it is sent, *caller envelope* ([who is calling](../features/gateway-caller-identity.md)) |
 | <a id="mandate"></a>Mandate, term, epoch | A right to do certain things for a time. The term says which appointment it is. The epoch is its number: once a higher one is known, a lower one counts for nothing ([mandates](../features/mandates.md)) |
 | <a id="continuation"></a>Continuation | What happens to long work when its right ends: check again and stop, or finish within a limit ([mandates](../features/mandates.md)) |

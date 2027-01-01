@@ -363,7 +363,7 @@ Limits what the command and its probe can reach. **If this machine cannot do tha
 | `write` | list | empty | Paths that it may read and write |
 | `connect` | list | empty | Where it may connect to: `localhost:<port>` or `*:<port>`. With none there is no network |
 | `egress` | table | none | Reach hosts by name: [the next section](#activationconfineegress) |
-| `env` | list | empty | Variables of the stem that it may see. Besides these it sees `PATH`, `HOME`, `USER`, `LOGNAME`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ` and `TMPDIR`, and nothing else |
+| `env` | list | empty | Variables of the stem that it may see. Besides these it sees `PATH`, `HOME`, `USER`, `LOGNAME`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ` and `TMPDIR`, with `egress` also the address of the proxy, and nothing else. A variable that holds a secret of the node, `NO_PROXY`, or one of the proxy's own is refused |
 | `backend` | text | `"auto"` | `"seatbelt"` (macOS) or `"landlock"` (Linux), if you want to insist |
 
 ```toml

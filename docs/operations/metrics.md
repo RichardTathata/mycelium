@@ -201,7 +201,7 @@ When the list of voters is fixed, or is changed:
 
 | Metric | What it says | What to do |
 |---|---|---|
-| `mycelium_acceptor_guard_total` | `event`: `persistence_required`: a voter without a disk was refused. `memory_empty`: a voter has lost what it knew | give voters [a disk](../features/persistence.md). A voter with lost files must be replaced |
+| `mycelium_acceptor_guard_total` | `event`: `persistence_required`: a voter without a disk was refused. `memory_empty`: a voter has lost what it knew. `promise_forgotten`: it had forgotten one vote. `group_rewritten`: somebody wrote over its record | give voters [a disk](../features/persistence.md), and replace one that has lost its files. After `promise_forgotten` the node does not vote on that question until it is started again |
 | `mycelium_electorate_roster_mismatch_total` | The nodes in the group are not those on the list | bring them together |
 | `mycelium_electorate_stale_refusals_total` | Votes refused because they name an older list | a few during a change |
 | `mycelium_electorate_waiting_refusals_total` | Votes refused because a change is not finished | the same |
@@ -265,7 +265,8 @@ When the list of voters is fixed, or is changed:
 | `mycelium_provider_door_stops_total` | This node stopped waiting for a program behind it. `door` says which. If that program stopped, nobody knows | |
 | `mycelium_rpc_rx_answered_after_lapse_total`, `mycelium_rpc_serve_answered_after_lapse_total` | Work that went on and answered after it should have stopped, by `kind`: in this program, and over HTTP | mend the handler: it does not listen |
 | `mycelium_call_checkpoints_refused_total`, `mycelium_call_checkpoints_stale_total`, `mycelium_call_checkpoints_missing_total` | Notes on cancelled calls that did not count, were older than one already known, or are gone | not 0 for long: somebody writes or deletes them |
-| `mycelium_call_windows_refused_total`, `mycelium_call_holds_refused_total` | One gateway has too many calls at once to keep track of each | |
+| `mycelium_call_windows_refused_total` | One gateway has too many calls at once to keep track of each | |
+| `mycelium_call_holds_refused_total` | Cancels for calls that had not arrived yet, and that this node had no room to remember | |
 
 ### Actions outside, and hosts to call
 
@@ -288,7 +289,7 @@ Installing components and files ([a fleet that grows](../develop/a-fleet-that-gr
 | `mycelium_artifact_invocations_total` | Calls of components. `outcome`: `completed`, `component_error`, `host_error`, `fuel_exhausted`, `deadline_exceeded` | the last two: a component needs more than it may use |
 | `mycelium_artifact_probe_withdrawals_total` | Taken out because it no longer worked | steady: it comes back and fails again |
 | `mycelium_artifact_ineligible_skips_total` | Not installed here. `reason`: `reserved_namespace`, `kind_not_declared`, `no_runtime`, `budget`, `memory`, `disk` | the machine is too small, or `[hosts].kinds` leaves it out. Some are normal |
-| `mycelium_artifact_installs_refused_by_rights_total` | Not installed, because this node has no share left | [shares](../features/adaptive-stability.md) |
+| `mycelium_artifact_installs_refused_by_rights_total` | Installs beyond the share of this node. Under the [control profile](../operate/stability-and-control.md) `EnforceAllocated` they were not done. Under any other they were done, and only counted | [shares](../features/adaptive-stability.md) |
 | `mycelium_artifact_shadow_installs_total` | Proposals that run beside the real one | |
 | `mycelium_artifact_acceptances_for_other_fleets` | Gauge. Proposals that were accepted for another fleet, and not for this one | let the reviewer accept it for this fleet too |
 | `mycelium_artifact_publisher_unbound_total` | Refused, because you trust the key but did not say [what it may provide](../reference/unit-file.md#hosts). `at` says where | add it to `publisher_namespaces` |

@@ -35,7 +35,7 @@ office never wrote it. If the cold store only looked at the place, the door woul
 
 ### What the library checks by itself
 
-In a fleet with certificates, each of these is signed, and read only if the signature is right. **Without `[tls]` there is none of this.**
+In a fleet with certificates, each of these is signed, and read only if the signature is right. **Without `[tls]` there is none of this,** but for the lines of the catalogue: who published something is checked in every fleet.
 
 | Record | Who has to have signed it |
 |---|---|

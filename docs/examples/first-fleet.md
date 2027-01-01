@@ -105,7 +105,7 @@ verified 1 manifest line(s): 2 problem(s)
 
 Your signature says that you vouch for this component. So look before you sign: the sum of the file must be the one the
 release published, and [its source](../../mycelium-wasm-host/tests/fixtures/seeds-lookup-component/src/lib.rs) is less
-than a hundred lines, with the reading of its argument. The same folder has the lock file with the libraries it is built from. The component asks for nothing of
+than a hundred lines, with the reading of its argument. The same folder has the lock file, which names all that goes into it. The component asks for nothing of
 Mycelium's: it reads no state and sends no signal. Then sign it, and ask again:
 
 ```bash
