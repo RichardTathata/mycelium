@@ -587,7 +587,7 @@ jobs:
           scripts/example-case.sh cargo run -p mycelium-wasm-host --example first_stem_fleet -- --record "$RUNNER_TEMP/first-stem-fleet.flow.jsonl" "$export_dir"
           python3 scripts/check-stem-observations.py "$export_dir"
       # The sample component the Release publishes (docs/examples/first-fleet.md) is the one its source builds: a reader
-      # reads that source and signs these bytes.
+      # reads that source and the dependencies in its lock file, and signs these bytes.
       - run: bash mycelium-wasm-host/tests/fixtures/seeds-lookup-component/build.sh --check
       # S1's resident-memory gate owns the process (it measures RSS), so it runs alone.
       - run: cargo test -p mycelium-wasm-host --lib a_large_blob_stages_to_disk_within_a_memory_bound -- --ignored

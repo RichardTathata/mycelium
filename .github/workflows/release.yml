@@ -40,6 +40,9 @@ on:
       - '.github/workflows/release.yml'
       - 'scripts/verify-release-attestation.sh'
       - 'docker/Dockerfile.node'
+      - 'mycelium-wasm-host/tests/fixtures/seeds-lookup-component/**'
+      - 'mycelium-wasm-host/tests/fixtures/seeds_lookup_component.wasm'
+      - 'mycelium-wasm-host/wit/**'
       - 'mycelium-wasm-host/Cargo.toml'
       - 'src/main.rs'
       - 'mycelium-wasm-host/src/bin/mycelium-stem.rs'
@@ -318,11 +321,26 @@ jobs:
           if-no-files-found: error
 
 
+  # The sample component is the file the repository holds; this job says that it is what its source builds. ci.yml says it
+  # on every change, but does not run on a tag. A job of its own, since the build runs code of the component's
+  # dependencies and `bundle` may sign.
+  component:
+    name: The sample component is its source
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: bash mycelium-wasm-host/tests/fixtures/seeds-lookup-component/build.sh --check
+
   # The bundle: sums, attestation and its verification. Runs on every run, dry or not, so a pull request that changes
   # this path attests and verifies the files as a tag would. Read-only, except the two grants signing needs.
   bundle:
     name: ${{ needs.version.outputs.dry_run == 'true' && 'Bundle, attested (dry run)' || 'Bundle, attested' }}
-    needs: [version, linux, macos]
+    needs: [version, linux, macos, component]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -373,7 +391,7 @@ jobs:
           set -euo pipefail
           cd bundle
           # The component the first example installs (docs/examples/first-fleet.md), as the repository holds it: unsigned,
-          # since the reader signs it with a key of their own. Its sum is what they check first.
+          # since the reader signs it with a key of their own; the job `component` built it again and compared. Its sum is what they check first.
           cp ../mycelium-wasm-host/tests/fixtures/seeds_lookup_component.wasm seeds-lookup.wasm
           sha256sum mycelium-*.tar.gz seeds-lookup.wasm > SHA256SUMS
           cat SHA256SUMS
