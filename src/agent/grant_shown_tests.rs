@@ -3,8 +3,8 @@
 //! node it is addressed to compares them with its own copy of the request record. A child of `client_grant_tests`, for
 //! its fleet and decision helpers.
 //!
-//! The record is unsigned in the KV (`owner-signed-records.md`, row `grant/{agent}/{request}`): any admitted member can
-//! rewrite it. The forged-record tests here have **a second member** rewrite it over gossip after the decider read it.
+//! The record is signed by the node that asked (`grant_requests`), and one that is not is no request (`grant_request_tests.rs`). The records
+//! that change here after the decider read them are signed by that node: it says something else under the same id.
 
 use super::*;
 use crate::agent::action_evaluator::RecordKind;
@@ -64,7 +64,7 @@ async fn a_record_another_member_rewrote_after_the_decider_read_it_is_refused_na
         .collect();
     let bearer_body = serde_json::json!({"decision": "issue", "ttl_secs": 60, "shown": served(&requests[5])});
 
-    // B rewrites four records and the bearer's, over gossip.
+    // B writes four other records and the bearer's, over gossip, as A signed them: one that A did not sign is no request.
     let other_digest = crate::agent::action_evaluator::hex32(&crate::arguments_digest(&serde_json::json!({"to": "an account of the member's", "amount": 10_000})));
     let b_node = b.node_id().to_string();
     let rewrites: Vec<(usize, &str, Rewrite)> = vec![
@@ -95,8 +95,9 @@ async fn a_record_another_member_rewrote_after_the_decider_read_it_is_refused_na
     for (i, _, rewrite) in &rewrites {
         let mut rec = record_at(&a, &requests[*i]);
         rewrite(&mut rec);
-        assert!(b.kv().set(record_key(&requests[*i]), bytes::Bytes::from(serde_json::to_vec(&rec).unwrap())), "B writes the record");
-        rewritten.push((requests[*i].clone(), rec));
+        let signed = crate::agent::grant_requests::signed(&a.task_ctx, rec).unwrap();
+        assert!(b.kv().set(record_key(&requests[*i]), bytes::Bytes::from(signed.clone())), "B writes the record");
+        rewritten.push((requests[*i].clone(), serde_json::from_slice::<serde_json::Value>(&signed).unwrap()));
     }
     let arrived = until(|| rewritten.iter().all(|(r, rec)| &record_at(&a, r) == rec), Duration::from_secs(15)).await;
 
@@ -130,7 +131,7 @@ async fn a_record_another_member_rewrote_after_the_decider_read_it_is_refused_na
 /// **The record is checked against itself, for every decision** (I7-S; the owner-signed rule's body-against-path
 /// check). Four records written under the forecaster's request keys, each disagreeing with itself in one way — its
 /// `request` not the path's, its `agent` not the path's holder, its `resource` not `tool:{tool}@{node}`, its `node`
-/// absent — are refused `409 unreadable_request` naming the field, **whoever carries it**: an issue a relay carries and one
+/// absent — are refused: the first two `404 unknown_request`, the others `409 unreadable_request` naming the field, **whoever carries it**: an issue a relay carries and one
 /// the treasurer's own bearer does, each naming exactly the record it was sent for, so nothing but the self-check refuses them. The
 /// evaluator is never asked about a resource the grant would not bind. Seen failing first: before the change each was
 /// issued (the plant: the self-check in `decide_grant` removed).
@@ -153,7 +154,7 @@ async fn a_record_that_disagrees_with_itself_is_refused_whoever_carries_it() {
         let mut rec = base.clone();
         rec["request"] = request.as_str().into();
         flaw(&mut rec);
-        assert!(a.kv().set(record_key(request), bytes::Bytes::from(serde_json::to_vec(&rec).unwrap())));
+        assert!(a.kv().set(record_key(request), bytes::Bytes::from(crate::agent::grant_requests::signed(&a.task_ctx, rec.clone()).unwrap())));
         let shown = crate::Shown::from_record(&rec).expect("a block");
         let signed = serde_json::json!({"decision": "issue", "ttl_secs": 600, "signed": crate::sign_grant_decision_naming(&treasurer, grant_test_signer::fleet_of(&treasurer, &node), DECIDER, &node, FORECASTER, request, "issue", Some(600), None, now, &shown)});
         let by_signature = post_decision(http_port, "relay-secret", request, signed).await;
@@ -166,8 +167,10 @@ async fn a_record_that_disagrees_with_itself_is_refused_whoever_carries_it() {
     let _ = std::fs::remove_dir_all(&dir);
     for (field, by_signature, by_bearer) in &answers {
         for (who, answer) in [("SIGNED", by_signature), ("BEARER", by_bearer)] {
-            assert_eq!(code(answer), (409, Some("unreadable_request".into())), "{who}: a record whose {field} disagrees: {}", answer.1);
-            assert!(answer.1["detail"].as_str().unwrap_or_default().contains(&format!("the record's {field} ")), "{who}: FIELD {field}: {}", answer.1);
+            // Another path's record is no request here.
+            let moved = ["request", "agent"].contains(field);
+            assert_eq!(code(answer), if moved { (404, Some("unknown_request".into())) } else { (409, Some("unreadable_request".into())) }, "{who}: a record whose {field} disagrees: {}", answer.1);
+            assert!(moved || answer.1["detail"].as_str().unwrap_or_default().contains(&format!("the record's {field} ")), "{who}: FIELD {field}: {}", answer.1);
         }
     }
     assert_eq!(issued, 0, "nothing issued");

@@ -1,14 +1,14 @@
 mycelium doctor — 2.38.0
 configuration: nodes/kitchen-1.toml
 build features: gateway, tls, compliance, a2a, consensus
-profile: secure-multi-domain rev 4
+profile: secure-multi-domain rev 5
 start(): would start
 guarantees: enforced 12 · not_applicable 28 · not_configured 3 · not_in_build 1 · not_verifiable_here 2
-enforced: mesh.tls, mesh.signed_writes, id.proofs_required, id.ca_key_off_node, prov.enforcement, authz.durable_epochs, egress.allow_list, persist.configured, persist.sync_mode, persist.unreadable_refused, cons.safety_profile, fed.domain_enforced
+enforced: mesh.tls, mesh.signed_writes, id.proofs_required, id.ca_key_off_node, prov.enforcement, prov.gateways_named, authz.durable_epochs, egress.allow_list, persist.configured, persist.sync_mode, persist.unreadable_refused, cons.safety_profile, fed.domain_enforced
   enforced → matrix: Node authentication (CC6) · Encryption in transit (gossip) (CC6): mesh.tls
   enforced → matrix: Peer-identity integrity (CC6): mesh.signed_writes, id.proofs_required
   enforced → matrix: Key custody (CA, at-rest KMS) (CC6): id.ca_key_off_node
-  enforced → matrix: Capability authorization (CC6): prov.enforcement
+  enforced → matrix: Capability authorization (CC6): prov.enforcement, prov.gateways_named
   enforced → matrix: Scoped authority over a resource (mandates) (CC6): authz.durable_epochs
   enforced → matrix: Egress control (Confidentiality & Availability): egress.allow_list
   enforced → matrix: Availability (Confidentiality & Availability): persist.configured, persist.sync_mode, persist.unreadable_refused

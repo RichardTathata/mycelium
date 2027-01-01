@@ -362,6 +362,9 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
     {
         let r = &ctx.agent_ctx.caller_replay;
         body["caller_envelopes_replayed"] = json!(r.replayed.load(std::sync::atomic::Ordering::Relaxed));
+        body["calls_refused_by_caller"] = ctx.agent_ctx.caller_refusals.to_json();
+        body["calls_from_unnamed_gateways"] = ctx.agent_ctx.unnamed_gateways.to_json();
+        body["calls_with_another_gateways_token"] = ctx.agent_ctx.unnamed_gateways.other_tokens();
         // #974: gateway-hosted calls dropped unanswered because no dispatcher waits for them.
         body["gateway_hosted_calls_dropped"] = json!(ctx.agent_ctx.gateway_hosted_dropped.load(std::sync::atomic::Ordering::Relaxed));
     }
@@ -452,6 +455,8 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
             body["grant_issued_refused"] = json!({ "revoke": n(&r.revoke), "agent_wait": n(&r.agent_wait), "status": n(&r.status) });
             // Reads, too: something at `…/refused` that no node signed for that request (#1222).
             body["grant_refusals_unverified"] = json!(n(&ctx.agent_ctx.grant_refusals_unverified));
+            // And something at a grant request that its node may not ask, or did not sign.
+            body["grant_requests_unverified"] = json!(n(&ctx.agent_ctx.grant_requests_unverified));
         }
         // #911: grant decisions the decision and revoke routes refused on authority grounds before the evaluator ran,
         // by refusal code — each also an evidence record where an action evaluator is attached. In memory.

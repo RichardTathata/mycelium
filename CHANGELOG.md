@@ -35,6 +35,16 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   environment (`GOSSIP_GATEWAY_CALLER_PROFILE`) still names `legacy` does not start, and says what replaced it;
   `secure` starts and is logged as having no effect. A provider allow-list that named the gateway node to admit those
   clients must list their principals; a companion's peer still sees the gateway node (§261, *Not covered*).
+- **Breaking: only a named gateway speaks for a client.** `gateways` (`GOSSIP_GATEWAYS`) lists the nodes from which a provider takes a client's name; from
+  any other it refuses the call (`not_a_named_gateway`). A name `node:{id}` counts from that node alone, everywhere. Without the list, a provider with provider enforcement on refuses them all, and any other takes the
+  call, counts it by node (`calls_from_unnamed_gateways` on `GET /stats`) and warns. The production profiles require the list
+  (`prov.gateways_named`; `secure-single-domain` rev 9, `secure-multi-domain` rev 5).
+- **Breaking: a token's name counts only from the gateway that checked the token.** A provider refuses a caller context that names
+  another node's token, `token_of_another_gateway`. A gateway whose `gateway_identity_issuer` is another
+  node's id is told so at its start and by `mycelium doctor`. ***Check:*** `gateway_identity_issuer` on your gateways: a name, and no node's address.
+- **A provider counts each call it refuses for who calls, by the reason** (`mycelium_provider_caller_refusals_total`, `calls_refused_by_caller` on
+  `GET /stats`), a forged or unsigned statement among them. These stood in its log alone; `mycelium_gateway_caller_refusals_total` counts what a gateway
+  did not send.
 - **`consensus_votes_to_proposer` and the unbound second vote** (2026-12-25, #874, `deprecations.md` §262). A
   phase-2 vote always goes where the default since 2.44.0 sent it: to the proposer for a `Cluster` or `Groups` proposal
   and for a verified electorate a route can carry, at the group's scope otherwise. **A configuration file or an
@@ -249,6 +259,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **A removed node says so of itself**, as an error in its own log, with what to do; it ran on in silence.
+- **`mycelium doctor` lists nothing about single sign-on on a node without `[oidc]`**, and judges the node's certificate by its file, before the start
+  (`id.revocation_authority`).
 - **Breaking: the tuple space stands on the item ledger** (`deprecations.md` §301, #1176, #1181). **Finish the work of every space with 2.x before the
   upgrade.** An item keeps one id for life, a string with its hop; two primaries become one; a primary that is back empty or with an old log does
   not hide what its mirror has; a mirror takes over in about 13 s after a death and at once after a stop, and calls wait for it. A 2.x log is
@@ -545,6 +558,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the state `barred`. A grant record that another member wrote over is no longer answered as written (`503 superseded`).
 - **A streamed A2A task that waits for a grant says so to the end** (2027-01-01). One whose agent asked within its first 100 ms was reported
   `input-required` and then `working`, while it still waited; one answered in that time was reported `working` twice.
+- **A grant request is signed by the node that asked.** Any member could ask in another agent's or a client's name, and change a request
+  that a supervisor was reading. Now only an agent's own node asks for it, and only a node that may speak for a client asks for the client.
+  Supervisors see which node asked, `asked_by`, in the lists, the stream and `mycelium dev`'s prompt, which also says what it did not check itself. An agent
+  writes its request again when another member wrote over it. New in `/stats`: `grant_requests_unverified`. A list of `gateways` has to name the
+  gateways whose clients' requests are answered here. A node without `[tls]` asks for no grant.
 - **A refusal of a grant request is signed by the node that answered** (#1222, §295), as `grant/refusal`. Any member could write one, which stopped
   the waiting agent and made the request unanswerable. An agent now goes only by the nodes it takes grants from. New in `/stats`:
   `grant_refusals_unverified`; the stream's `grant_answered` names the `node`.

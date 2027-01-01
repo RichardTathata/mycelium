@@ -387,10 +387,12 @@ async fn run_node(role: &str) {
         },
     });
     if secure {
-        // `secure-multi-domain` (adopter-surface Y7): the single-domain twenty-seven and the federation
+        // `secure-multi-domain` (adopter-surface Y7): the single-domain twenty-eight and the federation
         // family. A closed HTTPS gateway (the node identity's certificate), identity proofs, an
         // egress allow-list, durable persistence, and exclusive outcomes only from an electorate.
         cfg.profile = Some(profile.clone());
+        // This domain's gateways, which alone speak for a client; none where the variable is not set.
+        cfg.gateways = Some(resolve_peers(&env_or("FED_GATEWAYS", "")).await);
         cfg.gateway_auth_token = Some(must("FED_GATEWAY_TOKEN"));
         cfg.gateway_tls = Some(mycelium::GatewayTlsConfig::default());
         cfg.require_identity_proofs = true;

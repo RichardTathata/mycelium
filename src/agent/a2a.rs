@@ -1824,21 +1824,15 @@ impl Telling {
     /// record carries no task id, so this is the node's open requests, not this task's: stated on the feature page (#679's review,
     /// finding 4).
     fn open(&self) -> std::collections::BTreeSet<String> {
-        let tc = &self.tc;
         #[cfg(feature = "tls")]
-        let refused = |base: &str, now_ms: u64| super::grant_refusals::stands(tc, base, now_ms);
-        // Nobody answers a request in a build without an identity.
-        #[cfg(not(feature = "tls"))]
-        let refused = |_: &str, _: u64| false;
-        let now_ms = tc.hlc.decision_now_ms();
-        let entries = crate::store::scan_kv_prefix(&tc.kv_state, &self.prefix);
-        let answered: std::collections::HashSet<String> = entries.iter().filter_map(|(k, _)| k.strip_suffix("/issued").or_else(|| k.strip_suffix("/consumed")).map(str::to_string)).collect();
-        entries.iter()
-            .filter(|(k, v)| k.matches('/').count() == 2 && !answered.contains(k.as_ref())
-                && serde_json::from_slice::<Value>(v).ok().and_then(|r| r["expires_at_ms"].as_u64()).is_some_and(|e| e > now_ms)
-                && !refused(k, now_ms))
+        return super::grant_requests::open(&self.tc, &self.prefix, self.tc.hlc.decision_now_ms())
+            .into_iter()
+            .filter(|(k, _)| mycelium_core::ops::kv_get(&self.tc, &format!("{k}/consumed")).is_none())
             .filter_map(|(k, _)| k.rsplit('/').next().map(str::to_string))
-            .collect()
+            .collect();
+        // Nobody asks in a build without an identity.
+        #[cfg(not(feature = "tls"))]
+        Default::default()
     }
 
     /// Record `state` and then say it (R9-02), so a `tasks/get` after the event reads the same; `false`: the record is no longer this
@@ -1855,7 +1849,7 @@ impl Telling {
         true
     }
 
-    /// Every new request is reported once as `input-required`, and `working` returns when none this task reported still stands. When
+    /// Every new request is reported once as `input-required`, and again if it was gone in between; `working` returns when none this task reported still stands. When
     /// `due`, `working` is said too, unless something was said already.
     async fn while_it_runs(mut self, mut requests: tokio::sync::watch::Receiver<u64>, before: std::collections::BTreeSet<String>, due: impl std::future::Future<Output = ()>) {
         let mut due = std::pin::pin!(due);
@@ -1881,6 +1875,8 @@ impl Telling {
             if waiting && reported.iter().all(|r| !now.contains(r)) {
                 if !self.say("working", Step::Working).await { return; }
                 waiting = false;
+                // One that stands again is told again: an agent writes its request again over what another member put there.
+                reported.clear();
             }
         }
     }

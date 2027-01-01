@@ -2121,10 +2121,21 @@ pub struct GossipConfig {
     /// `token:{issuer}/…` for bearer tokens, and the `via` a provider sees. `None` (default) = this
     /// node's id, so two gateways never mint the same identity by accident. Set the **same** value on
     /// gateways that deliberately share one identity namespace (a load-balanced pair with identical
-    /// token tables). OIDC principals are qualified by the IdP issuer instead. Env:
+    /// token tables), and a name, not a node's address: a provider takes an issuer that is a node's id from that node alone.
+    /// OIDC principals are qualified by the IdP issuer instead. Env:
     /// `GOSSIP_GATEWAY_IDENTITY_ISSUER`.
     #[serde(default)]
     pub gateway_identity_issuer: Option<String>,
+
+    /// **The nodes that may speak for a client**: the ids of the fleet's gateways. This node takes a caller context that names a
+    /// client (`token:…`, `oidc:…`, `federation:…`, `anonymous`) only from one of them, and refuses it from any other member
+    /// (`not_a_named_gateway`). A node's own calls, and the clients of this node's own gateway, need no entry. `Some` of an empty
+    /// list: no other node speaks for a client here. `None` (default): a node with provider enforcement on refuses as with an
+    /// empty list; any other takes the call, counts it (`GET /stats` `calls_from_unnamed_gateways`) and warns. The production
+    /// profiles need it set. Needs `[tls]`, without which no sender is known: refused at load otherwise. Env:
+    /// `GOSSIP_GATEWAYS`, comma-separated; blank is the empty list.
+    #[serde(default)]
+    pub gateways: Option<Vec<NodeId>>,
 
     /// **Require signed identity proofs** (identity-auth Phase 3). An identity entry this node
     /// cannot authenticate is **rejected** — not merged into `peer_keys` — which closes the
@@ -2770,6 +2781,7 @@ impl Default for GossipConfig {
             gateway_named_tokens:          Vec::new(),
             gateway_consent_principals:    Vec::new(),
             gateway_identity_issuer:       None,
+            gateways:                      None,
             require_identity_proofs:       true,
             protected_rpc_kinds:           Vec::new(),
             gateway_mint_call_mandates:    false,
@@ -3095,6 +3107,13 @@ impl GossipConfig {
         };
         for t in &self.gateway_scoped_tokens { malformed("gateway_scoped_tokens", &t.scopes)?; }
         for t in &self.gateway_named_tokens  { malformed("gateway_named_tokens",  &t.scopes)?; }
+        if self.gateways.is_some() && self.tls.is_none() {
+            return Err(GossipError::InvalidField {
+                field: "gateways",
+                reason: "it names the nodes that may speak for a client, and without [tls] any sender can write any node's id: \
+                         set [tls], or leave gateways out".into(),
+            });
+        }
         // Consent has its own authority and one scope (identity-and-lifecycle I7, A): a consent key decides grants
         // and nothing else, so any other scope — `*` included — is refused by name, as is a blank or repeated name.
         for (i, p) in self.gateway_consent_principals.iter().enumerate() {
@@ -3697,6 +3716,7 @@ impl GossipConfig {
     ("GOSSIP_REQUIRE_IDENTITY_PROOFS", "require_identity_proofs"),
     ("GOSSIP_MEMBERSHIP_COOLDOWN_SECS", "membership_cooldown_secs"),
     ("GOSSIP_GATEWAY_IDENTITY_ISSUER", "gateway_identity_issuer"),
+    ("GOSSIP_GATEWAYS", "gateways"),
     ("GOSSIP_CONTROL_MAX_STALENESS_MS", "control_max_staleness_ms"),
     ("GOSSIP_CONTROL_MIN_PEERS_HEARD", "control_min_peers_heard"),
     ("GOSSIP_GATEWAY_NAMED_TOKENS", "gateway_named_tokens"),
@@ -3994,6 +4014,10 @@ impl GossipConfig {
         }
         if let Ok(v) = env::var("GOSSIP_GATEWAY_IDENTITY_ISSUER") {
             self.gateway_identity_issuer = Some(v);
+        }
+        if let Ok(v) = env::var("GOSSIP_GATEWAYS") {
+            let named: Result<Vec<NodeId>, _> = v.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::parse).collect();
+            self.gateways = Some(named.map_err(|e| GossipError::InvalidField { field: "GOSSIP_GATEWAYS", reason: e.to_string() })?);
         }
         if let Ok(v) = env::var("GOSSIP_CONTROL_MAX_STALENESS_MS") {
             self.control_max_staleness_ms = v.parse().map_err(GossipError::Parse)?;
@@ -5676,6 +5700,7 @@ gateway_cors_origins = ["https://a.example.org"]
 membership_authorities = ["pair:abababababababababababababababababababababababababababababababab"]
 capability_authorities = ["pair:abababababababababababababababababababababababababababababababab"]
 gateway_identity_issuer = "iss"
+gateways = ["127.0.0.1:7003"]
 protected_rpc_kinds = ["k"]
 profile = "dev"
 consensus_electorate = "g"

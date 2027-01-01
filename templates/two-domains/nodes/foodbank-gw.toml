@@ -10,6 +10,8 @@ domain_profile = "enforced"   # TLS required and SWIM off: no unauthenticated UD
 swim_failure_detector = false
 require_identity_proofs = true
 consensus_require_electorate = true
+# The nodes that may speak for a client: this domain's gateway and no other.
+gateways = ["127.0.0.1:7961"]
 http_port = 8461
 http_addr = "127.0.0.1"
 gateway_identity_issuer = "foodbank"   # a local caller is token:foodbank/<name>
