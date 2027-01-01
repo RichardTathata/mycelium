@@ -4,7 +4,7 @@
 use crate::agent::opacity::{mark_renewal_ms, opaque_freshness_ms};
 use crate::capability::{CapFilter, Capability, CapabilityGroupDef};
 use crate::restarted_peer_tests::{node, until};
-use crate::signal::{decode_load_state, signal_kind, OpacityHint, SignalScope};
+use crate::signal::{decode_load_state, signal_kind, OpacityHandle, OpacityHint, SignalScope};
 use crate::test_util::{alloc_port, linked_pair};
 use crate::{GossipAgent, GossipConfig};
 use std::time::Duration;
@@ -42,6 +42,49 @@ async fn is_gone_after_its_stop(a: &GossipAgent, b: &GossipAgent, kind: &str) {
     assert!(stamp(a, b, kind).is_none(), "{kind}: a renewal followed the shutdown's sweep");
 }
 
+fn governor(b: &GossipAgent, kind: &str) -> OpacityHandle {
+    b.manage_opacity(kind, SignalScope::Cluster, OpacityHint { threshold: 0.5, ..OpacityHint::default() })
+}
+
+/// Fills the queue of a receiver of `kind` that reads nothing.
+fn fill(b: &GossipAgent, kind: &str) {
+    for _ in 0..4_096 {
+        if b.capabilities().opacity(kind) >= 1.0 { return; }
+        b.mesh().emit(kind, SignalScope::Individual(b.node_id().clone()), bytes::Bytes::new());
+    }
+    panic!("the receiver never filled");
+}
+
+/// A governor's handle dropped while the node is full lowers the mark, here and at the peer, and says so; of two governors of one kind the older
+/// one's drop takes nothing from the newer, and the newer one's gives the mark back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_dropped_governor_lowers_its_mark_and_no_others() {
+    let (a, b) = linked_pair(tune).await;
+    let kind = "test.slow";
+    let _full = b.mesh().signal_rx(kind);
+    let mut told = b.mesh().signal_rx(signal_kind::BOUNDARY_TRANSPARENT);
+    fill(&b, kind);
+    for older_first in [true, false] {
+        let older = governor(&b, kind);
+        assert!(until(LONG, || b.is_opaque(kind)).await);
+        let newer = governor(&b, kind);
+        let (first, second) = if older_first { (older, newer) } else { (newer, older) };
+        drop(first);
+        // Longer than a renewal, so a mark taken away and written again is seen.
+        let end = tokio::time::Instant::now() + Duration::from_millis(3 * mark_renewal_ms(&b.config));
+        while tokio::time::Instant::now() < end {
+            assert!(b.is_opaque(kind), "older first {older_first}: the drop took the other governor's mark");
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        drop(second);
+        assert!(until(LONG, || !b.is_opaque(kind) && stamp(&a, &b, kind).is_none()).await, "older first {older_first}: nobody lowered the mark");
+        assert!(tokio::time::timeout(LONG, told.recv()).await.is_ok_and(|s| s.is_some()), "nobody was told");
+        assert!(tokio::time::timeout(Duration::from_millis(300), told.recv()).await.is_err(), "told twice: the first drop lowered nothing");
+    }
+    b.shutdown().await;
+    a.shutdown().await;
+}
+
 /// The governor's mark, and one BOUNDARY_OPAQUE signal however long the node stays full.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_governor_that_stays_full_reads_as_full_at_its_peer() {
@@ -49,11 +92,8 @@ async fn a_governor_that_stays_full_reads_as_full_at_its_peer() {
     let kind = "test.slow";
     let _full = b.mesh().signal_rx(kind);
     let mut told = b.mesh().signal_rx(signal_kind::BOUNDARY_OPAQUE);
-    let _governor = b.manage_opacity(kind, SignalScope::Cluster, OpacityHint { threshold: 0.5, ..OpacityHint::default() });
-    for _ in 0..4_096 {
-        if b.capabilities().opacity(kind) >= 1.0 { break; }
-        b.mesh().emit(kind, SignalScope::Individual(b.node_id().clone()), bytes::Bytes::new());
-    }
+    let _governor = governor(&b, kind);
+    fill(&b, kind);
     stays_full_at_its_peer(&a, &b, kind).await;
     let mut signals = 0;
     while let Ok(Some(_)) = tokio::time::timeout(Duration::from_millis(200), told.recv()).await { signals += 1; }

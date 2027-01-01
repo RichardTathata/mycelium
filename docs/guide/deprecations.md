@@ -13826,6 +13826,8 @@ A call to a node whose receivers of the kind were all full was dropped there, co
 - **A node that is full reads as full for as long as it is.** Its mark was stamped once, so a peer read it as free once the stamp was older than
   the peer's `max_age`, or than two health intervals in the consensus counters. Now whoever holds a mark stamps it again, every 3.3 s at the
   defaults, one gossiped KV write per held mark. That is the governor's mark, a requirement's and a group requirement's.
+- **A governor's handle dropped while the node is full lowers its mark** and sends `BOUNDARY_TRANSPARENT`. The mark used to stay, and the node read
+  itself as full until something else lowered it.
 - **A node's stop no longer retracts the group definitions it declared.** Only dropping the `CapabilityGroupHandle` while the node runs does.
 
 **Who sees it.** Callers of `is_node_opaque`, `peer_load` and `suggest_leader`, and the gauge of opaque nodes: a node with a requirement nobody

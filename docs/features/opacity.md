@@ -23,7 +23,7 @@ This feature is turned on in code.
 
 - [`manage_opacity`](../../src/agent/opacity.rs) with an [`OpacityHint`](../../mycelium-core/src/signal.rs): start the
   governor for a kind — `threshold` (clamped to `[0.4, 0.95]`), `hysteresis`, and `release_spacing_ms`; dropping the
-  handle stops it.
+  handle stops it and lowers its mark, also while the node is full. Of two governors of one kind the newest holds the mark.
 - [`is_node_opaque`](../../src/agent/capability_handle.rs), [`peer_load`](../../src/agent/opacity.rs) and
   [`suggest_leader`](../../src/agent/capability_handle.rs): read the trail when choosing a provider.
 - [`set_control_profile`](../../src/agent/control_profile.rs): a release inside its spacing is held only under

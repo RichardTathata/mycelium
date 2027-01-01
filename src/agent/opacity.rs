@@ -227,10 +227,15 @@ pub(crate) fn mark_renewal_ms(cfg: &crate::config::GossipConfig) -> u64 {
     (shortest / 3).max(250)
 }
 
-/// Writes this node's opaque mark under `key`, stamped now, and gossips it: the first write and every renewal. Through the
+/// An opaque mark stamped now.
+fn mark(fill_ratio: f32) -> Bytes {
+    encode_load_state(&LoadState { fill_ratio, is_opaque: true, written_at_ms: mycelium_core::sim_seam::wall_now_ms() })
+}
+
+/// Writes this node's opaque mark under `key` and gossips it: a requirement's first write and every renewal. Through the
 /// soft-state gate, which shutdown closes before its sweep (#627's review), so a renewal never follows the sweep's tombstone.
 pub(super) fn write_mark(ctx: &TaskCtx, key: &Arc<str>, fill_ratio: f32) {
-    let payload = encode_load_state(&LoadState { fill_ratio, is_opaque: true, written_at_ms: mycelium_core::sim_seam::wall_now_ms() });
+    let payload = mark(fill_ratio);
     ctx.soft_state_gate.write(|| {
         let upd = make_gossip_update(&ctx.node_id, ctx.default_ttl, Arc::clone(key), payload, false, &ctx.hlc);
         apply_and_notify(&ctx.kv_state, &upd);
@@ -452,6 +457,9 @@ where
         .and_then(decode_load_state)
         .map(|ls| (ls.is_opaque, ls.fill_ratio))
         .unwrap_or((false, ctx.signal_handlers.fill_ratio(&kind)));
+    // Registered here, not when the task is first polled: of two governors of one kind the newest holds the mark, in the
+    // order they were started, and a handle dropped lowers only what its own governor holds (`HeldKey`).
+    let held = mycelium_core::kv_persist::HeldKey::register(&ctx.core, load_key);
     let spawn_ctx = Arc::clone(&ctx);
     spawn_ctx.spawn_task(async move {
         // Through the timer seam (item 6), one stream per kind — two loops on one stream would hand
@@ -478,9 +486,10 @@ where
         let mut last_action_ms: Option<u64> = None;
         let renewal_ms = mark_renewal_ms(&ctx.config);
         let mut marked_at_ms: u64 = 0;
+        let mut dropped = false;
         loop {
             tokio::select! { biased;
-                _ = &mut cancel_rx               => break,
+                _ = &mut cancel_rx               => { dropped = true; break; }
                 _ = shutdown_rx.wait_for(|v| *v) => break,
                 _ = ticker.tick() => {
                     let handler_fill = ctx.signal_handlers.fill_ratio(&kind);
@@ -501,27 +510,31 @@ where
                             last_action_ms = Some(now_ms);
                             emit_signal(&ctx, Arc::from(crate::signal::signal_kind::BOUNDARY_OPAQUE), scope.clone(), hint.payload.clone());
                             is_opaque = true;
-                            write_mark(&ctx, &load_key, fill_ratio);
+                            held.reassert(mark(fill_ratio));
                             marked_at_ms = now_ms;
                         }
                         OpacityTransition::GoTransparent => {
                             last_action_ms = Some(now_ms);
                             emit_signal(&ctx, Arc::from(crate::signal::signal_kind::BOUNDARY_TRANSPARENT), scope.clone(), Bytes::new());
                             is_opaque = false;
-                            let upd = make_gossip_update(&ctx.node_id, ctx.default_ttl, Arc::clone(&load_key), Bytes::new(), true, &ctx.hlc);
-                            apply_and_notify(&ctx.kv_state, &upd);
-                            mycelium_core::ops::count_local_write(true);
-                            dispatch_gossip_try_send(&ctx.gossip_txs, crate::framing::local_kv_wire_msg(&ctx, upd), ctx.node_id.id_hash(), ForwardHint::All, &ctx.kv_state.dropped_frames);
+                            held.clear();
                         }
                         // Still full: the peers count the mark only while its stamp is young. No second signal.
                         OpacityTransition::Hold if is_opaque && now_ms.saturating_sub(marked_at_ms) >= renewal_ms => {
-                            write_mark(&ctx, &load_key, fill_ratio);
+                            held.reassert(mark(fill_ratio));
                             marked_at_ms = now_ms;
                         }
                         OpacityTransition::Hold => {}
                     }
                 }
             }
+        }
+        // Nobody else lowers this governor's mark, and the node reads its own unaged: left here, it would turn work away
+        // for ever. An older governor of the kind, still running and full, gets its own mark back instead.
+        let key = Arc::clone(held.key());
+        held.withdraw().await;
+        if dropped && is_opaque && kv_get(&ctx, &key).is_none() {
+            emit_signal(&ctx, Arc::from(crate::signal::signal_kind::BOUNDARY_TRANSPARENT), scope, Bytes::new());
         }
     });
     OpacityHandle { _cancel: cancel_tx }

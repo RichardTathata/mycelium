@@ -1519,7 +1519,8 @@ pub struct WatchHandle {
 }
 
 /// Cancels the associated `manage_opacity` governor
-/// task on drop.
+/// task on drop, and lowers its mark if the node was full: with no governor, nobody else would. Of two
+/// governors of one kind the newest holds the mark, and only its drop lowers it, or gives it back to the older one.
 ///
 /// Obtain one from `GossipAgent::manage_opacity` or
 /// `GossipAgent::manage_opacity_gated`. The task also exits automatically when
