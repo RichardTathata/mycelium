@@ -91,7 +91,7 @@ Every subcommand of this binary. One not listed here is not in it. Each prints i
 | `tls` | mints a CA, issues a node or client certificate, prints a pin | `mycelium.tls/1` |
 | `identity` | lists the node keys that have ended, and calls one stolen, at a gateway (`revocations`, `revoke`) | `mycelium.identity/1` |
 | `skills` | prints an agent guide (`get fleet`, this one) or the list (`list`) | `mycelium.skills/1` |
-| `dev` | `dev consent key\|enrol\|approve`: a developer's consent key, and a grant decision signed from an answer typed at the terminal. Every build since the registered IANA PEN 67762 runs them | `mycelium.dev.consent/1`, one line per request |
+| `dev` | `dev consent key\|enrol\|approve\|revoke`: a developer's consent key, and a grant decision or a revocation signed from an answer typed at the terminal. Every build since the registered IANA PEN 67762 runs them | `mycelium.dev.consent/1`, one line per request |
 
 ## Reading the output
 

@@ -106,6 +106,21 @@ test("a partner refusal is not delivery unknown", async () => {
   expect(err.body["partner_status"]).toBe(403);
 });
 
+test.each([
+  { error: "outcome-unknown", sent: null, delivery: "unknown" },
+  { error: "outcome-unknown", delivery: "unknown" },
+  { error: "outcome-unknown", sent: 0, delivery: "unknown" },
+  { error: "outcome-unknown", sent: true, delivery: null },
+  { error: "outcome-unknown", sent: true, delivery: "a rung of a later release" },
+])("only a plain false says that nothing was sent: %j", async (reply) => {
+  stub(reply, 502);
+  const err = (await fed()
+    .call("b.example", "invoice.status")
+    .catch((e: unknown) => e)) as FederationError;
+  expect(err).toBeInstanceOf(DeliveryUnknownError);
+  expect([err.sent, err.nothingWasSent, err.delivery]).toEqual([true, false, "unknown"]);
+});
+
 test("an unreadable refusal fails closed rather than throwing a parse error", async () => {
   // A proxy in the path can answer HTML.
   stub({}, 502, "text/html");

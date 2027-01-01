@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Text(String);
+pub(super) struct Text(pub String);
 impl Body for Text {
     fn fingerprint(&self) -> Fingerprint {
         let mut print = [0; 16];
@@ -79,7 +79,7 @@ struct Files {
 }
 /// What happens at an effect: nothing; it fails, having written part of what it should; the power goes, likewise.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Fault {
+pub(super) enum Fault {
     None,
     Fails,
     PowerLoss,
@@ -89,11 +89,13 @@ type Hook = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// A disk in memory. The files outlive it: [`after_power_loss`](Mem::after_power_loss) makes another of what is left.
 #[derive(Clone)]
-struct Mem {
+pub(super) struct Mem {
     /// Bytes read so far.
     read: Arc<std::sync::atomic::AtomicU64>,
     files: Arc<Mutex<Files>>,
     plan: Arc<Mutex<Plan>>,
+    /// What is larger than this does not fit any more.
+    full: Arc<Mutex<Option<usize>>>,
     hook: Arc<Mutex<Option<Hook>>>,
 }
 struct MemFile {
@@ -109,23 +111,26 @@ impl MemFile {
 /// How much of what was not synced is there after a power loss: none, all, or each sector of 512 bytes by itself, in any
 /// order, with zeros where one is missing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Left {
+pub(super) enum Left {
     Nothing,
     All,
     Some(u64),
 }
 
 impl Mem {
-    fn new() -> Mem {
+    pub(super) fn new() -> Mem {
         Mem::of(Files::default())
     }
     fn of(files: Files) -> Mem {
-        Mem { read: Arc::default(), files: Arc::new(Mutex::new(files)), plan: Arc::new(Mutex::new(Box::new(|_, _| Fault::None))), hook: Arc::default() }
+        Mem { read: Arc::default(), files: Arc::new(Mutex::new(files)), plan: Arc::new(Mutex::new(Box::new(|_, _| Fault::None))), full: Arc::default(), hook: Arc::default() }
     }
-    fn plan(&self, plan: impl FnMut(usize, &str) -> Fault + Send + 'static) {
+    pub(super) fn plan(&self, plan: impl FnMut(usize, &str) -> Fault + Send + 'static) {
         *self.plan.lock().unwrap() = Box::new(plan);
     }
-    fn hook(&self, hook: impl Fn(&str) + Send + Sync + 'static) {
+    pub(super) fn full(&self, fits: Option<usize>) {
+        *self.full.lock().unwrap() = fits;
+    }
+    pub(super) fn hook(&self, hook: impl Fn(&str) + Send + Sync + 'static) {
         *self.hook.lock().unwrap() = Some(Arc::new(hook));
     }
     fn files(&self) -> MutexGuard<'_, Files> {
@@ -156,10 +161,10 @@ impl Mem {
         if fault == Fault::None { Ok(()) } else { Err(io::Error::from(io::ErrorKind::StorageFull)) }
     }
     /// The process is gone and the machine is not: all that was written is there.
-    fn after_a_kill(&self) -> Mem {
+    pub(super) fn after_a_kill(&self) -> Mem {
         Mem::of(Files { dead: false, asked: vec![], ..self.files().clone() })
     }
-    fn after_power_loss(&self, left: Left) -> Mem {
+    pub(super) fn after_power_loss(&self, left: Left) -> Mem {
         let f = self.files().clone();
         let mut r = Rng(if let Left::Some(seed) = left { seed } else { 0 });
         let names = match left {
@@ -202,6 +207,14 @@ impl Mem {
         }).collect();
         Mem::of(Files { nodes, names: names.clone(), kept: names, ..Files::default() })
     }
+    /// The newest log, with one byte in it changed.
+    pub(super) fn with_a_byte_changed(&self, at: usize) -> Mem {
+        let mut files = self.files().clone();
+        let node = *files.names.iter().rev().find(|(n, _)| n.starts_with("log-")).unwrap().1;
+        files.nodes[node].seen[at] ^= 1;
+        files.nodes[node].kept = files.nodes[node].seen.clone();
+        Mem::of(files)
+    }
     fn bytes(&self, name: &str) -> Vec<u8> {
         let f = self.files();
         f.nodes[f.names[name]].seen.clone()
@@ -212,7 +225,7 @@ impl Mem {
         let names: BTreeMap<String, usize> = files.iter().enumerate().map(|(i, (n, _))| (n.to_string(), i)).collect();
         Mem::of(Files { nodes, kept: names.clone(), names, ..Files::default() })
     }
-    fn names(&self) -> Vec<String> {
+    pub(super) fn names(&self) -> Vec<String> {
         self.files().names.keys().cloned().collect()
     }
 }
@@ -289,6 +302,10 @@ impl DiskFile for MemFile {
                 n.seen.extend(bytes);
             }
         };
+        if self.disk.full.lock().unwrap().is_some_and(|fits| bytes.len() > fits) {
+            self.disk.effect(format!("write a part of {}", self.name()), |_| {}, write(&bytes[..bytes.len() / 2]))?;
+            return Err(io::Error::from(io::ErrorKind::StorageFull));
+        }
         self.disk.effect(format!("write {}", self.name()), write(&bytes[..bytes.len() / 2]), write(bytes))
     }
     fn sync(&self) -> io::Result<()> {
@@ -314,7 +331,7 @@ const NODE: &str = "10.0.0.1:7000";
 fn config() -> LogConfig {
     LogConfig { fleet: Some([7; 32]), ..LogConfig::new("/log", "tuple/orders") }
 }
-fn try_open(disk: &Mem) -> Result<(Store<Text>, Opening), LogError> {
+pub(super) fn try_open(disk: &Mem) -> Result<(Store<Text>, Opening), LogError> {
     Log::open_on(Arc::new(disk.clone()), &config(), None).map(|o| Store::with(NODE, o))
 }
 fn open(disk: &Mem) -> (Store<Text>, Opening) {
@@ -509,6 +526,45 @@ fn a_failed_sync_refuses_changes_until_a_rewrite() {
     store.maintain().unwrap();
     store.put(text("third")).unwrap();
     assert!(known(&open(&disk.after_power_loss(Left::Nothing)).0).contains_key(&t.at.id));
+}
+
+/// A disk that is full fails a write, and the file is as before. The log says so until as much fits again: what is smaller may fit, and
+/// says nothing about the rest.
+#[test]
+fn a_full_disk_is_said_until_there_is_room() {
+    let disk = Mem::new();
+    let (store, _) = open(&disk);
+    let accepts = || store.log().unwrap().accepts();
+    let first = store.put(text("first")).unwrap();
+    disk.full(Some(200));
+    assert!(accepts(), "nobody has tried");
+    assert!(store.put(Text("x".repeat(1_000))).is_err() && !accepts());
+    store.put(text("small")).unwrap();
+    store.maintain().unwrap();
+    assert!(!accepts(), "a small one fits");
+    disk.full(None);
+    store.maintain().unwrap();
+    assert!(accepts());
+    store.finish(first.at).unwrap();
+    assert_eq!(known(&open(&disk.after_a_kill()).0), known(&store), "what was tried left nothing behind");
+}
+
+/// The power goes while the room is tried. What was tried is behind the last record, and nothing of it is taken for one.
+#[test]
+fn what_was_tried_for_room_is_no_damage() {
+    for left in [Left::Nothing, Left::All, Left::Some(1), Left::Some(2), Left::Some(3)] {
+        let disk = Mem::new();
+        let (store, _) = open(&disk);
+        store.put(text("first")).unwrap();
+        disk.full(Some(200));
+        assert!(store.put(Text("x".repeat(3_000))).is_err());
+        store.maintain().unwrap();
+        disk.full(None);
+        disk.plan(|_, what| if what.starts_with("cut") { Fault::PowerLoss } else { Fault::None });
+        let _ = store.maintain();
+        let (again, opening) = open(&disk.after_power_loss(left));
+        assert_eq!((known(&again), opening.history), (known(&store), History::Whole), "{left:?}");
+    }
 }
 
 /// A store with two items, one of them done, all synced and marked; its file, where each record ends, and how far a mark

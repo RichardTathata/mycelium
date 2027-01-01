@@ -171,7 +171,8 @@ grows a tool on demand ([hosted components](hosted-components.md)).
   is answered `not_sent` within [`cancel_answer_timeout_ms`](../reference/configuration.md#cancel_answer_timeout_ms)
   while its term's revocation is written ([§114](../guide/deprecations.md); another principal's finds nothing and is counted, `mcp_cancels.unmatched`). **The gateway issues no
   `Mcp-Session-Id`**, so the cancel is keyed by principal and request id: clients that share one token can cancel
-  each other's calls — give each its own token. **A tool registered with
+  each other's calls — give each its own token. After the gateway has restarted the cancel still works under `[persistence]`
+  ([mandates](mandates.md)), for a caller with an identity only. **A tool registered with
   the default `register_mcp_tool` is presumed stoppable**: dropping its handler's future stops what that future
   does, not work the handler spawned for itself. **A declared bridge** sees a server only through its probes: a
   restart between two probes that leaves the tool list as it was is not seen (nothing needs re-establishing — the

@@ -71,7 +71,17 @@ is a manual run with a real model.
   recorded on disk before `canceled` is answered, then forwarded to the provider; only the task's creator can cancel
   it, and a cancelled task stays cancelled; a pre-0.2 re-send of a pending task is answered the pending task and
   starts no second call. The answer says what the gateway did, never that the provider stopped —
-  that is `GossipAgent::cancel_call`'s receipt and `GET /stats` `call_cancel_receipts`.
+  that is `GossipAgent::cancel_call`'s receipt and `GET /stats` `call_cancel_receipts`. **After the gateway has restarted**
+  the creator can still cancel, under `[persistence]` ([mandates](mandates.md)); a caller without an identity cannot.
+- **A call withdrawn while it runs is an error, not a result.** When a call's authority lapses, by a cancel or by its caller's
+  mandate, before the skill has answered, the send is answered `-32003` with the reason `cancelled`: some or all of the work
+  may have been done. A stream ends `failed`, naming it. A skill that ignores the stop, or finishes just after the lapse, is
+  answered so too, and its result is not passed on.
+- **`canceled` never says that the work did not complete.** It says that the cancel is recorded and that no result comes. If the
+  skill still runs when the cancel is recorded, the task is `canceled` at once, and the skill may run on. If the send has ended
+  before that, the task is `canceled` only where the provider confirms that the work has ended after it was asked to stop;
+  where the skill's answer came and the provider says that the work had already ended by itself, it is `completed`; else the
+  cancel's outcome is unknown, as below.
 - **A cancel's answer is bounded** (identity-and-lifecycle §9 O17, [§231](../guide/deprecations.md#231-a-cancels-answer-is-bounded-past-the-bound-it-is-delivery_unknown-and-notificationscancelled-answers-at-once-2440-identity-and-lifecycle-9-o17)): the revocation's durable write and the
   decision of a parked send run on a task of their own, and the request waits for them at most
   [`cancel_answer_timeout_ms`](../reference/configuration.md#cancel_answer_timeout_ms) (default 5 s), counted from its
@@ -95,7 +105,8 @@ is a manual run with a real model.
   the disk refused, or a forward whose answer is not known — the send answers `-32603` and the task is kept for a
   second cancel; the cancel answers `-32603` only for the refused write, and delivery-unknown for the unknown answer
   (§9 O17); nothing reads `completed`. Two cancels of one task answer the same. A stream records
-  `working` and `input-required` before it says them, so a `tasks/get` after the event reads the same state; a unary
+  `working` and `input-required` before it says them, so a `tasks/get` after the event reads the same state. `working`
+  is said once, 100 ms on, unless the task was waiting for a grant by then, and again when that is answered. A unary
   send's task reads `submitted` until it ends. In `mycelium-py` and `mycelium-ts`, `A2aClient.send` raises
   `TaskCanceledError` for a cancelled task.
 - **A non-blocking send is refused by name** (decision D13): a task here is complete when its send returns, so

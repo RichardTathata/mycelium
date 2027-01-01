@@ -236,9 +236,17 @@ fn state_json(ctx: &Ctx, st: &VizState) -> String {
         .collect::<Vec<_>>()
         .join(",");
 
+    // What the records rest on, never a plain yes: null when the chain does not verify.
+    let basis = proof.chain.map_or("null".to_string(), |t| {
+        let of = [(t.current_key, "current key"), (t.linked_by_current_key, "linked by the current key"), (t.seen_here, "seen here"), (t.own_word, "own word after a theft")];
+        let mut said: Vec<String> = of.iter().filter(|(n, _)| *n > 0).map(|(n, what)| format!("{n} {what}")).collect();
+        said.extend(t.explained_branch.map(|seq| format!("explained branch at seq {seq}")));
+        format!("\"{}\"", said.join(", "))
+    });
+
     format!(
-        r#"{{"fleet":[{fleet}],"policy":[{policy}],"log":[{log}],"proof":{{"verified":{},"observer":"{}","denials":[{denials}]}}}}"#,
-        proof.chain_verified,
+        r#"{{"fleet":[{fleet}],"policy":[{policy}],"log":[{log}],"proof":{{"basis":{},"observer":"{}","denials":[{denials}]}}}}"#,
+        basis,
         esc(&short(&ctx.observer.node_id().to_string()))
     )
 }
@@ -301,7 +309,7 @@ async fn serve_http(ctx: Arc<Ctx>, state: Arc<Mutex<VizState>>) {
                     poll_until(
                         move || {
                             let p = prove_denials(&c.observer, &c.provider_id, Some(&cid));
-                            p.chain_verified && !p.denials.is_empty()
+                            p.chain.is_some() && !p.denials.is_empty()
                         },
                         Duration::from_secs(8),
                     )

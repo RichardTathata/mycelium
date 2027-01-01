@@ -515,8 +515,7 @@ async fn a_start_refused_by_an_unreadable_audit_head_journal_leaves_the_agent_as
     let head = base.join(id.to_string()).join("audit").join("head.journal");
     std::fs::create_dir_all(head.parent().unwrap()).unwrap();
     let body = b"not a head entry";
-    let mut frame = (body.len() as u32).to_le_bytes().to_vec();
-    frame.extend_from_slice(body);
+    let frame = super::journal::frame(body).unwrap();
     std::fs::write(&head, &frame).unwrap();
     let a = GossipAgent::new(id.clone(), with_tls(config(port, Some(&base)), &root));
     a.with_audit_sink(std::sync::Arc::new(NowhereSink));

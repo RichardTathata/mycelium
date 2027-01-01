@@ -19,7 +19,7 @@ field at its auto value prints that value, the node derives the running one — 
 newer release's — by dotted path on an `unknown keys (N, ignored …)` line (JSON `unknown_keys`); they refuse nothing,
 as the node itself only warns about them at load (`deprecations.md` §221). It names the set **unknown `GOSSIP_*`
 environment variables** the same way, on an `unknown environment variables (N, ignored …)` line (JSON
-`unknown_env_vars`). `--format json` is one document on stdout,
+`unknown_env_vars`), and what a start would warn of (`warnings`). `--format json` is one document on stdout,
 schema `mycelium.doctor/1`, with the logs on stderr.
 
 ## When to use it, and when not

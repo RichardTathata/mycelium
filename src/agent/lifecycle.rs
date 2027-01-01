@@ -65,6 +65,8 @@ pub(super) struct Prepared {
     /// #995's head journal, opened for the sink drain `start_commit` spawns.
     #[cfg(feature = "compliance")]
     audit_head_journal: Option<super::audit::HeadJournal>,
+    #[cfg(feature = "compliance")]
+    audit_history: Option<super::audit_history::Opened>,
     /// The audit sink as the prepare read it, once: the drain is spawned for this one only.
     #[cfg(feature = "compliance")]
     audit_sink: Option<Arc<dyn super::audit::AuditSink>>,
@@ -132,7 +134,7 @@ impl<'a> StartGuard<'a> {
         #[cfg(feature = "tls")]
         released.journals.extend([ctx.identity_ledger.close_journal(), ctx.client_certs.close_journal()].into_iter().flatten());
         #[cfg(all(feature = "gateway", feature = "tls"))]
-        released.journals.extend([ctx.grant_uses.close_journal(), ctx.grant_decisions_spent.close_journal()].into_iter().flatten());
+        released.journals.extend([ctx.grant_uses.close_journal(), ctx.grant_decisions_spent.close_journal(), ctx.call_issuer.journal.close()].into_iter().flatten());
         ctx.started.store(false, Ordering::Release);
         released.wal = self.wal.take();
         self.released = true;
@@ -816,7 +818,19 @@ impl GossipAgent {
                 // syncs it before the first append.
                 let created = {
                     let dir = dir.clone();
-                    tokio::task::spawn_blocking(move || mycelium_core::persistence::create_dir_all_synced(&dir))
+                    tokio::task::spawn_blocking(move || {
+                        // The node's own directory, which bears its name, and what an earlier release left open to others there.
+                        let own = dir.parent().unwrap_or(&dir);
+                        if !own.try_exists()? {
+                            if let Some(base) = own.parent().filter(|b| !b.as_os_str().is_empty()) {
+                                mycelium_core::persistence::create_dir_all_synced(base)?;
+                            }
+                            mycelium_core::owner_only::create_own_dir(own)?;
+                            mycelium_core::persistence::sync_parent_dir(own)?;
+                        }
+                        mycelium_core::owner_only::close_all(own);
+                        mycelium_core::persistence::create_dir_all_synced(&dir)
+                    })
                         .await
                         .unwrap_or_else(|e| Err(std::io::Error::other(format!("the directory task failed: {e}"))))
                 };
@@ -946,6 +960,11 @@ impl GossipAgent {
                         reason: format!("the grant-decision journal {} cannot be opened: {e}", path.display()),
                     });
                 }
+                // The calls this gateway issued before the restart, held again before a door serves, so that they can be
+                // cancelled. A file that does not read never refuses the start.
+                if self.config.gateway_mint_call_mandates {
+                    super::call_issuer::restore(&self.task_ctx, &super::call_journal::path(&pcfg.base_path, &self.node_id));
+                }
             }
             wal_dir = Some((dir, ownership));
         }
@@ -1000,6 +1019,15 @@ impl GossipAgent {
                 }
             }
             None => None,
+        };
+
+        // What this node saw of every audit stream, and the checkpoints it made (`audit_history`), in a journal of its own.
+        #[cfg(feature = "compliance")]
+        let audit_history: Option<super::audit_history::Opened> = match (&self.config.persistence, &identity) {
+            (Some(p), Some(_)) => Some(super::audit_history::AuditHistory::open(&super::audit_history::AuditHistory::path(p, &self.node_id)).map_err(|e| {
+                GossipError::InvalidField { field: "persistence", reason: format!("the audit history journal cannot be read: {e}") }
+            })?),
+            _ => None,
         };
 
         // The WAL writer, last: its startup snapshot is the one refusal that needs it running. The guard owns it until
@@ -1071,6 +1099,8 @@ impl GossipAgent {
             bulk_client,
             #[cfg(feature = "compliance")]
             audit_head_journal,
+            #[cfg(feature = "compliance")]
+            audit_history,
             #[cfg(feature = "compliance")]
             audit_sink,
         })
@@ -1154,6 +1184,8 @@ impl GossipAgent {
             bulk_client,
             #[cfg(feature = "compliance")]
             mut audit_head_journal,
+            #[cfg(feature = "compliance")]
+            audit_history,
             #[cfg(feature = "compliance")]
             audit_sink,
         } = prepared;
@@ -1270,12 +1302,27 @@ impl GossipAgent {
         // overwrote its own genesis record (see `audit::restore_chain_head`).
         // (#995's head journal was read, and opened for a sink, by `start_prepare`, #1069.)
         #[cfg(feature = "compliance")]
+        let of_the_audit = audit_history.as_ref().map(|h| Arc::clone(&h.journal)).into_iter().chain(audit_head_journal.as_ref().and_then(|h| h.journal.clone())).collect();
+        #[cfg(feature = "compliance")]
         if self.task_ctx.tls.get().is_some() {
+            if let Some(opened) = audit_history {
+                self.task_ctx.audit_history.install(opened);
+            }
             super::audit::restore_chain_head(&self.task_ctx);
             if audit_head_journal.as_ref().is_some_and(|j| j.found_empty) {
                 super::audit::name_the_never_journaled(&self.task_ctx);
             }
+            if super::audit_start::begin(&self.task_ctx) {
+                self.spawn_task(super::audit_start::settle(Arc::clone(&self.task_ctx), self.shutdown_tx.subscribe()));
+            }
+            let (ctx, stop) = (Arc::clone(&self.task_ctx), self.shutdown_tx.subscribe());
+            self.spawn_task(super::audit_history::run(ctx, stop));
         }
+
+        // What this node has revoked, written again where a member changed it while it was away (#1167). Here, where a start is no longer
+        // refused, and with the journals read back.
+        #[cfg(all(feature = "gateway", feature = "tls"))]
+        super::grant_revocations::start(&self.task_ctx);
 
         // Post-360 row K2: this node's own tally keys re-asserted before any connection comes up, so a peer's
         // collection of its old records while it was away is older than what it holds (#642's review, round 4).
@@ -1291,6 +1338,9 @@ impl GossipAgent {
         if let Some((socket, udp_addr)) = swim_socket {
             self.start_swim_listener(socket, udp_addr);
         }
+        // The calls the journal gave back are held already; their KV records are written again on a task.
+        #[cfg(all(feature = "gateway", feature = "tls"))]
+        super::call_issuer::assert_restored(&self.task_ctx);
         #[cfg(feature = "gateway")]
         if let Some((prepared, built)) = gateway {
             let srx   = self.shutdown_tx.subscribe();
@@ -1319,6 +1369,8 @@ impl GossipAgent {
                 // #1088: transient errors in a row since the journal's last acknowledgement (the chain state's copy is
                 // what `/stats` reads; this one spares the lock on every acknowledged record).
                 let mut unacked: u64 = 0;
+                // The key whose certificate the sink was given last.
+                let mut given: Option<mycelium_core::sig::PublicKey> = None;
                 // Set from a refused append to the next acknowledged one: when to start the journal anew, and what was withheld:
                 // the lowest and the highest seq, and how many. Two seals can arrive swapped, so neither is the first or the last.
                 let mut down: Option<super::audit::HeadDown> = None;
@@ -1378,7 +1430,7 @@ impl GossipAgent {
                                             "audit export: the head journal acknowledges again, so mirroring resumes (audit_head_journal_stalled cleared)");
                                     }
                                 }
-                                sink.export(&r);
+                                super::audit::export(&ctx, sink.as_ref(), &mut given, &r);
                             }
                             Err(e) => {
                                 withhold(&mut withheld, r.record.seq);
@@ -1426,7 +1478,7 @@ impl GossipAgent {
                                 }
                             }
                         },
-                        None => sink.export(&r),
+                        None => super::audit::export(&ctx, sink.as_ref(), &mut given, &r),
                     }
                 }
                 // #989: what is still queued when the drain stops is not mirrored — counted, as a seal that finds
@@ -1437,6 +1489,14 @@ impl GossipAgent {
                 }
             });
         }
+        // Once the sink takes records, for it is to have these too.
+        #[cfg(feature = "compliance")]
+        if self.task_ctx.tls.get().is_some() {
+            super::audit::tell_what_was_cut(&self.task_ctx, of_the_audit);
+        }
+        // After the drain, so that a sink gets the record this may seal.
+        #[cfg(feature = "compliance")]
+        super::audit::link_under_current_key(&self.task_ctx);
         // M7 (WS-C) distributed rate-limiting decider — only when rate observation is enabled.
         if self.task_ctx.config.rate_observation_enabled {
             let ctx = Arc::clone(&self.task_ctx.core);
@@ -1521,6 +1581,8 @@ impl GossipAgent {
         // not — any node can hold a replica, so any node may be asked. The loop ends on its own
         // when the agent shuts down (`rpc_rx` yields `None`), so it holds nothing open.
         super::replica_sync::serve(self);
+        #[cfg(feature = "compliance")]
+        super::audit_start::serve(self);
         // Identity-and-lifecycle I4, PR 3: serve the cancel-forward — a gateway cancelling a call it sent here. Every
         // node, so a node with no execution authority answers `no_authority` rather than leaving the gateway to time
         // out.
@@ -2239,7 +2301,7 @@ impl GossipAgent {
         // Critique plan row CR2: and the grant-use journal; identity-and-lifecycle I7-S, PR 2: and the grant-decision
         // journal.
         #[cfg(all(feature = "gateway", feature = "tls"))]
-        journals.extend([self.task_ctx.grant_uses.close_journal(), self.task_ctx.grant_decisions_spent.close_journal()].into_iter().flatten());
+        journals.extend([self.task_ctx.grant_uses.close_journal(), self.task_ctx.grant_decisions_spent.close_journal(), self.task_ctx.call_issuer.journal.close()].into_iter().flatten());
         // #1069: an append still in flight (the revocation fold's anchor appends, a client certificate's publish) holds
         // its own handle, and the journal's lock goes only with the last one — waited for, bounded, so a new agent
         // over the same directory in this process is not refused the journal.

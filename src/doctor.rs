@@ -72,6 +72,9 @@ pub struct Persistence {
     /// The read-only bit of the path's mode when it exists; absent when it does not. The mode, not an
     /// access check: a directory another user owns can read writable here and refuse this one.
     pub mode_readonly: Option<bool>,
+    /// What the node could not read of a journal it starts without, and what that costs: the calls a gateway issued.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub issued_calls: Option<String>,
 }
 
 /// When a node's certificate ends.
@@ -112,6 +115,9 @@ pub struct Doctor {
     pub report: Option<GuaranteeReport>,
     pub confinement: Option<ConfinementReport>,
     pub persistence: Option<Persistence>,
+    /// What `start()` would warn about in the configuration as a whole, though it would start: an audit log with neither `[persistence]` nor a
+    /// peer to find it with after a restart. In the JSON form, `warnings`.
+    pub warnings: Vec<String>,
     /// When the certificate a start would run with ends (`tls`): absent where a start would make the node its first one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub certificate: Option<CertificateEnd>,
@@ -217,6 +223,7 @@ fn run_inner(config_path: Option<&Path>, attach: Option<Attach<'_>>) -> Doctor {
         report: None,
         confinement: None,
         persistence: None,
+        warnings: Vec::new(),
         certificate: None,
         matrix: BTreeMap::new(),
     };
@@ -260,6 +267,8 @@ fn run_inner(config_path: Option<&Path>, attach: Option<Attach<'_>>) -> Doctor {
             return d;
         }
     };
+    #[cfg(feature = "compliance")]
+    d.warnings.extend(crate::agent::audit_start::no_memory(&cfg, &node).map(str::to_string));
     #[cfg(feature = "tls")]
     if let Some(ends_ms) = cfg.tls.as_ref().and_then(|tls| mycelium_core::tls::configured_certificate_end(tls, &node)) {
         use crate::agent::renewal::{days_left, End};
@@ -270,6 +279,12 @@ fn run_inner(config_path: Option<&Path>, attach: Option<Attach<'_>>) -> Doctor {
     // then runs as the embedder wrote it (a journal it opens is opened). The same `preflight()` and `profile_check()`
     // that `start()` runs, in its order; the report taken between them as `start()` takes it — except that `started`
     // reads false here, which the report records.
+    #[cfg(all(feature = "gateway", feature = "tls"))]
+    if cfg.gateway_mint_call_mandates
+        && let Some(p) = &mut d.persistence
+    {
+        p.issued_calls = crate::agent::call_journal::finding(&crate::agent::call_journal::path(&p.base_path, &node));
+    }
     let agent = GossipAgent::new(node, cfg);
     let agent = match attach {
         Some(attach) => attach(agent),
@@ -468,6 +483,7 @@ fn inspect_persistence(base: &Path) -> Persistence {
         exists: meta.is_some(),
         is_dir: meta.as_ref().is_some_and(|m| m.is_dir()),
         mode_readonly: meta.map(|m| m.permissions().readonly()),
+        issued_calls: None,
     }
 }
 
@@ -563,6 +579,9 @@ impl Doctor {
             let unmet = c.unmet();
             let _ = writeln!(s, "confinement: {}", if unmet.is_empty() { "every node-level setting met".to_string() } else { format!("unmet: {}", unmet.join(", ")) });
         }
+        for w in &self.warnings {
+            let _ = writeln!(s, "warning: {w}");
+        }
         if let Some(p) = &self.persistence {
             let _ = writeln!(
                 s,
@@ -571,6 +590,9 @@ impl Doctor {
                 if !p.exists { "absent (doctor creates nothing it keeps — a probe file is created and removed to test writability; start() would)" } else if !p.is_dir { "exists and is not a directory (start() would refuse)" } else { "exists" },
                 match p.mode_readonly { Some(true) => ", read-only by its mode bits", _ => "" }
             );
+            if let Some(finding) = &p.issued_calls {
+                let _ = writeln!(s, "  {finding}");
+            }
         }
         let _ = writeln!(s, "effective configuration ({} fields):", self.effective.len());
         for f in &self.effective {
@@ -771,7 +793,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let grants = root.join(format!("127.0.0.1:{port}")).join("grants");
         std::fs::create_dir_all(&grants).unwrap();
-        let journal = |entries: &[&str]| entries.iter().flat_map(|e| [&(e.len() as u32).to_le_bytes()[..], e.as_bytes()].concat()).collect::<Vec<u8>>();
+        let journal = |entries: &[&str]| entries.iter().flat_map(|e| crate::agent::journal::frame(e.as_bytes()).unwrap()).collect::<Vec<u8>>();
+        let laid_out_by_2_x = |entries: &[&str]| entries.iter().flat_map(|e| [&(e.len() as u32).to_le_bytes()[..], e.as_bytes()].concat()).collect::<Vec<u8>>();
         let used = include_str!("../tests/fixtures/grant-use-journal/2.x.jsonl").lines().next().unwrap();
         let answered = r#"{"e":"answered","key":"grant/node:127.0.0.1:7000/r1","answer":"issued","until_ms":1794872800000,"at_ms":1794700000000}"#;
         let ours = include_str!("../tests/fixtures/grant-use-journal/entries.jsonl").lines().next().unwrap();
@@ -780,9 +803,11 @@ mod tests {
             let cfg = GossipConfig::load_from_file(&path).expect("loads");
             GossipAgent::new(NodeId::new(&cfg.bind_address, cfg.bind_port).expect("node"), cfg)
         };
-        for (file, entry) in [("uses.journal", used), ("decisions.journal", answered)] {
-            // Behind an entry of 3.0's: one of 2.x anywhere in it is enough.
-            let written = journal(&[ours, entry]);
+        // As 2.x wrote it, and behind an entry of 3.0's: one of 2.x anywhere in it is enough.
+        for (file, written) in [
+            ("uses.journal", laid_out_by_2_x(&[used])), ("decisions.journal", laid_out_by_2_x(&[answered, answered])),
+            ("uses.journal", journal(&[ours, used])), ("decisions.journal", journal(&[ours, answered])),
+        ] {
             std::fs::write(grants.join(file), &written).unwrap();
             let refusal = run(Some(&path)).refusal.unwrap_or_else(|| panic!("{file}: the doctor names no refusal"));
             assert_eq!((refusal.stage, refusal.field.as_str()), ("preflight", "persistence"), "{refusal:?}");
@@ -839,11 +864,7 @@ mod tests {
         let base = root.join("persist");
         let head = base.join(format!("127.0.0.1:{port}")).join("audit").join("head.journal");
         std::fs::create_dir_all(head.parent().unwrap()).unwrap();
-        let frame = |body: &[u8]| {
-            let mut f = (body.len() as u32).to_le_bytes().to_vec();
-            f.extend_from_slice(body);
-            f
-        };
+        let frame = |body: &[u8]| crate::agent::journal::frame(body).unwrap();
         let corrupt = frame(b"not a head entry");
         std::fs::write(&head, &corrupt).unwrap();
         let tls = format!("[tls]\nauto_cert_dir = \"{}\"\n", root.join("tls").display());

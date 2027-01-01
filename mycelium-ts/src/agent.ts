@@ -750,8 +750,8 @@ export class MyceliumAgent {
 
   /**
    * `GET /gateway/grants/stream` (`grant:read`): the open grant requests as they come. Each event is a
-   * `grant_request` (a request record, with its `key`), a `grant_answered` (`request`, `outcome` issued · refused ·
-   * revoked, `issuer`, `reason`; an issue then a revocation is two) or a `grant_expired` (a reported request that
+   * `grant_request` (a request record, with its `key`), a `grant_answered` (`request`, `node` that answered, `outcome` issued · refused ·
+   * revoked, and for an issue and a refusal `issuer`, `reason`; an issue then a revocation is two) or a `grant_expired` (a reported request that
    * lapsed unanswered); the `event` field names which. On connect the requests standing now come first,
    * then each new one as it lands; a request is reported once. Return from the loop to stop.
    */
@@ -767,7 +767,7 @@ export class MyceliumAgent {
    * `POST /gateway/grants/{agent}/{request}/revoke` (`grant:issue` or `grant:relay`, with `signer`, signed as
    * {@link grantDecide} signs; without one a gateway from 2.46.0 answers 403 `decision_unsigned`): revoke an issued grant, at the node that issued it. Revoking is an action the node's
    * evaluator decides (`grant.revoke`). The grant is refused at every door afterwards, and work running under it is
-   * stopped. Returns the route's answer: the revocation record's key, operation id and local durability. Every refusal
+   * stopped. Returns the route's answer: the revoking checkpoint's key, operation id and local durability. Every refusal
    * is thrown, its body's `error` naming it:
    * - the scope: 403 `insufficient scope`;
    * - the grant: 400 `bad_request`; 404 `not_issued`; 409 `unreadable_grant`; 409 `not_the_issuer` (revoke at the
@@ -777,8 +777,9 @@ export class MyceliumAgent {
    * - the policy: 403 with the evaluator's reason, or 403 `no_evaluator`;
    * - the answer: 403 `no_identity` (the node cannot sign the revoking checkpoint); 503 `not_durable` (the WAL did not
    *   take it; the revocation stands in this process only — retry; the node's decision journal is written best-effort
-   *   and never refuses a revocation); 500 `serialise`.
-   *   A revocation is never fenced at a node's start, and one whose `…/revoked` was removed from the KV is written
+   *   and never refuses a revocation); 503 `superseded` (a member keeps writing over the records; the detail says whether the
+   *   grant is refused all the same); 500 `serialise`.
+   *   A revocation is never fenced at a node's start, and one a member removed from the KV or wrote over is made
    *   again (I7-S).
    */
   async grantRevoke(agent: string, request: string, options: { reason?: string; signer?: ClientSigner; node?: string } = {}): Promise<GrantAnswer> {

@@ -68,7 +68,7 @@ confirmed stop, checked against the class's bound. CI runs it.
   names no capability or whose JSON payload repeats an object key), `resource_unnamed`, `resource_not_here`, `resource_not_served`, `at_capacity`, `call_mandate_not_established` (a
   cancellable rule permitted the call and its gateway's `call:` mandate is not established here, or its term is
   already revoked — refused under any rule: *authority not established*, with the stable cause in `data.cause`
-  (`revoked`, `no_call_mandate`, `other_envelope`, …; the list is in §104), the sentence in `data.found`,
+  (`revoked`, `barred`, `no_call_mandate`, `other_envelope`, …; the list is in §104), the sentence in `data.found`,
   `execution: none` on the record, the provider's own use of a grant the call presented given back (the gateway
   that claimed the grant keeps it spent, §104), and counted in
   `mycelium_provider_call_mandate_refusals_total{cause}`) or `mandate_lapsed_before_run` (the
@@ -124,6 +124,10 @@ confirmed stop, checked against the class's bound. CI runs it.
   bridge hands an admitted tool call to its component inside the process, so `/mcp` → tool → component is decided
   once at the provider, as the client; no call "from this node" is exempt, and a frame that names the provider as
   its sender is decided as `node:{provider}`. A cohort budget counts these calls, with enforcement off too.
+- **What a stopped call is answered.** Once the authority has asked a running `skill.invoke`, `mcp.invoke` or `llm.invoke` to
+  stop, its caller is answered `cancelled`, whatever the receiver replies then, a result it finished meanwhile included; the
+  caller's gateway records `unknown`. The reply of a hosted capability (`cap.invoke/…`) and of a registered door kind passes
+  as it is, since its form is its own: it can read as a completed call although the authority had lapsed.
 - **Not established, for a hosted capability:** a JSON payload of exactly the shape `{"payload_b64": "<base64>"}`
   and the non-JSON bytes it encodes derive the same arguments, and JSON texts RFC 8785 writes alike (`1`, `1.0`
   and `1e0`; two key orders; two decimals that round to one double, `0.1` and `0.1000000000000000055`) share a digest by design while the component is handed the bytes as sent; the

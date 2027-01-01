@@ -5,7 +5,7 @@
 //! `mycelium-tuple-space` and `mycelium-blackboard` each hold items on one primary and its mirrors. This module is the
 //! part they will share: the name of an item ([`ItemId`], [`ItemRef`]), what a store knows of it ([`Ledger`]), the pages by
 //! which two stores compare ([`Pass`]), the order of a lane ([`Lane`]), the log ([`Log`]) and the two of them changed
-//! together ([`Store`]). It sends nothing: a companion does that around it.
+//! together ([`Store`]). [`role`] decides which node of a namespace serves, and [`driver`] runs that on a live node.
 //!
 //! # One value for each item
 //!
@@ -48,18 +48,25 @@
 
 mod crc;
 mod disk;
+pub mod driver;
 mod id;
 mod lane;
+mod lease;
 mod ledger;
 mod log;
 mod page;
 pub mod role;
 mod store;
+mod wire;
 
+#[cfg(test)]
+mod driver_tests;
 #[cfg(test)]
 mod log_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod wire_tests;
 
 pub use id::{FAR_AHEAD_MS, IdParseError, IdSource, ItemId, ItemRef, LAST_COUNTER, Term};
 pub use lane::{Lane, Offer, Ticket};
