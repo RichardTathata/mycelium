@@ -105,6 +105,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **A node that is full says so** (#1230, `deprecations.md` §300). A call that no receiver of its kind could take is answered `busy` at once, signed
+  under `[tls]`: it did not run, and may be sent again. It ended as a timeout before. `RpcError::Busy`, `503 busy` and JSON-RPC `-32029` at the
+  gateway, `CalleeBusyError` in both SDKs; `GET /stats` `busy_calls`.
 - **`mycelium dev consent revoke`** (#1167): a person with a consent key ends a grant at the terminal, in the steps of `approve`; what is
   revoked is shown before it is signed. New: `GET /gateway/grants/issued/{request}` (`grant:read`), which serves the grant.
   `dev_consent::serve` takes `Asked::Requests { ttl_secs }` where it took `ttl_secs`.
@@ -193,6 +196,14 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   reads the state in a `{name}.store` advertisement, and counts no mirror.
 
 - **`cross_group_propose_receipt`** (2026-12-25): `cross_group_propose`, answering with a `CommitReceipt`.
+- **The documentation site, from `main`.** `scripts/build-docs-site.py` builds it from the repository's own Markdown:
+  Home, Start here, the journey, four theme hubs, and every reader page in one navigation, in the brand's light and dark,
+  with each link and anchor checked. `docs-site.yml` records, builds and opens every page in a browser at 360 px, and the
+  leading pages at three widths in both schemes; it publishes to GitHub Pages once that is switched on. Example pages and
+  theme pages have templates and a gate, code on a page is copied from a program CI runs (`scripts/sync-snippets.py`), and
+  `docs/coverage-map.toml` holds one row for each reader page. The diagrams' renderer draws its whole vocabulary, with a
+  page that explains it, and writes the static figure from the same scene. First page in this form: `redistribution_cn`,
+  six food pickups shared out with no dispatcher.
 
 ### Changed
 
@@ -361,6 +372,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   That is how a message in the signing envelope begins, and raw signing never makes one (`deprecations.md` §267).
 - **Certificates are issued with rcgen 0.14** (0.13.2 → 0.14.12, 2026-12-26). The upgrade moved no byte of a certificate; what
   3.0 changes in one is §268's.
+- **Diagrams draw audit and evidence in pink; red is for a refusal or a failure only** (#1153): the live dashboards'
+  concept tags, and the examples' layer matrix.
 
 - **Breaking: a call to one node runs in one process of it, also over a restart** (2026-12-27, `deprecations.md` §297). A call that
   leaves by relays names the process it is for, and another refuses it; the caller hears `CalleeRestarted`, unknown as a timeout is (`504
@@ -373,9 +386,25 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the certificate of the new key dropped that, and trusted the old key until its next state pull: 1 to 10 s in six runs at the default settings, and longer without SWIM. The record
   proves itself, and is taken for that. [What `propagation` must cover](docs/operations/cert-rotation.md#what-propagation-must-cover) is written down, and after a
   theft it should be short.
-- **A write counts as seen only once its signature is good.** A frame of somebody else's under the same number made a receiver drop the write itself, and a write that came
+- **A write counts as seen only once its signature is good, and by that signature.** A frame of somebody else's under the same number, a good one of its own too, made a receiver drop the write itself, and a write that came
   before its key's certificate was dropped again when it came by another path. Both came back with the next state pull. **Source break:**
   `NodeTls::set_record_hooks` takes a third argument.
+- **A node remembers each frame's nonce for a minute at the least.** The memory that drops a frame's second copy was stamped with a clock that stands still on a
+  quiet node and judged by the wall clock, so a nonce could be forgotten at the next tick, and a late copy of a signal was taken again. A flood, a
+  small `default_ttl` or a wall clock set forward could do the same. It has a monotonic clock now, and nothing goes within 60 s. What bounds it instead: past 4,194,304 nonces, or twice
+  `max_seen_entries`, a connection is not read until there is room, the one that brings most first (`/stats` `seen_set_waits`). **Source break:** `SystemStats` literals.
+- **`GET /stats` serves every field of `SystemStats`.** Thirty-one were missing, `dead_shards`, `gc_alive` and `health_monitor_alive` among
+  them, and some that the pages said were there. Those three are also on `GET /health`, as `loops`, and on `/metrics`, as
+  `gossip_loops_dead{loop}`. A loop the runtime has not started yet no longer reads as dead.
+- **A group's definition stays when the node that declared it stops** (`deprecations.md` §307). The stopping node wrote a
+  retraction that usually did not leave it, and could come out when it started again from its disk; a pool without its
+  definition is healed by nobody. Now only a dropped `CapabilityGroupHandle` retracts it, and for certain when a stop follows at once.
+- **A node that stays full no longer reads as free at its peers.** The three long-held opacity marks (the governor's, an
+  unmet requirement's, a group requirement's) were stamped once, and every peer's reader counts a mark only while its
+  stamp is young: after `max_age`, or two health intervals in the consensus counters, a node still full was chosen again.
+  Whoever holds a mark now stamps it again about every 3.3 s at the defaults, one KV write per held mark.
+  `is_node_opaque`, `suggest_leader`, `opaque_node_pct` and, where `count_opaque_as_absent` is set, the counted quorum
+  see such a node as full for as long as it is (`deprecations.md` §307).
 - **A federated call that the partner does not know the end of is no longer recorded as failed** (#1226, `deprecations.md`
   §296). Every error a partner answered was `ClientError::Refused`: a provider that did not answer in time, or a call
   stopped while it ran, was recorded `failed` and answered `delivery: "refused"`, and a caller could send it again. It is

@@ -11,6 +11,37 @@ pub struct ShardedSeen {
     mask: usize,
     /// What a proven write's entry is hashed with ([`Self::signed_entry`], [`Self::record_entry`]): drawn at start, so nobody else can work one out.
     proven: std::hash::RandomState,
+    /// When a reader that waits for room may next clear the old ones out, by [`now_ms`]: one of them, every five seconds, since it looks at each nonce held.
+    clears_at: std::sync::atomic::AtomicU64,
+    /// What each member has brought in its minute: since when, and how many frames.
+    brought: papaya::HashMap<u64, (u64, u64)>,
+    /// [`AT_MOST`], and less in a test that fills it.
+    at_most: std::sync::atomic::AtomicUsize,
+}
+
+/// How many nonces are held at the most, or twice `max_seen_entries` if that is more: some 70 bytes each, 300 MB. **Past it no connection is read until the
+/// oldest are a minute old**: a nonce is not forgotten early and a frame is not dropped, its sender waits. An honest fleet does not come near: it takes
+/// 40,000 new frames a second for the 100 s between two ticks.
+const AT_MOST: usize = 4_194_304;
+
+/// What one member may bring in a minute, over all its connections, once half of that is held: the one that fills the memory waits before the others do.
+const FROM_ONE: u64 = 262_144;
+
+/// What a member may bring in a minute and is always read: a vote, a revocation or a cancel does not wait for another member's flood.
+const LITTLE: u64 = 4_096;
+
+/// A connection looks whether it must wait each time it has read so many frames.
+pub const LOOK_EVERY: u64 = 256;
+
+
+/// **How long a nonce is remembered at the least**, under any flood and any configuration. A node takes one frame of a nonce in that time; what
+/// [`busy`](crate::busy) says rests on it.
+pub const AT_LEAST_MS: u64 = 60_000;
+
+/// The seen-set's clock: milliseconds of this process's monotonic one. Not the wall clock, which can be set forward and make every nonce old at once; and not the
+/// last value of the HLC, which stands still on a quiet node, so that a nonce was old when it came.
+pub fn now_ms() -> u64 {
+    crate::sim_seam::mono_now_ns() / 1_000_000 + 1
 }
 
 /// One seen-set entry: the receive timestamp eviction reads, and for a signal the hop budget its first copy was passed
@@ -46,6 +77,28 @@ impl SignalMark {
     }
 }
 
+/// The frames one connection has brought, charged to its member at each [`LOOK_EVERY`]th and, what is left, when the connection ends, however it ends. A member
+/// that connects anew for every few frames is charged what it brought, and no more.
+pub(crate) struct Brought {
+    seen: std::sync::Arc<ShardedSeen>,
+    who: u64,
+    pub(crate) frames: u64,
+    charged: u64,
+}
+
+impl Brought {
+    pub(crate) fn new(seen: std::sync::Arc<ShardedSeen>, who: u64) -> Self { Self { seen, who, frames: 0, charged: 0 } }
+
+    pub(crate) fn charge(&mut self) {
+        let more = self.frames - std::mem::replace(&mut self.charged, self.frames);
+        if more > 0 { self.seen.brought_by(now_ms(), self.who, more); }
+    }
+}
+
+impl Drop for Brought {
+    fn drop(&mut self) { self.charge(); }
+}
+
 impl ShardedSeen {
     /// Create a new `ShardedSeen`. `n` is rounded up to the nearest power of two.
     pub fn new(n: usize) -> Self {
@@ -58,6 +111,9 @@ impl ShardedSeen {
             mask: n - 1,
             // Not through the replay seam: it says where an entry lies, and no outcome differs by it.
             proven: std::hash::RandomState::new(),
+            clears_at: std::sync::atomic::AtomicU64::new(0),
+            brought: papaya::HashMap::new(),
+            at_most: std::sync::atomic::AtomicUsize::new(AT_MOST),
         }
     }
 
@@ -139,32 +195,49 @@ impl ShardedSeen {
         self.len() == 0
     }
 
-    /// Tick-level eviction. Removes nonces whose receive timestamp is at or
-    /// before the chosen cutoff. If the total entry count exceeds `max_entries`
-    /// the more aggressive `half_window` cutoff is used; otherwise `seen_cutoff`.
+    /// The tick's eviction, at `now` ([`now_ms`]): forgets the nonces last seen longer ago than `window_ms`; half of that if more than `max_entries` are
+    /// held, and [`AT_LEAST_MS`] if there still are. **Never one seen within [`AT_LEAST_MS`]**, however many there are and whatever the window is set to.
     ///
-    /// Returns `true` if the set **still** exceeds `max_entries` after eviction,
-    /// signalling that the caller should run `emergency_trim`.
-    ///
-    /// **Clock-jump safety.** Timestamps stored here are physical milliseconds
-    /// (extracted from the HLC via `crate::hlc::physical_ms` at insert time).
-    /// A wall-clock backward jump keeps stored ts values ahead of any
-    /// freshly-computed cutoff — the `<= cutoff` check is false, no
-    /// entries evict spuriously. A wall-clock forward jump moves the cutoff
-    /// suddenly ahead and may evict the entire set; the only consequence is
-    /// a brief window where duplicate frames are admitted until peer traffic
-    /// repopulates the seen-set. Documented in `crate::hlc`'s module
-    /// header.
-    pub fn evict(&self, max_entries: usize, seen_cutoff: u64, half_window: u64) -> bool {
-        let len_before = self.len();
-        let cutoff = if len_before > max_entries { half_window } else { seen_cutoff };
-        let removed = self.evict_below(cutoff);
-        len_before.saturating_sub(removed) > max_entries
+    /// Returns `true` if it came to the last.
+    pub fn collect(&self, now: u64, max_entries: usize, window_ms: u64) -> bool {
+        let brought = self.brought.pin();
+        let over: Vec<u64> = brought.iter().filter(|(_, (since, _))| now.saturating_sub(*since) >= AT_LEAST_MS).map(|(who, _)| *who).collect();
+        for who in over { brought.remove(&who); }
+        let older_than = |ms: u64| now.saturating_sub(ms.max(AT_LEAST_MS));
+        let over = self.len() > max_entries;
+        self.evict_below(older_than(if over { window_ms / 2 } else { window_ms }));
+        let over = over && self.len() > max_entries;
+        if over { self.evict_below(older_than(AT_LEAST_MS)); }
+        over
     }
 
-    /// Emergency trim: remove all entries with timestamp at or before `cutoff`.
-    /// Called when normal eviction still leaves the set over the size limit.
-    pub fn emergency_trim(&self, cutoff: u64) {
+    /// `who` has brought `more` frames: how many in its minute.
+    fn brought_by(&self, now: u64, who: u64, more: u64) -> u64 {
+        self.brought.pin().update_or_insert(who, |(since, n)| if now.saturating_sub(*since) >= AT_LEAST_MS { (now, more) } else { (*since, n + more) }, (now, more)).1
+    }
+
+    /// Whether a connection of the member `who` that has read `more` frames must wait before the next: too many nonces are held, or many, and that member has
+    /// brought more than its share. Asked again with `more` 0 while it waits; it clears out what is old enough meanwhile.
+    pub fn must_wait(&self, now: u64, who: u64, more: u64, max_entries: usize) -> bool {
+        let brought = self.brought_by(now, who, more);
+        let at_most = self.at_most.load(std::sync::atomic::Ordering::Relaxed).max(max_entries.saturating_mul(2));
+        let held = self.len();
+        if held < at_most / 2 || brought <= if held < at_most { FROM_ONE } else { LITTLE } { return false; }
+        use std::sync::atomic::Ordering::Relaxed;
+        let due = self.clears_at.load(Relaxed);
+        if now >= due && self.clears_at.compare_exchange(due, now + 5_000, Relaxed, Relaxed).is_ok() { self.collect(now, 0, 0); }
+        true
+    }
+
+    /// **Test-only:** holds no more than this, or twice `max_seen_entries`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn hold_at_most(&self, n: usize) {
+        self.at_most.store(n, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// **Test-only:** forgets every nonce last seen at or before `cutoff`, as no tick does.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn forget_before(&self, cutoff: u64) {
         self.evict_below(cutoff);
     }
 
@@ -208,22 +281,87 @@ mod tests {
     #[test]
     fn the_recorded_budget_is_evicted_with_its_nonce() {
         let seen = ShardedSeen::new(4);
-        // The tick: `evict` at a cutoff past the entry's timestamp.
+        // The tick, past the entry's window.
         assert_eq!(seen.mark_signal(7, 100, Some(1)), SignalMark::First);
         assert_eq!(seen.first_budget(7), Some(1));
-        assert!(!seen.evict(1_000, 100, 50), "under the limit after eviction");
+        assert!(!seen.collect(100 + AT_LEAST_MS, 1_000, 50), "under the limit");
         assert_eq!(seen.first_budget(7), None, "the tick evicted the budget with the nonce");
         assert!(seen.is_empty());
-        assert_eq!(seen.mark_signal(7, 200, Some(5)), SignalMark::First, "after the tick, a first copy again");
-        // The emergency trim.
+        assert_eq!(seen.mark_signal(7, 100, Some(5)), SignalMark::First, "after the tick, a first copy again");
+        // The same with more held than may be.
         assert_eq!(seen.mark_signal(8, 300, Some(2)), SignalMark::First);
-        seen.emergency_trim(300);
+        assert!(seen.collect(300 + AT_LEAST_MS, 0, 10 * AT_LEAST_MS), "over the limit, and within the window");
         assert_eq!(seen.first_budget(8), None, "the trim evicted the budget with the nonce");
         assert_eq!(seen.mark_signal(8, 400, Some(5)), SignalMark::First, "after the trim, a first copy again");
         // An entry the cutoff does not reach keeps its budget.
         assert_eq!(seen.mark_signal(9, 900, Some(3)), SignalMark::First);
-        seen.emergency_trim(500);
+        seen.forget_before(500);
         assert_eq!(seen.first_budget(9), Some(3));
+    }
+
+    /// **No flood and no setting has a nonce forgotten within [`AT_LEAST_MS`]**: a call that runs, and 50,000 nonces more than may be held.
+    #[test]
+    fn a_flood_does_not_have_a_nonce_forgotten_early() {
+        for (max, window) in [(0, 0), (1_000, 1), (1_000, 10 * AT_LEAST_MS), (1_000_000, 0)] {
+            let seen = ShardedSeen::new(16);
+            assert!(!seen.mark_and_check(7, 1_000));
+            for n in 0..50_000u64 { seen.mark_and_check(n + 100, 1_000 + n % 1_000); }
+            for age in [0, 30_000, AT_LEAST_MS - 1] {
+                seen.collect(1_000 + age, max, window);
+                assert!(seen.contains(7), "forgotten after {age} ms, at most {max} held, window {window} ms");
+            }
+            assert_eq!(seen.mark_signal(7, 1_000 + AT_LEAST_MS - 1, None), SignalMark::Duplicate);
+            seen.collect(1_000 + 2 * AT_LEAST_MS, 0, window);
+            assert!(!seen.contains(7), "in the end it goes");
+        }
+    }
+
+    /// **The memory has a bound, and nothing is forgotten early for it**: the member that fills it waits first, over all its connections, then every one that
+    /// brings much, until the oldest are a minute old. One that brings little is always read.
+    #[test]
+    fn a_full_memory_has_connections_wait() {
+        let (seen, max) = (ShardedSeen::new(16), 1_000);
+        let (flood, honest, quiet) = (1, 2, 3);
+        let mut n = 0u64;
+        let mut fill = |to: usize| while n < to as u64 { n += 1; seen.mark_and_check(n.wrapping_mul(0x9E37_79B9_7F4A_7C15), 1_000); };
+        fill(AT_MOST / 2 - 1);
+        // A thousand connections of one member, each with no more than one may bring.
+        for _ in 0..1_000 { assert!(!seen.must_wait(1_000, flood, FROM_ONE / 500, max), "there is room"); }
+        fill(AT_MOST / 2);
+        assert!(seen.must_wait(1_000, flood, 0, max), "FLOOD: it brought more than its share");
+        assert!(!seen.must_wait(1_000, honest, FROM_ONE, max) && !seen.must_wait(1_000, quiet, LITTLE, max), "the others are read on");
+        fill(AT_MOST);
+        assert!(seen.must_wait(1_000, honest, 0, max), "FULL: who brings much waits");
+        assert!(!seen.must_wait(1_000, quiet, 0, max), "WAITS: one that brings little");
+        assert!(!seen.must_wait(1_000, honest, 0, AT_MOST + 1), "a node set to hold more reads on");
+        // Shortly before the minute nothing has gone; then all has.
+        assert!(seen.must_wait(AT_LEAST_MS + 999, honest, 0, max));
+        assert_eq!(seen.len(), AT_MOST, "forgotten early");
+        seen.collect(AT_LEAST_MS + 1_000, max, 0);
+        assert!(seen.is_empty() && !seen.must_wait(AT_LEAST_MS + 1_000, flood, LOOK_EVERY, max));
+        assert_eq!(seen.brought.pin().len(), 1, "what was brought a minute ago is forgotten");
+    }
+
+    /// What a frame pays here, and a nonce holds. Release only, by hand.
+    #[test]
+    #[ignore = "a measurement"]
+    fn measure_a_frame_through_the_seen_set() {
+        const N: u64 = 2_000_000;
+        let rss = || String::from_utf8(std::process::Command::new("ps").args(["-o", "rss=", "-p", &std::process::id().to_string()]).output().unwrap().stdout).unwrap().trim().parse::<u64>().unwrap();
+        // The clock it had: the last value of the HLC, one atomic load.
+        let last = std::sync::atomic::AtomicU64::new(1 << 20);
+        for round in 0..3 {
+            for (what, by_load) in [("an atomic load", true), ("the monotonic clock", false)] {
+                let seen = ShardedSeen::new(16);
+                let (before, t) = (rss(), std::time::Instant::now());
+                for n in 0..N {
+                    let ts = if by_load { last.load(std::sync::atomic::Ordering::Acquire) >> 16 } else { now_ms() };
+                    std::hint::black_box(seen.mark_and_check(n.wrapping_mul(0x9E37_79B9_7F4A_7C15), ts));
+                }
+                let took = t.elapsed();
+                println!("MEASURED {round} by {what}: {:.1} ns a frame, {} bytes a nonce", took.as_nanos() as f64 / N as f64, (rss() - before.min(rss())) * 1024 / N);
+            }
+        }
     }
 
     /// The mark's outcomes: more hops counted once per nonce, equal or fewer not, the first budget never raised by a

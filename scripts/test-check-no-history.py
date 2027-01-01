@@ -19,7 +19,7 @@ SCRIPT = Path(__file__).resolve().with_name('check-no-history.py')
 IN_SCOPE = {
     'guide': 'docs/guide/planted.md', 'operations': 'docs/operations/planted.md',
     'reference': 'docs/reference/planted.md', 'examples-docs': 'docs/examples/planted.md',
-    'themes': 'docs/themes/developer/planted.md', 'docs-top-level': 'docs/philosophy.md',
+    'themes': 'docs/develop/planted.md', 'journey': 'docs/journey/planted.md', 'docs-top-level': 'docs/philosophy.md',
     'docs-map': 'docs/README.md', 'research-guide': 'docs/publications/research-guide.md',
     'root-readme': 'README.md', 'security-md': 'SECURITY.md', 'contributing': 'CONTRIBUTING.md',
     'agents-md': 'AGENTS.md', 'py-readme': 'mycelium-py/README.md', 'ts-readme': 'mycelium-ts/README.md',

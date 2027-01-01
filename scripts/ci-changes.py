@@ -32,8 +32,10 @@ CODE_NAMES = ("Makefile", "Dockerfile")
 # everything (above).
 NAMES_ONLY = re.compile(r"(^|/)(rules|guarantee)\.rs$")
 # The checks the `documentation` and `checks` jobs run: they read the pages, and run for a page too.
-CHECKS = re.compile(r"^scripts/(test-)?check-[a-z0-9-]+\.(py|sh)$|^scripts/ci-changes\.py$")
-COMMENT = re.compile(r"^\s*(//|#(?!\[)|\*|--|<!--)")
+# The site's builder and its gates with them: they read every page, and the `documentation` job and `docs-site.yml` run them for a page.
+CHECKS = re.compile(r"^scripts/(test-)?check-[a-z0-9-]+\.(py|sh|mjs)$|^scripts/(ci-changes|build-docs-site|sync-snippets|test-docs-site-gates)\.py$|^scripts/scene-to-mermaid\.mjs$")
+# `#![doc = include_str!("…")]` is no comment: it compiles a page in.
+COMMENT = re.compile(r"^\s*(//|#(?!!?\[)|\*|--|<!--)")
 STRING = re.compile(r'"([^"\n]*)"|\'([^\'\n]*)\'')
 DIRECTORY = re.compile(r"(?:\.{0,2}/)*(docs(?:/[\w-]+)*)/?")
 PATH = re.compile(r"(?:\.{0,2}/)*((?:[\w.-]+/)*[\w.-]+\.(?:md|yml))")
@@ -113,6 +115,9 @@ def self_test() -> None:
         assert readers(Path(d), ["t.py", "docs/a.md", "docs/b/c.md", "R.md"]) == {"docs/a.md": "t.py:2", "docs/b/c.md": "t.py:2"}
         (Path(d) / "t.py").write_text("x = 'see docs/a.md'  # a mention\ny = '../docs/b/c.md'\n")
         assert readers(Path(d), ["t.py", "docs/a.md", "docs/b/c.md"]) == {"docs/b/c.md": "t.py:2"}
+        (Path(d) / "l.rs").write_text('#![doc = include_str!("../docs/a.md")]\n')
+        assert readers(Path(d), ["l.rs", "docs/a.md"]) == {"docs/a.md": "l.rs:1"}
+    assert len(read) < 40, f"{len(read)} pages count as read by code: a tool that reads them all belongs in CHECKS"
     code = lambda *changes: verdict(list(changes), read)[0]
     for page in ("docs/operations/deployment.md", "docs/features/skills.md", "docs/wiki/wiki.md", "CHANGELOG.md", "docs/guide/new.md"):
         assert not code(("M", page)) and not code(("A", page)), (page, verdict([("M", page)], read))

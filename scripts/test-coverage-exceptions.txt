@@ -34,6 +34,7 @@ rust src/lib.rs::mycelium::restarted_peer_tests::measure_first_contact_after_a_f
 rust src/lib.rs::mycelium::restarted_peer_tests::measure_the_window_after_a_restart — a measurement (#[ignore], #746): calls lost and time to the first answered after a restart, run by hand; its figures are dated on docs/operations/what-is-proven.md, row requests-and-replies-reach-a-restarted-peer
 rust src/lib.rs::mycelium::agent::audit_history::tests::what_a_look_costs — a measurement (#[ignore]): what a node's look at 100 audit streams of 10,000 records takes, run by hand; its figures are in docs/operations/audit.md
 rust src/lib.rs::mycelium_core::tls::node_record::tests::what_a_record_costs — a measurement (#[ignore]): the size of a node's certificate record and the time to check one; its figures are in the certificate runbook
+rust src/lib.rs::mycelium_core::seen::tests::measure_a_frame_through_the_seen_set — a measurement (#[ignore]): what the seen-set costs a frame and holds for a nonce, release only, run by hand; its figures are in the message of the commit that added it
 rust src/lib.rs::mycelium_core::persistence::durability_tests::regenerate_golden_fixture_fixint_v1 — writes the checked-in fixture; running it in CI would rewrite what the replay test checks
 
 # A primary back empty before its mirror promotes hides what the mirror holds (#1181, in design): these assert the wanted

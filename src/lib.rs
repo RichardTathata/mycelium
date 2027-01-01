@@ -966,9 +966,21 @@ mod request_room_tests;
 #[cfg(test)]
 mod restarted_peer_tests;
 
+/// A node that is full tells the callers of what it did not run.
+#[cfg(test)]
+mod callee_busy_tests;
+
 /// A call in more than one copy is run by the process it names.
 #[cfg(test)]
 mod process_name_tests;
+
+/// A group's definition stays when the node that declared it stops or dies, and goes when its handle is dropped.
+#[cfg(test)]
+mod group_definition_tests;
+
+/// A node that stays full reads as full at its peers, and a dead one does not.
+#[cfg(test)]
+mod full_mark_tests;
 
 /// A node that restarts empty gets the fleet's state at its first tick or the next, not at the periodic pull.
 #[cfg(test)]

@@ -157,23 +157,38 @@ impl GossipAgent {
         self.task_ctx.soft_state_advertised.load(std::sync::atomic::Ordering::Acquire)
     }
 
-    /// Returns a snapshot of live protocol state.
-    ///
-    /// Note: `dead_shards` may transiently report all shards as dead in the brief
-    /// window between `start()` returning and the shard tasks being scheduled by
-    /// the tokio runtime. This is normal and resolves on the next call.
+    /// Returns a snapshot of live protocol state. `GET /stats` serves every field of it.
     pub fn system_stats(&self) -> SystemStats {
         let running = AgentState::from_u8(self.state.load(Ordering::Relaxed)) == AgentState::Running;
-        let gossip_shard_queue_depths: Vec<usize> = self.task_ctx.gossip_txs.capacities()
+        self.task_ctx.system_stats(running)
+    }
+
+    /// The Legible-Emergence **fleet snapshot** — the relational "localize" view computed locally
+    /// from the gossiped KV this node already holds (no collector; any node answers it). Governed-
+    /// group status, capability-coverage gaps, fleet opacity, the throttle graph, and the RT1/RT2
+    /// [`ViewConfidence`](super::emergent::ViewConfidence) that qualifies it. Available whether or
+    /// not the detector loop runs (the flap/oscillation counters read 0 when it does not).
+    pub fn fleet_snapshot(&self) -> super::emergent::FleetSnapshot {
+        super::emergent::compute_fleet_snapshot(&self.task_ctx)
+    }
+
+    /// The Legible-Emergence **fleet diagnosis** — the "why is the fleet in this state" narrative:
+    /// a rule engine over [`fleet_snapshot`](Self::fleet_snapshot) that names each detected pathology
+    /// in code-free, actionable terms, most-severe first, qualified by this observer's own view
+    /// health. Diagnostics *as data* — the same content the `GET /gateway/diagnose` endpoint serves.
+    pub fn fleet_diagnosis(&self) -> super::emergent::FleetDiagnosis {
+        super::emergent::compute_fleet_diagnosis(&self.task_ctx)
+    }
+}
+
+impl super::TaskCtx {
+    /// [`GossipAgent::system_stats`], for the gateway too, which holds no agent. `running`: a loop that ended because the node stopped
+    /// is no dead loop.
+    pub(crate) fn system_stats(&self, running: bool) -> SystemStats {
+        let gossip_shard_queue_depths: Vec<usize> = self.gossip_txs.capacities()
             .map(|(cap, max)| max - cap)
             .collect();
-        let dead_shards = if running {
-            self.shard_alive.iter()
-                .filter(|a| !a.load(Ordering::Relaxed))
-                .count()
-        } else {
-            0
-        };
+        let [(_, dead_shards), (_, dead_gc), (_, dead_monitor)] = self.loops.dead(running);
         SystemStats {
             peers: self.peers.len(),
             store_entries: if running {
@@ -192,120 +207,104 @@ impl GossipAgent {
             } else {
                 self.kv_state.store.pin().iter().filter(|(_, v)| v.data.is_none()).count()
             },
-            cached_connections: self.peer_writers.pin()
+            cached_connections: self.loops.writers.pin()
                 .iter()
                 .filter(|(_, e)| e.is_live())
                 .count(),
             gossip_shard_queue_depths,
             dead_shards,
-            gc_alive:             !running || self.gc_alive.load(Ordering::Relaxed),
-            health_monitor_alive: !running || self.health_monitor_alive.load(Ordering::Relaxed),
+            gc_alive:             dead_gc == 0,
+            health_monitor_alive: dead_monitor == 0,
             intern_pool_size:     intern_pool_len(),
             dropped_frames:       self.kv_state.dropped_frames.load(Ordering::Relaxed),
-            local_write_slow_waits:    self.task_ctx.local_waits(mycelium_core::local_wait::WaitLog::slow),
-            local_write_wait_timeouts: self.task_ctx.local_waits(mycelium_core::local_wait::WaitLog::timed_out),
+            local_write_slow_waits:    self.local_waits(mycelium_core::local_wait::WaitLog::slow),
+            local_write_wait_timeouts: self.local_waits(mycelium_core::local_wait::WaitLog::timed_out),
             frames_fate_unknown:
-                self.task_ctx.transport_bounds.frames_fate_unknown.load(Ordering::Relaxed),
+                self.transport_bounds.frames_fate_unknown.load(Ordering::Relaxed),
             frames_dropped_on_evict:
-                self.task_ctx.transport_bounds.frames_dropped_on_evict.load(Ordering::Relaxed),
+                self.transport_bounds.frames_dropped_on_evict.load(Ordering::Relaxed),
             individual_flood_fallbacks:
                 self.kv_state.individual_flood_fallbacks.load(Ordering::Relaxed),
-            electorate_routes:       self.task_ctx.electorate_routes.len() as u64,
-            electorate_route_floods: self.task_ctx.electorate_routes.floods(),
-            task_count:           self.task_handles_lock().len(),
-            active_bulk_handlers: self.task_ctx.bulk_transport.active_handlers.load(Ordering::Relaxed),
-            bulk_fetches_refused: self.task_ctx.bulk_transport.fetches_refused.load(Ordering::Relaxed),
-            commit_conflicts:     self.task_ctx.commit_conflicts.load(Ordering::Relaxed),
+            electorate_routes:       self.electorate_routes.len() as u64,
+            electorate_route_floods: self.electorate_routes.floods(),
+            task_count:           self.task_handles.lock().unwrap_or_else(|e| e.into_inner()).len(),
+            active_bulk_handlers: self.bulk_transport.active_handlers.load(Ordering::Relaxed),
+            bulk_fetches_refused: self.bulk_transport.fetches_refused.load(Ordering::Relaxed),
+            commit_conflicts:     self.commit_conflicts.load(Ordering::Relaxed),
             consensus_decided_floor_anomalies:
-                self.task_ctx.decided_floor_anomaly_slots.pin().len() as u64
-                    + self.task_ctx.decided_floor_anomalies_unrecorded.load(Ordering::Relaxed),
-            consensus_ballot_space_exhausted: self.task_ctx.ballot_space_exhausted.load(Ordering::Relaxed),
+                self.decided_floor_anomaly_slots.pin().len() as u64
+                    + self.decided_floor_anomalies_unrecorded.load(Ordering::Relaxed),
+            consensus_ballot_space_exhausted: self.ballot_space_exhausted.load(Ordering::Relaxed),
             #[cfg(feature = "consensus")]
-            consensus_split_decisions: self.task_ctx.split_decisions.confirmed_total(),
+            consensus_split_decisions: self.split_decisions.confirmed_total(),
             #[cfg(not(feature = "consensus"))]
             consensus_split_decisions: 0,
             #[cfg(feature = "consensus")]
-            consensus_split_decisions_pending: self.task_ctx.split_decisions.pending(),
+            consensus_split_decisions_pending: self.split_decisions.pending(),
             #[cfg(not(feature = "consensus"))]
             consensus_split_decisions_pending: 0,
             #[cfg(feature = "consensus")]
-            consensus_same_value_other_identity: self.task_ctx.split_decisions.same_value_other_identity(),
+            consensus_same_value_other_identity: self.split_decisions.same_value_other_identity(),
             #[cfg(not(feature = "consensus"))]
             consensus_same_value_other_identity: 0,
             sys_namespace_violations:
-                self.task_ctx.sys_namespace_violations.load(Ordering::Relaxed),
-            kv_future_stamps: self.task_ctx.transport_bounds.kv_future_stamps(),
-            removed_member_frames_refused: self.task_ctx.transport_bounds.removed_member_frames_refused(),
-            mesh_handshakes_refused: self.task_ctx.key_standing.handshakes_refused(),
-            sessions_closed_by_removal: self.task_ctx.transport_bounds.sessions_closed_by_removal(),
-            wire_version_refused: self.task_ctx.transport_bounds.wire_version_refused(),
+                self.sys_namespace_violations.load(Ordering::Relaxed),
+            kv_future_stamps: self.transport_bounds.kv_future_stamps(),
+            removed_member_frames_refused: self.transport_bounds.removed_member_frames_refused(),
+            mesh_handshakes_refused: self.key_standing.handshakes_refused(),
+            sessions_closed_by_removal: self.transport_bounds.sessions_closed_by_removal(),
+            wire_version_refused: self.transport_bounds.wire_version_refused(),
             identity_anchor_conflicts:
-                self.task_ctx.identity_anchor_conflicts.load(Ordering::Relaxed),
-            cap_authz_violations: self.task_ctx.cap_authz_violations.load(Ordering::Relaxed),
-            cap_authz_unsigned_policies: self.task_ctx.cap_authz_unsigned_policies.load(Ordering::Relaxed),
-            locality_withdrawals: self.task_ctx.locality_withdrawals.load(Ordering::Relaxed),
-            schema_mismatch: self.task_ctx.schema_mismatch.load(Ordering::Relaxed),
-            rate_limited_senders: mycelium_core::rate::throttled_sender_count(&self.task_ctx.core),
-            rpc_reply_sender_mismatches: self.task_ctx.rpc_reply_sender_mismatches.load(Ordering::Relaxed),
+                self.identity_anchor_conflicts.load(Ordering::Relaxed),
+            cap_authz_violations: self.cap_authz_violations.load(Ordering::Relaxed),
+            cap_authz_unsigned_policies: self.cap_authz_unsigned_policies.load(Ordering::Relaxed),
+            locality_withdrawals: self.locality_withdrawals.load(Ordering::Relaxed),
+            schema_mismatch: self.schema_mismatch.load(Ordering::Relaxed),
+            rate_limited_senders: mycelium_core::rate::throttled_sender_count(&self.core),
+            rpc_reply_sender_mismatches: self.rpc_reply_sender_mismatches.load(Ordering::Relaxed),
             inbound_connections_timed_out:
-                self.task_ctx.transport_bounds.inbound_timed_out.load(Ordering::Relaxed),
+                self.transport_bounds.inbound_timed_out.load(Ordering::Relaxed),
             gateway_connections_timed_out:
-                self.task_ctx.transport_bounds.gateway_timed_out.load(Ordering::Relaxed),
+                self.transport_bounds.gateway_timed_out.load(Ordering::Relaxed),
             gateway_connection_cap_waits:
-                self.task_ctx.transport_bounds.gateway_cap_waits.load(Ordering::Relaxed),
+                self.transport_bounds.gateway_cap_waits.load(Ordering::Relaxed),
             gateway_connections_open:
-                self.task_ctx.transport_bounds.gateway_open.load(Ordering::Relaxed),
+                self.transport_bounds.gateway_open.load(Ordering::Relaxed),
             inbound_frames_stalled:
-                self.task_ctx.transport_bounds.inbound_frames_stalled.load(Ordering::Relaxed),
+                self.transport_bounds.inbound_frames_stalled.load(Ordering::Relaxed),
+            seen_set_waits: self.transport_bounds.seen_set_waits.load(Ordering::Relaxed),
             inbound_per_source_refused:
-                self.task_ctx.transport_bounds.per_source_refused.load(Ordering::Relaxed),
+                self.transport_bounds.per_source_refused.load(Ordering::Relaxed),
             outbound_stalls:
-                self.task_ctx.transport_bounds.outbound_stalls.load(Ordering::Relaxed),
+                self.transport_bounds.outbound_stalls.load(Ordering::Relaxed),
             outbound_self_connects_refused:
-                self.task_ctx.transport_bounds.outbound_self_connects_refused.load(Ordering::Relaxed),
-            control_lanes_open:           self.task_ctx.control_lane.open_count(),
-            control_lane_sent:            self.task_ctx.control_lane.stats.sent.load(Ordering::Relaxed),
-            control_lane_full:            self.task_ctx.control_lane.stats.full.load(Ordering::Relaxed),
-            control_lane_connect_failed:  self.task_ctx.control_lane.stats.connect_failed.load(Ordering::Relaxed),
-            control_lane_yielded:         self.task_ctx.control_lane.stats.yielded.load(Ordering::Relaxed),
-            control_lane_dropped:         self.task_ctx.control_lane.stats.dropped.load(Ordering::Relaxed),
-            control_lane_refused:         self.task_ctx.control_lane.stats.refused.load(Ordering::Relaxed),
-            control_late_duplicates:      self.task_ctx.control_lane.stats.late_duplicates.load(Ordering::Relaxed),
-            control_lane_last_connect_ms: self.task_ctx.control_lane.stats.last_connect_ms.load(Ordering::Relaxed),
-            swim_local_health_multiplier:    self.task_ctx.swim_health.multiplier(),
-            swim_suspicions_held_by_traffic: self.task_ctx.swim_health.suspicions_held_by_traffic(),
-            swim_gossiped_dead_held:         self.task_ctx.swim_health.gossiped_dead_held(),
+                self.transport_bounds.outbound_self_connects_refused.load(Ordering::Relaxed),
+            control_lanes_open:           self.control_lane.open_count(),
+            control_lane_sent:            self.control_lane.stats.sent.load(Ordering::Relaxed),
+            control_lane_full:            self.control_lane.stats.full.load(Ordering::Relaxed),
+            control_lane_connect_failed:  self.control_lane.stats.connect_failed.load(Ordering::Relaxed),
+            control_lane_yielded:         self.control_lane.stats.yielded.load(Ordering::Relaxed),
+            control_lane_dropped:         self.control_lane.stats.dropped.load(Ordering::Relaxed),
+            control_lane_refused:         self.control_lane.stats.refused.load(Ordering::Relaxed),
+            control_late_duplicates:      self.control_lane.stats.late_duplicates.load(Ordering::Relaxed),
+            control_lane_last_connect_ms: self.control_lane.stats.last_connect_ms.load(Ordering::Relaxed),
+            swim_local_health_multiplier:    self.swim_health.multiplier(),
+            swim_suspicions_held_by_traffic: self.swim_health.suspicions_held_by_traffic(),
+            swim_gossiped_dead_held:         self.swim_health.gossiped_dead_held(),
             anti_entropy_replies_skipped:
-                self.task_ctx.transport_bounds.anti_entropy_replies_skipped.load(Ordering::Relaxed),
-            signal_handler_drops:     self.task_ctx.signal_handlers.handler_drops(),
-            inbound_signal_silent_rounds: self.task_ctx.signal_handlers.inbound_silent_rounds(),
-            signals_shed_inbound:     self.task_ctx.signal_handlers.drops_at(mycelium_core::signal::SignalDropDoor::ShedInbound),
-            signals_shed_local:       self.task_ctx.signal_handlers.drops_at(mycelium_core::signal::SignalDropDoor::ShedLocal),
-            signal_forwards_dropped:  self.task_ctx.signal_handlers.drops_at(mycelium_core::signal::SignalDropDoor::ForwardFull),
-            signal_emits_unqueued:    self.task_ctx.signal_handlers.drops_at(mycelium_core::signal::SignalDropDoor::OutboundUnqueued),
-            consensus_signal_drops:   self.task_ctx.signal_handlers.watched_drops(),
-            signal_client_evictions:  self.task_ctx.signal_handlers.client_evictions(),
-            signal_log_kinds_evicted: self.task_ctx.signal_handlers.log_kinds_evicted(),
-            signal_log_kinds_refused: self.task_ctx.signal_handlers.log_kinds_refused(),
+                self.transport_bounds.anti_entropy_replies_skipped.load(Ordering::Relaxed),
+            signal_handler_drops:     self.signal_handlers.handler_drops(),
+            inbound_signal_silent_rounds: self.signal_handlers.inbound_silent_rounds(),
+            signals_shed_inbound:     self.signal_handlers.drops_at(mycelium_core::signal::SignalDropDoor::ShedInbound),
+            signals_shed_local:       self.signal_handlers.drops_at(mycelium_core::signal::SignalDropDoor::ShedLocal),
+            signal_forwards_dropped:  self.signal_handlers.drops_at(mycelium_core::signal::SignalDropDoor::ForwardFull),
+            signal_emits_unqueued:    self.signal_handlers.drops_at(mycelium_core::signal::SignalDropDoor::OutboundUnqueued),
+            consensus_signal_drops:   self.signal_handlers.watched_drops(),
+            signal_client_evictions:  self.signal_handlers.client_evictions(),
+            signal_log_kinds_evicted: self.signal_handlers.log_kinds_evicted(),
+            signal_log_kinds_refused: self.signal_handlers.log_kinds_refused(),
             dir_syncs_passed_over: mycelium_core::persistence::dir_syncs_passed_over(),
         }
-    }
-
-    /// The Legible-Emergence **fleet snapshot** — the relational "localize" view computed locally
-    /// from the gossiped KV this node already holds (no collector; any node answers it). Governed-
-    /// group status, capability-coverage gaps, fleet opacity, the throttle graph, and the RT1/RT2
-    /// [`ViewConfidence`](super::emergent::ViewConfidence) that qualifies it. Available whether or
-    /// not the detector loop runs (the flap/oscillation counters read 0 when it does not).
-    pub fn fleet_snapshot(&self) -> super::emergent::FleetSnapshot {
-        super::emergent::compute_fleet_snapshot(&self.task_ctx)
-    }
-
-    /// The Legible-Emergence **fleet diagnosis** — the "why is the fleet in this state" narrative:
-    /// a rule engine over [`fleet_snapshot`](Self::fleet_snapshot) that names each detected pathology
-    /// in code-free, actionable terms, most-severe first, qualified by this observer's own view
-    /// health. Diagnostics *as data* — the same content the `GET /gateway/diagnose` endpoint serves.
-    pub fn fleet_diagnosis(&self) -> super::emergent::FleetDiagnosis {
-        super::emergent::compute_fleet_diagnosis(&self.task_ctx)
     }
 }
 

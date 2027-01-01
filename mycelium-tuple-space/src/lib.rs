@@ -1236,7 +1236,7 @@ impl TupleSpace {
             let resp = self
                 .agent
                 .service()
-                .rpc_call(target.clone(), Arc::clone(&kind), req, Duration::from_secs(10))
+                .rpc_call_when_free(target.clone(), Arc::clone(&kind), req, Duration::from_secs(10))
                 .await;
             let chunk = resp.map_err(rpc_err).and_then(|r| rpc::dec_wal_replay_resp(&r)).map_err(|e| e.to_string())?;
             if chunk.epoch != epoch {
@@ -1441,7 +1441,7 @@ impl TupleSpace {
                 for _ in 0..2 {
                     match agent
                         .service()
-                        .rpc_call(
+                        .rpc_call_when_free(
                             node.clone(),
                             Arc::clone(&kind),
                             body.clone(),
@@ -1980,6 +1980,8 @@ fn rpc_err(e: RpcError) -> TupleError {
     match e {
         RpcError::Timeout => TupleError::Timeout,
         RpcError::CalleeRestarted => TupleError::CalleeRestarted,
+        // Not run, as when the primary refuses a put itself.
+        RpcError::Busy => TupleError::Backpressure { retry_after_ms: 1_000 },
         other => TupleError::Rpc(other.to_string()),
     }
 }
@@ -2163,6 +2165,36 @@ mod wal_role_tests {
         store.set_compact_fault(false);
         ts.shutdown().await;
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// A primary that is full for a moment does not end a mirror's replay: the mirror waits and asks again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_replay_outlasts_a_primary_that_is_full() {
+        let a = agent().await;
+        let mut cfg = mirror_cfg("full", false, temp_wal("unused-full"));
+        cfg.role = TupleRole::Primary;
+        let ts = TupleSpace::new(Arc::clone(&a), cfg).await.unwrap();
+        let port = mycelium::test_util::alloc_port();
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = port;
+        cfg.bootstrap_peers = vec![a.node_id().clone()];
+        let full = GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg);
+        full.start().await.unwrap();
+        let kind = rpc::rpc_kind("full", "wal_replay");
+        let mut asked = full.service().rpc_rx(Arc::clone(&kind));
+        for _ in 0..256 {
+            let _ = full.mesh().emit(Arc::clone(&kind), mycelium::SignalScope::Individual(full.node_id().clone()), Bytes::from_static(b"12345678"));
+        }
+        let replay = { let (ts, to) = (Arc::clone(&ts), full.node_id().clone()); tokio::spawn(async move { ts.drive_wal_replay(to, 0, 0).await }) };
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let ended = replay.is_finished().then_some("the replay ended at the first `busy`");
+        // There is room now.
+        let came = tokio::time::timeout(Duration::from_secs(20), async { while let Some(r) = asked.recv().await { if !r.payload().is_empty() { return; } } }).await;
+        replay.abort();
+        ts.shutdown().await;
+        full.shutdown().await;
+        assert_eq!(ended, None);
+        assert!(came.is_ok(), "it was not asked again");
     }
 
     /// #1180: a write after a mirror's sync was answered, and before its advertisement has reached the primary, was in

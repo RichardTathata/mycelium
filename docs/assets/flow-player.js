@@ -171,6 +171,11 @@ function el(tag, attrs = {}, text) {
   return e;
 }
 
+/** Whether a key is the player's: not with Alt, Ctrl or Meta, which are the browser's, nor on a link or a disclosure. */
+export function ownKey(e) {
+  return !(e.altKey || e.ctrlKey || e.metaKey) && !(e.target.closest && e.target.closest('a, summary'));
+}
+
 export class FlowPlayer {
   constructor(root, trace, renderer) {
     this.root = root;
@@ -262,7 +267,7 @@ export class FlowPlayer {
   }
 
   onKey(e) {
-    if (e.target === this.selSpeed || e.target === this.scrub) return; // native keys there
+    if (!ownKey(e) || e.target === this.selSpeed || e.target === this.scrub) return; // native keys there
     if (e.key === ' ' && e.target.tagName !== 'BUTTON') { e.preventDefault(); this.playing ? this.pause() : this.play(); }
     else if (e.key === 'ArrowLeft') { e.preventDefault(); this.pause(); this.seek(this.index - 1); }
     else if (e.key === 'ArrowRight') { e.preventDefault(); this.pause(); this.advanceTo(this.index + 1); }
@@ -351,11 +356,14 @@ export class FlowPlayer {
 //        data-flow-scene="examples/scenes/x.scene.jsonl"      (authored, checked in; always there)
 //        data-flow-trace="examples/traces/x.jsonl"            (recorded at site-build time; may be absent)
 //        data-flow-lead="recorded"                            (which leads when both load; default authored)
+//        data-flow-size="small"                                (beside other text: play, the step's name, and no more)
 //        data-flow-label="…"></div>
 // A recording that is missing or refused leaves the authored scene leading, with the reason shown; when
-// both load, a switch shows the other. Each step's text alternative is a visible ordered list.
+// both load, a switch shows the other. The current step's text is the caption, visible and announced politely; every
+// step's text is an ordered list in a "Text description" disclosure, closed while motion is allowed and open under
+// prefers-reduced-motion. A reader who opens or closes it keeps that choice.
 
-const REPLAY_GUIDE = 'https://github.com/RichardTathata/mycelium/blob/main/docs/guide/19-replay-and-simulation.md';
+const REPLAY_GUIDE = new URL('guide/19-replay-and-simulation/', SITE_ROOT).href;
 const PAUSE_KEY = 'mycelium-flow-paused';
 const remembered = () => { try { return localStorage.getItem(PAUSE_KEY) === '1'; } catch (e) { return false; } };
 const remember = (paused) => { try { if (paused) localStorage.setItem(PAUSE_KEY, '1'); else localStorage.removeItem(PAUSE_KEY); } catch (e) { /* convenience only */ } };
@@ -397,6 +405,8 @@ export class ScenePlayer {
     const r = this.root;
     r.textContent = '';
     r.classList.add('flow-player--ready', 'flow-player--scene');
+    this.small = r.dataset.flowSize === 'small';
+    if (this.small) r.classList.add('flow-player--small');
     r.setAttribute('role', 'group');
     r.setAttribute('aria-roledescription', 'animated diagram');
     r.tabIndex = 0;
@@ -435,7 +445,12 @@ export class ScenePlayer {
     this.rail = el('div', { class: 'flow-player__steps', role: 'group', 'aria-label': 'Jump to a step' });
     this.caption = el('p', { class: 'flow-player__caption', 'aria-live': 'polite' });
     this.alts = el('ol', { class: 'flow-player__alts', 'aria-label': 'What happens at each step' });
-    r.append(bar, this.rail, this.caption, this.alts);
+    this.text = el('details', { class: 'flow-player__text' });
+    const summary = el('summary', {}, 'Text description');
+    summary.addEventListener('click', () => { this.textChosen = true; });
+    this.text.open = this.reduced.matches;
+    this.text.append(summary, this.alts);
+    r.append(bar, this.rail, this.caption, this.text);
 
     this.btnBack.addEventListener('click', () => this.stepBy(-1));
     this.btnFwd.addEventListener('click', () => this.stepBy(1));
@@ -445,7 +460,10 @@ export class ScenePlayer {
     r.addEventListener('keydown', (e) => this.onKey(e));
     this.resize = new ResizeObserver(() => this.paint());
     this.resize.observe(this.stage);
-    this.reduced.addEventListener('change', () => { this.pause(false); this.paint(); });
+    this.reduced.addEventListener('change', () => {
+      if (!this.textChosen) this.text.open = this.reduced.matches;
+      this.pause(false); this.paint();
+    });
   }
 
   /** Show source i (recorded or authored), from its first step. */
@@ -485,7 +503,7 @@ export class ScenePlayer {
   }
 
   onKey(e) {
-    if (e.target === this.selSpeed || e.target === this.scrub) return;
+    if (!ownKey(e) || e.target === this.selSpeed || e.target === this.scrub) return;
     const n = this.tl.model.steps.length;
     if (e.key === ' ' && e.target.tagName !== 'BUTTON') { e.preventDefault(); this.playing ? this.pause(true) : this.play(true); }
     else if (e.key === 'ArrowLeft') { e.preventDefault(); this.stepBy(-1); }
@@ -565,7 +583,8 @@ export class ScenePlayer {
     this.clock.textContent = `${(this.tl.t / 1000).toFixed(1)} s`;
     const cap = list.find((i) => i.type === 'caption');
     const n = cap ? cap.step : 0;
-    const text = n ? `Step ${n} of ${this.tl.model.steps.length}: ${cap.text}${cap.rules.length ? ` (${cap.rules.join(', ')})` : ''}` : 'Before the first step.';
+    const said = cap && this.small ? this.tl.model.steps[n - 1]?.label : cap?.text;
+    const text = n ? `Step ${n} of ${this.tl.model.steps.length}: ${said}${cap.rules.length && !this.small ? ` (${cap.rules.join(', ')})` : ''}` : 'Before the first step.';
     if (this.caption.textContent !== text) this.caption.textContent = text;
     this.svg.setAttribute('aria-label', `${sceneLabel(this.tl.model.header)} ${text}`);
     if (n !== this.shownStep) {
@@ -580,7 +599,12 @@ export class ScenePlayer {
     if (this.playing && !this.reduced.matches) {
       if (this.lastNow !== null) this.tl.seek(this.tl.t + (now - this.lastNow) * this.speed);
       this.lastNow = now;
-      this.paint();
+      try { this.paint(); } catch (e) {
+        // The static figure comes back when a later frame cannot be drawn.
+        this.root.classList.remove('flow-player--painted');
+        showMissing(this.root, `The renderer failed at ${Math.round(this.tl.t)} ms: ${e.message}.`, 'Scene not drawn.');
+        throw e;
+      }
       if (this.tl.t >= this.tl.duration) this.pause(false);
     }
     requestAnimationFrame((n) => this.tick(n));
@@ -688,7 +712,8 @@ export function stepLinkTarget(href, base) {
   try {
     const to = new URL(href, base), here = new URL(base);
     // A link to another page is left to navigate: only a link to this page names a player here.
-    if (to.origin !== here.origin || to.pathname !== here.pathname) return '';
+    const page = (u) => u.origin + u.pathname.replace(/index\.html$/, '');
+    if (page(to) !== page(here)) return '';
     return decodeURIComponent(to.hash.slice(1));
   } catch (e) { return ''; }
 }
@@ -701,6 +726,13 @@ if (typeof document !== 'undefined') document.addEventListener('click', (e) => {
   const id = stepLinkTarget(a.href || a.getAttribute('href') || '', location.href);
   if (jumpTo(Number(a.dataset.flowStep), id)) e.preventDefault();
 });
+
+// Before printing, the text of every step opens; afterwards it is as the reader had it.
+if (typeof window !== 'undefined') {
+  let closed = [];
+  window.addEventListener('beforeprint', () => { closed = [...document.querySelectorAll('.flow-player__text:not([open])')]; for (const d of closed) d.open = true; });
+  window.addEventListener('afterprint', () => { for (const d of closed) d.open = false; closed = []; });
+}
 
 // Material's instant navigation swaps the page without reloading scripts; document$ fires per page.
 if (typeof document === 'undefined') {

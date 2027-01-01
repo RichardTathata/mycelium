@@ -708,6 +708,17 @@ setting or constant with a counter (`SystemStats`, `docs/operations/metrics.md`)
   - *What waits for a name has its own share of the room* (`parked::NAMELESS_MAX`, `NAMELESS_PER_TARGET`), for anything can name a node that is not there; and an
     answer to a sender that names no process is not held at all, or one socket takes the room of a node's own signals.
   - *A frame draws no question*: a sender that names no process is answered without one, or made-up senders would flood the fleet.
+- **`busy` is a negative, so it is said only where nothing took the call** (`mycelium_core::busy`). `SignalHandlers::deliver` returns `true` if each
+  receiver that bears work was full; a tap's copy is no work. A new place that drops a call for want of room calls `busy::refuse`, **before** anything of it
+  has begun. The caller sends again on it, so under `[tls]` it is signed; never map an unsigned word, or a timeout, to it. A later copy of an
+  envelope that ends in `busy` says nothing of the copies before (`gateway_caller::Copies`).
+  - *It names a frame, never a correlation nonce that a frame merely holds.* A call's frame has its correlation nonce as its own (`busy::correlation_nonce`), and a
+    process takes one frame of a nonce: what else comes under it is a duplicate. Before, a relay that knew a call's nonce had the callee sign that the running
+    call had not run. **A new way to send a call gives its frame that nonce**, or it is never told `busy`. Believed for `BELIEVED_FOR`, half the
+    seen-set's least memory (`seen::AT_LEAST_MS`, a floor under any flood and setting; asserted at compile time).
+  - *The seen-set's clock is monotonic and its own* (`seen::now_ms`). Marked with the HLC's last value, which stands still on a quiet node, and judged by the wall clock,
+    a nonce was old when it came: a tick or a flood had it forgotten at once, and a second frame of it ran the call again.
+  - *Where several servers are each given a call* (`bulk_serve`), one that has no room speaks only when all have read it and none took it.
 - **Whether a frame for a backing-off peer floods depends on how the writer's last try ended** (`PeerLink::found_gone`,
   `direct_route_usable!` in `src/agent/tasks.rs`). **One copy either way, never a copy beside the flood.**
   - *The process was gone* — its port refused or reset the dial, it closed the connection, or it cut **one** TLS handshake off
@@ -926,8 +937,8 @@ writers also stop. A tombstone built after the signal is not delivered. So **eve
 its own id is tombstoned by the sweep, before the flush**: `cap/{self}/`, `req/{self}/`, `sys/load/{self}/…`,
 `cap/{self}/locality/self`, and `svc/`, `tools/`, `gcap/` keys ending `/{self}`. A new soft-state family (a new
 caller of `run_kv_persist_task`, or a task that tombstones on exit) adds itself to the sweep, or a peer keeps routing
-to a stopped node until the entry's TTL. Excluded on purpose: `cap-group/{name}` (ownership is not readable from the
-key), `grp/` membership, and `sys/health/{self}` (a self-report, not routing state). **And the tasks are stopped first:**
+to a stopped node until the entry's TTL. Excluded on purpose: `cap-group/{name}` (the fleet's, not its
+definer's: `run_kv_persist_task_kept`, where only the handle's `KeptKey`, dropped before the gate closes, withdraws), `grp/` membership, and `sys/health/{self}` (a self-report, not routing state). **And the tasks are stopped first:**
 shutdown closes `CoreCtx::soft_state_gate` before it sweeps, and every re-assert of a swept family writes through
 `soft_state_gate.write(..)`, so no tick between the sweep and the signal can write a swept key live again. A new
 periodic writer of a swept family goes through the gate too. (Without it, #627's review measured 20/20 shutdowns
@@ -1273,7 +1284,10 @@ ever and the three callers discarding the error unlogged; a failed snapshot is n
 `persistence` mark alone against the fleet's freshness bound (`opaque_freshness_ms`, two
 health-check intervals, the static interval) — a requirement's or the governor's mark is a
 transition its owner lowers, so `is_self_opaque` still reads those unaged and agrees with
-`CapabilityHandle::is_opaque` (the adversarial review of #584). The writer's refusing state is on
+`CapabilityHandle::is_opaque` (the adversarial review of #584). **A peer does age them, so whoever holds a mark
+stamps it again** (`opacity::mark_renewal_ms`: a third of the shortest bound the library's readers use) — a new holder
+of a `sys/load/{self}/…` mark renews it too, through `write_mark` or `HeldKey::reassert`, or a node still full reads as
+free at its peers (`src/full_mark_tests.rs`). The writer's refusing state is on
 `/health` (`persistence.wal_refusing_appends`) and in `gossip_wal_appends_refused_total`. Pins: `a_failed_append_poisons_the_writer_until_a_snapshot_truncates_the_torn_tail`
 (`spawn_wal_writer_with_fault`, the WAL's `open_with_fault`),
 `a_failed_snapshot_lowers_the_self_opacity_mark_and_the_next_timer_snapshot_runs`,

@@ -517,15 +517,18 @@ impl HandlerTable {
 
     /// Fans out a snapshot of senders for `signal.kind`. Sender-identity filters
     /// are checked per slot; closed senders are evicted lazily via CAS.
-    fn deliver_to_handlers(&self, signal: &Signal) {
+    ///
+    /// `true`: a receiver that bears work was full, and none took the signal. An observer's copy is no work.
+    fn deliver_to_handlers(&self, signal: &Signal) -> bool {
         let snapshot: Arc<Vec<FilteredSender>> = {
             let guard = self.map.pin();
             match guard.get(&*signal.kind) {
                 Some(arc) => Arc::clone(arc),
-                None => return,
+                None => return false,
             }
         };
         let mut has_closed = false;
+        let (mut taken, mut full) = (false, false);
         for fs in snapshot.iter() {
             // Sender-identity filter: skip this slot if the sender is not trusted.
             if let Some(ref trusted) = fs.filter
@@ -535,8 +538,9 @@ impl HandlerTable {
             // Channel-readiness seam: a handler that cannot keep up drops a signal, and the drop
             // is a kernel decision so a recorded run reproduces it.
             match crate::sim_seam::chan_try_send(SIGNAL_CHAN, &fs.tx, signal.clone()) {
-                crate::sim_seam::ChanVerdict::Sent => {}
+                crate::sim_seam::ChanVerdict::Sent => taken |= !fs.tap,
                 crate::sim_seam::ChanVerdict::Full => {
+                    full |= !fs.tap;
                     self.drops.count(&signal.kind, SignalDropDoor::HandlerFull);
                     #[cfg(feature = "metrics")]
                     metrics::counter!("gossip_signal_handler_drops_total").increment(1);
@@ -563,6 +567,7 @@ impl HandlerTable {
                 }
             });
         }
+        full && !taken
     }
 }
 
@@ -1228,7 +1233,10 @@ impl SignalHandlers {
     /// quorum counting includes suppressed kinds), checks the
     /// `SuppressionTable` using the same `now` (one clock read per delivery),
     /// then delegates fan-out to `HandlerTable`.
-    pub fn deliver(&self, signal: &Signal) {
+    ///
+    /// `true`: **this node is full and did not take the signal**: each receiver that bears work and would have had it was full. The caller of a
+    /// call is told so ([`busy`](crate::busy)). `false` says nothing more: taken by one, or nobody here serves the kind.
+    pub fn deliver(&self, signal: &Signal) -> bool {
         let now = Instant::now();
         // A kind this node subscribes to is always tracked; a kind only a sender chose is tracked
         // while the log has room (row B).
@@ -1236,11 +1244,11 @@ impl SignalHandlers {
         if self.suppression.is_suppressed_at(&signal.kind, now) {
             #[cfg(feature = "metrics")]
             metrics::counter!("gossip_signals_rejected_total").increment(1);
-            return;
+            return false;
         }
         #[cfg(feature = "metrics")]
         metrics::counter!("gossip_signals_delivered_total", "kind" => signal.kind.to_string()).increment(1);
-        self.handlers.deliver_to_handlers(signal);
+        self.handlers.deliver_to_handlers(signal)
     }
 
     /// Distinct kinds the sender log and last-seen table hold (the larger of the two).
@@ -1511,7 +1519,8 @@ pub struct WatchHandle {
 }
 
 /// Cancels the associated `manage_opacity` governor
-/// task on drop.
+/// task on drop, and lowers its mark if the node was full: with no governor, nobody else would. Of two
+/// governors of one kind the newest holds the mark, and only its drop lowers it, or gives it back to the older one.
 ///
 /// Obtain one from `GossipAgent::manage_opacity` or
 /// `GossipAgent::manage_opacity_gated`. The task also exits automatically when

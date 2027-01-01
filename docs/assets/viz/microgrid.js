@@ -1,7 +1,7 @@
 // The community-microgrid canvas renderer, shared by two pages:
 //   - the live dashboard, mycelium-blackboard/examples/microgrid_viz.html, which polls /state
 //     (the example serves this file at /microgrid.js with include_str!);
-//   - the docs site's flow player, docs/assets/flow-player.js, which replays a recorded trace
+//   - the docs site's flow player, docs/assets/flow-player.js, which plays a recorded trace back
 //     (cargo run -p mycelium-blackboard --example microgrid_viz -- --record <path> --ticks <n>).
 //
 // A plain ES module, no framework. The contract the player relies on:
@@ -12,7 +12,7 @@
 //   render(ctx, state, o)    draw one frame at time o.now (ms); o = { scene, palette, now, motion }.
 //                            It does not change the scene (beyond giving a new id its slot), so the same
 //                            scene, snapshot and time always draw the same frame: the player rebuilds the
-//                            scene by replaying ingest from the start, and a seek equals playing forward.
+//                            scene by running ingest again from the start, and a seek equals playing forward.
 //   describe(state)          one sentence for a screen reader
 //   paletteFrom(element)     colours from CSS variables (--mg-*), for light and dark themes
 

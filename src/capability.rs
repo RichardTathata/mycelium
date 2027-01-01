@@ -229,7 +229,7 @@ pub struct RequirementHandle {
 /// A node whose own capabilities match `filter` (evaluated against every
 /// known `cap/{self}/*` entry) self-joins via `join_group(name)`. When the
 /// definer drops its `CapabilityGroupHandle` the def is tombstoned and all
-/// members self-leave.
+/// members self-leave. A definer that stops or dies leaves the def in place.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CapabilityGroupDef {
     pub filter:          CapFilter,
@@ -257,9 +257,14 @@ pub struct CapabilityGroupDef {
     pub requires:        Vec<CapFilter>,
 }
 
-/// Drop to tombstone `cap-group/{group}`. All matching members will see the
+/// Drop, while the node runs, to tombstone `cap-group/{group}`. All matching members will see the
 /// tombstone via gossip and self-leave the group.
+///
+/// **The definition is the fleet's, not its definer's**: it stays when the node that declared it stops or dies with
+/// this handle alive, so a pool heals without its operator. Nothing ages it out. To remove one that nobody declares any
+/// more, define the name again and drop the handle.
 pub struct CapabilityGroupHandle {
+    pub(crate) _kept:    Option<mycelium_core::kv_persist::KeptKey>,
     pub(crate) _retract: oneshot::Sender<()>,
     pub(crate) group:    Arc<str>,
 }

@@ -23,7 +23,7 @@ This feature is turned on in code.
 
 - [`manage_opacity`](../../src/agent/opacity.rs) with an [`OpacityHint`](../../mycelium-core/src/signal.rs): start the
   governor for a kind — `threshold` (clamped to `[0.4, 0.95]`), `hysteresis`, and `release_spacing_ms`; dropping the
-  handle stops it.
+  handle stops it and lowers its mark, also while the node is full. Of two governors of one kind the newest holds the mark.
 - [`is_node_opaque`](../../src/agent/capability_handle.rs), [`peer_load`](../../src/agent/opacity.rs) and
   [`suggest_leader`](../../src/agent/capability_handle.rs): read the trail when choosing a provider.
 - [`set_control_profile`](../../src/agent/control_profile.rs): a release inside its spacing is held only under
@@ -45,6 +45,14 @@ dispatcher reads the trail and routes around the busy one, and the depot rejoins
   ([adaptive stability](adaptive-stability.md)). Resolution does not skip an opaque provider —
   [`cap.match`](../reference/rule-catalogue.md#capmatch) does not consult opacity — so routing around one is the
   reader's own choice, made with `is_node_opaque` or `peer_load`.
+- **A node that stays full reads as full for as long as it is** (the governor's mark, a requirement's and a group
+  requirement's): whoever holds the mark stamps it again every third of the shortest bound the library's own readers use
+  — ten seconds, two `health_check_interval_secs`, `signal_window_secs` — so about every 3.3 s at the defaults, with no
+  second boundary-opaque signal. That is one gossiped KV write per held mark each time: a hundred nodes full for one kind
+  write thirty a second across the fleet. A node that died full is not renewed and ages out. **Give `max_age` no less
+  than that bound** (ten seconds at the defaults), and allow for the skew between the two nodes' clocks: below it a full
+  node can read as free between two renewals. A snapshot's own mark is stamped once; a snapshot longer than the bound
+  reads as over at the peers.
 - **A restarted node does not replay its own marks from its own disk**: at start, once persistence has replayed, it
   clears its own `sys/load/{self}/…` marks and its watchers and governor derive them again; another node's marks are
   left alone (the ER11 enumeration's F1, the maintainer's decision of 2026-11-28). The requirement watcher reconciles

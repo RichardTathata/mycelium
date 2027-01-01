@@ -182,6 +182,7 @@ fn spawn_handler_on(
     let (shutdown_tx_inner, _) = tokio::sync::watch::channel(false);
     let core_ctx = Arc::new(CoreCtx {
             names: Arc::default(),
+            busy: Arc::default(),
         #[cfg(feature = "tls")]
         sig_keys: Default::default(),
         node_id: node_id.clone(),
@@ -227,6 +228,7 @@ fn spawn_handler_on(
         config: Arc::new(opts.config),
     });
     let task_ctx = Arc::new(TaskCtx {
+        loops: Default::default(),
         #[cfg(feature = "consensus")]
         consensus_accepted: Arc::new(papaya::HashMap::new()),
         #[cfg(feature = "consensus")]
@@ -4410,6 +4412,38 @@ async fn the_same_write_by_two_roads_counts_once() {
     assert!(out.iter().all(|(_, _, applied)| *applied == 1), "TWICE: (what, three frames read, applied) {out:?}");
 }
 
+/// **What is remembered of a proven write goes in its time**, as every nonce does, by the same clock: a signed write, a certificate record and a revocation taken by its own proof.
+/// Seen failing with the wall clock for the certificate record's time: that one never went.
+#[cfg(feature = "tls")]
+#[tokio::test]
+async fn what_is_remembered_of_a_proven_write_goes_in_its_time() {
+    let (a, b, c, _nb, nc, dir) = three_signed_nodes("own-proof-cleared", false).await;
+    let k1 = c.rotate_identity(Duration::from_millis(500)).await.unwrap();
+    let turned = eventually(|| b.task_ctx.trusted_keys(&nc) == vec![k1]).await;
+    let (sk, stranger) = (c.task_ctx.tls.get().unwrap().signing_key(), ed25519_dalek::SigningKey::from_bytes(&[0x65; 32]));
+    let certificate = crate::agent::revocation::cert_record_key(&nc, &k1);
+    let (revocation, revoked) = c.kv().scan_prefix(&format!("sys/revocation/{nc}/")).pop().expect("C's record");
+    let seen = &b.task_ctx.seen;
+    let write = signed_write(&c, &nc, &sk, "cleared/x", b"v".to_vec(), false);
+    let WireMessage::SignedData { update: u, signer, signature } = &write else { unreachable!() };
+    let signed = seen.signed_entry(u.nonce, *signer, signature);
+    let by_proof = signed_write(&c, &nc, &stranger, &revocation, revoked.to_vec(), false);
+    let WireMessage::SignedData { update: u, .. } = &by_proof else { unreachable!() };
+    let proven = seen.record_entry(u);
+    let mut u = crate::framing::make_gossip_update(&nc, 1, Arc::from(certificate.as_str()), c.kv().get(&certificate).unwrap(), false, &c.task_ctx.hlc);
+    u.sender = nc.id_hash();
+    let certified = seen.record_entry(&u);
+    let entries = [signed, proven, certified];
+    for frame in [write, by_proof, WireMessage::Data(u)] { pass_on(&a, frame); }
+    let there = eventually(|| entries.iter().all(|e| seen.contains(*e))).await;
+    seen.collect(mycelium_core::seen::now_ms() + 2 * mycelium_core::seen::AT_LEAST_MS, usize::MAX, 0);
+    let left = entries.map(|e| seen.contains(e));
+    a.shutdown().await; b.shutdown().await; c.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(turned && there, "setup: {turned} {there}");
+    assert_eq!(left, [false; 3], "KEPT FOR EVER: (a signed write, a revocation by its own proof, a certificate record)");
+}
+
 /// **Only a genuine revocation is taken from a frame nobody vouches for**: signature, both certificates, rank, path and sender are each held against
 /// it, and the same bytes anywhere else are an ordinary write with a bad signature. C's own record is taken last, so the channel works.
 #[cfg(feature = "tls")]
@@ -6186,6 +6220,7 @@ async fn test_subscribe_notified_via_gossip() {
         let (shutdown_tx_inner2, _) = tokio::sync::watch::channel(false);
         let core_ctx = Arc::new(CoreCtx {
             names: Arc::default(),
+            busy: Arc::default(),
             #[cfg(feature = "tls")]
             sig_keys: Default::default(),
             node_id: node_id.clone(),
@@ -6222,6 +6257,7 @@ async fn test_subscribe_notified_via_gossip() {
             hot: Arc::new(mycelium_core::context::HotConfig::from_config(&crate::config::GossipConfig::default())),
         });
         let task_ctx = Arc::new(TaskCtx {
+        loops: Default::default(),
         #[cfg(feature = "consensus")]
         consensus_accepted: Arc::new(papaya::HashMap::new()),
         #[cfg(feature = "consensus")]

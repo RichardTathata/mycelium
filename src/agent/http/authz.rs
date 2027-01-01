@@ -770,6 +770,8 @@ pub(crate) async fn release_grant_claim_after(ctx: &Arc<TaskCtx>, preflight: &Pr
         // The gateway's own refusals before it sent anything (#760's review, M2): an exchange at the IdP that yielded no
         // token, an envelope too large, a provider without the caller context, no context at all, a request never handed on (#864: `not_sent`). This gateway knows
         // nothing ran, so the use is given back without trusting any provider.
+        // With no `[tls]` any member can make up a provider's word that it was full, so there it gives nothing back.
+        Err(GatewayDispatchError::Busy) if ctx.tls.get().is_none() => return None,
         Err(e) if e.refused_before_sending() => e.reason().to_string(),
         Err(_) => return None,
     };
@@ -1796,7 +1798,8 @@ pub(crate) fn observed_execution(
         | Err(GatewayDispatchError::CallNotDurable)
         | Err(GatewayDispatchError::StoreFull)
         | Err(GatewayDispatchError::CancelledBeforeSent)
-        | Err(GatewayDispatchError::NotSent) => Execution::None,
+        | Err(GatewayDispatchError::NotSent)
+        | Err(GatewayDispatchError::Busy) => Execution::None,
         Err(_) => Execution::Unknown,
     }
 }
@@ -2095,6 +2098,8 @@ pub(super) fn dispatch_refused(e: GatewayDispatchError) -> Response {
         // #864: this gateway's own queue to the provider stayed full until the call's timeout — the node's state, not
         // the request's; nothing was sent, so a retry is safe.
         GatewayDispatchError::NotSent => StatusCode::SERVICE_UNAVAILABLE,
+        // The provider is full, and nothing ran.
+        GatewayDispatchError::Busy => StatusCode::SERVICE_UNAVAILABLE,
         // No answer to a call that was sent: unknown, never a refusal.
         GatewayDispatchError::Rpc(_) => StatusCode::GATEWAY_TIMEOUT,
         GatewayDispatchError::MissingContext | GatewayDispatchError::ProviderWithoutContext(_) => StatusCode::PRECONDITION_FAILED,
