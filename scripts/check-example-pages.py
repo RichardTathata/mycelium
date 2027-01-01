@@ -28,6 +28,7 @@ from pathlib import Path
 
 BASELINE = 'scripts/example-pages-baseline.txt'
 NOT_EXAMPLES = {'docs/examples/reading-the-diagrams.md': 'how to read the diagrams',
+                'docs/examples/patterns.md': 'the patterns, with no program around them',
                 'docs/examples/README.md': 'an index'}
 THEMES = ('develop', 'operate', 'secure', 'audit')
 EXAMPLE_SECTIONS = ['In brief', 'Run it', 'What this run shows, and what it does not', 'Walkthrough',
@@ -113,8 +114,8 @@ def check_example(root, page, text, cells, capabilities):
         if programs & set(row.get('examples', [])) and c not in fm.get('capabilities', []):
             fail(f'docs/examples/capabilities.toml gives it {c}; the front matter does not name it')
     for p in fm.get('patterns', []):
-        if not re.fullmatch(r'P([1-9]|1\d|2[0-3])', p):
-            fail(f'pattern {p} is not P1 to P23')
+        if not re.fullmatch(r'P[1-9]\d?', p) or not list((root / 'docs/examples/scenes').glob(f'p{int(p[1:]):02d}-*.scene.jsonl')):
+            fail(f'pattern {p} has no scene, docs/examples/scenes/p<nn>-*.scene.jsonl')
     secs = sections(text)
     names = [h for h, _ in secs]
     if names != EXAMPLE_SECTIONS:

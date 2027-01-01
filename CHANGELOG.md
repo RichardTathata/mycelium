@@ -171,7 +171,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   leading pages at three widths in both schemes; it publishes to GitHub Pages once that is switched on. Example pages and
   theme pages have templates and a gate, code on a page is copied from a program CI runs (`scripts/sync-snippets.py`), and
   `docs/coverage-map.toml` holds one row for each reader page. The diagrams' renderer draws its whole vocabulary, with a
-  page that explains it, and writes the static figure from the same scene. First page in this form: `redistribution_cn`,
+  page that explains it, and writes the static figure from the same scene; 23 patterns show what a fleet does, one each. First page in this form: `redistribution_cn`,
   six food pickups shared out with no dispatcher.
 - **Every capability in one list**, `docs/reference/capabilities.md`: 130, each with its feature page and the example
   that shows it. A gate holds it against the features, the subcommands, the programs, the gateway's routes and both SDKs.

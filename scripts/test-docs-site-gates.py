@@ -255,6 +255,7 @@ FAULTS = {
     'a-capability-left-out': ('capabilities: [AG7]', 'capabilities: []', 'gives it AG7'),
     'an-unknown-theme': ('themes: [develop, ', 'themes: [marketing, ', 'theme marketing is not one of'),
     'a-theme-without-its-link': ('(../audit/README.md)', '(../develop/README.md)', 'does not link the audit hub'),
+    'an-unknown-pattern': ('patterns: [P21]', 'patterns: [P21, P24]', 'pattern P24 has no scene'),
     'other-patterns': ('patterns: [P21]', 'patterns: [P20]', 'the scene\'s patterns are'),
 }
 for _name, (_old, _new, _say) in FAULTS.items():
@@ -465,6 +466,16 @@ def final_wants_every_capability_on_a_page():
 # ── scene-to-mermaid ─────────────────────────────────────────────────────────────────────────────────────────────
 def figure(*args):
     return subprocess.run(['node', str(ROOT / 'scripts/scene-to-mermaid.mjs'), *args], capture_output=True, text=True)
+
+
+@case
+def the_scene_helper_writes_a_scene():
+    text = subprocess.run([sys.executable, str(ROOT / 'docs/templates/scene.py')], capture_output=True, text=True, check=True).stdout
+    with tempfile.TemporaryDirectory() as d:
+        p = Path(d) / 'x.scene.jsonl'
+        p.write_text(text, encoding='utf-8')
+        r = subprocess.run(['node', str(ROOT / 'docs/assets/viz/generic.test.mjs'), str(p)], capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout
 
 
 @case

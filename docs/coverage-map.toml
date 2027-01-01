@@ -22,6 +22,7 @@
 "docs/develop/README.md" = { state = "refreshed", fate = "new" }
 "docs/examples/first-stem-fleet.md" = { state = "refreshed", fate = "new" }
 "docs/examples/microgrid.md" = { state = "old", fate = "new" }
+"docs/examples/patterns.md" = { state = "refreshed", fate = "new" }
 "docs/examples/reading-the-diagrams.md" = { state = "refreshed", fate = "new" }
 "docs/examples/redistribution-cn.md" = { state = "refreshed", fate = "new" }
 "docs/examples/traces/FORMAT.md" = { state = "refreshed", fate = "new" }

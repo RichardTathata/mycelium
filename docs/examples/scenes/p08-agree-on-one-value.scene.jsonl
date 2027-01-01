@@ -1,0 +1,19 @@
+{"format":"mycelium-flow-trace","version":2,"source":"authored","title":"Three nodes agree on one value","descr":"One node proposes a value, the others vote, and with a majority it is decided for everybody.","patterns":["P8"],"anchors":["src/rules.rs"],"example":"pattern","duration_ms":10440,"components":[{"id":"p","kind":"node","label":"proposer","layer":"III","x":0.16,"y":0.5,"x2":0.25,"y2":0.12,"decorations":[{"deco":"slot","slot":"menu","value":null},{"deco":"quorum","of":3,"filled":0}]},{"id":"v1","kind":"node","label":"voter 1","layer":"III","x":0.66,"y":0.2,"x2":0.2,"y2":0.5,"decorations":[{"deco":"slot","slot":"menu","value":null}]},{"id":"v2","kind":"node","label":"voter 2","layer":"III","x":0.66,"y":0.8,"x2":0.58,"y2":0.78,"decorations":[{"deco":"slot","slot":"menu","value":null}]}],"edges":[{"id":"p-v1","from":"p","to":"v1"},{"id":"p-v2","from":"p","to":"v2"}],"steps":[{"n":1,"label":"propose","t":0,"at":"p","alt":"A node proposes \"soup\" for the slot \"menu\" and asks the others. It counts its own vote."},{"n":2,"label":"remember, then vote","t":2220,"at":"v1","alt":"A voter first writes down what it is about to say, so that it says the same after a restart. Then it votes."},{"n":3,"label":"a majority","t":4770,"at":"p","alt":"Two of three is a majority. The value is decided, and the third vote is not needed."},{"n":4,"label":"decide","t":6120,"at":"v2","alt":"The decision goes out, and every slot holds the same value."},{"n":5,"label":"too late","t":8340,"at":"v2","alt":"A later proposal for the same slot changes nothing. It learns what was decided."}]}
+{"t":0,"seq":1,"ev":"step","n":1}
+{"t":150,"seq":2,"ev":"state","on":"p","deco":"quorum","set":{"filled":1}}
+{"t":150,"seq":3,"ev":"msg","kind":"propose","from":"p","to":"v1","scope":"Cluster"}
+{"t":270,"seq":4,"ev":"msg","kind":"propose","from":"p","to":"v2","scope":"Cluster"}
+{"t":2220,"seq":5,"ev":"step","n":2}
+{"t":2370,"seq":6,"ev":"state","on":"v1","set":{"held":true}}
+{"t":2770,"seq":7,"ev":"msg","kind":"vote","from":"v1","to":"p"}
+{"t":3520,"seq":8,"ev":"state","on":"p","deco":"quorum","set":{"filled":2}}
+{"t":3570,"seq":9,"ev":"state","on":"v1","set":{"held":false}}
+{"t":4770,"seq":10,"ev":"step","n":3}
+{"t":4920,"seq":11,"ev":"state","on":"p","deco":"slot","set":{"value":"soup"}}
+{"t":6120,"seq":12,"ev":"step","n":4}
+{"t":6270,"seq":13,"ev":"msg","kind":"decide","from":"p","to":"v1"}
+{"t":6390,"seq":14,"ev":"msg","kind":"decide","from":"p","to":"v2"}
+{"t":7020,"seq":15,"ev":"state","on":"v1","deco":"slot","set":{"value":"soup"}}
+{"t":7140,"seq":16,"ev":"state","on":"v2","deco":"slot","set":{"value":"soup"}}
+{"t":8340,"seq":17,"ev":"step","n":5}
+{"t":8490,"seq":18,"ev":"msg","kind":"propose","from":"v2","to":"v1","scope":"Cluster","outcome":"superseded"}

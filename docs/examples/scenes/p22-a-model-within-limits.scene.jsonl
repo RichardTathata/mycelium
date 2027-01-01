@@ -1,0 +1,14 @@
+{"format":"mycelium-flow-trace","version":2,"source":"authored","title":"A model is asked, within limits","descr":"A question is sent to a model that may see it. Limits are checked first, and every step is written to a trace.","patterns":["P22"],"anchors":["src/rules.rs","mycelium-reason/src/trace.rs","src/lib.rs","mycelium-wasm-host/examples/first_stem_fleet.rs"],"example":"pattern","duration_ms":10700,"components":[{"id":"k","kind":"node","label":"kitchen","layer":"IV","x":0.12,"y":0.5,"x2":0.5,"y2":0.1},{"id":"r","kind":"node","label":"router","layer":"IV","x":0.4,"y":0.5,"x2":0.5,"y2":0.36},{"id":"m1","kind":"node","label":"own model","layer":"IV","x":0.78,"y":0.22,"x2":0.2,"y2":0.64},{"id":"m2","kind":"node","label":"model outside","layer":"IV","x":0.78,"y":0.78,"x2":0.8,"y2":0.64},{"id":"t","kind":"store","label":"trace","layer":"audit","x":0.4,"y":0.88,"x2":0.34,"y2":0.88,"decorations":[{"deco":"trace","length":0}]}],"edges":[{"id":"k-r","from":"k","to":"r"},{"id":"r-m1","from":"r","to":"m1"},{"id":"r-m2","from":"r","to":"m2"},{"id":"r-t","from":"r","to":"t"}],"steps":[{"n":1,"label":"ask","t":0,"at":"k","alt":"The kitchen asks which members are allergic to nuts. Members' data may stay in the house only."},{"n":2,"label":"not that one","t":2100,"at":"m2","alt":"The model outside may not see members' data, so the router does not ask it."},{"n":3,"label":"this one","t":4200,"at":"m1","alt":"The model in the house may. Before it runs, the limits on turns and tools are checked."},{"n":4,"label":"a trace","t":8600,"at":"t","alt":"Each step is added to the trace, at log/reason/{run_id}/{node}, and any node can read the whole story."}]}
+{"t":0,"seq":1,"ev":"step","n":1}
+{"t":150,"seq":2,"ev":"msg","kind":"call","from":"k","to":"r","layer":"IV"}
+{"t":2100,"seq":3,"ev":"step","n":2}
+{"t":2250,"seq":4,"ev":"msg","kind":"call","from":"r","to":"m2","layer":"IV","outcome":"refused","rule":"ae.preflight","reason":"deny"}
+{"t":4200,"seq":5,"ev":"step","n":3}
+{"t":4350,"seq":6,"ev":"msg","kind":"call","from":"r","to":"m1","layer":"IV"}
+{"t":5100,"seq":7,"ev":"state","on":"m1","set":{"held":true}}
+{"t":5750,"seq":8,"ev":"state","on":"m1","set":{"held":false}}
+{"t":5850,"seq":9,"ev":"msg","kind":"receipt","from":"m1","to":"r","layer":"IV"}
+{"t":6650,"seq":10,"ev":"msg","kind":"receipt","from":"r","to":"k","layer":"IV"}
+{"t":8600,"seq":11,"ev":"step","n":4}
+{"t":8750,"seq":12,"ev":"msg","kind":"deposit","from":"r","to":"t","layer":"audit","label":"log/reason/{run_id}/{node}"}
+{"t":9500,"seq":13,"ev":"state","on":"t","deco":"trace","set":{"length":3}}

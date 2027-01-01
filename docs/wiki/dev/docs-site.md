@@ -24,7 +24,9 @@ builds and the browser are in [`docs-site.yml`](../../../.github/workflows/docs-
 | No sideways scrolling, 11 px text, 16 px glyphs, 40 px buttons, both schemes | `check-docs-site.mjs`, which also keeps pictures |
 
 **A diagram** is a scene: JSON lines in [the trace format](../../examples/traces/FORMAT.md), drawn by one renderer
-(`docs/assets/viz/generic.js`) from closed lists. A new mark needs its place in the legend's scenes
+(`docs/assets/viz/generic.js`) from closed lists. The 23 patterns
+(`docs/examples/scenes/p*`, the page `docs/examples/patterns.md`) are what an example's scene is composed from, and
+[`docs/templates/scene.py`](../../templates/scene.py) writes one without counting milliseconds. A new mark needs its place in the legend's scenes
 (`docs/examples/scenes/legend-*`), or the renderer's test fails.
 
 **Lessons.**
