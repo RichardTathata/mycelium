@@ -158,7 +158,8 @@ async fn the_consensus_scope_admits_at_most_n_across_three_gateways_under_concur
             h.seats[0].seat
         })
         .collect();
-    assert!(!seats.is_empty() && seats.len() <= 3, "at most three of twelve concurrent calls admitted: {seats:?}");
+    let refused: Vec<String> = outcomes.iter().filter_map(|o| match o { Preflight::Refuse(r) => Some(said(r)), _ => None }).collect();
+    assert!(!seats.is_empty() && seats.len() <= 3, "at most three of twelve concurrent calls admitted: {seats:?}; refused: {refused:#?}");
     let mut distinct = seats.clone();
     distinct.sort_unstable();
     distinct.dedup();
@@ -681,7 +682,7 @@ async fn a_serve_loop_that_ends_answers_its_deferred_checks() {
     let started = std::time::Instant::now();
     drop(rx);
     let body = hers.await.unwrap().expect("answered");
-    assert!(started.elapsed() < Duration::from_secs(3), "answered when the receiver was dropped: {:?}", started.elapsed());
+    assert!(started.elapsed() < Duration::from_secs(3), "answered when the receiver was dropped: {:?}, with {}", started.elapsed(), String::from_utf8_lossy(&body));
     assert!(String::from_utf8_lossy(&body).contains("authority_not_established"), "{}", String::from_utf8_lossy(&body));
     a.shutdown().await;
     b.shutdown().await;

@@ -341,6 +341,10 @@ or whose key was stolen while it held one — attempting to commit under the old
   the retry loop; **three lifecycle events kept separate** — role expiry, permission withdrawal, outstanding-operation
   invalidation; a forged epoch fails signature verification against the issuer's key and admission; fail-closed
   authority restart; the handover journal is history, never inherited conclusions; incumbency rules.
+- **A signature a client or a supervisor made for another fleet** counts for nothing here, though both fleets hold a certificate for
+  its key: a call, a proof of possession and a decision on a grant are each signed for one fleet, whose id the signer has from its
+  issuer. A gateway cannot collect such a signature by naming another fleet, for no signer asks a gateway for the id
+  ([signatures](reference/signatures.md#what-a-client-and-a-supervisor-sign)).
 - **An appointment made for another fleet** counts for nothing here, though the same authority signed it with the same key: a
   grant, a `call:` mandate and a revocation checkpoint are signed for one fleet
   ([signatures](reference/signatures.md#what-a-mandate-signs)).
@@ -415,8 +419,10 @@ embedding process it also holds the member's key (Boundary A, once per agent).
     `resolution::tests::one_issuer_repeating_itself_is_one_supporter`.
   - **P1, issuer binding** (#384; ADR `design/knowledge-issuer-binding.md`). A record is attributed only through
     two paths, member (`node:{id}`, the reader's retained keys) or configured external (never inside `node:`), and
-    the reader reports `Current`, `Revoked` or `Unverifiable`. *Limit:* member-path strength rests on
-    the fleet CA, whose certificate names the member. *Gate:* `issuer::tests` and the two-node
+    the reader reports `Current`, `Revoked` or `Unverifiable`. A member's record is signed for its fleet and is not attributed in
+    another; a stolen key's is `Revoked` whatever its date. *Limits:* member-path strength rests on
+    the fleet CA, whose certificate names the member; a record made with a retired key and dated before its retirement
+    counts, while a later date, a head and a cohort declaration under it do not. *Gate:* `issuer::tests` and the two-node
     `test_boundary_h_p1_issuer_binding_on_live_nodes`.
   - **K1, verify on storage** (#387; ADR `design/knowledge-validity.md` §1). `put_signed` checks integrity (the id
     is the content digest; a deserialised record is re-checked) and attribution, and refusals are counted. *Limit:*

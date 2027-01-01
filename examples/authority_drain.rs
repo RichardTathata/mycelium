@@ -30,7 +30,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use base64::Engine as _;
 use ed25519_dalek::SigningKey;
 use mycelium::config::TlsConfig;
 use mycelium::knowledge::issuer::TrustedExternalIssuers;
@@ -39,7 +38,7 @@ use mycelium::mandate::authority::{
     drain_report, ClockModel, Continuation, DrainBound, ExecutionGate, FreshnessPolicy, ResourceTier,
     RevocationCheckpoint, SignedRevocationCheckpoint, StopContract,
 };
-use mycelium::mandate::grant::{possession_message, EntitlementTable, GrantVerifier, SignedMandateGrant};
+use mycelium::mandate::grant::{EntitlementTable, GrantVerifier, SignedMandateGrant};
 use mycelium::mandate::{Mandate, PrincipalId, ResourceAuthority, TermId};
 use mycelium::sig::SecretKey;
 use mycelium::{
@@ -145,9 +144,9 @@ async fn main() {
     let grant = SignedMandateGrant::sign(mandate, &SecretKey::ed25519(&authority_key), fleet).expect("an Ed25519 key signs");
     let args = serde_json::json!({});
     let proof = agent
-        .sign_with_identity(&possession_message(&grant.mandate, &possession_request("tools/call", &tool, &arguments_digest(&args))))
+        .prove_possession(&grant.mandate, &possession_request("tools/call", &tool, &arguments_digest(&args)))
         .expect("a tls identity");
-    let presented = serde_json::to_value(PresentedMandate { grant, possession: base64::engine::general_purpose::STANDARD.encode(proof) }).unwrap();
+    let presented = serde_json::to_value(PresentedMandate::new(grant, &proof)).unwrap();
     let call = serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"slow","arguments":args}}).to_string();
 
     let load = {

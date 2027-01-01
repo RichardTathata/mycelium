@@ -111,9 +111,10 @@ pub fn spawn_intent_reconciler<I, A, R>(
         loop {
             reconcile_intent::<I>(&kv, key, &me, ttl_ms, &apply, &revert);
             tokio::select! {
+                biased;
+                _ = shutdown.wait_for(|v| *v) => break,
                 r = rx.changed() => { if r.is_err() { break; } }
                 _ = tick.tick() => {}
-                _ = shutdown.wait_for(|v| *v) => break,
             }
         }
     });

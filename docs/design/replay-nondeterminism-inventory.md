@@ -374,7 +374,7 @@ first arm diverged at the kernel's 20th choice. The second arm is an **arbiter**
 replay, a timer choice that completed but is not the next recorded choice answers *not yet*
 (`Kernel::next_is`, `Seams::timer_if_next`) and the task **waits its turn** — yields while the kernel's
 position moves, every few rounds a 1 ms paused sleep so an otherwise idle runtime can auto-advance —
-until it is next; when nothing has moved for `ARBITER_STALL_ROUNDS` the recorded choice is one this
+until it is next; when nothing has moved for `ARBITER_STALL_ROUNDS`, and since #1107 for ten more minutes of paused time, the recorded choice is one this
 run will never make, and the ordinary check runs to a divergence naming both sides. Two more things
 the arm fixed on the way: the replay `Ticker` now keeps the recording's **absolute grid** (a next
 deadline advanced by one period) instead of a relative wait from whenever `tick` was called, and its
@@ -452,7 +452,8 @@ since (#887, ER45, #892, #913) are closed, and it replays: 6 of 6 runs. The memb
 
 A recorded wait is ordered by the arbiter of §3.1.2 only against choices that fall due **near** it on the paused
 clock: a wait that is not next waits its turn while other choices move, and steps the clock 1 ms at a time when
-nothing does, for at most `ARBITER_STALL_ROUNDS` — about 64 ms of paused time. A loop that calls `sleep_ms(stream,
+nothing does, for at most `ARBITER_STALL_ROUNDS` — about 64 ms of paused time (ten minutes since #1107, `ARBITER_PATIENCE_MS`, so
+that a drift alone no longer diverges; the grid stays, as it keeps a replay's waits near their place). A loop that calls `sleep_ms(stream,
 step)` again after each wait ends counts each step from wherever the last one ended. On the replay's paused clock its
 k-th step ends at exactly `k·step`; on the recording's wall it ends at `k·step` plus every earlier step's lateness (the
 timer's millisecond round-up, the scheduler, a loaded runner), and each entry still reads `sleep(step)`. Once that
@@ -509,7 +510,7 @@ re-record in three took one more grace step before `shutdown-flush`. Whether a s
 wall-time race in the recording, now within one step's lateness rather than the chain's; on the replay side a grace
 step could be inside `wait_turn` on the paused clock when shutdown fired, and the grace's `biased` select dropped a
 step the recording kept. Both were #913 (split from #892), closed by §3.1.6. The grid also tolerates a step's lateness
-only up to the arbiter's patience, about 64 ms of paused time.
+only up to the arbiter's patience.
 
 ### 3.1.6 A loop's last wait raced its stop, unrecorded (2026-12-22, #913)
 
@@ -523,52 +524,32 @@ held 150 ms and then given one unrecorded 5 ms wait just before shutdown (a plan
 `mycelium test --faults` diverged 10 runs in 10 at `ae/tally-heartbeat-grace sleep(100ms)` against the sweep's
 `wall now_ms()`.
 
-**The rule now: a loop's stop is a recorded choice, recorded where it is asked.** Two promises, one each: the stopper
-records the ask; the loop takes no wait after it, and never records the stop itself.
-- The stopper calls `sim_seam::stop_point(stream)` at its ask, with no await between them. While recording that writes
-  `stop(0ms)` on the loop's stream; in a replay it is checked strictly. The loop is suspended at its wait at that
-  instant (one thread per node), and `SleepGrid::step_or_stop` / `Ticker::tick_or_stop` race the stop first, so no wait
-  is taken after the point and every wait taken before it is already recorded.
-- A replay does not race. The loop asks the trace what its stream holds next (`Kernel::next_own`, past other streams'
-  choices). A wait is taken whatever the stop says, because the recording took it. A stop, or nothing (a recording cut
-  off before the loop was stopped), means no more waits: the loop calls `decided` and awaits its stop, consuming nothing.
-- **Only a replay's stopper waits**, for `decided`, before its stop point. It records nothing, and when the loop
-  decided at its previous wait (the usual case) it is ready at once and does not yield. While recording and in a
-  shipped build the stopper asks and goes on. An await there would open the stopper's synchronous section to every
-  other task's overdue choice (`sim_seam::tests::a_stopper_that_waits_while_recording_opens_its_section_to_other_tasks`).
-- **Not recorded by the loop.** The first form had the loop record its own stop when next polled after the ask. That put
-  the entry among whatever other tasks ran in the same scheduler hop: the replay class recorded `swim/probe` tick, the
-  stop, then a wall read, and the replay's wall read came before the stop, which was waiting its turn.
+**The rule now: a shutdown records its place among all the loops' waits** (2026-12-27, #1107; #913 had recorded the heartbeat's stop
+alone, as a `stop(0ms)` on its own stream, and that check then failed on whatever other loop had a wait outstanding).
+`shutdown_with_timeout` records two fences (`sim_seam::fence`): `shutdown/begin` before its first recorded choice, and
+`shutdown/stop` with the shutdown signal sent right after. Nothing is registered: the order of the trace says what each loop did.
+- **Recording, a fence is written with no await.** One would open the shutdown's synchronous section to every other task's overdue
+  choice.
+- **A replay's shutdown waits at each fence for its place.** Every wait recorded before it is taken first, however late it falls due on
+  the paused clock: the arbiter waits up to ten minutes of paused time for a choice that does not come, where it gave up after 64 ms.
+- **A replayed wait whose stream has no choice left is held.** The recording completed no further wait there: the loop was stopped, cut
+  off or cancelled in it, and so is this one. If no choice is made for a minute of the machine's time it asks and diverges by name.
+- **A loop looks at its stop first, `biased`,** so it takes no wait after the signal. `scripts/check-stop-races.py` (in `make check` and CI) reads
+  every recorded wait in a `select!` and refuses another order; a wait that races no stop is listed with what it races in
+  `scripts/stop-races-baseline.txt`. Twelve loops were unbiased or had the wait first.
 
-In the heartbeat: `fleet_history::HeartbeatStop`, asked by `shutdown_with_timeout` before `soft_state_gate.close()`. Its
-phase says which stream the stop point is on (grace or ticker), and a drop guard answers `decided` on every exit. Pinned
-by `sim_seam::tests::a_wait_and_a_stop_that_tie_replay_as_recorded` (grid and ticker; a flush, a strict read or nothing
-after the stop) with its `before_913_*` plants, which fail. Also pinned by `…a_loop_cut_off_before_its_stop_replays_without_a_stop`,
-`tests/schedule_replay.rs`'s `shutdown_records_the_tally_heartbeats_stop_once_and_last` on the re-recorded y2 corpus, and
-`tests/faults_replay.rs` on a fresh recording each run: each of the replay class's two nodes records the stop once,
-last of the heartbeat's choices, with no wait before the sweep's first send and before `shutdown-flush`
-(`the_replay_class_records_each_nodes_heartbeat_stop_once_last_and_at_the_head_of_shutdown`); under a loaded runner at
-shutdown (`test_util::hold_before_shutdown`, the thread held 150 ms then one unrecorded 5 ms wait) the class replays,
-and fails 5/5 with the replay's wait for `decided` removed
-(`a_loaded_runner_at_shutdown_replays_because_the_replay_waits_for_the_heartbeat`); a node run past the grace
-stops in the ticker's phase and replays (`a_heartbeat_stopped_in_its_ticker_phase_records_the_stop_there_and_replays`);
-two shutdowns at once record one stop (`two_shutdowns_at_once_record_one_heartbeat_stop`). No checked-in corpus reaches
-the ticker's phase.
+**What the recording says about a pass that began before the stop and ended after it:** its choices after the fence stand after
+the fence in the trace. The replay's pass asks for them there, in their order among the shutdown's own, and the loop then finds the signal.
+A loop started during the shutdown finds the signal at its first wait. A loop that had ended by itself has nothing left on its stream.
+Pinned by `sim_seam::tests::a_shutdown_replays_whatever_a_loop_was_doing` (each of the four, with a flush, a strict read or nothing as the
+shutdown's first choice) and its two `without_a_fence_*` plants; and in `tests/faults_replay.rs` on a whole node, one run for 5.6 s and
+held for a second at the top of its shutdown, one shut down twice at once.
 
-**Limit: the stop point is a strict check.** In a replay, `stop_point` must be the next recorded choice. When another
-loop's recorded wait sits just ahead of the stop in the trace but falls due on the replay's paused clock later than the
-arbiter holds a choice, the replay diverges *at the heartbeat's stop point*. Seen in review when the run's own
-unrecorded wait before shutdown was longer than about 600 ms: `health/tick tick(1000ms)` recorded, `stop(0ms)` replayed.
-The heartbeat is where it is reported, not its cause: a build before #913 diverges on the same run too. The cure is the
-other loops' recorded stops (#1107).
+**A recording made before the fences** replays as far as its loops' stops happen to agree; a node with `gateway` and `tls` recorded since
+#913 has a stop on the heartbeat's stream that nothing asks for. Record it again.
 
-**A recording made before #913** of a node built with `gateway` and `tls` has no stop point. Its replay diverges at the
-heartbeat's `stop(0ms)` in shutdown; re-record it. The y2 corpus was re-recorded.
-
-**Not built:** the other recorded loops that select a seamed wait against shutdown or a stop watch still race it
-unrecorded (`swim/probe`, `gc/tick`, the governor, the emergent debounce, `kv-persist/*`, `sched/close` among those on
-the corpus's recorded path). A general recorded stop fence for every task at shutdown is a follow-up design question (#1107).
-The agent's `Drop` (no shutdown) still stops the heartbeat by the unrecorded shutdown signal.
+**Limits.** A wait inside a pass is not cut by the stop, in either run. The agent's `Drop` (no shutdown) sends the signal unrecorded. The
+wasm host's binaries' own loops end with the process.
 
 ### 3.1.7 A bound on work, raced against the work's end (2026-12-27, #833)
 
@@ -593,8 +574,8 @@ was held for as long as the other possible cause. A recording older than the
 numbers is refused at once, by the stream's name.
 
 **Several bounds at once** (`first_of`): the cancel-forward waits for its next attempt and for its receipt, each a `Deadline`; the first in
-the trace is the next to run out. Outside a replay it is the one due first, and of two due at the same instant the first in the list,
-the next attempt; the receipt follows at once, on the loop's next round.
+the trace is the next to run out. Outside a replay it is the one due first, and of those a late wake finds due
+together the first in the list: the receipt, so that it says what the attempts met before one more is sent.
 
 **On it:** every bounded wait on a cancel's path — `authority/cancel-confirm`, `…/cancel-answer-bound`, `…/cancel-forward-joined`,
 `…/cancel-forward-retry`, `…/cancel-forward-receipt`, `…/cancel-forwarded`, `…/cancel-answer-joined`, `…/revoke-bound`,
@@ -611,7 +592,7 @@ recorded reading inside that side, or a recorded reading in the loop round it, d
 length from what is left on the machine's clock. The expiry waits (`…/watch-expiry`, `…/opacity-expiry`, `emergent/own-age-out`,
 `group/requires-expiry`, `grants/stream-expiry`, `agent/grant-wait`) and `rpc-request-room` compute theirs from a recorded reading, so a
 replay asks for the same number; the others have a fixed length. All are still races whose loser leaves no entry, so only a paused
-replay holds them. The waits raced against a *stop* are #1107.
+replay holds them. The waits raced against a *stop* are §3.1.6.
 
 ## 4. Sleeps whose duration is a correctness assumption
 

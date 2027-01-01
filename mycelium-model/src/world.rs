@@ -96,6 +96,8 @@ struct Station {
     began: Option<(usize, u64, [u8; K], [u8; K])>,
     /// The life its pass was last seen to have ended with.
     ended: Option<Term>,
+    /// The nodes that said, since its last look, that a pass with its present life had ended.
+    told_ended: Vec<usize>,
     lives: u64,
 }
 
@@ -142,6 +144,9 @@ pub struct World {
     /// How often each kind of event happened, and which warnings were given.
     pub seen: std::collections::BTreeMap<String, u64>,
     quiet: bool,
+    /// The nodes that said, in this event, that they open because their wait is over. Time is not in the model, which lets it run out
+    /// at any moment: so without this it would accept a node that opens too soon.
+    late: [bool; N],
 }
 
 type Broken = String;
@@ -175,6 +180,7 @@ impl World {
                 copy: None,
                 began: None,
                 ended: None,
+                told_ended: Vec::new(),
                 lives: 0,
             })
             .collect();
@@ -202,7 +208,7 @@ impl World {
             walk: true,
             lands: true,
         };
-        World { setup, nodes, net: Vec::new(), waiting: Vec::new(), tokens: HashMap::new(), next: 0, items: [None; K], now: 1_000_000, model, state, random: seed, trace: Vec::new(), seen: Default::default(), quiet: false }
+        World { setup, nodes, net: Vec::new(), waiting: Vec::new(), tokens: HashMap::new(), next: 0, items: [None; K], now: 1_000_000, model, state, random: seed, trace: Vec::new(), seen: Default::default(), quiet: false, late: [false; N] }
     }
 
     fn below(&mut self, n: usize) -> usize {
@@ -304,9 +310,22 @@ impl World {
         a.n.iter().zip(&b.n).all(|(x, y)| (x.role, x.x, x.sick, x.hung, x.hurt, ended(a, x)) == (y.role, y.x, y.sick, y.hung, y.hurt, ended(b, y)))
     }
 
+    /// Each mirror in the sight of `i` that may know more has answered its present question so: a pass with this life had ended.
+    /// Such an answer takes its time, and the mirror may follow another by now. **No more than that:** one that had ended once, and
+    /// was given something since, has taken it back, and a node that opens all the same is wrong.
+    fn had_ended(&self, s: &State, i: usize) -> bool {
+        let view = s.n[i].view;
+        (0..s.n.len()).all(|j| match view[j] {
+            Some((Role::Opening, ..)) => false,
+            Some((role @ (Role::Follow | Role::Fill), empty, ..)) => empty && (role == Role::Fill || !s.n[i].empty()) || self.nodes[i].told_ended.contains(&j),
+            _ => true,
+        })
+    }
+
     /// The model has to follow: by `exact` first, if the event is one of the outside's, and then in its own steps.
     fn follow(&mut self, what: &str, exact: Option<Action>) -> Result<(), Broken> {
         let goal = self.read();
+        let late = std::mem::take(&mut self.late);
         let mut start = self.state.clone();
         self.give_views(&mut start);
         if let Some(action) = exact {
@@ -334,7 +353,9 @@ impl World {
                     let mine = match a {
                         Action::Late(i, k, e) => goal.n[i as usize].x[k as usize] >= e && s.n[i as usize].x[k as usize] < e,
                         Action::See(..) => false,
-                        Action::Forget(_) | Action::LateYes(..) | Action::LateEnd(_) | Action::Rash(_) | Action::LateStep(_) | Action::Wait(_) => true,
+                        // or its mirrors had ended with this very life, and one follows another since it said so
+                        Action::Limit(i) => late[i as usize] || self.had_ended(s, i as usize),
+                        Action::Forget(_) | Action::LateYes(..) | Action::LateEnd(_) | Action::Rash(_) | Action::Lean(_) | Action::LateStep(_) | Action::Wait(_) => true,
                         _ => !crate::store::outside(&a),
                     };
                     if !mine {
@@ -392,9 +413,28 @@ impl World {
         self.nodes[i].leases.1 = self.now;
         let effects = machine.step(&self.here(i), input);
         self.nodes[i].machine = Some(machine);
+        self.note_the_view(i);
         for e in effects {
             self.perform(i, e);
         }
+    }
+
+    /// What the machine sees now: a message changes it too.
+    fn note_the_view(&mut self, i: usize) {
+        let mut saw = [None; N];
+        for (node, claim) in self.nodes[i].machine.as_ref().map(Machine::sees).unwrap_or_default() {
+            let role = match claim.stand {
+                Stand::Opening => Role::Opening,
+                Stand::Candidate => Role::Candidate,
+                Stand::Filling => Role::Fill,
+                Stand::Serving => Role::Serve,
+                Stand::Mirror => Role::Follow,
+            };
+            if let Some(j) = self.nodes.iter().position(|n| n.id == node) {
+                saw[j] = Some((role, claim.empty, !claim.accepts, !claim.whole));
+            }
+        }
+        self.nodes[i].saw = saw;
     }
 
     fn perform(&mut self, i: usize, effect: Effect<Content>) {
@@ -434,6 +474,7 @@ impl World {
                 *lease = until.max(*lease);
             }
             Effect::Warn(w) => {
+                self.late[i] |= matches!(w, Warning::FillLimit { .. });
                 let name = match w {
                     Warning::FillLimit { .. } => "warned: fill limit",
                     Warning::Rivals { .. } => "warned: rivals",
@@ -486,6 +527,16 @@ impl World {
         self.trace.push(what.clone());
         *self.seen.entry(what.split([' ', '(']).next().unwrap_or_default().to_string()).or_default() += 1;
         self.passes_kept_their_promise(&what)?;
+        // where only "ended" says that a store that fills still lacks something: to take "it has taken in all" for it is seen here
+        let took_only = |i: usize, j: usize| {
+            let (term, claim) = (self.nodes[i].ids.term(), self.claim(j));
+            let (mine, theirs) = (self.holds(i), self.holds(j));
+            i != j && (0..K).any(|k| theirs[k] > mine[k]) && self.role(i) == Role::Fill && self.role(j) == Role::Follow && claim.ended != Some(term) && claim.knows.iter().any(|k| k.term == Some(term))
+        };
+        let nodes = 0..self.nodes.len();
+        if nodes.clone().any(|i| nodes.clone().any(|j| took_only(i, j))) {
+            *self.seen.entry("a mirror took all and holds more".into()).or_default() += 1;
+        }
         self.follow(&what, exact)
     }
 
@@ -516,23 +567,11 @@ impl World {
                 others.push((self.nodes[j].id.clone(), claim, self.nodes[i].received[j].unwrap_or(0) as u64));
             }
         }
+        self.nodes[i].told_ended.clear();
         let heard = !others.is_empty();
         let sees_itself = self.quiet || self.below(16) > 0;
         self.step(i, Input::Look(Look { others, heard, alone: false, settle_ms: 2 * LOOK, sees_itself }));
-        let mut saw = [None; N];
-        for (node, claim) in self.nodes[i].machine.as_ref().map(Machine::sees).unwrap_or_default() {
-            let role = match claim.stand {
-                Stand::Opening => Role::Opening,
-                Stand::Candidate => Role::Candidate,
-                Stand::Filling => Role::Fill,
-                Stand::Serving => Role::Serve,
-                Stand::Mirror => Role::Follow,
-            };
-            if let Some(j) = self.nodes.iter().position(|n| n.id == node) {
-                saw[j] = Some((role, claim.empty, !claim.accepts, !claim.whole));
-            }
-        }
-        self.nodes[i].saw = saw;
+        let saw = self.nodes[i].saw;
         Some(format!("look {i}: saw {saw:?}"))
     }
 
@@ -578,6 +617,14 @@ impl World {
                 self.waiting.remove(at);
                 if self.nodes[to].lives != life {
                     return None;
+                }
+                if let Reply::State { claim, .. } = &reply {
+                    let me = &self.nodes[to];
+                    let ended = claim.follows.as_ref() == Some(&me.id) && claim.ended == Some(me.ids.term());
+                    self.nodes[to].told_ended.retain(|n| *n != from);
+                    if ended {
+                        self.nodes[to].told_ended.push(from);
+                    }
                 }
                 let (state, asked) = (matches!(&reply, Reply::State { .. }), self.seen.get("sent compare").copied());
                 self.step(to, Input::Reply { call, reply: Some(reply) });
@@ -753,6 +800,7 @@ impl World {
         node.hurt = self.setup.logs[i] == 'd';
         (node.open_doors, node.copy, node.saw) = (false, None, [None; N]);
         (node.began, node.ended) = (None, None);
+        node.told_ended.clear();
         node.lives += 1;
         node.leases = Table::default();
         node.under_way.clear();

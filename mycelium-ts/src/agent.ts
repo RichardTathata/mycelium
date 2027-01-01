@@ -697,7 +697,7 @@ export class MyceliumAgent {
    *   another decision on the request is being answered at that node — retry, and it answers `already_answered` once
    *   that one is written;
    * - a signed decision: 400 `decision_signature_malformed`; 403 `not_the_decider` (another key, a superseded one,
-   *   or terms the signature does not cover); 403 `decision_retargeted`; 409 `not_addressed_here`; 403 `stale`; 403
+   *   or terms the signature does not cover); 403 `decision_wrong_fleet`; 403 `decision_retargeted`; 409 `not_addressed_here`; 403 `stale`; 403
    *   `decider_lacks_scope`; 403 `decision_unverifiable` (the node has no identity); 409
    *   `gateway_identity_issuer_unset`; 403 `decision_grade_mismatch` (a body naming a grade other than the one
    *   recorded for its key — a service's is `service`; identity-and-lifecycle I7);

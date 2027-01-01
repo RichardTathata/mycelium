@@ -15,7 +15,7 @@ use super::gateway_authority::{arguments_digest, possession_request, ExecutionAu
 use super::gateway_caller::{frame_with_context_and_mandate, node_principal};
 use crate::knowledge::IssuerId;
 use crate::mandate::authority::{ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint};
-use crate::mandate::grant::{possession_message, EntitlementTable, GrantVerifier};
+use crate::mandate::grant::{EntitlementTable, GrantVerifier};
 use crate::mandate::{Mandate, PrincipalId, ResourceAuthority, TermId};
 use ed25519_dalek::SigningKey;
 use super::provider_enforcement::{derive, protected_here, ENFORCEMENT_POINT_PROVIDER};
@@ -209,9 +209,9 @@ impl Door {
             valid_from_ms: 0,
             valid_until_ms: self.a.task_ctx.hlc.decision_now_ms() + 3_000_000,
         };
-        let proof = mycelium_core::tls::sign_bytes(&self.holder, &possession_message(&m, &possession_request("tools/call", &format!("tool:guarded@{}", self.me()), &arguments_digest(arguments))));
+        let proof = crate::mandate::test_sign::possession(&self.holder, &m, &possession_request("tools/call", &format!("tool:guarded@{}", self.me()), &arguments_digest(arguments)), self.a.fleet_id().unwrap());
         let grant = crate::mandate::test_sign::grant(&self.operator, m, self.a.fleet_id().unwrap());
-        serde_json::to_value(PresentedMandate { grant, possession: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, proof) }).unwrap()
+        serde_json::to_value(PresentedMandate::new(grant, &proof)).unwrap()
     }
     /// The provider's decision records, as `(subject, operation, resource, decision)`.
     fn decisions(&self) -> Vec<(String, String, String, DecisionKind)> {

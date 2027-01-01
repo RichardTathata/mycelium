@@ -60,7 +60,7 @@ async fn a_record_another_member_rewrote_after_the_decider_read_it_is_refused_na
     let served = |request: &str| crate::Shown::from_record(pending.iter().find(|r| r["request"].as_str() == Some(request)).expect("served")).expect("a block");
     let bodies: Vec<serde_json::Value> = requests[..5]
         .iter()
-        .map(|r| serde_json::json!({"decision": "issue", "ttl_secs": 600, "signed": crate::sign_grant_decision_naming(&treasurer, DECIDER, &node, FORECASTER, r, "issue", Some(600), None, now, &served(r))}))
+        .map(|r| serde_json::json!({"decision": "issue", "ttl_secs": 600, "signed": crate::sign_grant_decision_naming(&treasurer, grant_test_signer::fleet_of(&treasurer, &node), DECIDER, &node, FORECASTER, r, "issue", Some(600), None, now, &served(r))}))
         .collect();
     let bearer_body = serde_json::json!({"decision": "issue", "ttl_secs": 60, "shown": served(&requests[5])});
 
@@ -155,7 +155,7 @@ async fn a_record_that_disagrees_with_itself_is_refused_whoever_carries_it() {
         flaw(&mut rec);
         assert!(a.kv().set(record_key(request), bytes::Bytes::from(serde_json::to_vec(&rec).unwrap())));
         let shown = crate::Shown::from_record(&rec).expect("a block");
-        let signed = serde_json::json!({"decision": "issue", "ttl_secs": 600, "signed": crate::sign_grant_decision_naming(&treasurer, DECIDER, &node, FORECASTER, request, "issue", Some(600), None, now, &shown)});
+        let signed = serde_json::json!({"decision": "issue", "ttl_secs": 600, "signed": crate::sign_grant_decision_naming(&treasurer, grant_test_signer::fleet_of(&treasurer, &node), DECIDER, &node, FORECASTER, request, "issue", Some(600), None, now, &shown)});
         let by_signature = post_decision(http_port, "relay-secret", request, signed).await;
         let by_bearer = http(http_port, "treasurer-secret", reqwest::Method::POST, &format!("/gateway/grants/{}/{}", segment(FORECASTER), segment(request)), Some(serde_json::json!({"decision": "issue", "shown": shown}))).await;
         answers.push((*field, by_signature, by_bearer));
@@ -193,18 +193,18 @@ async fn a_decision_naming_nothing_is_refused_by_default_and_admitted_counted_un
     let node = a.node_id().to_string();
     let now = mycelium_core::sim_seam::wall_now_ms();
     let shown = |r: &str| asked_block(r).expect("asked here");
-    let unnamed_signed = post_decision(http_port, "relay-secret", &requests[0], serde_json::json!({"decision": "issue", "ttl_secs": 600, "signed": crate::sign_grant_decision(&treasurer, DECIDER, &node, FORECASTER, &requests[0], "issue", Some(600), None, now)})).await;
+    let unnamed_signed = post_decision(http_port, "relay-secret", &requests[0], serde_json::json!({"decision": "issue", "ttl_secs": 600, "signed": crate::sign_grant_decision(&treasurer, grant_test_signer::fleet_of(&treasurer, &node), DECIDER, &node, FORECASTER, &requests[0], "issue", Some(600), None, now)})).await;
     let unnamed_bearer = http_raw(http_port, "treasurer-secret", reqwest::Method::POST, &format!("/gateway/grants/{}/{}", segment(FORECASTER), segment(&requests[0])), Some(serde_json::json!({"decision": "issue"}))).await;
-    let mut ungraded = crate::sign_grant_decision_naming(&treasurer, DECIDER, &node, FORECASTER, &requests[0], "issue", Some(600), None, now, &shown(&requests[0]));
+    let mut ungraded = crate::sign_grant_decision_naming(&treasurer, grant_test_signer::fleet_of(&treasurer, &node), DECIDER, &node, FORECASTER, &requests[0], "issue", Some(600), None, now, &shown(&requests[0]));
     ungraded.grade = None;
     let ungraded = post_decision(http_port, "relay-secret", &requests[0], serde_json::json!({"decision": "issue", "ttl_secs": 600, "signed": ungraded})).await;
-    let honest = crate::sign_grant_decision_naming(&treasurer, DECIDER, &node, FORECASTER, &requests[1], "issue", Some(600), None, now, &shown(&requests[1]));
+    let honest = crate::sign_grant_decision_naming(&treasurer, grant_test_signer::fleet_of(&treasurer, &node), DECIDER, &node, FORECASTER, &requests[1], "issue", Some(600), None, now, &shown(&requests[1]));
     let beside = post_decision(http_port, "relay-secret", &requests[1], serde_json::json!({"decision": "issue", "ttl_secs": 600, "signed": honest, "shown": shown(&requests[1])})).await;
     let mut relayed = honest.clone();
     relayed.shown.as_mut().unwrap().arguments_digest = "00".repeat(32);
     let altered = post_decision(http_port, "relay-secret", &requests[1], serde_json::json!({"decision": "issue", "ttl_secs": 600, "signed": relayed})).await;
     let admitted = post_decision(http_port, "relay-secret", &requests[1], serde_json::json!({"decision": "issue", "ttl_secs": 600, "signed": honest})).await;
-    let on_revoke = crate::sign_grant_decision_naming(&treasurer, DECIDER, &node, FORECASTER, &requests[1], "revoke", None, None, now, &shown(&requests[1]));
+    let on_revoke = crate::sign_grant_decision_naming(&treasurer, grant_test_signer::fleet_of(&treasurer, &node), DECIDER, &node, FORECASTER, &requests[1], "revoke", None, None, now, &shown(&requests[1]));
     let on_revoke = post_revoke(http_port, "relay-secret", &requests[1], serde_json::json!({"signed": on_revoke})).await;
     let (_, stats) = http(http_port, "treasurer-secret", reqwest::Method::GET, "/stats", None).await;
     a.shutdown().await;
@@ -222,7 +222,7 @@ async fn a_decision_naming_nothing_is_refused_by_default_and_admitted_counted_un
     let kept = journal.iter().find(|r| r.kind == RecordKind::Decided && evaluated(r) && r.operation == "grant.issue").and_then(|r| r.signed_decision.clone()).expect("the honest issue's evidence");
     let body: crate::SignedDecision = serde_json::from_value(kept["signed"].clone()).unwrap();
     assert_eq!(body.shown.as_ref(), Some(&shown(&requests[1])), "EVIDENCE: the block is kept: {kept}");
-    assert!(body.verify_signature("issue", Some(600), None), "RE-VERIFY: with the block, from the record alone");
+    assert!(body.verify_signature(a.fleet_id().unwrap(), "issue", Some(600), None), "RE-VERIFY: with the block, from the record alone");
     assert_eq!(journal.iter().filter(|r| r.kind == RecordKind::Decided && evaluated(r)).count(), 1, "the refused bodies were decided by no evaluator");
 
     // The opt-out, for one release: two unnamed signed decisions admitted, each counted; a named one not counted; an
@@ -244,10 +244,10 @@ async fn a_decision_naming_nothing_is_refused_by_default_and_admitted_counted_un
     }
     let node = a.node_id().to_string();
     let now = mycelium_core::sim_seam::wall_now_ms();
-    let signed = post_decision(http_port, "relay-secret", &requests[0], serde_json::json!({"decision": "issue", "ttl_secs": 600, "signed": crate::sign_grant_decision(&treasurer, DECIDER, &node, FORECASTER, &requests[0], "issue", Some(600), None, now)})).await;
+    let signed = post_decision(http_port, "relay-secret", &requests[0], serde_json::json!({"decision": "issue", "ttl_secs": 600, "signed": crate::sign_grant_decision(&treasurer, grant_test_signer::fleet_of(&treasurer, &node), DECIDER, &node, FORECASTER, &requests[0], "issue", Some(600), None, now)})).await;
     let unsigned = http_raw(http_port, "treasurer-secret", reqwest::Method::POST, &format!("/gateway/grants/{}/{}", segment(FORECASTER), segment(&requests[1])), Some(serde_json::json!({"decision": "refuse", "reason": "no"}))).await;
-    let refusal = post_decision(http_port, "treasurer-secret", &requests[1], serde_json::json!({"decision": "refuse", "reason": "no", "signed": crate::sign_grant_decision(&treasurer, DECIDER, &node, FORECASTER, &requests[1], "refuse", None, Some("no"), now)})).await;
-    let named = post_decision(http_port, "relay-secret", &requests[2], serde_json::json!({"decision": "issue", "ttl_secs": 600, "signed": crate::sign_grant_decision_naming(&treasurer, DECIDER, &node, FORECASTER, &requests[2], "issue", Some(600), None, now, &shown(&requests[2]))})).await;
+    let refusal = post_decision(http_port, "treasurer-secret", &requests[1], serde_json::json!({"decision": "refuse", "reason": "no", "signed": crate::sign_grant_decision(&treasurer, grant_test_signer::fleet_of(&treasurer, &node), DECIDER, &node, FORECASTER, &requests[1], "refuse", None, Some("no"), now)})).await;
+    let named = post_decision(http_port, "relay-secret", &requests[2], serde_json::json!({"decision": "issue", "ttl_secs": 600, "signed": crate::sign_grant_decision_naming(&treasurer, grant_test_signer::fleet_of(&treasurer, &node), DECIDER, &node, FORECASTER, &requests[2], "issue", Some(600), None, now, &shown(&requests[2]))})).await;
     let (_, stats) = http(http_port, "treasurer-secret", reqwest::Method::GET, "/stats", None).await;
     a.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
@@ -274,7 +274,7 @@ async fn an_answered_decision_re_sent_after_the_window_is_told_it_was_answered()
     let request = asked["request"].as_str().unwrap().to_string();
     let shown = asked_block(&request).expect("asked here");
     let node = a.node_id().to_string();
-    let body = serde_json::json!({"decision": "issue", "ttl_secs": 600, "signed": crate::sign_grant_decision_naming(&treasurer, DECIDER, &node, FORECASTER, &request, "issue", Some(600), None, mycelium_core::sim_seam::wall_now_ms(), &shown)});
+    let body = serde_json::json!({"decision": "issue", "ttl_secs": 600, "signed": crate::sign_grant_decision_naming(&treasurer, grant_test_signer::fleet_of(&treasurer, &node), DECIDER, &node, FORECASTER, &request, "issue", Some(600), None, mycelium_core::sim_seam::wall_now_ms(), &shown)});
     let first = post_decision(http_port, "relay-secret", &request, body.clone()).await;
     let again = post_decision(http_port, "relay-secret", &request, body.clone()).await;
     let lapsed = until(|| a.task_ctx.hlc.decision_now_ms() > shown.request_expires_at_ms + 50, Duration::from_secs(10)).await;

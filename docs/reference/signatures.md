@@ -7,9 +7,11 @@ is right.
 
 > **Not built yet, for most records.** Signed in this form today are a gateway's
 > [caller envelope](#what-a-caller-envelope-signs), its [window records and a door's use records](#what-a-nodes-own-call-and-grant-records-sign),
-> [grants and revocation checkpoints](#what-a-mandate-signs),
+> [grants, revocation checkpoints and proofs of possession](#what-a-mandate-signs),
+> [a client's calls and a supervisor's decisions](#what-a-client-and-a-supervisor-sign),
 > the three `federation/` domains, `consensus/message`,
 > the two `facts/` domains, the six `commitment/` domains,
+> the five `knowledge/` domains and `rights/head` ([their payloads](#what-a-knowledge-record-signs)),
 > `ca/key-endorsement` and an application's own data ([`sign_app`](#an-applications-own-data)). Each other kind moves to it
 > in a change of its own, and until then is signed as before. The
 > places that still sign by hand are listed in
@@ -333,11 +335,68 @@ for the node the record names. A window that fails is absent. A use record that 
 |---|---|
 | `mandate/grant` | `text` `mycelium.mandate/grant/1` · `text` holder · `text` the authority that established it · `text` purpose · `text` scope · `u32` count of operations, and each as `text` · `u64` epoch · `text` term · `u64` valid from (ms) · `u64` valid until (ms) |
 | `mandate/checkpoint` | `text` `mycelium.mandate/revocation-checkpoint/1` · `text` authority · `text` scope · `u64` sequence · `u64` issued at (ms) · `u32` count of revoked terms, and each as `text`, in ascending order of their bytes |
+| `mandate/possession` | the SHA-256 of the first payload (32) · `u32` length and bytes of the request the grant is presented for |
 
 In JSON the signature stands beside what it signs: `{"mandate": {…}, "signature": "<base64>"}` for a grant and
-`{"checkpoint": {…}, "signature": "<base64>"}` for a checkpoint, with the names of the Rust types' fields inside.
+`{"checkpoint": {…}, "signature": "<base64>"}` for a checkpoint, with the names of the Rust types' fields inside. What a caller presents is
+`{"grant": {…}, "possession": "<base64>"}`.
 
-The holder's proof of possession is over the SHA-256 of the first payload; it is signed as before.
+The holder makes the proof with its own key: a client with its certificate's, a node with its identity's. The request is the
+operation, the resource before `@` and the digest of the arguments (`possession_request`), so a proof serves one call; in an
+advertisement of a protected capability it is that advertisement.
+
+## What a client and a supervisor sign
+
+`text` and integers are as above. Both sign on their own device, for the fleet whose id `mycelium tls issue` wrote beside
+their certificate, in `client-{issuer}-{name}.json` or `consent-{issuer}-{name}.json`. The id travels beside the signature as `f`,
+64 lowercase hex digits. It is a hint for the refusal: a node that reads another fleet's there says so
+(`client_signature_wrong_fleet`, `decision_wrong_fleet`), and it verifies under its own fleet's id whatever `f` holds.
+**A client never asks a gateway for the id**: a gateway that chose the fleet could have the client sign for another one.
+
+| Domain | Payload, in order |
+|---|---|
+| `call/client` | `text` principal · `text` operation · `text` the resource without a provider · SHA-256 of the arguments' canonical JSON (32) · `u64` issued at (ms) · `u64` the client process's instance · `u64` its counter |
+| `grant/decision-service`, `grant/decision-consent` | `text` decider · `text` the node it is addressed to · `text` the grant's holder · `text` request · `text` decision, `issue`, `refuse` or `revoke` · `text` the grant's life in seconds, in decimal, empty where there is none · `text` reason, empty where there is none · `u64` issued at (ms) · one byte, `1` where a grade is named and `0` where not · `text` the grade, empty where there is none · one byte, `1` where the decision names what the decider saw and `0` where not; for `1`, `text` tool · `text` resource · `text` arguments digest · `u64` the request's expiry (ms) |
+
+**The decider's principal picks the domain**, and with it the kind of key: `consent:` is a person's P-256 key and
+`grant/decision-consent`, every other principal a service's Ed25519 key and `grant/decision-service`. The length of the key that a
+decision carries picks nothing, so a decision signed by the other kind of key verifies nowhere, in
+`SignedDecision::verify_signature` as little as at the gateway.
+
+## What a knowledge record signs
+
+`text` and integers are as above; `digest` is 32 bytes.
+
+| Domain | Payload, in order |
+|---|---|
+| `knowledge/member-record`, `knowledge/external-record` | `text` the kind's tag · `text` issuer · `u64` made at (ms) · `text` subject · `u32` length of the body, and the body · `u32` count of links, and each as `u8` kind, `text` the target's issuer, `digest` the target's |
+| `knowledge/member-head`, `knowledge/external-head` | `text` `mycelium.knowledge/head/1` · `text` issuer · `text` stream · `u64` sequence · `u8` `0` for a stream's first head, or `1` and the `digest` of the head before it · `text` the record's issuer · `digest` the record's |
+| `knowledge/cohort` | `text` `mycelium.knowledge/cohort/1` · `text` operator · `text` cohort · `u64` sequence · `u64` valid from (ms) · `u64` valid until (ms) · `u32` count of members, and each as `text`, in ascending order of their bytes, each once |
+| `rights/head` | holder, with a `u64` length · `u64` sequence · `u64` count of resources, and each as its name, with a `u64` length, and `u64` units |
+
+The tags of the four kinds are `mycelium.knowledge/claim/1`, `mycelium.knowledge/observation/1`,
+`mycelium.knowledge/assessment/1` and `mycelium.knowledge/acceptance/1`. A link's kind is `1` supports, `2` challenges, `3` derived
+from, `4` supersedes, `5` retracts, `6` adopts. The digest of a record, or of a head, is the SHA-256 of its payload.
+
+**Which of the two domains** a record or a head is in follows from its issuer's name, never from anything beside it:
+
+- `node:{host}:{port}` is a member. Its records and heads are `member-…`, in its fleet. A reader uses its own fleet's id, so they
+  count in no other fleet.
+- Any other name is an outside issuer. Its records and heads are `external-…`, with no fleet, so it signs once for every reader.
+
+A cohort declaration and a rights head are for one fleet, whoever signs them: an operator of two fleets signs for each.
+
+**To check one without Mycelium**, you need the key, which the issuer or the fleet's operator gives you and never the record. For a
+member's record you need the fleet's id too (`mycelium tls show` over the fleet's CA certificate). Then:
+
+1. Lay out the payload from the record's fields, and compare its SHA-256 with the digest in the record's `id`.
+2. Build the signed bytes with the domain the issuer's name gives, and [verify](#what-ed25519-checks).
+
+The vectors `knowledge__*.json` and `rights__head.json` hold real payloads, with the record of each beside it.
+
+In JSON the signature stands beside what it signs, as one base64 string: `{"record": {…}, "signature": "…"}`, and `head` or
+`declaration` in the place of `record`. A published rights head is binary: the payload, then the 73 bytes with a `u64` length, or
+the length zero for a head nobody signed.
 
 ## An application's own data
 
@@ -349,14 +408,14 @@ The holder's proof of possession is over the SHA-256 of the first payload; it is
 it is given. An application that calls it can make a document or a field of any content, a document naming another node included.
 
 `GossipAgent::sign_with_identity` signs the bytes it is given, as they are. It refuses any that begin `mycelium/sig/`, so
-it never makes a signature this format would accept. A software consent key refuses them too. `tls::sign_bytes` does not:
+it never makes a signature this format would accept. A software consent key signs grant decisions and nothing else. `tls::sign_bytes` does not:
 it takes the key itself, and whoever holds the key could sign without it.
 
 ## Checking an implementation
 
 [`tests/fixtures/sig-v3/`](../../tests/fixtures/sig-v3/generate.py) holds one file for each domain: the keys, the payload,
 the exact signed bytes, the signature, and changed signatures with the name each is refused under. OpenSSL made the
-signatures, from a script that uses no Mycelium code. The payloads of `call/envelope`, `call/window`, `grant/use`, `mandate/grant` and `mandate/checkpoint` are of the record's own layout, with what
+signatures, from a script that uses no Mycelium code. The payloads of the `call/`, `grant/` and `mandate/` domains are of the record's own layout, with what
 they state beside them; the other files' payloads are any bytes. The Rust, Python and TypeScript tests read the same files.
 
 `scripts/check-signature-sites.py` fails CI on a signature or a verification made outside `sig.rs` that the baseline does

@@ -4,60 +4,84 @@
  * A service holding a client certificate (`mycelium tls issue --client <name> --issuer <issuer>`) signs each
  * `tools/call` or A2A send with the certificate's Ed25519 key and sends the result in `params._meta`; the provider
  * that runs the call checks the signature, that the key is the principal's current one, that it covers this call's
- * operation, resource and arguments, and that its `cn` was not seen before. The signed bytes are
- * {@link clientSignatureMessage}, pinned by `tests/fixtures/cs/vector.json`, which the gateway's Rust tests and the
- * Python SDK check too.
+ * operation, resource and arguments, and that its `cn` was not seen before.
+ *
+ * Every signature here is for **one fleet**, whose id `mycelium tls issue --client` writes, with the principal, in the public
+ * file `client-<issuer>-<name>.json` beside the certificate ({@link ClientSigner.fromClientFile}). Take the id from there and
+ * never from a gateway: a gateway that names the fleet could have the client sign for another one.
+ *
+ * What a call's signature states is {@link clientSignaturePayload}, and {@link signedBytes} puts it in the signing envelope
+ * (`docs/reference/signatures.md`) as `call/client`; `tests/fixtures/cs/vector.json` pins both, and the gateway's Rust tests
+ * and the Python SDK check it too.
  *
  * The same key proves **possession of a grant held by the client** (`POST /gateway/grants/request`):
- * {@link ClientSigner.provePossession} signs {@link possessionMessage} over the grant's {@link mandateCanonicalBytes}
+ * {@link ClientSigner.provePossession} signs {@link possessionPayload}, as `mandate/possession`, over the grant's {@link mandateCanonicalBytes}
  * and the call's {@link mandateRequestBytes}, pinned by `tests/fixtures/possession/vector.json`, which the gateway's
  * Rust tests and the Python SDK check too.
  */
 import { createHash, createPrivateKey, createPublicKey, randomBytes, sign, type KeyObject } from "node:crypto";
 import { argumentsDigest, mandateArgumentsDigest, mandateRequestBytes, type PresentedMandate } from "./a2a";
 
-const TAG = "mycelium.gateway/client-signature/1";
-
-/** `cs`: the signing key and the signature, base64. */
-export interface ClientSignature { k: string; sig: string }
+/** `cs`: the fleet the client signs for (its id, in hex), the signing key in base64, and the signature as a record carries it. */
+export interface ClientSignature { f: string; k: string; sig: string }
 /** `cn`: the client's issue time (ms), its process's instance id (16 lowercase hex), and its counter. */
 export interface ClientNonce { t: number; i: string; c: number }
 
+const ED25519 = 1;
+
+function sha256(...parts: Uint8Array[]): Buffer {
+  const h = createHash("sha256");
+  for (const p of parts) h.update(p);
+  return h.digest();
+}
+
+function suiteOf(publicKey: Uint8Array): number {
+  if (publicKey.length !== 32 && publicKey.length !== 65) throw new Error("a public key is 32 bytes (Ed25519) or an uncompressed P-256 point of 65");
+  return publicKey.length === 32 ? ED25519 : 2;
+}
+
+function keyId(publicKey: Uint8Array): Buffer {
+  return sha256(Buffer.from("mycelium/key/v3\0"), Uint8Array.of(suiteOf(publicKey)), publicKey);
+}
+
+function fleetBytes(fleetId: string): Buffer {
+  if (typeof fleetId !== "string" || !/^[0-9a-f]{64}$/.test(fleetId) || /^0+$/.test(fleetId)) {
+    throw new Error("a client signs for one fleet: fleetId is the 64 lowercase hex digits that `mycelium tls issue --client` writes in client-<issuer>-<name>.json beside the certificate");
+  }
+  return Buffer.from(fleetId, "hex");
+}
+
 /**
- * The bytes a client signs: the tag; the principal, the operation and the resource, each a `u32` little-endian length
- * and its UTF-8 bytes; the 32-byte arguments digest; then `issuedAtMs`, `instance` and `counter` as `u64` little-endian.
- * `resource` is the bare resource (`tool:{name}`, `skill:{id}`), whole: a name holding `@` is bound in full, and no
- * provider is named (one signature serves every provider of the tool).
+ * The bytes a signature in `domain` by `publicKey` is made over: the signing envelope of `docs/reference/signatures.md` around
+ * `payload`, for the fleet `fleetId`. `call/client` is a call's signature, `mandate/possession` a proof of possession and
+ * `grant/decision-service` a decision's (`grant/decision-consent` a person's, by a P-256 key); one made in one domain verifies in no other.
  */
-export function clientSignatureMessage(
+export function signedBytes(domain: string, fleetId: string, publicKey: Uint8Array, payload: Uint8Array): Uint8Array {
+  const name = Buffer.from(domain, "ascii");
+  return concat([
+    Buffer.from("mycelium/sig/v3\0"), Uint8Array.of(suiteOf(publicKey), name.length), name, Uint8Array.of(1), fleetBytes(fleetId), keyId(publicKey),
+    u64le(payload.length), payload,
+  ]);
+}
+
+/**
+ * What a client's signature on a call states: the principal, the operation and the resource, each a `u32` little-endian
+ * length and its UTF-8 bytes; the 32-byte arguments digest; then `issuedAtMs`, `instance` and `counter` as `u64`
+ * little-endian. `resource` is the bare resource (`tool:{name}`, `skill:{id}`), whole: a name holding `@` is bound in full,
+ * and no provider is named (one signature serves every provider of the tool).
+ */
+export function clientSignaturePayload(
   principal: string, operation: string, resource: string, digest: Uint8Array,
   issuedAtMs: bigint, instance: bigint, counter: bigint,
 ): Uint8Array {
   if (digest.length !== 32) throw new Error("the arguments digest is 32 bytes");
-  const enc = new TextEncoder();
-  const chunks: Uint8Array[] = [enc.encode(TAG)];
-  for (const part of [principal, operation, resource]) {
-    const b = enc.encode(part);
-    const len = new Uint8Array(4);
-    new DataView(len.buffer).setUint32(0, b.length, true);
-    chunks.push(len, b);
-  }
-  chunks.push(digest);
-  for (const v of [issuedAtMs, instance, counter]) {
-    const b = new Uint8Array(8);
-    new DataView(b.buffer).setBigUint64(0, v, true);
-    chunks.push(b);
-  }
-  const out = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0));
-  let off = 0;
-  for (const c of chunks) { out.set(c, off); off += c.length; }
-  return out;
+  return concat([...[principal, operation, resource].flatMap(text), digest, u64le(issuedAtMs), u64le(instance), u64le(counter)]);
 }
-
-const GRANT_DECISION_TAG = "mycelium.gateway/grant-decision/1";
 
 /** A decision's signature, sent as the decision body's `signed` field (identity-and-lifecycle I3). */
 export interface SignedDecision {
+  /** The id of the fleet the decider signs for, in hex. */
+  f: string;
   decider: string; node: string; agent: string; request: string; t: number; k: string; sig: string;
   /**
    * The grade the signer names, inside the signature (identity-and-lifecycle I7). Absent from a service's body, or
@@ -80,9 +104,6 @@ export interface Shown {
   request_expires_at_ms: number;
 }
 
-/** The block's marker in the signed message. */
-export const SHOWN_MARKER = "shown/1";
-
 /**
  * What a decision on `record` names of it — a request as `grantsPending()` lists it or `grantsStream()` reports it:
  * its `tool`, `resource`, `arguments_digest` and `expires_at_ms` (as `request_expires_at_ms`). Throws when one is
@@ -98,54 +119,25 @@ export function shownFromRecord(record: Record<string, unknown>): Shown {
 }
 
 /**
- * The bytes a decider signs to answer a grant request (identity-and-lifecycle I3): the tag; the decider, the addressed
- * node, the request's holder (a principal), the request id, the decision (`issue`, `refuse` or `revoke`), an issue's
- * `ttlSecs` in decimal (empty when absent) and the reason (empty when absent), each a `u32` little-endian length and
- * its UTF-8 bytes; then `issuedAtMs` as a `u64` little-endian. `grade` (identity-and-lifecycle I7): when given, a
- * `u32` little-endian length and the grade's UTF-8 bytes follow; when left out nothing follows, so a decision naming
- * no grade has the message it had before I7. Pinned, with a grade and without, by
- * `tests/fixtures/decision/vector.json`. `shown` (identity-and-lifecycle I7-S): when given, after the grade come
- * `"shown/1"`, the tool, the resource and the digest, each a `u32` little-endian length and its UTF-8 bytes, then
- * `request_expires_at_ms` as a `u64` little-endian. A block requires a grade. Pinned by the vector's `shown` section.
+ * What a decider's signature on a grant request states: the decider, the addressed node, the request's holder (a
+ * principal), the request id, the decision (`issue`, `refuse` or `revoke`), an issue's `ttlSecs` in decimal (empty when
+ * absent) and the reason (empty when absent), each a `u32` little-endian length and its UTF-8 bytes; then `issuedAtMs` as a
+ * `u64` little-endian; then a byte, 1 where `grade` is given and 0 where it is not, and the grade in the same form as the
+ * texts, empty where there is none; then a byte, 1 where `shown` is given and 0 where it is not, and for 1 its tool,
+ * resource and arguments digest and `request_expires_at_ms` as a `u64`. A block requires a grade. Pinned by
+ * `tests/fixtures/decision/vector.json`.
  */
-export function grantDecisionMessage(
+export function grantDecisionPayload(
   decider: string, node: string, agent: string, request: string, decision: string,
   ttlSecs: number | undefined, reason: string | undefined, issuedAtMs: bigint, grade?: string, shown?: Shown,
 ): Uint8Array {
-  const enc = new TextEncoder();
-  const chunks: Uint8Array[] = [enc.encode(GRANT_DECISION_TAG)];
-  for (const part of [decider, node, agent, request, decision, ttlSecs === undefined ? "" : String(Math.trunc(ttlSecs)), reason ?? ""]) {
-    const b = enc.encode(part);
-    const len = new Uint8Array(4);
-    new DataView(len.buffer).setUint32(0, b.length, true);
-    chunks.push(len, b);
-  }
-  const t = new Uint8Array(8);
-  new DataView(t.buffer).setBigUint64(0, issuedAtMs, true);
-  chunks.push(t);
-  // I7: the grade, when named, follows the clock; a decision naming none has the message it had before I7.
-  if (grade !== undefined) {
-    const g = enc.encode(grade);
-    const len = new Uint8Array(4);
-    new DataView(len.buffer).setUint32(0, g.length, true);
-    chunks.push(len, g);
-  }
-  // I7-S: what the decider saw, after the grade.
+  const ttl = ttlSecs === undefined ? "" : String(Math.trunc(ttlSecs));
+  const chunks = [decider, node, agent, request, decision, ttl, reason ?? ""].flatMap(text);
+  chunks.push(u64le(issuedAtMs), Uint8Array.of(grade === undefined ? 0 : 1), ...text(grade ?? ""), Uint8Array.of(shown === undefined ? 0 : 1));
   if (shown !== undefined) {
-    for (const part of [SHOWN_MARKER, shown.tool, shown.resource, shown.arguments_digest]) {
-      const b = enc.encode(part);
-      const len = new Uint8Array(4);
-      new DataView(len.buffer).setUint32(0, b.length, true);
-      chunks.push(len, b);
-    }
-    const e = new Uint8Array(8);
-    new DataView(e.buffer).setBigUint64(0, BigInt(shown.request_expires_at_ms), true);
-    chunks.push(e);
+    chunks.push(...[shown.tool, shown.resource, shown.arguments_digest].flatMap(text), u64le(shown.request_expires_at_ms));
   }
-  const out = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0));
-  let off = 0;
-  for (const c of chunks) { out.set(c, off); off += c.length; }
-  return out;
+  return concat(chunks);
 }
 
 /**
@@ -219,8 +211,12 @@ function lp(bytes: Uint8Array): Uint8Array[] {
   return [u32le(bytes.length), bytes];
 }
 
+function text(value: string): Uint8Array[] {
+  return lp(new TextEncoder().encode(value));
+}
+
 /**
- * The bytes a mandate's establishing authority signs — the gateway's `Mandate::canonical_bytes`: the tag
+ * What the signature of a mandate's establishing authority states, inside the signing envelope — the gateway's `Mandate::canonical_bytes`: the tag
  * `mycelium.mandate/grant/1`, `holder`, `established_by`, `purpose` and `scope` each as a `u32` little-endian length
  * and its UTF-8 bytes; the number of `operations` as a `u32` and each operation so; then `epoch` as a `u64`, `term`
  * length-prefixed, `valid_from_ms` and `valid_until_ms` as `u64`, all little-endian.
@@ -237,20 +233,20 @@ export function mandateCanonicalBytes(mandate: Mandate): Uint8Array {
 
 /** SHA-256 of {@link mandateCanonicalBytes}. */
 export function mandateDigest(mandate: Mandate): Uint8Array {
-  return new Uint8Array(createHash("sha256").update(mandateCanonicalBytes(mandate)).digest());
+  return new Uint8Array(sha256(mandateCanonicalBytes(mandate)));
 }
 
 /**
- * What a grant's holder signs to prove possession for one call: the tag `mycelium.mandate/possession/1`, the grant's
+ * What a grant's holder signs to prove possession for one call: the grant's
  * {@link mandateDigest}, then `request` ({@link mandateRequestBytes}) as a `u32` little-endian length and its bytes.
  */
-export function possessionMessage(mandate: Mandate, request: Uint8Array): Uint8Array {
-  return concat([new TextEncoder().encode("mycelium.mandate/possession/1"), mandateDigest(mandate), ...lp(request)]);
+export function possessionPayload(mandate: Mandate, request: Uint8Array): Uint8Array {
+  return concat([mandateDigest(mandate), ...lp(request)]);
 }
 
 /**
- * A service's signer: its client certificate's key and principal (`token:{issuer}/{name}`), an instance id drawn once
- * from `crypto.randomBytes`, and a counter. `key` is the PEM `mycelium tls issue --client` wrote, or the 32-byte seed.
+ * A service's signer: its client certificate's key and principal (`token:{issuer}/{name}`), the fleet it signs for (the id
+ * in the file `mycelium tls issue --client` writes beside the key), an instance id drawn once from `crypto.randomBytes`, and a counter. `key` is the PEM `mycelium tls issue --client` wrote, or the 32-byte seed.
  */
 export class ClientSigner {
   readonly instance: bigint;
@@ -258,13 +254,32 @@ export class ClientSigner {
   private readonly raw: Buffer;
   private counter = 0n;
 
-  constructor(key: string | Uint8Array, readonly principal: string, opts?: { instance?: bigint }) {
+  /**
+   * A signer from `clientFile`, the text of the `client-<issuer>-<name>.json` that `mycelium tls issue --client` writes beside
+   * `key`: it names the principal and the fleet. Throws for any other text.
+   */
+  static fromClientFile(key: string | Uint8Array, clientFile: string, opts?: { instance?: bigint }): ClientSigner {
+    const file = JSON.parse(clientFile);
+    if (file?.schema !== "mycelium.client/1" || typeof file.principal !== "string" || !/^token:[^/]+\/.+$/.test(file.principal)) {
+      throw new Error("not a service's client-<issuer>-<name>.json, which `mycelium tls issue --client` writes");
+    }
+    return new ClientSigner(key, file.principal, file.fleet_id, opts);
+  }
+
+  constructor(key: string | Uint8Array, readonly principal: string, readonly fleetId: string, opts?: { instance?: bigint }) {
+    fleetBytes(fleetId);
     this.key = typeof key === "string"
       ? createPrivateKey(key)
       : createPrivateKey({ key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), Buffer.from(key)]), format: "der", type: "pkcs8" });
     if (this.key.asymmetricKeyType !== "ed25519") throw new Error("a client certificate's key is Ed25519");
     this.raw = createPublicKey(this.key).export({ format: "der", type: "spki" }).subarray(-32);
     this.instance = opts?.instance ?? randomBytes(8).readBigUInt64BE();
+  }
+
+  /** `payload` signed in `domain` for this signer's fleet, as a record carries it. */
+  private signed(domain: string, payload: Uint8Array): string {
+    const sig = sign(null, signedBytes(domain, this.fleetId, this.raw, payload), this.key);
+    return Buffer.concat([Uint8Array.of(ED25519), keyId(this.raw).subarray(0, 8), sig]).toString("base64");
   }
 
   /** Sign a `tools/call` of `name` ({@link mcpBinding}, which refuses an unsafe integer). */
@@ -285,8 +300,7 @@ export class ClientSigner {
       throw new Error(`the grant is held by ${JSON.stringify(grant.mandate.holder)}, not ${JSON.stringify(this.principal)}`);
     }
     const request = mandateRequestBytes(operation, resource, mandateArgumentsDigest(args));
-    const proof = sign(null, possessionMessage(grant.mandate, request), this.key);
-    return { grant, possession: proof.toString("base64") };
+    return { grant, possession: this.signed("mandate/possession", possessionPayload(grant.mandate, request)) };
   }
 
   /**
@@ -297,13 +311,11 @@ export class ClientSigner {
    *
    * `grade` (identity-and-lifecycle I7): a service's decision is recorded `service` whether or not it names one, and
    * `"service"` is the only grade this signer may name — its key is a client certificate's Ed25519 key, never a
-   * consent key. Left out (the default), the body is what it was before I7, which a node before I7 accepts; a body
-   * naming a grade is refused by such a node.
+   * consent key.
    *
    * `shown` (identity-and-lifecycle I7-S): what this signer saw of the request ({@link shownFromRecord}), signed after
-   * the grade — which is then `"service"`, named or not. A gateway after I7-S refuses an issue or refusal naming no
-   * block by default (`decision_names_nothing`); a node before I7-S refuses one naming it, so upgrade the gateways
-   * first. A revocation names no block.
+   * the grade — which is then `"service"`, named or not. A gateway refuses an issue or refusal naming no
+   * block by default (`decision_names_nothing`). A revocation names no block.
    */
   signGrantDecision(
     node: string, agent: string, request: string, decision: "issue" | "refuse" | "revoke",
@@ -315,8 +327,8 @@ export class ClientSigner {
     const shown = opts?.shown === undefined ? undefined : shownFromRecord({ ...opts.shown, expires_at_ms: opts.shown.request_expires_at_ms });
     const grade = shown !== undefined ? "service" : opts?.grade;
     const t = opts?.issuedAtMs ?? Date.now();
-    const msg = grantDecisionMessage(this.principal, node, agent, request, decision, opts?.ttlSecs, opts?.reason, BigInt(t), grade, shown);
-    const signed: SignedDecision = { decider: this.principal, node, agent, request, t, k: this.raw.toString("base64"), sig: sign(null, msg, this.key).toString("base64") };
+    const payload = grantDecisionPayload(this.principal, node, agent, request, decision, opts?.ttlSecs, opts?.reason, BigInt(t), grade, shown);
+    const signed: SignedDecision = { f: this.fleetId, decider: this.principal, node, agent, request, t, k: this.raw.toString("base64"), sig: this.signed("grant/decision-service", payload) };
     if (grade !== undefined) signed.grade = grade;
     if (shown !== undefined) signed.shown = shown;
     return signed;
@@ -332,10 +344,9 @@ export class ClientSigner {
     let c: bigint;
     if (opts?.counter !== undefined) c = BigInt(opts.counter);
     else { c = this.counter; this.counter += 1n; }
-    const msg = clientSignatureMessage(this.principal, operation, resource, digest, BigInt(t), this.instance, c);
-    const sig = sign(null, msg, this.key);
+    const payload = clientSignaturePayload(this.principal, operation, resource, digest, BigInt(t), this.instance, c);
     return {
-      cs: { k: this.raw.toString("base64"), sig: sig.toString("base64") },
+      cs: { f: this.fleetId, k: this.raw.toString("base64"), sig: this.signed("call/client", payload) },
       cn: { t, i: this.instance.toString(16).padStart(16, "0"), c: Number(c) },
     };
   }

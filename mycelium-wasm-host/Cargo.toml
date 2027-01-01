@@ -19,7 +19,7 @@ features = ["stem", "gateway", "llm", "object_store", "compliance"]
 # Companion-crate contract: only Mycelium's PUBLIC API is used (the composability
 # proof, same as mycelium-tuple-space). wasmtime is confined to THIS crate — it must
 # never leak into mycelium / mycelium-core (preserves core's small dep tree; WS-A).
-# `tls`: a catalogue line and a reviewer's acceptance are signed records (`mycelium::sig`), so a host cannot be built
+# `tls`: a catalogue line, a reviewer's acceptance and a rights head are signed records (`mycelium::sig`), so a host cannot be built
 # without the signing envelope. It starts no TLS by itself: a node with no `[tls]` runs as before.
 mycelium = { path = "..", default-features = false, features = ["tls"] }
 mycelium-sim = { path = "../mycelium-sim", optional = true }

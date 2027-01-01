@@ -183,12 +183,93 @@ async fn a_leaving_node_takes_no_claim_up_again() {
     assert_eq!(tokio::time::timeout(Duration::from_secs(15), first.next()).await.expect("served").expect("open")["hlc"], 0x100);
     let _waiting: Vec<_> = (0..4).map(|_| mk()).collect();
     a.task_ctx.soft_state_gate.close();
-    super::release_log_claims(&a.task_ctx);
+    super::leave_log_groups(&a.task_ctx).await;
     let end = Instant::now() + Duration::from_secs(4);
     while Instant::now() < end {
         assert!(crate::consensus::live_decision(&a.task_ctx.kv_state, "clog/leave.s/g/claim").is_none(), "taken up again");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// **A claim that is being decided when its node leaves is released too.** The listeners are held on the claim's proposal, the node begins
+/// to leave, and the claim is decided 300 ms later; and a renewal, the same way. Seen failing first, each: the release had gone out, the
+/// claim committed after it, and stood for its lease.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_claim_under_way_when_its_node_leaves_is_released() {
+    use tokio_stream::StreamExt as _;
+    for renewal in [false, true] {
+        let (a, b) = crate::test_util::linked_pair(|_| {}).await;
+        let _la = a.consensus().start_consensus_listener(ConsensusConfig::default());
+        let _lb = b.consensus().start_consensus_listener(ConsensusConfig::default());
+        let slot = "clog/way.s/g/claim";
+        put_log(&a, "way.s", 0x100, "10.0.0.1:1", "x");
+        let hold = || [crate::consensus::hold_proposals(a.node_id(), slot), crate::consensus::hold_proposals(b.node_id(), slot)];
+        let early = (!renewal).then(hold);
+        let active = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let (rx, task) = super::log_group_task(Arc::clone(&a.task_ctx), "way.s".into(), "g".into(), super::log_consumer(&a.task_ctx), active, 8, Duration::from_secs(9));
+        let mut rows = tokio_stream::wrappers::ReceiverStream::new(rx);
+        if renewal { assert!(tokio::time::timeout(Duration::from_secs(20), rows.next()).await.expect("the claim is won").is_some()); }
+        let held = early.unwrap_or_else(hold);
+        let give_up = Instant::now() + Duration::from_secs(20);
+        while held.iter().all(|h| h.reached() == 0) {
+            assert!(Instant::now() < give_up, "no proposal was under way: nothing is tested");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        a.task_ctx.soft_state_gate.close();
+        let decided_late = async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            drop(held);
+        };
+        tokio::join!(super::leave_log_groups(&a.task_ctx), decided_late);
+        // The claim ends with the leaving, and nothing takes it up: every consumer's task is over.
+        let _ = tokio::time::timeout(Duration::from_secs(5), task).await.expect("the consumer ended");
+        let until = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < until {
+            for n in [&a, &b] {
+                assert!(crate::consensus::live_decision(&n.task_ctx.kv_state, slot).is_none() || Instant::now() < until - Duration::from_secs(1),
+                    "renewal {renewal}: LEFT BEHIND: the claim stands at {}", n.node_id());
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        a.shutdown().await;
+        b.shutdown().await;
+    }
+}
+
+/// **A claim carried through for a consumer that has ended is released by the shutdown's last look**, whether another consumer waits at the
+/// node or none does. Seen failing first: with none nothing was looked at, and the claim stood for its lease.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_claim_of_an_ended_consumer_is_released_by_the_leaving() {
+    let (a, b) = crate::test_util::linked_pair(|_| {}).await;
+    let _la = a.consensus().start_consensus_listener(ConsensusConfig::default());
+    let _lb = b.consensus().start_consensus_listener(ConsensusConfig::default());
+    let stands = |slot: &str| crate::consensus::live_decision(&a.task_ctx.kv_state, slot);
+    let mut consumers = Vec::new();
+    for waits in [false, true] {
+        let (stream, slot) = (format!("gone.{waits}"), format!("clog/gone.{waits}/g/claim"));
+        let gone = super::log_consumer(&a.task_ctx);
+        let cfg = ConsensusConfig { committed_lease_secs: Some(30), ..ConsensusConfig::default() };
+        let _ = a.consensus().cluster_propose(slot.as_str(), gone.clone(), cfg).await;
+        assert!(stands(&slot).is_some_and(|d| d.value == gone), "the case is not the one meant");
+        if waits { consumers.push(super::log_group_events(Arc::clone(&a.task_ctx), stream, "g".into())); }
+        // The gate closes once, with the second case: the first has nobody to end.
+        if waits { a.task_ctx.soft_state_gate.close(); }
+        super::leave_log_groups(&a.task_ctx).await;
+        assert!(stands(&slot).is_none(), "a consumer waits {waits}: LEFT BEHIND");
+    }
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// **A consumer counts from its start**, before its task has had a turn, so that a shutdown right after it waits for it too. Seen failing
+/// first: on this one thread the task has no turn before the count is read.
+#[tokio::test(flavor = "current_thread")]
+async fn a_consumer_counts_before_its_tasks_first_turn() {
+    let (a, b) = crate::test_util::linked_pair(|_| {}).await;
+    let _stream = super::log_group_events(Arc::clone(&a.task_ctx), "first.s".into(), "g".into());
+    assert!(a.task_ctx.soft_state_gate.has_claims(), "a shutdown now would pass it by");
     a.shutdown().await;
     b.shutdown().await;
 }

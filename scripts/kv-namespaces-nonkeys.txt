@@ -25,6 +25,7 @@ ae/tally-heartbeat    # agent/fleet_history.rs GRACE_STREAM / TICK_STREAM: the t
 rights/journal        # control/ledger.rs STREAM: the rights ledger journal's seam stream (node-local, never gossiped)
 knowledge/records     # knowledge/durable.rs RECORDS_STREAM: the durable record journal's seam stream (node-local)
 knowledge/heads       # knowledge/durable.rs HEADS_STREAM: the head-checkpoint journal's seam stream (node-local)
+knowledge/own-heads   # agent/own_heads.rs STREAM: the journal of the heads this node signed, its seam stream (node-local)
 
 # ── consensus slot names (the key is consensus/{committed,ballot,decided,lease}/{slot}, which has rows)
 consistent/           # consensus_handle.rs + http/overlay.rs: the overlay-consistent KV write's slot
@@ -90,7 +91,6 @@ mycelium-ts/README.md               # adapter_contract.rs: the SDK README's limi
 langgraph-checkpoint-mycelium/README.md  # adapter_contract.rs: the checkpointer README's limits section
 strands-session-mycelium/README.md  # adapter_contract.rs: the Strands store README's limits section
 docs/features/adapter-contract.md   # adapter_contract.rs: the doors' limits section on the feature page
-shown/1                             # grant_decision.rs: Shown::MARKER, the block marker inside a signed grant decision (I7-S), not a key
 control/                            # writer.rs hook_key: the test-hook key of a peer's control lane (B1), `control/{peer}`, not a key
 
 # ── names of signature domains (mycelium-core/src/sig.rs, docs/reference/signatures.md — inside signed bytes, not keys)
@@ -103,3 +103,6 @@ catalogue/withdrawal  # sig.rs RESERVED_DOMAIN_NAMES: a domain name set aside
 operator/setting      # sig.rs RESERVED_DOMAIN_NAMES: a domain name set aside
 app/{}                # sig.rs AppName::domain: the domain name of an application's own records
 mycelium.client/1     # tls.rs CLIENT_FILE_SCHEMA: the schema of the public file beside a client's key
+shutdown/begin        # sim_seam.rs: the place of a shutdown in a recording, not a key
+shutdown/given-back   # sim_seam.rs: the place of a shutdown in a recording, not a key
+shutdown/stop         # sim_seam.rs: the place of a shutdown in a recording, not a key

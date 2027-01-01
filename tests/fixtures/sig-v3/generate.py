@@ -211,7 +211,7 @@ CALLER = {
     # What travels beside the statement: any JSON here, for its layout is its own record's.
     'm': {'grant': {'mandate': {'term': 'r1'}, 'signature': 'c2ln'}, 'possession': 'cHJvb2Y='},
     'cm': {'term': 'c113718690000000001'},
-    'cs': {'k': 'a2V5', 'sig': 'c2ln'},
+    'cs': {'f': FLEET_ID.hex(), 'k': 'a2V5', 'sig': 'c2ln'},
     'cn': {'t': 1735214400000, 'i': '00000000000000ff', 'c': 7},
     'ot': 'eyJhbGciOiJSUzI1NiJ9.e30.c2ln',
 }
@@ -269,12 +269,117 @@ def mandate_checkpoint(c: dict) -> bytes:
             + struct.pack('<QQI', c['seq'], c['issued_at_ms'], len(c['revoked'])) + b''.join(map(text, c['revoked'])))
 
 
+# A knowledge record, as `KnowledgeRecord` reads in JSON. Its id is the digest of its payload, which names no id.
+KINDS = {'Claim': 'claim', 'Observation': 'observation', 'Assessment': 'assessment', 'AcceptanceDecision': 'acceptance'}
+LINKS = ['Supports', 'Challenges', 'DerivedFrom', 'Supersedes', 'Retracts', 'Adopts']
+
+
+def knowledge_record(r: dict) -> bytes:
+    return (text(f"mycelium.knowledge/{KINDS[r['kind']]}/1") + text(r['issuer']) + struct.pack('<Q', r['at_ms']) + text(r['subject'])
+            + struct.pack('<I', len(r['body'])) + bytes(r['body']) + struct.pack('<I', len(r['links']))
+            + b''.join(bytes([LINKS.index(l['kind']) + 1]) + text(l['target']['issuer']) + bytes(l['target']['digest']) for l in r['links']))
+
+
+def record_of(issuer: str, kind: str, at_ms: int, subject: str, body: str, links: list[dict]) -> dict:
+    r = {'issuer': issuer, 'kind': kind, 'at_ms': at_ms, 'subject': subject, 'body': list(body.encode()), 'links': links}
+    return {'id': {'issuer': issuer, 'digest': list(hashlib.sha256(knowledge_record(r)).digest())}, **r}
+
+
+def records_of(issuer: str) -> list[dict]:
+    about = {'issuer': 'node:10.0.0.3:7946', 'digest': list(range(32))}
+    first = record_of(issuer, 'Assessment', 1735214400123, 'release/forecast/2', 'sound', [{'kind': 'Supports', 'target': about}])
+    return [first, record_of(issuer, 'Claim', 1735218000000, 'release/forecast/2', '', [
+        {'kind': 'Retracts', 'target': first['id']}, {'kind': 'DerivedFrom', 'target': about}])]
+
+
+# The head of a stream. Its digest, which the next head names as `prev`, is over its payload.
+def knowledge_head(h: dict) -> bytes:
+    prev = b'\0' if h['prev'] is None else b'\1' + bytes(h['prev'])
+    return (text('mycelium.knowledge/head/1') + text(h['issuer']) + text(h['stream']) + struct.pack('<Q', h['seq']) + prev
+            + text(h['record']['issuer']) + bytes(h['record']['digest']))
+
+
+def heads_of(issuer: str) -> list[dict]:
+    first, second = [r['id'] for r in records_of(issuer)]
+    genesis = {'issuer': issuer, 'stream': 'releases', 'record': first, 'seq': 1, 'prev': None}
+    return [genesis, {**genesis, 'record': second, 'seq': 2, 'prev': list(hashlib.sha256(knowledge_head(genesis)).digest())}]
+
+
+# An operator's statement of who is one cohort. The members are in the order of their bytes, each once.
+COHORT = {'operator': 'operator:acme', 'cohort': 'depot', 'seq': 3, 'members': ['node:10.0.0.3:7946', 'token:fleet/forecaster'],
+          'valid_from_ms': 1735214400123, 'valid_until_ms': 1735218000000}
+
+
+def knowledge_cohort(c: dict) -> bytes:
+    return (text('mycelium.knowledge/cohort/1') + text(c['operator']) + text(c['cohort'])
+            + struct.pack('<QQQI', c['seq'], c['valid_from_ms'], c['valid_until_ms'], len(c['members'])) + b''.join(map(text, c['members'])))
+
+
+# What a holder of rights says it holds. Lengths take eight bytes here.
+RIGHTS = {'holder': 'node:10.0.0.3:7946', 'seq': 7, 'totals': [['gpu-slots', 4], ['installs', 2]]}
+
+
+def rights_head(h: dict) -> bytes:
+    long = lambda value: struct.pack('<Q', len(value.encode())) + value.encode()
+    return (long(h['holder']) + struct.pack('<QQ', h['seq'], len(h['totals']))
+            + b''.join(long(resource) + struct.pack('<Q', units) for resource, units in h['totals']))
+
+def lp(value: bytes) -> bytes:
+    return struct.pack('<I', len(value)) + value
+
+
+# A client's own signature on one call: who calls, what, on which arguments, when, and which of this client's calls it is.
+CLIENT_CALL = {'principal': 'token:fleet/forecaster', 'operation': 'tools/call', 'resource': 'tool:weather.forecast',
+               'arguments_canonical': '{"city":"Lyon","days":3}', 'issued_at_ms': 1767225600000, 'instance_hex': '0123456789abcdef', 'counter': 5}
+
+
+def client_call(c: dict) -> bytes:
+    return (text(c['principal']) + text(c['operation']) + text(c['resource']) + hashlib.sha256(c['arguments_canonical'].encode()).digest()
+            + struct.pack('<QQQ', c['issued_at_ms'], int(c['instance_hex'], 16), c['counter']))
+
+
+# A holder's proof that a grant is its own, for one request.
+POSSESSION = {'grant': GRANT, 'request_hex': b'one call'.hex()}
+
+
+def possession(p: dict) -> bytes:
+    return hashlib.sha256(mandate_grant(p['grant'])).digest() + lp(bytes.fromhex(p['request_hex']))
+
+
+# A supervisor's answer to a grant request; `shown` is what it read of the request.
+SHOWN = {'tool': 'weather.forecast', 'resource': 'tool:weather.forecast@10.0.0.1:7946', 'arguments_digest': 'c74a2b58148ec8b6',
+         'request_expires_at_ms': 1735214460123}
+DECISION = {'decider': 'token:fleet/treasurer', 'node': '10.0.0.1:7946', 'agent': 'token:fleet/forecaster', 'request': 'r1', 'decision': 'issue',
+            'ttl_secs': 600, 'reason': None, 'issued_at_ms': 1735214400123, 'grade': 'service', 'shown': SHOWN}
+
+
+def decision(d: dict) -> bytes:
+    ttl, shown = '' if d['ttl_secs'] is None else str(d['ttl_secs']), d['shown']
+    out = b''.join(map(text, (d['decider'], d['node'], d['agent'], d['request'], d['decision'], ttl, d['reason'] or '')))
+    out += struct.pack('<Q', d['issued_at_ms']) + bytes([d['grade'] is not None]) + text(d['grade'] or '') + bytes([shown is not None])
+    if shown:
+        out += b''.join(text(shown[k]) for k in ('tool', 'resource', 'arguments_digest')) + struct.pack('<Q', shown['request_expires_at_ms'])
+    return out
+
+
+CONSENT = {**DECISION, 'decider': 'consent:fleet/richard', 'grade': 'tty'}
+
 # The domains whose vectors hold a payload of the record's own layout, with what it states: the others' payloads are any bytes.
 STATED = {
     'call/envelope': (caller_envelope, [CALLER, {**CALLER, 'scopes': [], 'resource': None, 'm': None, 'cm': None, 'cs': None, 'cn': None, 'ot': None}]),
     'call/window': (call_window, [CALL_WINDOW, {**CALL_WINDOW, 'term': 'c7', 'valid_until_ms': 0}]),
     'mandate/grant': (mandate_grant, [GRANT, {**GRANT, 'holder': 'node:10.0.0.3:7946', 'scope': 'call:c7', 'term': 'c7', 'operations': []}]),
     'mandate/checkpoint': (mandate_checkpoint, [CHECKPOINT, {**CHECKPOINT, 'seq': 2, 'revoked': ['r1', 'r2']}]),
+    'knowledge/member-record': (knowledge_record, records_of('node:10.0.0.1:7946')),
+    'knowledge/member-head': (knowledge_head, heads_of('node:10.0.0.1:7946')),
+    'knowledge/external-record': (knowledge_record, records_of('auditor:acme')),
+    'knowledge/external-head': (knowledge_head, heads_of('auditor:acme')),
+    'knowledge/cohort': (knowledge_cohort, [COHORT, {**COHORT, 'seq': 4, 'members': []}]),
+    'rights/head': (rights_head, [RIGHTS, {**RIGHTS, 'totals': []}]),
+    'mandate/possession': (possession, [POSSESSION, {**POSSESSION, 'request_hex': ''}]),
+    'call/client': (client_call, [CLIENT_CALL, {**CLIENT_CALL, 'operation': 'skill.invoke', 'resource': 'skill:weather/r\u00e9sum\u00e9', 'arguments_canonical': '{}', 'counter': 6}]),
+    'grant/decision-service': (decision, [DECISION, {**DECISION, 'decision': 'revoke', 'ttl_secs': None, 'reason': 'season over', 'grade': None, 'shown': None}]),
+    'grant/decision-consent': (decision, [CONSENT, {**CONSENT, 'decision': 'refuse', 'ttl_secs': None, 'reason': 'not today'}]),
     'grant/use': (grant_use, [GRANT_USE, {**GRANT_USE, 'kind': 'release', 'door': 'provider'}]),
 }
 

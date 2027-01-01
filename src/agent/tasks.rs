@@ -790,6 +790,8 @@ pub(super) async fn run_gossip_shard(
                 }
                 settle!(data, sender_hash, hint, since, until);
             }
+            // After what is queued, which a stopping shard still hands on, and before the parked frames' waits.
+            _ = shutdown_rx.wait_for(|v| *v) => break,
             // Parked frames wait for the forwarding set to change…
             changed = peer_list_rx.changed(), if peer_list_open && parked.first_left_ms().is_some() => match changed {
                 Ok(()) => take_peer_list!(),
@@ -803,7 +805,6 @@ pub(super) async fn run_gossip_shard(
                     if let ForwardHint::Individual(target) = &f.hint { note_individual(IndividualDoor::NoRoute, target); }
                 }
             }
-            _ = shutdown_rx.wait_for(|v| *v) => break,
         }
     }
     for f in parked.take_all().iter().chain(&again) {
@@ -1085,10 +1086,11 @@ pub(super) async fn run_health_monitor(ctx: HealthMonitorContext) {
     let max_jitter = if health_check_max_jitter > 0 { health_check_max_jitter } else { interval_secs * 500 };
     let jitter_ms = mycelium_core::sim_seam::rng_u64_below(JITTER_STREAM, max_jitter.max(1));
     tokio::select! {
+        biased;
+        _ = shutdown_rx.wait_for(|v| *v) => return,
         // Through the timer seam (#887): the monitor's first sends and reads follow this wait, so where it ends among
         // the node's other waits is recorded, and a replay takes the same turn.
         _ = mycelium_core::sim_seam::sleep_ms("health/jitter", jitter_ms) => {}
-        _ = shutdown_rx.wait_for(|v| *v) => return,
     }
 
     // Startup anti-entropy pull from the bootstrap peers. Skipped under SWIM: it would
@@ -1189,7 +1191,9 @@ pub(super) async fn run_health_monitor(ctx: HealthMonitorContext) {
             );
             tracing::info!(secs = current_health_secs, "M10: health-check interval retuned live");
         }
-        tokio::select! { biased;
+        tokio::select! {
+            biased;
+            _ = shutdown_rx.wait_for(|v| *v) => break,
             _ = ticker.tick() => {
                 let mut current_peer_set: AHashSet<NodeId> = AHashSet::new();
                 let mut known: Vec<NodeId> = Vec::new();
@@ -1579,7 +1583,6 @@ pub(super) async fn run_health_monitor(ctx: HealthMonitorContext) {
                     }
                 }
             }
-            _ = shutdown_rx.wait_for(|v| *v) => break,
         }
     }
 
@@ -1660,7 +1663,9 @@ pub(super) async fn run_gc_task(ctx: GcContext) {
     );
 
     loop {
-        tokio::select! { biased;
+        tokio::select! {
+            biased;
+            _ = shutdown_rx.wait_for(|v| *v) => break,
             _ = ticker.tick() => {
                 let wall_ts = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
@@ -1788,7 +1793,6 @@ pub(super) async fn run_gc_task(ctx: GcContext) {
                     crate::signal::reconcile_boundary_from_store(store, &mut bnd, &node_id_str);
                 }
             }
-            _ = shutdown_rx.wait_for(|v| *v) => break,
         }
     }
 

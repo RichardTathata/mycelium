@@ -281,6 +281,7 @@ impl RevocationView {
         match signed.authenticity(fleet, members, external) {
             Authenticity::Current { .. } => {}
             Authenticity::Revoked { .. } => return CheckpointOffer::Unverifiable(UnverifiableReason::BadSignature),
+            Authenticity::Retired { until_ms, .. } => return CheckpointOffer::Unverifiable(UnverifiableReason::AfterKeyEnded { until_ms }),
             Authenticity::Unverifiable(r) => return CheckpointOffer::Unverifiable(r),
         }
         let key = (c.authority.clone(), c.scope.clone());

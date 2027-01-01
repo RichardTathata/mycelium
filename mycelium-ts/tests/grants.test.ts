@@ -107,14 +107,14 @@ test("a bad decision is refused before it is sent, and the gateway's refusal sur
 test("a signed decision and revocation carry the signer's signature, addressed to the node", async () => {
   // Identity-and-lifecycle I3: with a signer, the body carries `signed` over exactly this decision, addressed to the
   // node `GET /health` names (read once), so a bearer holding only `grant:relay` can carry it.
-  const { ClientSigner, grantDecisionMessage } = await import("../src/client_sig");
+  const { ClientSigner, grantDecisionPayload, signedBytes } = await import("../src/client_sig");
   const { createPublicKey, verify } = await import("node:crypto");
-  const signer = new ClientSigner(new Uint8Array(32).fill(7), "token:fleet/treasurer");
+  const signer = new ClientSigner(new Uint8Array(32).fill(7), "token:fleet/treasurer", "ab".repeat(32));
   const agent = new MyceliumAgent("127.0.0.1", 8300, 5, { token: "relay" });
   await agent.grantDecide(row("r1", "token:fleet/forecaster"), "issue", { ttlSecs: 120, signer });
   await agent.grantRevoke("token:fleet/forecaster", "r1", { reason: "season over", signer });
   expect(calls.filter((c) => c.method === "GET").map((c) => c.url.split("8300")[1])).toEqual(["/health"]);
-  type Body = { shown?: unknown; signed: { decider: string; node: string; agent: string; request: string; t: number; k: string; sig: string; grade?: string; shown?: typeof SHOWN } };
+  type Body = { shown?: unknown; signed: { f: string; decider: string; node: string; agent: string; request: string; t: number; k: string; sig: string; grade?: string; shown?: typeof SHOWN } };
   const posts = calls.filter((c) => c.method === "POST").map((c) => c.body as Body);
   // I7-S: the issue names the record's block inside the signature, under `service`, and nothing beside it; the
   // revocation names none.
@@ -124,8 +124,10 @@ test("a signed decision and revocation carry the signer's signature, addressed t
   posts.forEach(({ signed: s }, i) => {
     const [decision, ttl, reason, grade, shown] = expected[i];
     expect([s.decider, s.node, s.agent, s.request]).toEqual(["token:fleet/treasurer", "127.0.0.1:7946", "token:fleet/forecaster", "r1"]);
-    const msg = grantDecisionMessage(s.decider, s.node, s.agent, s.request, decision, ttl, reason, BigInt(s.t), grade, shown);
+    const msg = grantDecisionPayload(s.decider, s.node, s.agent, s.request, decision, ttl, reason, BigInt(s.t), grade, shown);
     const key = createPublicKey({ key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), Buffer.from(s.k, "base64")]), format: "der", type: "spki" });
-    expect(verify(null, msg, key, Buffer.from(s.sig, "base64"))).toBe(true);
+    expect(s.f).toBe("ab".repeat(32));
+    const signed = signedBytes("grant/decision-service", s.f, Buffer.from(s.k, "base64"), msg);
+    expect(verify(null, signed, key, Buffer.from(s.sig, "base64").subarray(9))).toBe(true);
   });
 });

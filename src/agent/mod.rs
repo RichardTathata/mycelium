@@ -117,6 +117,9 @@ pub mod door;
 pub(crate) mod journal;
 #[cfg(all(feature = "gateway", feature = "tls"))]
 pub(crate) mod evidence_journal;
+/// How many refusals of one presenter are recorded, and who the others were of (#1079).
+#[cfg(all(feature = "gateway", feature = "tls"))]
+pub(crate) mod refusal_rate;
 /// The by-hash index of decision records the gateway's record route reads (adopter-surface Y4).
 #[cfg(feature = "compliance")]
 pub(crate) mod record_index;
@@ -260,6 +263,8 @@ mod ca_commit_tests;
 mod start_refusal_tests;
 #[cfg(feature = "compliance")]
 mod knowledge_keys;
+#[cfg(feature = "compliance")]
+mod own_heads;
 /// Closure plan C5: applying member removals at the agent.
 #[cfg(feature = "tls")]
 mod membership_ops;
@@ -1433,10 +1438,6 @@ pub(crate) struct TaskCtx {
     /// [`HistoryScope::FleetTally`] rule, stopped at shutdown.
     #[cfg(all(feature = "gateway", feature = "tls"))]
     pub(crate) ae_tally_heartbeat: std::sync::atomic::AtomicBool,
-    /// The heartbeat's stop (#913): shutdown records its ask as the stop point; the heartbeat takes no wait after the
-    /// ask, and says when it has decided.
-    #[cfg(all(feature = "gateway", feature = "tls"))]
-    pub(crate) ae_tally_heartbeat_stop: fleet_history::HeartbeatStop,
     /// Orders this node's tally writes (row K2, #642's review N7): a permit's read-modify-write and an aged entry's
     /// read-then-delete. A leaf: nothing is taken under it but the KV store's own apply (lock-order row 67).
     #[cfg(all(feature = "gateway", feature = "tls"))]
@@ -1543,6 +1544,9 @@ pub(crate) struct TaskCtx {
     /// Grant decisions refused on authority grounds before the evaluator ran, by code (#911): each also recorded.
     #[cfg(all(feature = "gateway", feature = "tls"))]
     pub(crate) grant_decision_refusals: grant_decision::DecisionRefusals,
+    /// How many refusals of each presenter are recorded, and the count of those left out (#1079).
+    #[cfg(all(feature = "gateway", feature = "tls"))]
+    pub(crate) refusal_rate: refusal_rate::RefusalRate,
     /// The agent's grant requests refused before they were written, by code (#1089).
     #[cfg(all(feature = "gateway", feature = "tls"))]
     pub(crate) grant_request_refusals: state_machine::GrantRequestRefusals,
@@ -1773,6 +1777,9 @@ pub struct GossipAgent {
     /// Infrastructure bundle shared with `ConsensusEngine` and long-lived task helpers.
     /// Access fields via `self.task_ctx.x`.
     pub(super) task_ctx: Arc<TaskCtx>,
+    /// The newest head this node signed on each of its knowledge streams.
+    #[cfg(feature = "compliance")]
+    own_heads: own_heads::OwnHeads,
     /// Application-supplied axum routes merged into the embedded gateway at [`start`](Self::start) time:
     /// the declared routers and the `with_http_routes` ones (SR1). Taken once by the HTTP server task;
     /// subsequent calls to `with_http_routes` / `with_declared_routes` are no-ops after start.
@@ -2241,8 +2248,6 @@ impl GossipAgent {
             #[cfg(all(feature = "gateway", feature = "tls"))]
             ae_tally_heartbeat: std::sync::atomic::AtomicBool::new(false),
             #[cfg(all(feature = "gateway", feature = "tls"))]
-            ae_tally_heartbeat_stop: fleet_history::HeartbeatStop::default(),
-            #[cfg(all(feature = "gateway", feature = "tls"))]
             ae_tally_lock: std::sync::Mutex::new(()),
             #[cfg(all(feature = "gateway", feature = "tls"))]
             execution_authority: std::sync::OnceLock::new(),
@@ -2294,6 +2299,8 @@ impl GossipAgent {
             grant_issued_refused: Default::default(),
             #[cfg(all(feature = "gateway", feature = "tls"))]
             grant_decision_refusals: Default::default(),
+            #[cfg(all(feature = "gateway", feature = "tls"))]
+            refusal_rate: Default::default(),
             #[cfg(all(feature = "gateway", feature = "tls"))]
             grant_request_refusals: Default::default(),
             #[cfg(feature = "compliance")]
@@ -2369,6 +2376,8 @@ impl GossipAgent {
             gc_alive: Arc::new(AtomicBool::new(false)),
             kv_state,
             task_ctx,
+            #[cfg(feature = "compliance")]
+            own_heads: Default::default(),
             #[cfg(feature = "gateway")]
             extra_routes: std::sync::Mutex::new(None),
             data_at_rest_cipher: std::sync::OnceLock::new(),
@@ -2542,6 +2551,14 @@ impl GossipAgent {
         }
     }
 
+    /// **Whose refusals this node answered and did not record**, and how many, since it started: the most first (#1079). The evidence
+    /// journal and the audit chain hold nothing of them but a line in the presenter's next record. Kept for a day after a
+    /// presenter's last one.
+    #[cfg(all(feature = "gateway", feature = "tls"))]
+    pub fn evidence_refusals_not_recorded(&self) -> Vec<refusal_rate::RefusalsNotRecorded> {
+        self.task_ctx.refusal_rate.left_out()
+    }
+
     /// Attach the node-local evidence journal decisions are recorded in (AE0 §5).
     ///
     /// **Evidence never gossips.** The journal is a local append-only file; what reaches the
@@ -2618,15 +2635,15 @@ impl GossipAgent {
         }
     }
 
-    /// Offer a signed cohort declaration to the provider's budget view. `None` if no budget is
-    /// attached.
+    /// Offer a signed cohort declaration to the provider's budget view. It must have been signed for this node's fleet
+    /// ([`fleet_id`](Self::fleet_id)). `None` if no budget is attached.
     #[cfg(all(feature = "gateway", feature = "tls"))]
     pub fn offer_cohort_declaration(
         &self,
         signed: &crate::knowledge::cohort::SignedCohortDeclaration,
     ) -> Option<crate::knowledge::cohort::CohortOffer> {
         let b = self.task_ctx.cohort_budget.get()?;
-        Some(b.offer(signed, &gateway_member_keys(&self.task_ctx)))
+        Some(b.offer(signed, fleet_of(&self.task_ctx), &gateway_member_keys(&self.task_ctx)))
     }
 
     /// Protected calls this provider refused for want of room in a cohort budget, since the budget
@@ -2656,6 +2673,7 @@ impl GossipAgent {
                 loop {
                     let interval = sweeper.sweep_interval_ms();
                     tokio::select! {
+                        biased;
                         _ = capability_ops::await_shutdown(&mut shutdown) => break,
                         _ = mycelium_core::sim_seam::sleep_ms("authority/sweep", interval) => {}
                     }
@@ -3150,11 +3168,10 @@ impl GossipAgent {
     ///
     /// **The caller owns the message's domain.** This signs `msg` as given, so a caller **must**
     /// pass a message that says what it is — a domain prefix of its own, or a self-describing
-    /// document — never bare caller-shaped bytes. The identity proof (`mycelium.identity/proof/1 ‖ …`),
-    /// the consensus payload (`mycelium.consensus/msg/1 ‖ …`) and a mandate possession
-    /// (`mycelium.mandate/possession/1 ‖ …`) are verified over tagged messages, so a signature made
-    /// here cannot be mistaken for one of those unless `msg` begins with that exact tag, which no
-    /// caller should produce. KV `SignedData` is tagged too (`mycelium.kv/update/1`, post-360 row F;
+    /// document — never bare caller-shaped bytes. The identity proof (`mycelium.identity/proof/1 ‖ …`) is verified over
+    /// a tagged message, so a signature made here cannot be mistaken for one unless `msg` begins with that exact tag, which no
+    /// caller should produce. A consensus message, a proof of possession and every other record of the signing envelope are out of
+    /// its reach altogether (below). KV `SignedData` is tagged too (`mycelium.kv/update/1`, post-360 row F;
     /// the bare form accepted for one release). Role claims, audit records and revocation events are still verified
     /// over untagged canonical bytes (`docs/operations/what-is-proven.md`), so a message that could
     /// parse as one of those is the caller's to avoid.
@@ -3192,6 +3209,16 @@ impl GossipAgent {
     pub fn sign_origin(&self, domain: &crate::sig::Domain<crate::sig::Origin>, payload: &[u8]) -> Option<crate::sig::Signature> {
         let tls = self.task_ctx.tls.get()?;
         crate::sig::sign(domain, crate::sig::OriginFleet(tls.fleet()), &crate::sig::SecretKey::ed25519(&tls.signing_key()), payload).ok()
+    }
+
+    /// Prove that this node holds `grant`, for one request: what it presents beside a grant made to it
+    /// ([`PresentedMandate`](crate::PresentedMandate)), signed `mandate/possession` with its identity key for its own fleet.
+    /// `request` is [`possession_request`](crate::possession_request)`(operation, resource, arguments_digest)`. `None`
+    /// without a `tls` identity.
+    #[cfg(feature = "tls")]
+    pub fn prove_possession(&self, grant: &crate::mandate::Mandate, request: &[u8]) -> Option<crate::sig::Signature> {
+        let tls = self.task_ctx.tls.get()?;
+        crate::mandate::grant::prove_possession(grant, request, &crate::sig::SecretKey::ed25519(&tls.signing_key()), tls.fleet()).ok()
     }
 
     /// The id of the fleet this node is of, from its CA certificate; `None` without a `tls` identity (before `start()`, and

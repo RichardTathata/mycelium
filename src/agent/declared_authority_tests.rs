@@ -679,7 +679,6 @@ async fn door_answers(tag: &str, unit: Option<&str>, call: MemberCall, make: imp
         MemberCall::Direct(_) => a.service().rpc_call(id.clone(), kind.clone(), payload, within).await,
         MemberCall::Mandated(_, scope) => {
             use crate::agent::gateway_authority::{arguments_digest, possession_request, PresentedMandate};
-            use crate::mandate::grant::possession_message;
             use crate::mandate::{Mandate, PrincipalId, TermId};
             let (ns, name) = crate::hosted_capability_of(&kind).expect("a hosted capability's kind");
             let (operation, key) = crate::hosted_capability_call(ns, name);
@@ -697,10 +696,10 @@ async fn door_answers(tag: &str, unit: Option<&str>, call: MemberCall, make: imp
             let resource = format!("{key}@{id}");
             let arguments: serde_json::Value = serde_json::from_slice(&payload).unwrap();
             let node_key = a.task_ctx.tls.get().expect("the node has its identity key").signing_key();
-            let proof = mycelium_core::tls::sign_bytes(&node_key, &possession_message(&m, &possession_request(operation, &resource, &arguments_digest(&arguments))));
+            let proof = crate::mandate::test_sign::possession(&node_key, &m, &possession_request(operation, &resource, &arguments_digest(&arguments)), a.fleet_id().unwrap());
             let operator = ed25519_dalek::SigningKey::from_bytes(&[60u8; 32]);
             let grant = crate::mandate::test_sign::grant(&operator, m, a.fleet_id().unwrap());
-            let presented = serde_json::to_value(PresentedMandate { grant, possession: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, proof) }).unwrap();
+            let presented = serde_json::to_value(PresentedMandate::new(grant, &proof)).unwrap();
             a.service().rpc_call_with_mandate(id.clone(), kind.clone(), payload, &presented, &resource, within).await
         }
         MemberCall::Skill(ns, name) => {
@@ -1101,6 +1100,8 @@ fn warnings_during(f: impl FnOnce()) -> Vec<String> {
         fn exit(&self, _: &tracing::span::Id) {}
     }
     let seen = Arc::new(Mutex::new(Vec::new()));
+    // Never the default: with one subscriber alone another test's thread can switch a log line off for all (test_util's `Warnings`).
+    let _second = tracing::Dispatch::new(Capture(Arc::default()));
     tracing::subscriber::with_default(Capture(Arc::clone(&seen)), f);
     let out = seen.lock().unwrap().clone();
     #[allow(clippy::let_and_return)] // the guard must drop before `seen` does

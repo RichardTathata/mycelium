@@ -14,14 +14,13 @@
 //! F9, 2026-09-26). It now runs in `ci.yml` beside `ae_external_adapter`.
 #![cfg(all(feature = "gateway", feature = "tls"))]
 
-use base64::Engine;
 use ed25519_dalek::SigningKey;
 use mycelium::knowledge::issuer::{MemberKeys, TrustedExternalIssuers};
 use mycelium::knowledge::IssuerId;
 use mycelium::mandate::authority::{
     ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint, SignedRevocationCheckpoint,
 };
-use mycelium::mandate::grant::{possession_message, EntitlementTable, GrantVerifier, SignedMandateGrant};
+use mycelium::mandate::grant::{prove_possession, EntitlementTable, GrantVerifier, SignedMandateGrant};
 use mycelium::mandate::{Mandate, PrincipalId, ResourceAuthority, TermId};
 use mycelium::sig::{FleetId, SecretKey};
 use mycelium::{
@@ -87,8 +86,8 @@ async fn an_operator_can_build_attach_and_use_an_execution_authority() {
     };
     let grant = SignedMandateGrant::sign(mandate, &signer, fleet).unwrap();
     let digest = [5u8; 32];
-    let proof = sign(&holder_key, &possession_message(&grant.mandate, &possession_request(op, res, &digest)));
-    let presented = PresentedMandate { grant, possession: base64::engine::general_purpose::STANDARD.encode(proof) };
+    let proof = prove_possession(&grant.mandate, &possession_request(op, res, &digest), &SecretKey::ed25519(&holder_key), fleet).unwrap();
+    let presented = PresentedMandate::new(grant, &proof);
 
     let a = authority.assess(CALLER, op, res, &digest, Some(&presented), t + 2_000, Some(fleet), &no_members);
     assert_eq!(a.binding.map(|b| b.state), Some(MandateState::Established));
@@ -96,9 +95,4 @@ async fn an_operator_can_build_attach_and_use_an_execution_authority() {
 
 fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64
-}
-
-fn sign(key: &SigningKey, msg: &[u8]) -> Vec<u8> {
-    use ed25519_dalek::Signer;
-    key.sign(msg).to_bytes().to_vec()
 }
