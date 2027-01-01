@@ -121,8 +121,7 @@ vocabulary for example diagrams (§2.3, colour):
 The chrome never reads them: no header, link, button, rule or admonition takes a diagram colour. A diagram may use the
 chrome's neutrals for its ground, its edges and its labels, including `muted` for labels. The gateway is told apart
 from other nodes by its glyph, never by colour alone, so a `muted` label beside a gateway-grey node is not read as a
-gateway. `docs/wiki/dev/examples-layer-matrix.html` still draws audit in red; the audit-colour change moves it to
-these values.
+gateway. The live dashboards' concept tags and `docs/wiki/dev/examples-layer-matrix.html` use the same audit values.
 
 ## The mark
 
