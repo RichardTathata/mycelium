@@ -228,6 +228,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   build. 64 KiB in about 30 µs for 185–204, `arguments_digest` of 1 KB in 3.3–3.7 for 5.7–6.4 (Apple M2 Max, release build). No digest
   changes: each one written, signed or sent is pinned by a value taken before, but for the id of a grant's use, which holds a clock, and the
   configuration's digest. The wasm host still compiles 0.10 beside it, for `cranelift-codegen`.
+- **Breaking: a certificate lasts a year** (2027-01-01, `docs/guide/deprecations.md` §304): a node's, a service's and a consent key's, and never longer than the
+  fleet's CA, which lasts ten. Renew them once a year with `mycelium tls renew`; no key changes and no node restarts. A node does not start under a certificate
+  that has ended, and says whether to look at the clock or to renew. What a member signed before its certificate ended goes on counting.
 - **Breaking: a capability name that ends in `.store` is reserved** (`deprecations.md` §293, #1176) for the state of a companion's
   store: every door that advertises for a client refuses it, and no catalogue line may provide it.
 - **Breaking: knowledge records, stream heads, cohort declarations and rights heads are signed in the signing envelope**

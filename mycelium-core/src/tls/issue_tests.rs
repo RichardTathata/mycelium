@@ -394,3 +394,118 @@ fn an_ended_certificate_is_refused_by_that_name() {
     assert_eq!(count(), 1, "another CA's was counted as ended");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// **A certificate lasts 365 days and never outlives its CA, which lasts ten years**: a node's, a service's and a consent key's, issued or renewed.
+/// In a CA's last year each ends with it, and after that nothing is certified.
+///
+/// Seen failing first: each ended in 2099, the CA with them.
+#[test]
+fn a_certificate_lasts_a_year_and_ends_with_its_ca_at_the_latest() {
+    let dir = fresh("year");
+    let ca = dir.join("ca");
+    let now = wall_now_ms();
+    mint_ca(&ca).unwrap();
+    let read = |p: &Path| std::fs::read_to_string(p).unwrap();
+    let ends = |pem: &str| cert_not_after_ms(&der_in(pem)).unwrap();
+    let ca_ends = ends(&read(&ca.join("ca-cert.pem")));
+    assert!((CA_LIFETIME_MS - 1_000..CA_LIFETIME_MS + 60_000).contains(&(ca_ends - now)), "{}", utc(ca_ends));
+    let p256 = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap().public_key_pem();
+    let all = |at: &str| {
+        let out = dir.join(at);
+        [
+            issue_node_cert(&ca, &NodeId::new("127.0.0.1", 9000 + at.len() as u16).unwrap(), &out).map(|(cert, _)| cert),
+            issue_client_cert(&ca, "fleet", at, &out).map(|(cert, _)| cert),
+            issue_consent_cert(&ca, "fleet", at, &p256, ConsentGrade::ALL[1], &out),
+        ]
+        .map(|made| made.map(|p| read(&p)).map_err(|e| e.to_string()))
+    };
+    let first = all("a").map(Result::unwrap);
+    for pem in &first {
+        assert!((CERT_LIFETIME_MS - 1_000..CERT_LIFETIME_MS + 60_000).contains(&(ends(pem) - now)), "{}", utc(ends(pem)));
+    }
+    let renew = |pem: &str| renew_certificate(&ca, pem, &|_, _| None).map_err(|e| e.to_string());
+    // A hundred days before the CA's end.
+    step((ca_ends - now - 100 * DAY) as i64);
+    for pem in all("bb").map(Result::unwrap).iter().chain(&first.iter().map(|old| renew(old).unwrap().pem).collect::<Vec<_>>()) {
+        assert_eq!(ends(pem), ca_ends, "with the CA");
+        assert_eq!(renew(pem).unwrap().ends_ms, ca_ends, "and a renewal makes it no longer");
+    }
+    step((ca_ends - now + DAY) as i64);
+    let listed = issue_list::read(&ca).unwrap();
+    for refused in all("ccc").into_iter().chain(first.iter().map(|old| renew(old).map(|r| r.pem))) {
+        let why = refused.expect_err("nothing is certified past the CA's end");
+        assert!(why.contains(&format!("the fleet's CA ended {}", utc(ca_ends))), "{why}");
+    }
+    step(0);
+    assert_eq!(issue_list::read(&ca).unwrap(), listed, "and nothing is listed");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// **A node does not start under a certificate that has ended**, and the refusal says what an operator needs at the first node of a fleet that stood
+/// still for more than a year: when it ended, what this host's clock says, and a renewal that asks nothing of a running node. That renewal is
+/// done here with no node running, and the node starts with the key it had. A clock that is wrong is read from the same words: a year ahead it
+/// reads as ended, and a clock set right again starts the node; years behind, as a certificate not yet valid.
+///
+/// Seen failing first: the node started, and no peer believed it.
+#[test]
+fn a_node_does_not_start_under_a_certificate_that_has_ended() {
+    let dir = fresh("ended");
+    let (ca, own) = (dir.join("ca"), dir.join("own"));
+    mint_ca(&ca).unwrap();
+    let (cert, key) = issue_node_cert(&ca, &id(), &own).unwrap();
+    std::fs::copy(ca.join("ca-cert.pem"), own.join("ca-cert.pem")).unwrap();
+    let cfg = TlsConfig { cert_pem: Some(cert.clone()), key_pem: Some(key), ..over(&own) };
+    start(&cfg).expect("while it is good");
+    step(366 * DAY as i64);
+    let ended = start(&cfg).map(|_| ()).expect_err("it has ended").to_string();
+    let checked = check_identity_files(&cfg, &id()).expect_err("and before anything is opened").to_string();
+    let now = utc(wall_now_ms());
+    for said in ["127_0_0_1_9000.cert.pem", " ended ", "this host's clock says", &now[..13], "If the clock is wrong", "mycelium tls renew --ca-dir", "--without-revocations"] {
+        assert!(ended.contains(said) && checked.contains(said), "{said:?} is not in: {ended}");
+    }
+    // The clock was wrong.
+    step(0);
+    start(&cfg).expect("with the clock set right");
+    step(-3 * 365 * DAY as i64);
+    let early = start(&cfg).map(|_| ()).expect_err("dated ahead").to_string();
+    assert!(early.contains("is dated") && early.contains("this host's clock says"), "{early}");
+    // It was right, and every node of the fleet is down.
+    step(366 * DAY as i64);
+    let made = renew_certificate(&ca, &std::fs::read_to_string(&cert).unwrap(), &|_, _| None).unwrap();
+    std::fs::write(&cert, &made.pem).unwrap();
+    start(&cfg).expect("renewed, with the key it had");
+    // And where the CA has ended as well, a renewal is no way out, and is not offered.
+    step(CA_LIFETIME_MS as i64 + 2 * DAY as i64);
+    let both = start(&cfg).map(|_| ()).expect_err("both have ended").to_string();
+    step(0);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(both.contains("the fleet's CA has ended too") && !both.contains("tls renew"), "{both}");
+}
+
+/// **A node with the CA's key beside it renews its certificate itself**: at a start after the end, for the key it has. And a start with the clock
+/// a year ahead costs nothing once the clock is right: the certificate made then is dated ahead, which no peer believes, so the
+/// next start makes another.
+///
+/// Seen failing first, the second: the certificate dated ahead was kept until its date, for a year.
+#[test]
+fn a_node_beside_its_ca_renews_itself_and_keeps_no_certificate_dated_ahead() {
+    let dir = fresh("beside");
+    let cfg = over(&dir);
+    let of = |tls: &NodeTls| {
+        let record = tls.node_record();
+        let r = NodeRecord::parse(&record).unwrap();
+        (r.pair(), r.first_issued_ms, r.identity.issued_ms.unwrap(), record_ends_ms(&record).unwrap())
+    };
+    let first = of(&start(&cfg).unwrap());
+    step(400 * DAY as i64);
+    let next = of(&start(&cfg).expect("its certificate ended, and it holds the CA's key"));
+    let then = wall_now_ms();
+    step(0);
+    let right = of(&start(&cfg).unwrap());
+    let now = wall_now_ms();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!((&next.0, next.1), (&first.0, first.1), "the same key, first certified when it was");
+    assert!(next.3 > then + 364 * DAY, "{}", utc(next.3));
+    assert!(right.2 <= now && right.3 > now + 364 * DAY, "KEPT: dated {}, at {}", utc(right.2), utc(now));
+    assert_eq!((&right.0, right.1), (&first.0, first.1));
+}

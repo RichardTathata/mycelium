@@ -1228,6 +1228,7 @@ jobs:
           NODE_BIN="$CARGO_TARGET_DIR/debug/two-domains"
           trap 'bash fleet.sh stop || true; for f in data/*.log; do echo "--- $f"; tail -n 30 "$f"; done' EXIT
           bash fleet.sh setup
+          sleep 1; bash fleet.sh renew | tee renew.log; test "$(grep -c ', until ' renew.log)" = 4   # the yearly step; the fleet below runs on what it made
           test -s exchange/foodbank-gw.pin && test -s exchange/kitchen-gw.pin && test -s exchange/kitchen.example.pub
           # No node directory holds a CA key, or another node's key; every key, seed and token file is owner-only.
           for n in foodbank-gw foodbank-1 kitchen-gw kitchen-1; do

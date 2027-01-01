@@ -247,6 +247,7 @@ the notice.
 | 301 | **every user of the tuple space**: its items' ids, its log, its SDK clients; an effect destination keyed on tuple items; whoever resolves `{ns}.primary`; four settings and four counters | 3.0.0 | **finish the work of every space with 2.x before you upgrade**; give `wal_path` a folder; upgrade every node of a space at once, and the clients with them; treat an id as a string ([§301](#301-the-tuple-space-stands-on-the-item-ledger-300-1176-1181)) | **Yes** for Rust and TypeScript; **no** for Python, for JSON clients, which get a 400 that names the new form, and for a 2.x log, which is refused by name |
 | 302 | **every user of the blackboard**: its facts' ids, its log, its SDK clients; whoever uses `BoardStore` or resolves `{ns}.primary`; the counters; code that uses `election`'s `FirstLook`, `RivalWatch`, `ClockWatch`, `settle`, `has_peers` or `first_by_text` | 3.0.0 | **finish the work of every board with 2.x before you upgrade**, or post the facts again; give `wal_path` a folder; upgrade every node of a board at once, and the clients with them; treat an id as a string ([§302](#302-the-blackboard-stands-on-the-item-ledger-300-1176-1181)) | **Yes** for Rust and TypeScript; **no** for Python, for JSON clients, which get a 400 that names the new form, and for a 2.x log, which is refused by name |
 | 303 | **a node started on the data directory of a 2.x node**; a `DataAtRestCipher` that counts its calls; Rust code that calls `persistence::replay` or names `KvSnapshot`; a tool that reads `wal.bin` or `snapshot.bin` | 3.0.0 | start on an empty directory ([§303](#303-the-kvs-log-and-snapshot-carry-checksums-and-2x-files-are-refused-300)) | **Yes** for the two Rust names; **no** for the files |
+| 304 | every fleet with `[tls]`, a year after its certificates were made | 3.0.0 | renew the certificates once a year ([§304](#304-a-certificate-lasts-a-year-300)) | **No** |
 | 305 | **every application with a `Reconciler` or a `SqliteDestination`**, new or from 2.x; a 2.x fleet with schedules, commitments or a tuple space whose work acts outside | 3.0.0 | the checklist before the last 2.x node stops, then import; a new one declares its history once ([§305](#305-an-external-effect-needs-its-history-and-2xs-is-imported-300)) | **Yes** for the error type of `SqliteDestination::open`; **no** for the rest: an open is refused |
 | 307 | who reads `is_node_opaque` or `peer_load`, or sets `count_opaque_as_absent`; who relied on a node's stop to retract a group definition | 3.0.0 | give `max_age` ten seconds or more; drop the group's handle to retract it ([§307](#307-a-full-node-stays-full-at-its-peers-and-a-group-definition-outlives-its-definer-300)) | no |
 | 309 | an application that signs or checks data of its own with `GossipAgent::sign_with_identity`, `verify_signed_by`, `tls::sign_bytes` or `tls::verify_bytes` | 3.0.0 | sign with `GossipAgent::sign_app`, check with `sig::verify_app`, and sign stored data again | the compiler, for the first two; search for the `tls` ones |
@@ -13316,7 +13317,7 @@ takes about 5.5 KB of the catalogue, and 11 KB once accepted, where it took 200 
 - **`GET /gateway/identity/revoked`** also has `fleet_id`, `removed_members`, `listed_at_ms` and `node`, which is the node it was asked
   for, or null for the whole fleet. `mycelium tls renew` takes only a whole list, and says how old it is.
 
-**What to do.** Nothing now: the certificates this release makes end in 2099.
+**What to do.** Plan [the yearly renewal](../operations/cert-rotation.md#once-a-year): a certificate lasts 365 days ([§304](#304-a-certificate-lasts-a-year-300)).
 
 **Who is affected.** A script that expects two or three files in `auto_cert_dir` finds one more.
 
@@ -13593,7 +13594,7 @@ The payloads are what they were, and so are the ids of records and the digests o
 | `SignedRecord { record, signature: Vec<u8> }`, `SignedHead`, `SignedCohortDeclaration` | `signature: mycelium::sig::Signature`; one base64 string in JSON |
 | `sign_knowledge_record(&record)`: `[u8; 64]` | `Signature` |
 | `sign_with_identity(&head.canonical_bytes())` | `sign_knowledge_head(head).await`: `SignedHead`, for this node's own streams |
-| a `MemberKeys` literal | has `retired`: each replaced key and when it was replaced |
+| a `MemberKeys` literal | has `retired`: each key that was replaced, or whose certificate has ended, and when |
 | a `match` on `Authenticity`, `UnverifiableReason`, `HeadVerdict` or `SignAsMemberError` | more of them: `Retired`; `NoFleet`, `AfterKeyEnded`; `SignedUnderRetiredKey`, `ReplacedAfterTheft`; `MismatchedRecord`, `NotContinued`, `NotKept` |
 | an outside issuer's `key.sign(&record.canonical_bytes())` | `SignedRecord::sign(record, &SecretKey::ed25519(&key), None)`; `SignedHead::sign` likewise |
 | an operator's `key.sign(&declaration.canonical_bytes())` | `SignedCohortDeclaration::sign(declaration, &SecretKey::ed25519(&key), fleet)` |
@@ -14076,6 +14077,31 @@ export it on 2.x, write it on 3.0. Keep the old directories until you have.
 
 - ***Check:*** a 3.0 node on a 2.x directory ends with `… is of a release before 3.0 …`, and the files are as they were.
 - **Code:** `mycelium-core/src/frames.rs`, `mycelium-core/src/persistence.rs` (`refuse_another_release`, `replay`).
+
+## 304. A certificate lasts a year (3.0.0)
+
+Certificates ended in 2099, so a revocation was the only thing that ended a key. The fleet's CA issues them for 365 days now: to nodes, services and
+people. [Renewing one](../operations/cert-rotation.md#once-a-year) keeps the key.
+
+| | Before | Now |
+|---|---|---|
+| a certificate from `tls issue`, `tls renew`, or that a node signs for itself | ends in 2099 | ends after 365 days, or with its CA if that is sooner |
+| a CA from `tls ca` or `tls commit` | ends in 2099 | ends after ten years. Nothing is certified after it, and the nodes say so from a year before |
+| a start under a certificate that has ended | the node ran, and nobody believed it | refused, with the end, this host's clock and what to do |
+| a knowledge record of a member whose certificate has ended | of an unknown member | counts, if it is dated up to the end |
+
+**The log says it in time.** From 60 days before a node's certificate ends it warns once a day, from 14 days before as an error, with the days left, the
+file and the command. A node that renews its own says so only when it could not, and why.
+
+**What to do.** Put the yearly renewal in a calendar, and alert on `gossip_identity_cert_days_left` below 60. A node that has the CA's key beside it
+renews its own certificate. Keep an eye on hosts whose clock may be wrong at the start: a clock a year ahead reads a good certificate as ended.
+
+**Who is affected.** Every fleet with `[tls]`, a year after its certificates were made. Code that expects 2099 in a certificate.
+
+**Will the compiler tell me?** No.
+
+- ***Check:*** `mycelium tls show <directory of certificates>` names the days each has left; `cargo test -p mycelium-core --features tls --lib -- a_certificate_lasts_a_year a_node_does_not_start`.
+- **Code:** `set_not_after_for_issue`, `CERT_LIFETIME_MS`, `CA_LIFETIME_MS` and `pre_issued` (`mycelium-core/src/tls.rs`), `src/agent/renewal.rs`.
 
 ## 305. An external effect needs its history, and 2.x's is imported (3.0.0)
 

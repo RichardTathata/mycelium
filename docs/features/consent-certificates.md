@@ -82,6 +82,9 @@ request or the grant and signs what is typed. The macOS Secure Enclave key and i
   certificate in the directory `--ca-dir` names; without it nothing is enrolled or signed (`fleet_unknown`), and `dev` never asks a
   gateway for it. With `--gateway` it
   publishes the certificate through the door below, under a bearer holding `identity:write`.
+- **Once a year, enrol again.** The certificate lasts 365 days. The CA's holder makes it again with
+  [`mycelium tls renew`](../operations/cert-rotation.md#once-a-year), for the same key, and the developer runs `dev consent enrol` with the new file. After the end
+  `dev` refuses as `certificate_expired`.
 - Upgrade every node first: an older node never reads a consent certificate, and its door refuses one
   ([`deprecations.md` §112](../guide/deprecations.md)).
 - [`tls`](../reference/configuration.md#tls): a node judges a consent certificate against its CA anchor.

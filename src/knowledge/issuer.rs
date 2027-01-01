@@ -96,10 +96,10 @@ pub enum UnverifiableReason {
     BadSignature,
     /// This reader has no `[tls]` identity, so it is in no fleet, and a record signed for one says nothing to it.
     NoFleet,
-    /// It was signed with a key the member replaced at `until_ms`, and is dated after that, or is a kind of statement that key can no longer
+    /// It was signed with a key that ended at `until_ms`: the member replaced it, or its certificate ended. And it is dated after that, or is a kind of statement that key can no longer
     /// make at all.
     AfterKeyEnded {
-        /// When the member replaced the key.
+        /// When the key ended.
         until_ms: u64,
     },
 }
@@ -124,14 +124,14 @@ pub enum Authenticity {
         /// The revoked key that verified it.
         key: [u8; 32],
     },
-    /// Signed under a key the member **replaced** at `until_ms`. It is the member's word if it was given by then, and somebody who
+    /// Signed under a key that **ended** at `until_ms`: the member replaced it, or its certificate ended. It is the member's word if it was given by then, and somebody who
     /// kept a copy of the key could have given it since. So it is no word on how things are now, as a stream's head is.
     Retired {
         /// Which path verified it.
         path: IssuerPath,
-        /// The replaced key that verified it.
+        /// The key that verified it.
         key: [u8; 32],
-        /// When the member replaced it.
+        /// When it ended.
         until_ms: u64,
     },
     /// Not attributable. Never a silent drop: the reason says why.
@@ -159,7 +159,7 @@ pub struct MemberKeys {
     pub retained: Vec<[u8; 32]>,
     /// The subset of those the reader has seen **validly** revoked.
     pub revoked: HashSet<[u8; 32]>,
-    /// The subset the member has replaced, each with the time its replacement was made (ms). A record it signed up to then stands. It
+    /// The subset that has ended, each with the time (ms): the member replaced it, or its certificate ended. A record it signed up to then stands. It
     /// says nothing new after that, and nothing about how things are now.
     pub retired: HashMap<[u8; 32], u64>,
 }

@@ -233,7 +233,8 @@ A service with a client certificate (`mycelium tls issue --client <name> --issue
 `POST /gateway/identity/client-cert`) signs every call with its key: give the clients its `ClientSigner`
 (`pip install 'mycelium-py[sign]'`). **A signer signs for one fleet**: `from_client_file` reads the principal and the fleet's id from the
 `client-<issuer>-<name>.json` that `tls issue` writes beside the key, and `ClientSigner(key, principal, fleet_id)` takes them as
-they are. Never ask a gateway for the id: it could name another fleet. Against
+they are. The certificate lasts a year: the operator
+[renews it](../docs/operations/cert-rotation.md#once-a-year) and publishes it again, and the service keeps its key. Never ask a gateway for the id: it could name another fleet. Against
 a 3.0 gateway use 1.0 or later: what an earlier one signs names no fleet and is refused `request_malformed`
 ([upgrade note](../docs/guide/deprecations.md)). `McpClient(url, signer=…).call_tool(name, arguments)` sends a `tools/call` to
 `/mcp` with `params._meta.cs`/`cn`; `A2aClient(url, signer=…)` signs every `send` and `stream`. A tool that needs a
