@@ -1754,10 +1754,11 @@ pub(crate) fn signed_by_node(ctx: &TaskCtx, domain: &sig::Domain<sig::Fleet>, no
 
 /// [`signed_by_node`], and for a record **this** node made at `made_ms`, also under a key it has retired since.
 ///
-/// **For two records only: what a door wrote of a grant's use, and the grant an issuer is asked to revoke.** `made_ms` is the record's
-/// own word, so whoever kept a copy of a retired key can date a record back and have it taken here. For these two that wins nothing: a
-/// use read so is still a use, a release the door's memory does not hold reads as a replayed one, and a grant is read here only to
-/// be ended. A call's window or checkpoint read so hid its cancel, and a grant's checkpoint blocked its issue: those count under
+/// **For what a door wrote of a grant's use, for the grant an issuer is asked to revoke, and for an issuer's own records of a grant
+/// that are to be collected.** `made_ms` is the record's
+/// own word, so whoever kept a copy of a retired key can date a record back and have it taken here. For these that wins nothing: a
+/// use read so is still a use, a release the door's memory does not hold reads as a replayed one, a grant is read here only to
+/// be ended, and what is collected is past the age at which any grant has ended, by the checkpoint's own time and this node's memory. A call's window or checkpoint read so hid its cancel, and a grant's checkpoint blocked its issue: those count under
 /// today's keys alone.
 #[cfg(all(feature = "gateway", feature = "tls"))]
 pub(crate) fn signed_by_node_once(ctx: &TaskCtx, domain: &sig::Domain<sig::Fleet>, node: &NodeId, payload: &[u8], carried: &str, made_ms: u64) -> bool {
@@ -1769,7 +1770,7 @@ pub(crate) fn signed_by_node_once(ctx: &TaskCtx, domain: &sig::Domain<sig::Fleet
 }
 
 #[cfg(all(feature = "gateway", feature = "tls"))]
-fn signed_under(ctx: &TaskCtx, domain: &sig::Domain<sig::Fleet>, keys: &[sig::PublicKey], payload: &[u8], carried: &str) -> bool {
+pub(crate) fn signed_under(ctx: &TaskCtx, domain: &sig::Domain<sig::Fleet>, keys: &[sig::PublicKey], payload: &[u8], carried: &str) -> bool {
     let (Some(tls), Ok(carried)) = (ctx.tls.get(), sig::Signature::from_base64(carried)) else { return false };
     sig::verify(domain, tls.fleet(), keys, payload, &carried).is_ok()
 }

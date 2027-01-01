@@ -235,6 +235,7 @@ the notice.
 | 287 | **code that calls `audit_verify`, `verify_chain`, `verify_chain_keys`, `verify_linked` or `verify_stream_from_genesis`, builds or verifies a `SignedAuditRecord` or a `SignedAuditCheckpoint`, matches `AuditVerifyError`, or uses `prove_denials`**; a reader of `verified` in `GET /gateway/audit`; whoever prunes the audit log; a fleet that will drop an old CA | 3.0.0 | read a record's `standing` with its basis; keep the certificates the sink is given; make a checkpoint before pruning ([§287](#287-an-audit-record-is-shown-with-what-its-standing-rests-on-300)) | **Yes** for Rust; **no** for the route, the pruning and the CA |
 | 288 | an alert or a dashboard on the reading `legacy` of `GET /stats` `grant_use` or `mycelium_grant_use_reads_total`, or on `GET /stats` `grant_markers_without_window` | 3.0.0 | remove it; watch `unverifiable` | **No** — the names are no longer there ([§288](#288-the-reading-legacy-of-a-grants-use-marker-and-the-counter-of-markers-without-a-window-are-gone-300)) |
 | 289 | Rust code that signs, checks or stores knowledge records, stream heads, cohort declarations or rights heads; **an application that publishes stream heads, at each rotation and start**; **an operator that signs cohort declarations, for each fleet**; **a program with a `DurableKnowledgeStore` that 2.x wrote**; a tool that signs or checks these outside Mycelium; a node that publishes a signed rights head without `[tls]` | 3.0.0 | sign with `SignedRecord::sign`, `sign_knowledge_head`, `SignedCohortDeclaration::sign`; pass `GossipAgent::fleet_id()` to each reader; move the old record journal away and have the records signed again; send `own_knowledge_heads()` again after each rotation and start; sign cohorts for the fleet's id (`mycelium tls show`) | **Yes** for Rust; **no** for the journal, which refuses to open and says why, nor for the rights head without `[tls]`, which goes out unsigned with a warning ([§289](#289-knowledge-records-cohort-declarations-and-rights-heads-are-signed-in-the-signing-envelope-300)) |
+| 295 | a gateway that issues grants without `[persistence]`; a client that reads the state of its grant (`barred` is new); whoever shows a holder who revoked a grant and why; a program that reads `grant/…/revoked` | 3.0.0 (#1167, #1219) | give it `[persistence]`; treat `barred` as `revoked`; read who and why with `audit:read` at the node that issued the grant |
 | 296 | Rust code that matches `ClientError` or builds `ClientError::Egress`, `ClientError::Transport` or `TlsRefusal::PinMismatch`; a caller of `POST /gateway/federation/call` that reads `delivery` or `error`; an alert on federated calls recorded `failed` | 3.0.0 | treat `outcome-unknown` as a call that may have run ([§296](#296-a-partners-answer-that-does-not-know-is-unknown-not-a-refusal-300)) | the three variants only |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
@@ -11898,9 +11899,11 @@ from the record afterwards.
 - **Every supervisor that decides with a bearer token alone**, whether through the SDKs without a `signer` or by hand.
 - **A supervisor this gateway knows only through OIDC, or a positional token.** It has no certificate a gateway can check, so
   it cannot sign. Decide through a named-token service principal that holds a client certificate, or give the person a
-  [consent certificate](../features/consent-certificates.md) and an entry in `gateway_consent_principals`. **A consent
-  principal cannot revoke with what ships**: `mycelium dev consent approve` signs an issue or a refusal, and the SDK
-  signers refuse a consent key. Where such a person revoked with their bearer, give the revocation to a service principal.
+  [consent certificate](../features/consent-certificates.md) and an entry in `gateway_consent_principals`. **Such a person
+  approves with `mycelium dev consent approve` and, from 3.0, revokes with** `mycelium dev consent revoke --issuer <issuer> --name
+  <name> --gateway <the gateway that issued the grant> --token <bearer> <request>`, whose bearer holds `grant:read` and
+  `grant:relay`; the gateway has to be 3.0 too. 2.46 has no command that signs a revocation, and the SDK signers refuse a consent
+  key: until then, give the revocation to a service principal ([#1167](https://github.com/RichardTathata/mycelium/issues/1167)).
 - **A gateway without `[tls]` or `gateway_identity_issuer`.** It can check no signature (`decision_unverifiable`,
   `gateway_identity_issuer_unset`), so its routes answer no grant request at all until both are set.
 - **A gateway that cannot remember an earlier process, deciding requests that other nodes created.** Every issue is signed
@@ -13576,6 +13579,55 @@ from a node without `[tls]`.
   test_boundary_h_p1_issuer_binding_on_live_nodes`; `cargo run --example strict_eligibility --features tls`.
 - **Code:** `src/knowledge/issuer.rs` (`Issued`), `src/knowledge/store.rs` (`KnowledgeStore::decide`), `src/knowledge/heads.rs`,
   `src/knowledge/cohort.rs`, `src/knowledge/durable.rs`, `src/agent/knowledge_keys.rs`, `src/control/ledger.rs`.
+
+## 295. A revocation stands against what a member writes, and `grant/…/revoked` is signed (3.0.0, #1167)
+
+**What changes.** Any member could prevent a grant's revocation, or undo one. `grant/{agent}/{request}/revoked` was signed by nobody, and where
+one stood the revoke route answered `409 already_revoked` and signed nothing. And the signed record, the grant's checkpoint, could be written
+over with the first one, which says that nothing is revoked: a provider that had not read the revocation, or restarted, took the grant again.
+
+- **The issuing node writes its signed revocation twice**, over the checkpoint and at `grant/…/revoked`, and again whenever a member changed one,
+  while the grant stands. A door refuses a new call on either, and on **anything** at `grant/…/revoked`, a deletion too. How, and what can still hide a
+  revocation, is on [the page](../features/grants.md#what-it-guarantees-and-what-it-does-not).
+- **`POST /gateway/grants/{agent}/{request}/revoke`** answers `already_revoked` only where both stand under a key the node has today, and `200` only
+  where the store held them when it was read back; `stands` in the answer names what is at each key. New: `503 superseded`, where a member keeps
+  writing over them. On a gateway whose store is full, `revoked` in `stands` is `deletion`, which refuses too; `507 store_full` says that the deletion
+  is all there is, and the node writes the signed records when there is room. New in `/stats`: `grant_endings`.
+- **`POST /gateway/grants/{agent}/{request}`** has three new refusals of an issue: `400 malformed_request_id`, for an id that is not printable ASCII of at most 256 bytes; `409 revocation_key_taken`, where something stands at
+  `grant/…/revoked` already, and `503 superseded`, as above. A refusal and a client's request can be `503 superseded` too; all four
+  were answered as written.
+- **`GET /gateway/grants/request/{request}`** says `issued` and `revoked` only on the signature of the node that issued the grant, under a key that
+  counts today, or, for `revoked` at that node, from its own journal. New state: **`barred`**, where something else stands at `grant/…/revoked`; no
+  door takes the grant. `revocation` holds `authority`, and `checkpoint_seq` and `at_ms` where the record is there; it held `issuer`,
+  `reason`, `signed`, `signed_with` and `relayed_by`.
+- **`GET /gateway/grants/stream`**: a `grant_answered` with `outcome` `revoked` has no `issuer` and no `reason`, and an issue is
+  reported only under its issuer's signature.
+- The evidence record of a refused second revocation reads `deny`; it read `indeterminate`.
+
+**A refusal is signed too** ([#1222](https://github.com/RichardTathata/mycelium/issues/1222)): `grant/{agent}/{request}/refused` holds `grant`, `node`,
+`issuer`, `reason`, `at_ms` and the signature of the node that answered, as `grant/refusal`. One that is not so signed for that request
+is read as absent and counted (`/stats` `grant_refusals_unverified`); any member could make a waiting agent stop, and a request unanswerable, with one.
+`schema`, `request`, `signed`, `signed_with` and `relayed_by` are gone from it; the decision as its decider signed it is on the node's
+evidence record. `issuer`, who refused, is what the node that signed says. The status route's `refusal` holds `request`, `node`, `issuer`, `reason` and `at_ms`, and `request` and `node` alone where a member
+removed the record and the node that answered is asked. A `grant_answered` event of the stream has a `node`.
+
+**Who is affected.** A client of its own that reads the state and does not know `barred`: treat it as `revoked`. A holder or a dashboard that shows
+who revoked a grant and why: that is in the evidence journal of the node that issued the grant, for a token with `audit:read`. A
+program that reads `grant/…/revoked`: it holds a signed checkpoint now.
+
+**The grant's own record prevents none either** ([#1219](https://github.com/RichardTathata/mycelium/issues/1219)). The issuing node journals the grant
+itself, and revokes by that; a member that removes `grant/…/issued`, or writes something else there, no longer causes `404 not_issued` or
+`409 unreadable_grant`. **A gateway that issues grants needs `[persistence]` for this**: without it, or with its journal lost, a restart forgets, and the node goes by
+the record. `503 superseded` on an issue now says that the grant was sent and may be in force; revoke it if it is not to stand. It is not issued again. And an issuer now collects (`collect_expired_records`) the grants it issued before it replaced its key; they stayed for good.
+
+**Will the compiler tell me?** In TypeScript, a `switch` over `GrantStatus["state"]` that has to be exhaustive. Otherwise no.
+
+- ***Check:*** `cargo test --lib --features compliance,a2a -- a_member_that a_revocation_that_arrived a_provider_that_was_away an_issuing_node records_at
+  a_provider_whose_store_is_full only_the_issuers_revocation the_holder_is_told grant_revocations
+  grants_issued_before_a_rotation an_issue_is_remembered`.
+- **Code:** `src/agent/grant_revocations.rs`, `src/agent/http/grants.rs` (`revoke_grant_checked`, `write_record_durable`),
+  `src/agent/gateway_authority.rs` (`unless_barred`), `src/agent/grant_use.rs` (`remember_ended`),
+  `src/agent/grant_spent.rs` (`Entry::Issued`), `src/agent/call_issuer.rs` (`collect`).
 
 ## 296. A partner's answer that does not know is unknown, not a refusal (3.0.0)
 

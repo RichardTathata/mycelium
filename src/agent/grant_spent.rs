@@ -3,7 +3,7 @@
 //! member can delete it.
 //!
 //! Before it, the decision routes knew a request was answered only from `grant/{agent}/{request}/issued`,
-//! `…/refused` and `…/revoked`: KV records any admitted member can tombstone. With the answer gone, the same signed
+//! `…/refused` and the revocation beside them: KV records any admitted member can tombstone. With the answer gone, the same signed
 //! decision body was admitted again while its signature was fresh — up to 900 s of node time at the default drift —
 //! two `grant.issue` records from one signature. The answer now rests on this memory first:
 //!
@@ -15,8 +15,9 @@
 //! - **The fold in memory**, read under the route's per-request claim (`DecisionClaim`, `http/grants.rs`), with the
 //!   signature checked fresh again at that instant: an issue or refusal of a request this node answered is `409
 //!   already_answered` **whatever the KV holds** — a refusal the KV did not explain is counted (`answered_off_record`).
-//!   A revocation is on the denial side and is never blocked: one whose `…/revoked` the KV lost is written again
-//!   (`restated`).
+//!   A revocation is on the denial side and is never blocked: one the KV lost is written again
+//!   (`restated`). **An issue is kept with the grant itself**, so the grant is revoked by what this node issued, not by the
+//!   record a member may have removed or written over (#1219).
 //! - **The start fence, where it cannot remember** — no journal (no `[persistence]`), a journal that did not exist
 //!   before this start (a first start, or one deleted with the WAL kept), or one that held an entry that did not
 //!   decode. Such a node cannot know what an earlier process answered, so it refuses every **signed issue** the earlier
@@ -54,10 +55,11 @@
 
 use super::grant_decision::Shown;
 use super::journal::{Journal, KeepRecord, RewriteOutcome};
+use crate::mandate::grant::SignedMandateGrant;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 /// The journal's stream identity (one per destination).
 const STREAM: &str = "grant/decisions";
@@ -105,17 +107,24 @@ impl Answer {
 }
 
 /// One request's answer, as the memory holds it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 struct Held {
     answer: Answer,
+    /// What was issued, for an issue and for the revocation after it.
+    grant: Option<Arc<SignedMandateGrant>>,
     /// Node time after which nothing this answer guards can be admitted any more.
     until_ms: u64,
+    /// When it was given: for a revocation the first time, however often it is made again.
+    at_ms: u64,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "e", rename_all = "lowercase")]
 enum Entry {
-    /// `key` (`grant/{holder}/{request}`) was answered `answer`, held until `until_ms`.
+    /// `key` (`grant/{holder}/{request}`) was answered with `grant`, held until `until_ms`. The whole grant, so that what this node
+    /// needs to end it is its own to say, whatever a member did to the grant's record.
+    Issued { key: String, grant: Box<SignedMandateGrant>, until_ms: u64, at_ms: u64 },
+    /// `key` was refused, or its grant revoked.
     Answered { key: String, answer: Answer, until_ms: u64, at_ms: u64 },
     /// The answer `answer` at `key` was not written to the KV after all: forgotten, so a retry can be made.
     Withdrawn { key: String, answer: Answer, at_ms: u64 },
@@ -185,9 +194,11 @@ pub(crate) struct SpentDecisions {
     pub(crate) undecoded: AtomicU64,
     /// Compactions of the journal that failed.
     pub(crate) compactions_failed: AtomicU64,
-    /// Revocations of a grant this node had revoked, whose `…/revoked` the KV no longer held: re-stated, never refused
+    /// Revocations of a grant this node had revoked, which the KV no longer held: re-stated, never refused
     /// (a revocation is on the denial side; #886's review, D-b).
     pub(crate) restated: AtomicU64,
+    /// Records of a revocation written again because a member had written over them or deleted them (`grant_revocations`).
+    pub(crate) reasserted: AtomicU64,
     /// Revocations the journal did not take: journaled best-effort, so the revocation's records were written all the
     /// same (#886's confirm round, item 2). `GET /stats` `grant_decision_memory.revocation_journal_failures`.
     pub(crate) revocation_journal_failures: AtomicU64,
@@ -203,8 +214,12 @@ impl std::fmt::Debug for SpentDecisions {
 }
 
 /// Fold one answer into `held`: a revocation outranks the issue it revokes; the bound is the later of the two.
-fn merge(held: &mut HashMap<String, Held>, key: String, answer: Answer, until_ms: u64) {
-    let e = held.entry(key).or_insert(Held { answer, until_ms });
+fn merge(held: &mut HashMap<String, Held>, key: String, answer: Answer, until_ms: u64, at_ms: u64, grant: Option<Arc<SignedMandateGrant>>) {
+    let e = held.entry(key).or_insert(Held { answer, until_ms, at_ms, grant: None });
+    if answer == Answer::Revoked {
+        e.at_ms = if e.answer == answer { e.at_ms.min(at_ms) } else { at_ms };
+    }
+    e.grant = grant.or_else(|| e.grant.take());
     if answer == Answer::Revoked || e.answer != Answer::Revoked {
         e.answer = answer;
     }
@@ -365,9 +380,11 @@ impl SpentDecisions {
             let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
             for bytes in existing {
                 match super::grant_journals::decode::<Entry>(&bytes) {
-                    Some(Entry::Answered { key, answer, until_ms, at_ms }) => merge(&mut held, key, answer, until_ms.min(at_ms.saturating_add(self.hold_cap_ms()))),
+                    Some(Entry::Issued { key, grant, until_ms, at_ms }) => merge(&mut held, key, Answer::Issued, until_ms.min(at_ms.saturating_add(self.hold_cap_ms())), at_ms, Some(Arc::from(grant))),
+                    Some(Entry::Answered { key, answer, until_ms, at_ms }) if answer != Answer::Issued => merge(&mut held, key, answer, until_ms.min(at_ms.saturating_add(self.hold_cap_ms())), at_ms, None),
                     Some(Entry::Withdrawn { key, answer, .. }) => withdraw(&mut held, &key, answer),
-                    None => {
+                    // An issue says what was issued: one that does not is no entry of this form.
+                    Some(Entry::Answered { .. }) | None => {
                         undecoded += 1;
                         tracing::warn!(journal = %path.display(), "grant-decision journal: an entry did not decode; skipped — the start fence stands for this process");
                     }
@@ -390,6 +407,12 @@ impl SpentDecisions {
     pub(crate) fn seed_ran_before_for_test(path: &std::path::Path) {
         let entry = super::grant_journals::encode(&Entry::Answered { key: "grant/seed/ran-before".into(), answer: Answer::Refused, until_ms: 0, at_ms: 0 }).unwrap();
         std::fs::write(path, super::journal::frame(&entry).unwrap()).unwrap();
+    }
+
+    /// Test seam: what a node that does not remember its answer at `key` goes by (no `[persistence]`, and a restart).
+    #[cfg(all(test, feature = "compliance"))]
+    pub(crate) fn forget_for_test(&self, key: &str) {
+        self.held.lock().unwrap().remove(key);
     }
 
     /// Test seam: a journal whose writer accepts nothing, so every append ends `DeliveryUnknown` (its one caller,
@@ -416,6 +439,29 @@ impl SpentDecisions {
     /// The answer this node gave at `key`, if it still holds one at `now_ms`.
     pub(crate) fn held(&self, key: &str, now_ms: u64) -> Option<Answer> {
         self.held.lock().unwrap_or_else(|e| e.into_inner()).get(key).filter(|h| h.until_ms > now_ms).map(|h| h.answer)
+    }
+
+    /// The grants this node has revoked and still holds the answer of, those that stand, and when it revoked each.
+    pub(crate) fn revoked(&self, now_ms: u64) -> std::collections::BTreeMap<String, u64> {
+        let held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        held.iter().filter(|(_, h)| h.answer == Answer::Revoked && h.until_ms > now_ms).map(|(k, h)| (k.clone(), h.at_ms)).collect()
+    }
+
+    /// Hold the revocation made at `at_ms`, which the journal does not have, in this process: it is re-asserted all the same.
+    pub(crate) fn hold_revoked(&self, key: &str, until_ms: u64, at_ms: u64, now_ms: u64) {
+        let until_ms = until_ms.min(now_ms.saturating_add(self.hold_cap_ms()));
+        merge(&mut self.held.lock().unwrap_or_else(|e| e.into_inner()), key.to_string(), Answer::Revoked, until_ms, at_ms, None);
+    }
+
+    /// The grant this node issued at `key`, revoked since or not, while it holds the answer.
+    pub(crate) fn issued(&self, key: &str, now_ms: u64) -> Option<Arc<SignedMandateGrant>> {
+        self.held.lock().unwrap_or_else(|e| e.into_inner()).get(key).filter(|h| h.until_ms > now_ms).and_then(|h| h.grant.clone())
+    }
+
+    /// The keys of the grants this node issued for requests with the id `request`, while it holds the answers.
+    pub(crate) fn issued_for(&self, request: &str, now_ms: u64) -> Vec<String> {
+        let held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        held.iter().filter(|(k, h)| h.until_ms > now_ms && h.grant.is_some() && k.rsplit('/').next() == Some(request)).map(|(k, _)| k.clone()).collect()
     }
 
     /// How many answers the memory holds now (`/stats`, tests).
@@ -462,12 +508,26 @@ impl SpentDecisions {
     /// Record that this node answers `key` with `answer`, held until `until_ms`: **on disk, fsynced, before this
     /// returns** on a node with a journal, then in memory. `Err` names why it is not on disk; nothing is remembered
     /// then, and the caller writes no answer. Run under the route's claim on `key`, before the answer's KV write.
+    ///
+    /// For a refusal or a revocation; an issue says what it issued ([`record_issue`](Self::record_issue)).
     pub(crate) async fn record(&self, key: &str, answer: Answer, until_ms: u64, now_ms: u64) -> Result<(), String> {
+        debug_assert_ne!(answer, Answer::Issued);
         let until_ms = until_ms.min(now_ms.saturating_add(self.hold_cap_ms()));
-        self.append(&Entry::Answered { key: key.to_string(), answer, until_ms, at_ms: now_ms }).await?;
+        self.keep(Entry::Answered { key: key.to_string(), answer, until_ms, at_ms: now_ms }, (key, answer, until_ms, None), now_ms).await
+    }
+
+    /// [`record`](Self::record), for the issue of `grant` at `key`.
+    pub(crate) async fn record_issue(&self, key: &str, grant: &SignedMandateGrant, until_ms: u64, now_ms: u64) -> Result<(), String> {
+        let until_ms = until_ms.min(now_ms.saturating_add(self.hold_cap_ms()));
+        let entry = Entry::Issued { key: key.to_string(), grant: Box::new(grant.clone()), until_ms, at_ms: now_ms };
+        self.keep(entry, (key, Answer::Issued, until_ms, Some(Arc::new(grant.clone()))), now_ms).await
+    }
+
+    async fn keep(&self, entry: Entry, (key, answer, until_ms, grant): (&str, Answer, u64, Option<Arc<SignedMandateGrant>>), now_ms: u64) -> Result<(), String> {
+        self.append(&entry).await?;
         let pruned = {
             let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
-            merge(&mut held, key.to_string(), answer, until_ms);
+            merge(&mut held, key.to_string(), answer, until_ms, now_ms, grant);
             let kept = |held: &HashMap<String, Held>| (held.len() + self.unestablished.len()) as u64;
             let due = kept(&held) >= self.prune_at.load(Ordering::Relaxed).max(PRUNE_FLOOR);
             if due {
@@ -529,7 +589,7 @@ impl SpentDecisions {
         let Some(j) = self.journal.load_full() else { return };
         let cap = self.hold_cap_ms();
         let keep: KeepRecord = Box::new(move |bytes: &[u8]| match super::grant_journals::decode::<Entry>(bytes) {
-            Some(Entry::Answered { until_ms, .. }) => until_ms > now_ms,
+            Some(Entry::Answered { until_ms, .. } | Entry::Issued { until_ms, .. }) => until_ms > now_ms,
             // A withdrawal is kept while an answer it undoes may be: it is no larger than the answer it names.
             Some(Entry::Withdrawn { at_ms, .. }) => at_ms.saturating_add(2 * cap) > now_ms,
             // An entry that does not decode is kept: it raises the fence at every start until it is understood.
@@ -568,6 +628,42 @@ impl SpentDecisions {
 mod tests {
     use super::*;
 
+    fn a_grant() -> SignedMandateGrant {
+        let key = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
+        let id = |s: &str| crate::mandate::PrincipalId::new(s).unwrap();
+        let mandate = crate::mandate::Mandate {
+            holder: id("token:fleet/forecaster"), established_by: id("node:127.0.0.1:1"), purpose: "a test's".into(), scope: "grant:r1".into(),
+            operations: vec!["tools/call:tool:t".into()], epoch: 1, term: crate::mandate::TermId::new("r1").unwrap(), valid_from_ms: 1, valid_until_ms: u64::MAX,
+        };
+        crate::mandate::test_sign::grant(&key, mandate, mycelium_core::sig::FleetId::from_bytes([1; 32]).unwrap())
+    }
+
+    /// **The journal says what was issued, over a restart** (#1219): the whole grant, also once it is revoked, and to a request's id. An
+    /// issue that says nothing of its grant is no entry of this form, and raises the fence as any such does.
+    #[tokio::test]
+    async fn an_issue_is_remembered_with_its_grant() {
+        let dir = scratch("issued");
+        let path = dir.join("decisions.journal");
+        let m = SpentDecisions::default();
+        m.open_journal(&path, 1_000).unwrap();
+        m.record_issue("grant/a/r1", &a_grant(), 5_000, 1_000).await.unwrap();
+        m.record("grant/a/r1", Answer::Revoked, 4_000, 1_500).await.unwrap();
+        m.record("grant/a/r2", Answer::Refused, 5_000, 1_500).await.unwrap();
+        drop(m.close_journal());
+        drop(m);
+        let again = SpentDecisions::default();
+        again.open_journal(&path, 2_000).unwrap();
+        assert_eq!((again.held("grant/a/r1", 2_000), again.issued("grant/a/r1", 2_000).as_deref()), (Some(Answer::Revoked), Some(&a_grant())));
+        assert_eq!((again.issued_for("r1", 2_000), again.issued_for("r2", 2_000), again.issued_for("r1", 5_000)), (vec!["grant/a/r1".to_string()], vec![], vec![]));
+        assert!(again.remembers());
+        again.append(&Entry::Answered { key: "grant/a/r3".into(), answer: Answer::Issued, until_ms: 9_000, at_ms: 2_000 }).await.unwrap();
+        drop(again.close_journal());
+        let odd = SpentDecisions::default();
+        odd.open_journal(&path, 2_000).unwrap();
+        assert_eq!((odd.held("grant/a/r3", 2_000), odd.remembers()), (None, false));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn scratch(tag: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("i7s-spent-{tag}-{}", crate::test_util::alloc_port()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -603,7 +699,7 @@ mod tests {
         let m = SpentDecisions::default();
         m.open_journal(&path, 1_000).unwrap();
         assert!(!m.remembers(), "a journal that did not exist remembers nothing of an earlier process");
-        m.record("grant/a/r1", Answer::Issued, 5_000, 1_000).await.unwrap();
+        m.record_issue("grant/a/r1", &a_grant(), 5_000, 1_000).await.unwrap();
         assert_eq!(m.held("grant/a/r1", 4_999), Some(Answer::Issued));
         assert_eq!(m.held("grant/a/r1", 5_000), None, "BOUNDED: not held at its bound");
         m.record("grant/a/far", Answer::Refused, u64::MAX, 1_000).await.unwrap();
@@ -613,7 +709,7 @@ mod tests {
         let wide = SpentDecisions::default();
         let span = 2 * HOLD_CAP_MS;
         wide.mark_started(1_000, span);
-        wide.record("grant/a/wide", Answer::Issued, 1_000 + span, 1_000).await.unwrap();
+        wide.record_issue("grant/a/wide", &a_grant(), 1_000 + span, 1_000).await.unwrap();
         assert_eq!((wide.hold_cap_ms(), wide.held("grant/a/wide", 1_000 + HOLD_CAP_MS)), (span, Some(Answer::Issued)), "CAP: never below the admission span");
         m.record("grant/a/r1", Answer::Revoked, 3_000, 1_000).await.unwrap();
         assert_eq!(m.held("grant/a/r1", 4_999), Some(Answer::Revoked), "a revocation outranks the issue, the later bound kept");
@@ -628,7 +724,7 @@ mod tests {
             m.record(&format!("grant/a/old{i}"), Answer::Refused, 10_000, 2_000).await.unwrap();
         }
         assert!(m.len() >= 1_024, "{}", m.len());
-        m.record("grant/a/kept", Answer::Issued, 3_600_000, 20_000).await.unwrap();
+        m.record_issue("grant/a/kept", &a_grant(), 3_600_000, 20_000).await.unwrap();
         // The prune ran at the 1 024th: entries recorded after it are pruned at the next doubling. Push past it.
         let mut n = 0;
         while m.len() > 1 && n < 4_096 {
@@ -675,7 +771,7 @@ mod tests {
         empty.mark_started(100_000, 0);
         empty.open_journal(&path, 100_000).unwrap();
         assert_eq!(empty.fenced(1, 300_000), Some(400_000), "EMPTY: a journal with no entry remembers no earlier process");
-        empty.record("grant/a/answered", Answer::Issued, u64::MAX / 2, 100_000).await.unwrap();
+        empty.record_issue("grant/a/answered", &a_grant(), u64::MAX / 2, 100_000).await.unwrap();
         empty.close_journal();
         drop(empty);
         let e = SpentDecisions::default();

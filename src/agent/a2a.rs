@@ -1735,6 +1735,92 @@ fn stream_events(id: &Option<Value>, req: &SendRequest, step: Step<'_>) -> Vec<E
     }
 }
 
+/// What a stream says of its task while the skill runs. **One task says all of it**, so that what is read, what is recorded and what is
+/// said follow one another.
+struct Telling {
+    tc: Arc<TaskCtx>,
+    /// The grant requests of the serving node.
+    prefix: String,
+    id: Option<Value>,
+    req: SendRequest,
+    mark: TaskMark,
+    tx: tokio::sync::mpsc::Sender<Result<Event, Infallible>>,
+    shutdown: tokio::sync::watch::Receiver<bool>,
+}
+
+impl Telling {
+    /// A watch on the serving node's requests, and those that stand now.
+    fn requests(&self) -> (tokio::sync::watch::Receiver<u64>, std::collections::BTreeSet<String>) {
+        let rx = mycelium_core::kv_handle::KvHandle::from_core(Arc::clone(&self.tc.core)).subscribe_prefix(self.prefix.clone());
+        (rx, self.open())
+    }
+
+    /// The requests standing on the serving node: unanswered, unconsumed and unexpired — the same reading as the supervisor's list. The
+    /// record carries no task id, so this is the node's open requests, not this task's: stated on the feature page (#679's review,
+    /// finding 4).
+    fn open(&self) -> std::collections::BTreeSet<String> {
+        let tc = &self.tc;
+        #[cfg(feature = "tls")]
+        let refused = |base: &str, now_ms: u64| super::grant_refusals::stands(tc, base, now_ms);
+        // Nobody answers a request in a build without an identity.
+        #[cfg(not(feature = "tls"))]
+        let refused = |_: &str, _: u64| false;
+        let now_ms = tc.hlc.decision_now_ms();
+        let entries = crate::store::scan_kv_prefix(&tc.kv_state, &self.prefix);
+        let answered: std::collections::HashSet<String> = entries.iter().filter_map(|(k, _)| k.strip_suffix("/issued").or_else(|| k.strip_suffix("/consumed")).map(str::to_string)).collect();
+        entries.iter()
+            .filter(|(k, v)| k.matches('/').count() == 2 && !answered.contains(k.as_ref())
+                && serde_json::from_slice::<Value>(v).ok().and_then(|r| r["expires_at_ms"].as_u64()).is_some_and(|e| e > now_ms)
+                && !refused(k, now_ms))
+            .filter_map(|(k, _)| k.rsplit('/').next().map(str::to_string))
+            .collect()
+    }
+
+    /// Record `state` and then say it (R9-02), so a `tasks/get` after the event reads the same; `false`: the record is no longer this
+    /// send's (completed, cancelled), or the node stops, and there is no more to say. A closed stream is passed over: the record still moves.
+    async fn say(&mut self, state: &str, step: Step<'_>) -> bool {
+        if !self.mark.set(state) {
+            return false;
+        }
+        for e in stream_events(&self.id, &self.req, step) {
+            if !super::capability_ops::send_unless_shutdown(&self.tx, Ok(e), &mut self.shutdown).await && *self.shutdown.borrow() {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Every new request is reported once as `input-required`, and `working` returns when none this task reported still stands. When
+    /// `due`, `working` is said too, unless something was said already.
+    async fn while_it_runs(mut self, mut requests: tokio::sync::watch::Receiver<u64>, before: std::collections::BTreeSet<String>, due: impl std::future::Future<Output = ()>) {
+        let mut due = std::pin::pin!(due);
+        let (mut is_due, mut said, mut waiting) = (false, false, false);
+        let mut reported: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        loop {
+            tokio::select! { biased;
+                // First: a request written before `working` is due is reported before it.
+                changed = requests.changed() => { if changed.is_err() { return; } }
+                _ = &mut due, if !is_due => {
+                    is_due = true;
+                    if !said && !self.say("working", Step::Working).await { return; }
+                    said = true;
+                    continue;
+                }
+            }
+            let now = self.open();
+            for r in now.difference(&before).filter(|r| !reported.contains(*r)).cloned().collect::<Vec<_>>() {
+                if !self.say("input-required", Step::InputRequired(&r)).await { return; }
+                reported.insert(r);
+                (said, waiting) = (true, true);
+            }
+            if waiting && reported.iter().all(|r| !now.contains(r)) {
+                if !self.say("working", Step::Working).await { return; }
+                waiting = false;
+            }
+        }
+    }
+}
+
 /// A streamed send in any generation — `tasks/sendSubscribe`, `message/stream`, `SendStreamingMessage`
 /// — running the same doors as [`dispatch_send`]: the reservation (taken by the caller, moved in here),
 /// skill resolution, the AE preflight with the request's own `_meta`, the mandate to the provider, the
@@ -1783,78 +1869,20 @@ pub(crate) async fn tasks_send_subscribe(
                 }
             };
 
-            // Emit "working" after a short delay while the RPC runs.
+            // What the stream says while the skill runs: `working` after a short delay, `input-required` while the serving
+            // node's agent waits for a grant (adopter-surface X3, third PR; the records gossip, so the gateway sees them wherever
+            // the agent is).
             //
-            // The handle is kept and **aborted before every terminal event**, because this task
-            // outlives the outcome it was announcing. It sleeps a fixed 100 ms, and an AE refusal
-            // resolves in about one, so a refused subscriber used to receive
-            // `submitted → failed → working`: a terminal state followed by a non-terminal one, which
-            // reads as a task that recovered from failing. The same held for any dispatch that
-            // completed inside 100 ms — `completed → working` — so this predates the AE seam and is
-            // not confined to refusals. Found by `examples/a2a_skill_authority`'s first CI run.
-            // R9-02: `working` is recorded before it is said, so a `tasks/get` after the event reads `working`; a record no
-            // longer this send's (completed, cancelled) is not moved, and nothing is said.
-            let tx2     = tx.clone();
-            let working_events = stream_events(&id, &req, Step::Working);
-            let mark2 = mark.clone();
-            running.push(tokio::spawn(async move {
-                tokio::time::sleep(Duration::from_millis(100)).await;
-                if mark2.set("working") {
-                    for e in working_events {
-                        let _ = tx2.try_send(Ok(e));
-                    }
-                }
-            }));
-            // Adopter-surface X3 (third PR): while the skill runs, a grant request the serving node's agent writes is
-            // reported as `input-required` with the request's id, and `working` again once it is answered — the records
-            // gossip, so the gateway sees them wherever the agent is. Aborted with `working` before every terminal event.
-            running.push({
-                let (tx3, tc, id3, req3, mark3) = (tx.clone(), Arc::clone(&state.task_ctx), id.clone(), req.clone(), mark.clone());
-                let mut shutdown3 = shutdown.clone();
-                let prefix = format!("grant/{}/", gateway_caller::node_principal(&target));
-                tokio::spawn(async move {
-                    let mut rx = mycelium_core::kv_handle::KvHandle::from_core(Arc::clone(&tc.core)).subscribe_prefix(prefix.clone());
-                    // The requests standing on the serving node: unanswered, unconsumed and unexpired — the same reading
-                    // as the supervisor's list. The record carries no task id, so this is the node's open requests, not
-                    // this task's: stated on the feature page (#679's review, finding 4).
-                    let open = |tc: &TaskCtx| -> std::collections::BTreeSet<String> {
-                        let now_ms = tc.hlc.decision_now_ms();
-                        let entries = crate::store::scan_kv_prefix(&tc.kv_state, &prefix);
-                        let answered: std::collections::HashSet<String> = entries.iter().filter_map(|(k, _)| k.strip_suffix("/issued").or_else(|| k.strip_suffix("/refused")).or_else(|| k.strip_suffix("/consumed")).map(str::to_string)).collect();
-                        entries.iter()
-                            .filter(|(k, v)| k.matches('/').count() == 2 && !answered.contains(k.as_ref())
-                                && serde_json::from_slice::<Value>(v).ok().and_then(|r| r["expires_at_ms"].as_u64()).is_some_and(|e| e > now_ms))
-                            .filter_map(|(k, _)| k.rsplit('/').next().map(str::to_string))
-                            .collect()
-                    };
-                    let before = open(&tc);
-                    // Every new request is reported once; `working` returns when none this task reported still stands.
-                    let mut reported: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-                    let mut waiting = false;
-                    loop {
-                        if rx.changed().await.is_err() { return; }
-                        let now = open(&tc);
-                        for r in now.difference(&before).filter(|r| !reported.contains(*r)).cloned().collect::<Vec<_>>() {
-                            // Recorded before it is said, as `working` is (R9-02).
-                            if !mark3.set("input-required") { return; }
-                            for e in stream_events(&id3, &req3, Step::InputRequired(&r)) {
-                                // A closed stream is passed over as before (the record still moves); shutdown ends the task.
-                                if !super::capability_ops::send_unless_shutdown(&tx3, Ok(e), &mut shutdown3).await && *shutdown3.borrow() { return; }
-                            }
-                            reported.insert(r);
-                            waiting = true;
-                        }
-                        if waiting && reported.iter().all(|r| !now.contains(r)) {
-                            if !mark3.set("working") { return; }
-                            for e in stream_events(&id3, &req3, Step::Working) {
-                                // A closed stream is passed over as before (the record still moves); shutdown ends the task.
-                                if !super::capability_ops::send_unless_shutdown(&tx3, Ok(e), &mut shutdown3).await && *shutdown3.borrow() { return; }
-                            }
-                            waiting = false;
-                        }
-                    }
-                })
-            });
+            // The handle is kept and **aborted before every terminal event**, because this task outlives the outcome it was
+            // announcing: a refusal resolves in about a millisecond, and a stream that then said `failed → working` would read as
+            // a task that recovered from failing.
+            let telling = Telling {
+                tc: Arc::clone(&state.task_ctx), prefix: format!("grant/{}/", gateway_caller::node_principal(&target)),
+                id: id.clone(), req: req.clone(), mark: mark.clone(), tx: tx.clone(), shutdown: shutdown.clone(),
+            };
+            // Read before the skill is called: a request it makes at once is new.
+            let (requests, before) = telling.requests();
+            running.push(tokio::spawn(telling.while_it_runs(requests, before, tokio::time::sleep(Duration::from_millis(100)))));
 
             // Identity-and-lifecycle I1: as on the unary send.
             let client_signed = match super::client_sig::at_door(&state.task_ctx, caller.as_ref().map(|c| c.principal()), &req.meta, "skill.invoke") {

@@ -66,6 +66,65 @@ async fn a_send_that_ends_after_its_cancel_is_answered_canceled() {
     assert!(again.token.is_some(), "the re-send holds a reservation of its own");
 }
 
+/// **A stream says `working` once, and not over an `input-required`**, whichever comes first: the grant request of the serving node's agent, its
+/// answer, or the moment `working` is due. Each order is made, not waited for, the two arriving together included; and after each step
+/// the record reads what the stream said last. Seen failing first, through the door and with this rule taken out: a request in the first
+/// 100 ms was reported, and then `working` was, with the agent still waiting; one answered in that time had `working` twice.
+#[tokio::test]
+async fn a_stream_says_working_once_and_never_while_a_grant_is_waited_for() {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Now { Asked, Answered, Due }
+    use Now::*;
+    let agent = GossipAgent::new(NodeId::new("127.0.0.1", 0).unwrap(), GossipConfig::default());
+    for (n, (steps, want)) in [
+        (vec![vec![Due]], vec!["working"]),
+        (vec![vec![Asked], vec![Due], vec![Answered]], vec!["input-required", "input-required", "working"]),
+        (vec![vec![Asked], vec![Answered], vec![Due]], vec!["input-required", "working", "working"]),
+        (vec![vec![Due], vec![Asked], vec![Answered]], vec!["working", "input-required", "working"]),
+        (vec![vec![Due, Asked], vec![Answered]], vec!["input-required", "working"]),
+        (vec![vec![Asked, Answered], vec![Due]], vec!["submitted", "working"]),
+    ].into_iter().enumerate() {
+        let state = A2aState { task_ctx: Arc::clone(&agent.task_ctx), tasks: Arc::new(papaya::HashMap::new()) };
+        let reservation = reserve_task(&state, "t-1", "t-1", Generation::Legacy, &None).expect("claimed");
+        let req = SendRequest { task_id: "t-1".into(), context_id: "t-1".into(), skill_id: "depot/dispatch".into(), text: String::new(), meta: Value::Null, generation: Generation::Legacy };
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        let prefix = format!("grant/node:127.0.0.1:{}/", n + 1);
+        let telling = Telling { tc: Arc::clone(&state.task_ctx), prefix: prefix.clone(), id: None, req, mark: reservation.marker(), tx, shutdown: state.task_ctx.shutdown_tx.subscribe() };
+        let (fire, due) = tokio::sync::oneshot::channel::<()>();
+        let mut fire = Some(fire);
+        let (requests, before) = telling.requests();
+        let task = tokio::spawn(telling.while_it_runs(requests, before, async move { let _ = due.await; }));
+        let mut recorded = Vec::new();
+        for step in steps {
+            for now in step {
+                match now {
+                    Asked => assert!(agent.kv().set(format!("{prefix}r1"), json!({ "expires_at_ms": u64::MAX }).to_string().into_bytes())),
+                    Answered => assert!(agent.kv().set(format!("{prefix}r1/consumed"), b"1".to_vec())),
+                    Due => fire.take().unwrap().send(()).unwrap(),
+                }
+            }
+            // One thread runs it all: the task has had its turns after these.
+            for _ in 0..50 {
+                tokio::task::yield_now().await;
+            }
+            recorded.push(state.tasks.pin().get("t-1").unwrap().task.status.state.clone());
+        }
+        task.abort();
+        let _ = task.await;
+        let mut events = Vec::new();
+        while let Ok(Ok(event)) = rx.try_recv() {
+            events.push(Ok::<_, Infallible>(event));
+        }
+        let body = axum::body::to_bytes(Sse::new(futures_util::stream::iter(events)).into_response().into_body(), 1 << 20).await.unwrap();
+        let said: Vec<String> = String::from_utf8_lossy(&body).split("\"state\":\"").skip(1).map(|rest| rest.split('"').next().unwrap().to_string()).collect();
+        assert_eq!(recorded, want, "case {n}: the record after each step");
+        let mut each = want.clone();
+        each.retain(|s| *s != "submitted");
+        each.dedup();
+        assert_eq!(said, each, "case {n}: the stream");
+    }
+}
+
 /// **D13 (R9-08): a non-blocking send is refused by name.** Every task here is complete when its send returns, so a
 /// send that asks to return first — 0.3's `configuration.blocking: false`, or `configuration.returnImmediately: true`
 /// — is refused `-32004` naming the option, before anything is reserved or dispatched; asking to block, or saying

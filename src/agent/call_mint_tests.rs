@@ -779,6 +779,53 @@ async fn what_a_node_wrote_stays_its_own_over_a_rotation_and_not_over_a_theft() 
     assert_eq!(after_theft, [false; 2], "nothing under a stolen key");
 }
 
+/// **The records of a grant issued before a rotation are collected after their retention, and no live grant's or revocation's are**
+/// (#1219), whoever kept the replaced key: with it a member writes a grant that ended long ago over a live one, which the node remembers
+/// issuing, and over one it does not remember; no checkpoint goes before its own age says that its grant has ended. Seen failing first:
+/// nothing issued before the rotation was ever collected.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn grants_issued_before_a_rotation_are_collected_and_no_live_one_is() {
+    use crate::mandate::authority::{RevocationCheckpoint, SignedRevocationCheckpoint};
+    use crate::mandate::grant::SignedMandateGrant;
+    let n = node(Opts { collect: true, ..Opts::default() }).await;
+    let ctx = n.ctx();
+    let me = crate::mandate::PrincipalId::new(super::gateway_caller::node_principal(n.a.node_id())).unwrap();
+    let grant = |request: &str, from: u64, until: u64| Mandate {
+        holder: crate::mandate::PrincipalId::new("token:fleet/x").unwrap(), established_by: me.clone(), purpose: "a test's".into(), scope: format!("grant:{request}"),
+        operations: vec!["tools/call:tool:deploy".into()], epoch: 1, term: TermId::new(request).unwrap(), valid_from_ms: from, valid_until_ms: until,
+    };
+    let checkpoint = |request: &str, seq: u64, at: u64| RevocationCheckpoint {
+        authority: me.clone(), scope: format!("grant:{request}"), seq, issued_at_ms: at, revoked: if seq == 2 { std::iter::once(TermId::new(request).unwrap()).collect() } else { Default::default() },
+    };
+    let base = |request: &str| format!("grant/{}/{request}", grant_holder_segment("token:fleet/x"));
+    let now = n.now();
+    let hour = GRANT_TTL_CAP_SECS * 1_000;
+    let (old, ended) = rotated(&n).await;
+    let write = |request: &str, g: &SignedMandateGrant, c: &SignedRevocationCheckpoint| {
+        super::state_machine::write_owned_kv(ctx, &format!("{}/issued", base(request)), serde_json::to_vec(g).unwrap());
+        super::state_machine::write_owned_kv(ctx, &format!("{}/checkpoint", base(request)), serde_json::to_vec(c).unwrap());
+    };
+    let sign = |g| crate::mandate::test_sign::grant(&old, g, n.fleet());
+    let sign_cp = |c| crate::mandate::test_sign::checkpoint(&old, c, n.fleet());
+    write("before", &sign(grant("before", now, now + 60_000)), &sign_cp(checkpoint("before", 2, now)));
+    // Live ones, each with a grant that ended long ago in its place. One is in the journal.
+    let retention = ctx.config.grant_retention_secs * 1_000;
+    let long_ago = |request: &str| sign(grant(request, 1, 2));
+    ctx.grant_decisions_spent.record_issue(&base("remembered"), &sign(grant("remembered", ended, ended + hour)), ended + hour, ended).await.unwrap();
+    write("remembered", &long_ago("remembered"), &sign_cp(checkpoint("remembered", 2, ended)));
+    write("forgotten", &long_ago("forgotten"), &sign_cp(checkpoint("forgotten", 2, ended)));
+    let live = call_issuer::collect(ctx, ended + 1).await.grant_records;
+    let left = |request: &str| ["issued", "checkpoint"].map(|r| n.kv(&format!("{}/{r}", base(request))).is_some());
+    let while_live = [left("before"), left("remembered"), left("forgotten")];
+    // Past the retention and an hour after the last revocation, all of it goes.
+    call_issuer::collect(ctx, ended + retention.max(hour) + 2 * SKEW_MS + 60_001).await;
+    let after = [left("before"), left("remembered"), left("forgotten")];
+    n.a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&n.dir);
+    assert_eq!(while_live, [[true, true]; 3], "what was written over a live grant goes no sooner than the revocation beside it may; {live}");
+    assert_eq!(after, [[false, false]; 3], "its retention over");
+}
+
 /// **Whoever kept a copy of a key this gateway has replaced hides no cancel** (the review of point 6, H1): a call runs, and a member writes
 /// a checkpoint of sequence 9 at its key, under the old key and dated back to when it still counted. The gateway writes its own
 /// again and the provider stops the call. Seen failing first: it took the forged one as its own, and the call ran on.
@@ -986,6 +1033,7 @@ async fn a_calls_records_are_collected_past_their_floor_by_their_issuer_and_by_n
 /// - as the issuer it deletes its own `issued` and `checkpoint` — each signed under its key — past the later of the
 ///   window + 2·skew and the issue + `grant_retention_secs`, and keeps them before;
 /// - as a door it deletes the use marker it signed past its `at_ms` + the retention + 2·skew;
+/// - the refusal it signed goes past its `at_ms` + the retention + 2·skew;
 /// - it deletes nothing else: another door's marker (signed by another node), a forged marker naming this node, the
 ///   request, `consumed`, `revoked`, and every record of a grant whose `issued` another key signed — even far past;
 /// - and the holder's status route then answers the request **`expired`**, from the request record it kept, not
@@ -1025,7 +1073,6 @@ async fn each_owner_collects_only_its_own_grant_records_and_the_holder_reads_exp
             (format!("{base}/issued"), serde_json::to_vec(&g).unwrap()),
             (format!("{base}/checkpoint"), sign_checkpoint(signer, request)),
             (format!("{base}/consumed"), b"{}".to_vec()),
-            (format!("{base}/revoked"), b"{}".to_vec()),
         ] {
             super::state_machine::write_owned_kv(ctx, &k, v);
         }
@@ -1047,6 +1094,12 @@ async fn each_owner_collects_only_its_own_grant_records_and_the_holder_reads_exp
     fake.door = "relay".into();
     fake.sign_with(&other, ctx.tls.get().unwrap().fleet());
     super::state_machine::write_owned_kv(ctx, &marker(&genuine, "relay"), fake.to_bytes());
+    // Two refusals: this node's, and its signature under a request it did not refuse (#1222).
+    let [refused, not_ours] = ["r3", "r4"].map(|r| format!("grant/{}/{r}", grant_holder_segment(holder)));
+    let ours = super::grant_refusals::Refusal::signed(ctx, &refused, "token:gw/bob", "no".into(), now).unwrap();
+    super::state_machine::write_owned_kv(ctx, &format!("{refused}/refused"), serde_json::to_vec(&ours).unwrap());
+    let theirs = super::grant_refusals::Refusal { grant: not_ours["grant/".len()..].into(), ..ours };
+    super::state_machine::write_owned_kv(ctx, &format!("{not_ours}/refused"), serde_json::to_vec(&theirs).unwrap());
     let held = |k: &str| n.kv(k).is_some();
     let retention = ctx.config.grant_retention_secs * 1_000;
     let floor = now + retention;
@@ -1054,9 +1107,10 @@ async fn each_owner_collects_only_its_own_grant_records_and_the_holder_reads_exp
     assert_eq!(call_issuer::collect(ctx, floor).await.grant_records, 0, "kept for its retention");
     let marker_floor = own.at_ms + retention + 2 * SKEW_MS;
     let past = floor.max(marker_floor) + 1;
-    assert_eq!(call_issuer::collect(ctx, past).await.grant_records, 3, "its issued, its checkpoint and its own marker");
+    assert_eq!(call_issuer::collect(ctx, past).await.grant_records, 4, "its issued, its checkpoint, its own marker and its refusal");
+    assert!(!held(&format!("{refused}/refused")) && held(&format!("{not_ours}/refused")), "a refusal this node did not sign is left alone");
     assert!(!held(&format!("{genuine}/issued")) && !held(&format!("{genuine}/checkpoint")) && !held(&marker(&genuine, "provider")));
-    for k in [genuine.clone(), format!("{genuine}/consumed"), format!("{genuine}/revoked"), marker(&genuine, "gateway"), marker(&genuine, "relay")] {
+    for k in [genuine.clone(), format!("{genuine}/consumed"), marker(&genuine, "gateway"), marker(&genuine, "relay")] {
         assert!(held(&k), "{k}: another agent's, unsigned, or forged — left alone");
     }
     for k in [forged.clone(), format!("{forged}/issued"), format!("{forged}/checkpoint")] {
@@ -1064,11 +1118,6 @@ async fn each_owner_collects_only_its_own_grant_records_and_the_holder_reads_exp
     }
     assert_eq!(call_issuer::collect(ctx, u64::MAX / 2).await.grant_records, 0, "and never collected here");
     // The holder's status route answers the request it kept: expired, not unknown.
-    let resp = reqwest::Client::new().get(format!("http://127.0.0.1:{}/gateway/grants/request/r1", n.http_port)).bearer_auth("alice-secret").send().await.unwrap();
-    let status = resp.status().as_u16();
-    let v: serde_json::Value = resp.json().await.unwrap();
-    assert_eq!((status, v["state"].as_str()), (200, Some("revoked")), "the unsigned revoked record still answers: {v}");
-    mycelium_core::ops::kv_delete(ctx, Arc::from(format!("{genuine}/revoked").as_str()));
     let resp = reqwest::Client::new().get(format!("http://127.0.0.1:{}/gateway/grants/request/r1", n.http_port)).bearer_auth("alice-secret").send().await.unwrap();
     let status = resp.status().as_u16();
     let v: serde_json::Value = resp.json().await.unwrap();

@@ -409,6 +409,7 @@ checkpoint from the issuer naming the term. The decision record carries the gran
 GET  /gateway/grants/pending                      grant:read   — the open requests, oldest first
 POST /gateway/grants/{agent}/{request}            grant:issue or grant:relay — {"decision": "issue"|"refuse", "ttl_secs", "reason", "signed" (naming "shown")}
 POST /gateway/grants/{agent}/{request}/revoke     grant:issue or grant:relay — {"reason", "signed"}, at the node that issued
+GET  /gateway/grants/issued/{request}             grant:read   — what became of a request here: live · barred · ended · revoked · issued_elsewhere · …, with the signed grant
 GET  /gateway/grants/stream                       grant:read   — SSE: grant_request once each, grant_answered on issue · refuse · revoke, grant_expired on a lapse
 ```
 
@@ -418,8 +419,8 @@ holds; a signed **issue** at a node that cannot vouch for an earlier process's a
 created at this start, or one it could not read) is `409 decision_predates_start` until `max_clock_drift_ms` after its
 start — unless the request is one that node created after its start and the decision's signed `shown` names exactly
 what it created (the fence's [upgrade note](deprecations.md#249-the-start-fence-is-lifted-for-a-grant-request-this-process-created-its-id-ends-with-the-starts-tag-2450-1068));
-an answer the WAL or the journal will not take is `503 not_durable`. A revocation is never fenced, and one whose
-`…/revoked` was removed is written again ([grants](../features/grants.md)).
+an answer the WAL or the journal will not take is `503 not_durable`. A revocation is never fenced, and one
+that a member removed or wrote over is written again ([grants](../features/grants.md)).
 
 `shown` is what the decider read of the request — its record's `tool`, `resource`, `arguments_digest` and
 `expires_at_ms` as `request_expires_at_ms`, inside `signed`. The

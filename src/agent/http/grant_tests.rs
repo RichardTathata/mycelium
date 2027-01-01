@@ -113,6 +113,7 @@ async fn node_with(http_port: u16, opts: Opts) -> (Arc<GossipAgent>, std::path::
             .map_action("grant.revoke", "*")
             .allow(Rule::new(SUPERVISOR, "grant.revoke", &tool))
             .allow(Rule::new(SUPERVISOR, "grant.issue", "*"))
+            .allow(Rule::new(SUPERVISOR, "grant.refuse", "*"))
             .allow(Rule::new(SUPERVISOR, "grant.revoke", "*")),
     ));
     let mut entitlements = EntitlementTable::new();
@@ -565,7 +566,7 @@ async fn a_revoked_grant_is_refused_at_every_door_and_stops_admitted_work() {
     assert_eq!(ran.load(Ordering::SeqCst), 0, "the tool never counted: it was cancelled before its sleep ended");
     let authority = a.task_ctx.execution_authority.get().unwrap();
     assert!(!authority.stop_records().is_empty(), "the stop is recorded for T_drain");
-    assert!(mycelium_core::ops::kv_get(&a.task_ctx, &format!("grant/{agent_principal}/{request}/revoked")).is_some());
+    assert!(mycelium_core::ops::kv_get(&a.task_ctx, &format!("grant/{agent_principal}/{request}/revoked")).is_some(), "at a key of its own too");
     let (status, body) = supervisor(http_port, "alice-secret", reqwest::Method::POST, &format!("/gateway/grants/{agent_principal}/{request}/revoke"), None).await;
     assert_eq!((status, body["error"].as_str()), (409, Some("already_revoked")), "{body}");
     // A second grant, revoked before it is used: every door refuses it as revoked.
@@ -587,7 +588,7 @@ async fn a_revoked_grant_is_refused_at_every_door_and_stops_admitted_work() {
     let (_, request3) = granted(&a, http_port, &sm, &args).await;
     let (status, body) = supervisor(http_port, "bob-secret", reqwest::Method::POST, &format!("/gateway/grants/{agent_principal}/{request3}/revoke"), None).await;
     assert_eq!(status, 403, "{body}");
-    assert!(mycelium_core::ops::kv_get(&a.task_ctx, &format!("grant/{agent_principal}/{request3}/revoked")).is_none());
+    assert!(mycelium_core::ops::kv_get(&a.task_ctx, &format!("grant/{agent_principal}/{request3}/checkpoint")).is_none_or(|b| !String::from_utf8_lossy(&b).contains(r#""seq":2"#)));
     // A revoked grant is *authority not established* — the AE vocabulary for revocation, as for any revoked mandate —
     // sealed into the audit chain as an error outcome, not a denial; `prove_denials` lists denials (a used or
     // mis-bound grant, the test above), not this. Stated on the feature page.
@@ -756,7 +757,7 @@ async fn a_grant_is_issued_at_one_node_for_an_agent_on_another_and_revoked_there
         Err(PolicyViolation::GrantRefused(why)) => assert!(why.contains("revoked"), "{why}"),
         Ok(Some(m)) => {
             // The wait read the grant before the revocation reached B: the doors refuse it once the checkpoint lands.
-            assert!(until(|| mycelium_core::ops::kv_get(&b_kv.task_ctx, &format!("grant/{agent_b}/{request2}/revoked")).is_some(), Duration::from_secs(10)).await);
+            assert!(until(|| mycelium_core::ops::kv_get(&b_kv.task_ctx, &format!("grant/{agent_b}/{request2}/checkpoint")).is_some_and(|b| String::from_utf8_lossy(&b).contains(r#""seq":2"#)), Duration::from_secs(10)).await);
             let err = call_deploy(&b_kv, None, &m, &args).await.unwrap_err();
             assert!(err.contains("revoked"), "the revocation reached B's authority: {err}");
         }
@@ -766,6 +767,450 @@ async fn a_grant_is_issued_at_one_node_for_an_agent_on_another_and_revoked_there
     a.shutdown().await;
     b.shutdown().await;
     let _ = std::fs::remove_dir_all(&cert_dir);
+}
+
+/// A supervisor's gateway A and an agent's node B that takes A's grants, with one grant issued at A for a call at B, not yet made.
+struct GrantedAcross {
+    a: Arc<GossipAgent>,
+    b: Arc<GossipAgent>,
+    ran_at_b: Arc<AtomicUsize>,
+    http: [u16; 2],
+    opts: [Opts; 2],
+    cert_dir: std::path::PathBuf,
+    /// The grant's key, `grant/{agent}/{request}`, and what B presents.
+    key: String,
+    mandate: serde_json::Value,
+}
+
+/// What a member writes at the grant's revocation key: something, or a deletion.
+const JUNK: Option<&[u8]> = Some(b"{}");
+const DELETED: Option<&[u8]> = None;
+
+impl GrantedAcross {
+    async fn up() -> Self {
+        Self::up_with(0).await
+    }
+    /// `cap_at_b`: B's `max_store_entries`.
+    async fn up_with(cap_at_b: usize) -> Self {
+        Self::up_as(|_, b| b.cap = cap_at_b).await
+    }
+    /// `differ`: what A and B differ in.
+    async fn up_as(differ: impl Fn(&mut Opts, &mut Opts)) -> Self {
+        let http = [alloc_port(), alloc_port()];
+        let cert_dir = std::env::temp_dir().join(format!("x3-grant-unstoppable-{}", http[0]));
+        let _ = std::fs::remove_dir_all(&cert_dir);
+        let opts = |bootstrap| {
+            let port = alloc_port();
+            let _ = std::fs::remove_dir_all(std::env::temp_dir().join(format!("x3-grant-{port}")));
+            Opts { cert_dir: Some(cert_dir.clone()), gossip_port: Some(port), persist: true, bootstrap, fleet_grants: true, ..Opts::default() }
+        };
+        let (mut at_a, mut at_b) = (opts(vec![]), opts(vec![]));
+        differ(&mut at_a, &mut at_b);
+        let (a, ..) = node_with(http[0], at_a.clone()).await;
+        at_b.bootstrap = vec![a.node_id().clone()];
+        let (b, _, ran_at_b) = node_with(http[1], at_b.clone()).await;
+        Self::know(&a, &b).await;
+        let sm = b.agent_state_machine(policy(15_000));
+        sm.transition(ExecutionState::Planning).await.unwrap();
+        let waiting = tokio::spawn(async move { sm.transition_invoking("deploy", &Self::args()).await });
+        let agent_b = crate::agent::gateway_caller::node_principal(b.node_id());
+        assert!(until(|| !crate::store::scan_kv_prefix(&a.task_ctx.kv_state, &format!("grant/{agent_b}/")).is_empty(), Duration::from_secs(10)).await, "B's request reached A");
+        crate::agent::grant_test_signer::past_the_start_fence(http[0]);
+        let request = issue_pending(Arc::clone(&a), http[0], agent_b.clone()).await;
+        let mandate = waiting.await.unwrap().expect("B's agent verified A's grant").expect("a grant");
+        Self { a, b, ran_at_b, http, opts: [at_a, at_b], cert_dir, key: format!("grant/{agent_b}/{request}"), mandate }
+    }
+    async fn know(x: &GossipAgent, y: &GossipAgent) {
+        let knows = |x: &GossipAgent, n: &NodeId| x.task_ctx.peer_keys.pin().get(n).is_some_and(|k| !k.is_empty());
+        assert!(until(|| knows(x, y.node_id()) && knows(y, x.node_id()), Duration::from_secs(20)).await, "the two nodes learned each other's keys");
+    }
+    fn args() -> serde_json::Value {
+        serde_json::json!({"env": "prod", "replicas": 3})
+    }
+    /// A third member of the fleet.
+    async fn member(&self) -> Arc<GossipAgent> {
+        let (c, ..) = node_with(alloc_port(), Opts { cert_dir: Some(self.cert_dir.clone()), bootstrap: vec![self.a.node_id().clone()], ..Opts::default() }).await;
+        Self::know(&self.a, &c).await;
+        c
+    }
+    /// Stop `n`, and give its directory and ports free.
+    async fn stopped(n: Arc<GossipAgent>) {
+        n.shutdown().await;
+        let held = Arc::downgrade(&n.task_ctx);
+        drop(n);
+        assert!(until(|| held.strong_count() == 0, Duration::from_secs(10)).await);
+    }
+    async fn restart_a(&mut self) {
+        Self::stopped(std::mem::replace(&mut self.a, Arc::clone(&self.b))).await;
+        (self.a, ..) = node_with(self.http[0], self.opts[0].clone()).await;
+    }
+    async fn stop_b(&mut self) {
+        Self::stopped(std::mem::replace(&mut self.b, Arc::clone(&self.a))).await;
+    }
+    async fn start_b(&mut self) {
+        (self.b, _, self.ran_at_b) = node_with(self.http[1], self.opts[1].clone()).await;
+    }
+    fn at(&self, record: &str) -> String {
+        format!("{}/{record}", self.key)
+    }
+    /// `by` writes `value` beside the grant, or deletes what is there; and `sees` holds it.
+    async fn planted(&self, by: &GossipAgent, sees: &GossipAgent, record: &str, value: Option<&[u8]>) {
+        let key = self.at(record);
+        assert!(match value {
+            Some(v) => by.kv().set(key.clone(), bytes::Bytes::copy_from_slice(v)),
+            None => by.kv().delete(key.clone()),
+        });
+        assert!(until(|| sees.task_ctx.kv_state.store.pin().get(key.as_str()).is_some_and(|e| e.data.as_deref() == value), Duration::from_secs(10)).await, "{key} arrived");
+    }
+    fn first_checkpoint(&self) -> bytes::Bytes {
+        let first = mycelium_core::ops::kv_get(&self.a.task_ctx, &self.at("checkpoint")).unwrap();
+        assert!(String::from_utf8_lossy(&first).contains(r#""seq":1"#));
+        first
+    }
+    async fn revoke(&self) -> (u16, serde_json::Value) {
+        supervisor(self.http[0], "alice-secret", reqwest::Method::POST, &format!("/gateway/{}/revoke", self.key.replacen("grant/", "grants/", 1)), Some(serde_json::json!({"reason": "freeze"}))).await
+    }
+    /// Whether `n` holds A's signed revocation at `record`.
+    fn revoked_at(&self, n: &GossipAgent, record: &str) -> bool {
+        mycelium_core::ops::kv_get(&n.task_ctx, &self.at(record)).is_some_and(|b| String::from_utf8_lossy(&b).contains(r#""seq":2"#))
+    }
+    /// The call at B's own door: the refusal, or `ran`.
+    async fn call(&self) -> String {
+        let said = call_deploy(&self.b, None, &self.mandate, &Self::args()).await.map_or_else(|e| e, |_| "ran".into());
+        assert_eq!(self.ran_at_b.load(Ordering::SeqCst), usize::from(said == "ran"));
+        said
+    }
+    async fn down(self) {
+        self.a.shutdown().await;
+        self.b.shutdown().await;
+        let _ = std::fs::remove_dir_all(&self.cert_dir);
+        for o in &self.opts {
+            let _ = std::fs::remove_dir_all(std::env::temp_dir().join(format!("x3-grant-{}", o.gossip_port.unwrap())));
+        }
+    }
+}
+
+fn ended(said: &str) -> bool {
+    said.contains(crate::agent::gateway_authority::GRANT_REVOKED) || said.contains(crate::agent::gateway_authority::GRANT_BARRED)
+}
+
+/// **No member prevents a revocation by writing one** (#1167; the owner-signed rule), before the supervisor revokes, with a restart of the
+/// issuing node in between, or with a new key. The issuing node signs the revocation, and a second one is told that it stands. What the
+/// member wrote ends the grant at the provider already. Seen failing first: `409 already_revoked`, nothing signed, and the call ran.
+#[tokio::test]
+async fn a_member_that_writes_a_revocation_prevents_none() {
+    for between in ["nothing", "a restart", "a new key"] {
+        let mut f = GrantedAcross::up().await;
+        f.planted(&f.b, &f.a, "revoked", JUNK).await;
+        let before = f.call().await;
+        match between {
+            "a restart" => f.restart_a().await,
+            "a new key" => assert!(f.a.rotate_identity(Duration::from_millis(50)).await.is_ok()),
+            _ => {}
+        }
+        let (status, body) = f.revoke().await;
+        let again = f.revoke().await;
+        let signed = f.revoked_at(&f.a, "revoked") && f.revoked_at(&f.a, "checkpoint");
+        f.down().await;
+        assert!(before.contains(crate::agent::gateway_authority::GRANT_BARRED), "{between}: {before}");
+        assert!(status == 200 && signed, "{between}: {status} {body}");
+        assert_eq!((again.0, again.1["error"].as_str()), (409, Some("already_revoked")), "{between}");
+    }
+}
+
+/// **Nor by what it does to the grant's own record** (#1219): a member removes it, writes something else there, and the issuing node
+/// restarts in one case. The supervisor revokes, by what the node remembers issuing; the grant ends at the provider, and the evaluator was
+/// asked about the resource the grant was issued on. Seen failing first: `404 not_issued`, `409 unreadable_grant`, and the call ran.
+#[tokio::test]
+async fn a_member_that_removes_or_overwrites_a_grants_record_prevents_no_revocation() {
+    for (what, restart) in [("removed", false), ("removed", true), ("overwritten", false), ("another node's", false)] {
+        let mut f = GrantedAcross::up().await;
+        let genuine = mycelium_core::ops::kv_get(&f.a.task_ctx, &f.at("issued")).unwrap();
+        let mut forged: serde_json::Value = serde_json::from_slice(&genuine).unwrap();
+        forged["mandate"]["established_by"] = crate::agent::gateway_caller::node_principal(f.b.node_id()).into();
+        let forged = serde_json::to_vec(&forged).unwrap();
+        f.planted(&f.b, &f.a, "issued", match what { "removed" => DELETED, "overwritten" => JUNK, _ => Some(&forged) }).await;
+        if restart {
+            f.restart_a().await;
+        }
+        let (status, body) = f.revoke().await;
+        let journal = records(&std::env::temp_dir().join(format!("x3-grant-{}", f.opts[0].gossip_port.unwrap())).join("evidence.log"));
+        let on = format!("tool:deploy@{}", f.b.node_id());
+        let asked_about = journal.iter().any(|r| r.operation == "grant.revoke" && r.resource == on);
+        let arrived = until(|| f.revoked_at(&f.b, "revoked"), Duration::from_secs(10)).await;
+        let said = f.call().await;
+        f.down().await;
+        assert!(status == 200 && arrived && ended(&said) && asked_about, "{what}, restarted {restart}: {status} {body}; at the provider: {said}; about {on}: {asked_about}");
+    }
+}
+
+/// **Two revocations at once are one** (#1167): one is answered, and the other told so.
+#[tokio::test]
+async fn two_revocations_at_once_are_one() {
+    let f = GrantedAcross::up().await;
+    let (one, two) = tokio::join!(f.revoke(), f.revoke());
+    let said = f.call().await;
+    f.down().await;
+    let mut codes = [(one.0, one.1["error"].clone()), (two.0, two.1["error"].clone())];
+    codes.sort_by_key(|c| c.0);
+    assert!(codes[0].0 == 200 && codes[1].0 == 409 && ["already_revoked", "decision_in_flight"].contains(&codes[1].1.as_str().unwrap_or_default()), "{codes:?}");
+    assert!(ended(&said), "{said}");
+}
+
+/// **A member that never stops writing hides no revocation** (#1167, the reviewer's probe): every 0.2 ms it writes the grant's genuine first
+/// checkpoint back, and at the revocation key nothing, something, or a deletion; from the issuing node's store or from the provider's.
+/// The call is refused at the provider while it writes and after. The issuing node answers `200` only where its record stood when it
+/// read it back. Seen failing first: `200`, the revocation never seen at the provider, and the call ran.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_member_that_never_stops_writing_hides_no_revocation() {
+    for (from_a, at_key) in [(true, None), (false, None), (true, Some(JUNK)), (false, Some(DELETED))] {
+        let f = GrantedAcross::up().await;
+        let (first, stop) = (f.first_checkpoint(), Arc::new(std::sync::atomic::AtomicBool::new(false)));
+        let (writer, until_stopped) = (Arc::clone(if from_a { &f.a } else { &f.b }), Arc::clone(&stop));
+        let [checkpoint, revoked] = ["checkpoint", "revoked"].map(|r| f.at(r));
+        let hammer = tokio::spawn(async move {
+            while !until_stopped.load(Ordering::Relaxed) {
+                let _ = writer.kv().set(checkpoint.clone(), first.clone());
+                match at_key {
+                    None => {}
+                    Some(Some(v)) => drop(writer.kv().set(revoked.clone(), bytes::Bytes::from_static(v))),
+                    Some(None) => drop(writer.kv().delete(revoked.clone())),
+                }
+                tokio::time::sleep(Duration::from_micros(200)).await;
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let (status, body) = f.revoke().await;
+        tokio::time::sleep(Duration::from_millis(1_000)).await;
+        let during = f.call().await;
+        stop.store(true, Ordering::Relaxed);
+        hammer.await.unwrap();
+        let put_right = until(|| f.revoked_at(&f.b, "revoked") && f.revoked_at(&f.b, "checkpoint"), Duration::from_secs(20)).await;
+        let after = f.call().await;
+        f.down().await;
+        let case = format!("from the issuer {from_a}, at the key {at_key:?}: {status} {body}");
+        assert!(status == 200 || (status == 503 && body["error"] == "superseded"), "{case}");
+        assert!(ended(&during) && ended(&after), "{case}; {during}; {after}");
+        assert!(put_right, "the issuing node writes both again: {case}");
+    }
+}
+
+/// **A revocation that arrived is not undone by what a member writes and a restart of the provider** (#1167, the reviewer's probe), the
+/// issuing node gone: the first checkpoint back and something or nothing at the revocation key. And once the store has dropped the deletion,
+/// which it does sooner than a grant may end, the provider remembers it. Seen failing first: the call ran.
+#[tokio::test]
+async fn a_revocation_that_arrived_is_not_undone_by_a_restart_of_the_provider() {
+    for (at_key, swept) in [(JUNK, false), (DELETED, false), (DELETED, true)] {
+        let mut f = GrantedAcross::up().await;
+        let first = f.first_checkpoint();
+        assert_eq!(f.revoke().await.0, 200);
+        assert!(until(|| f.revoked_at(&f.b, "revoked") && f.revoked_at(&f.b, "checkpoint"), Duration::from_secs(10)).await);
+        f.a.shutdown().await;
+        f.planted(&f.b, &f.b, "revoked", at_key).await;
+        f.planted(&f.b, &f.b, "checkpoint", Some(&first)).await;
+        let key = f.at("revoked");
+        if swept {
+            assert!(until(|| f.b.task_ctx.grant_uses.remembers_ended(&key), Duration::from_secs(10)).await);
+        }
+        f.stop_b().await;
+        f.start_b().await;
+        if swept {
+            crate::store::sweep_stale_tombstones(&f.b.task_ctx.kv_state.store, u64::MAX);
+        }
+        let held = f.b.task_ctx.kv_state.store.pin().contains_key(key.as_str());
+        let said = f.call().await;
+        f.down().await;
+        assert!(said.contains(crate::agent::gateway_authority::GRANT_BARRED), "{at_key:?}, swept {swept}: {said}");
+        assert_eq!(held, !swept, "{at_key:?}");
+    }
+}
+
+/// **A provider that was away learns of a revocation that a member deleted meanwhile** (#1167): a deletion is not told to it, so the
+/// issuing node writes the revocation again. Seen failing first, with no re-assertion: the call ran.
+#[tokio::test]
+async fn a_provider_that_was_away_learns_of_a_deleted_revocation() {
+    let mut f = GrantedAcross::up().await;
+    let (first, c) = (f.first_checkpoint(), f.member().await);
+    f.stop_b().await;
+    let status = f.revoke().await.0;
+    assert!(until(|| f.revoked_at(&c, "revoked"), Duration::from_secs(10)).await);
+    f.planted(&c, &c, "revoked", DELETED).await;
+    f.planted(&c, &c, "checkpoint", Some(&first)).await;
+    let again = until(|| f.revoked_at(&c, "revoked") && f.revoked_at(&c, "checkpoint"), Duration::from_secs(20)).await;
+    f.start_b().await;
+    let arrived = until(|| f.revoked_at(&f.b, "revoked"), Duration::from_secs(20)).await;
+    let said = f.call().await;
+    c.shutdown().await;
+    f.down().await;
+    assert!(status == 200 && again && arrived, "{status} {again} {arrived}");
+    assert!(ended(&said), "{said}");
+}
+
+/// **A provider whose store is full takes a revocation** (#1167): over the checkpoint it holds, for the revocation's own key is one more
+/// entry than its store takes.
+#[tokio::test]
+async fn a_provider_whose_store_is_full_takes_a_revocation() {
+    let f = GrantedAcross::up_with(400).await;
+    let mut n = 0;
+    while f.b.kv().set(format!("app/{n}"), bytes::Bytes::from_static(b"v")) {
+        n += 1;
+        assert!(n < 1_000);
+    }
+    let status = f.revoke().await.0;
+    let arrived = until(|| f.revoked_at(&f.b, "checkpoint"), Duration::from_secs(10)).await;
+    let own_key = f.b.task_ctx.kv_state.store.pin().contains_key(f.at("revoked").as_str());
+    let said = f.call().await;
+    f.down().await;
+    assert_eq!((status, arrived, own_key), (200, true, false));
+    assert!(said.contains(crate::agent::gateway_authority::GRANT_REVOKED), "{said}");
+}
+
+/// **An issuing node whose store is full revokes all the same** (#1167, the reviewer's probe), and its answer says what stands: the signed
+/// checkpoint, and a deletion at the revocation key, on which the provider refuses after a member wrote the first checkpoint back and the
+/// provider restarted. Where a member deleted the checkpoint before, there is room for neither: `507`, and the deletion refuses. Both signed
+/// records are written once there is room. Seen failing first: `200`, nothing at the revocation key, and the call ran; the `507` left
+/// nothing at all, then or later.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_issuing_node_whose_store_is_full_revokes_all_the_same() {
+    for checkpoint_deleted in [false, true] {
+        let mut f = GrantedAcross::up_as(|a, _| a.cap = 400).await;
+        let first = f.first_checkpoint();
+        if checkpoint_deleted {
+            f.planted(&f.a, &f.b, "checkpoint", DELETED).await;
+        }
+        let mut n = 0;
+        while f.a.kv().set(format!("app/{n}"), bytes::Bytes::from_static(b"v")) {
+            n += 1;
+            assert!(n < 1_000);
+        }
+        let (status, body) = f.revoke().await;
+        let before = f.revoked_at(&f.a, "revoked");
+        let barred = until(|| crate::agent::grant_revocations::is_barred(&f.b.task_ctx, &f.key), Duration::from_secs(10)).await;
+        f.stop_b().await;
+        f.start_b().await;
+        f.planted(&f.b, &f.b, "checkpoint", Some(&first)).await;
+        let said = f.call().await;
+        for i in 0..20 {
+            assert!(f.a.kv().delete(format!("app/{i}")));
+        }
+        let whole = until(|| f.revoked_at(&f.b, "revoked") && f.revoked_at(&f.b, "checkpoint"), Duration::from_secs(45)).await;
+        f.down().await;
+        if checkpoint_deleted {
+            assert_eq!((status, body["error"].as_str()), (507, Some("store_full")), "{body}");
+        } else {
+            assert_eq!((status, &body["stands"]), (200, &serde_json::json!({"revoked": "deletion", "checkpoint": "signed"})), "{body}");
+        }
+        assert!(barred && ended(&said), "{checkpoint_deleted}: {barred}, {said}");
+        assert_eq!((before, whole), (false, true), "{checkpoint_deleted}: signed when there is room");
+    }
+}
+
+/// **An issuing node that is back takes up its own revocation where it does not remember it** (#1167, the reviewer's probe): it has no
+/// `[persistence]`. A member then undoes the revocation while the provider is away; it is written again. Seen failing first: nothing
+/// was, and the call ran.
+#[tokio::test]
+async fn an_issuing_node_without_persistence_takes_up_its_revocation_again() {
+    let mut f = GrantedAcross::up_as(|a, _| a.persist = false).await;
+    let (first, c) = (f.first_checkpoint(), f.member().await);
+    f.stop_b().await;
+    let status = f.revoke().await.0;
+    assert!(until(|| f.revoked_at(&c, "revoked") && f.revoked_at(&c, "checkpoint"), Duration::from_secs(10)).await);
+    f.opts[0].bootstrap = vec![c.node_id().clone()];
+    f.b = Arc::clone(&c); // `restart_a` keeps B's place, and B is away
+    f.restart_a().await;
+    GrantedAcross::know(&f.a, &c).await;
+    assert!(until(|| f.a.task_ctx.grant_decisions_spent.revoked(f.a.task_ctx.hlc.decision_now_ms()).contains_key(&f.key), Duration::from_secs(15)).await, "taken up");
+    f.planted(&c, &c, "revoked", DELETED).await;
+    f.planted(&c, &c, "checkpoint", Some(&first)).await;
+    let again = until(|| f.revoked_at(&c, "revoked") && f.revoked_at(&c, "checkpoint"), Duration::from_secs(15)).await;
+    f.start_b().await;
+    assert!(until(|| f.revoked_at(&f.b, "revoked"), Duration::from_secs(15)).await);
+    let said = f.call().await;
+    c.shutdown().await;
+    f.down().await;
+    assert_eq!((status, again), (200, true));
+    assert!(ended(&said), "{said}");
+}
+
+/// **What a member writes in numbers does not delay what stops running work** (#1167, the reviewer's probes): 8,000 deletions at made-up
+/// revocation keys, and 20,000 checkpoints with a signature that does not verify, are waiting at the provider when the issuer revokes the
+/// grant of a call under way. Seen failing first, with either: the 7 s tool ran to its end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn records_at_made_up_keys_do_not_delay_a_revocation() {
+    let f = GrantedAcross::up_as(|_, b| (b.slow_ms, b.freshness_ms) = (7_000, Some(2_000))).await;
+    for i in 0..8_000 {
+        let _ = f.b.kv().delete(format!("grant/node:10.0.0.1:1/x{i}/revoked"));
+    }
+    let mut forged: crate::mandate::authority::SignedRevocationCheckpoint = serde_json::from_slice(&f.first_checkpoint()).unwrap();
+    for i in 0..20_000 {
+        forged.checkpoint.scope = format!("grant:y{i}");
+        let _ = f.b.kv().set(format!("grant/node:10.0.0.1:1/y{i}/checkpoint"), bytes::Bytes::from(serde_json::to_vec(&forged).unwrap()));
+    }
+    let (b, mandate) = (Arc::clone(&f.b), f.mandate.clone());
+    let call = tokio::spawn(async move { call_deploy(&b, None, &mandate, &GrantedAcross::args()).await });
+    let running = until(|| f.b.task_ctx.execution_authority.get().unwrap().running_count() == 1, Duration::from_secs(5)).await;
+    let status = f.revoke().await.0;
+    let said = call.await.unwrap();
+    let ran = f.ran_at_b.load(Ordering::SeqCst);
+    let remembered = until(|| f.b.task_ctx.grant_uses.ended_len() >= 8_000, Duration::from_secs(30)).await;
+    f.down().await;
+    assert_eq!((running, status, said.is_err(), ran), (true, 200, true, 0), "{said:?}");
+    assert!(remembered, "and each deletion is remembered");
+}
+
+/// **A deletion at a key no grant can have costs the provider's disk nothing** (#1167, the reviewer's probe): one of 100 KB, and one that is not
+/// printable, are passed over; one of the longest a client's grant can have is remembered. Seen failing first: 200 of 100 KB, 120 MB.
+#[tokio::test]
+async fn a_deletion_at_a_key_no_grant_can_have_is_not_remembered() {
+    let f = GrantedAcross::up().await;
+    let longest = crate::agent::gateway_authority::grant_holder_segment(&format!("token:{0}/{0}", "n".repeat(128)));
+    let request = f.key.rsplit('/').next().unwrap();
+    let key = |holder: &str| format!("grant/{holder}/{request}/revoked");
+    for holder in ["x".repeat(100_000).as_str(), "\u{1}", &longest] {
+        assert!(f.b.kv().delete(key(holder)));
+    }
+    let uses = &f.b.task_ctx.grant_uses;
+    let remembered = until(|| uses.remembers_ended(&key(&longest)), Duration::from_secs(10)).await;
+    let held = uses.ended_len();
+    f.down().await;
+    assert_eq!((remembered, held), (true, 1));
+}
+
+/// **What a member writes at the revocation key ends a grant for the next call and does not stop work under way**; the issuer's signature
+/// does both. An issue on a request whose revocation key is written at is refused by name.
+#[tokio::test]
+async fn only_the_issuers_revocation_stops_work_under_way() {
+    let http_port = alloc_port();
+    let (a, _journal, ran) = node_with(http_port, Opts { freshness_ms: Some(2_000), slow_ms: 3_000, ..Opts::default() }).await;
+    let sm = a.agent_state_machine(policy(10_000));
+    let agent = crate::agent::gateway_caller::node_principal(a.node_id());
+    let mut said = Vec::new();
+    for by_the_issuer in [false, true] {
+        sm.transition(ExecutionState::Planning).await.unwrap();
+        let args = serde_json::json!({"env": "prod", "replicas": if by_the_issuer { 1 } else { 2 }});
+        let (mandate, request) = granted(&a, http_port, &sm, &args).await;
+        let (a2, m2, args2) = (Arc::clone(&a), mandate.clone(), args.clone());
+        let call = tokio::spawn(async move { call_deploy(&a2, None, &m2, &args2).await });
+        assert!(until(|| a.task_ctx.execution_authority.get().unwrap().running_count() == 1, Duration::from_secs(5)).await);
+        if by_the_issuer {
+            assert_eq!(supervisor(http_port, "alice-secret", reqwest::Method::POST, &format!("/gateway/grants/{agent}/{request}/revoke"), None).await.0, 200);
+        } else {
+            assert!(a.kv().set(format!("grant/{agent}/{request}/revoked"), bytes::Bytes::from_static(b"{}")));
+        }
+        said.push(call.await.unwrap());
+        sm.transition(ExecutionState::Idle).await.ok();
+    }
+    let taken = format!("grant/{agent}/r-taken");
+    let record = serde_json::json!({"schema": "mycelium.grant-request/1", "request": "r-taken", "agent": agent, "node": a.node_id().to_string(), "tool": "deploy", "operation": "tools/call",
+        "resource": format!("tool:deploy@{}", a.node_id()), "arguments": {}, "arguments_digest": crate::agent::action_evaluator::hex32(&crate::arguments_digest(&serde_json::json!({}))), "requested_at_ms": 1, "expires_at_ms": u64::MAX / 2});
+    assert!(a.kv().set(taken.clone(), bytes::Bytes::from(serde_json::to_vec(&record).unwrap())) && a.kv().set(format!("{taken}/revoked"), bytes::Bytes::from_static(b"{}")));
+    crate::agent::grant_test_signer::past_the_start_fence(http_port);
+    let issue = supervisor(http_port, "alice-secret", reqwest::Method::POST, &format!("/gateway/{}", taken.replacen("grant/", "grants/", 1)), Some(serde_json::json!({"decision": "issue"}))).await;
+    a.shutdown().await;
+    assert!(said[0].is_ok(), "a member's record stopped work: {:?}", said[0]);
+    assert!(said[1].is_err(), "the issuer's did not: {:?}", said[1]);
+    assert_eq!(ran.load(Ordering::SeqCst), 1);
+    assert_eq!((issue.0, issue.1["error"].as_str()), (409, Some("revocation_key_taken")), "{}", issue.1);
 }
 
 /// **A restarted agent re-waits on its pending request; an expired one asks again** (the row's rev 0.4 exit). The
@@ -883,6 +1328,7 @@ async fn the_grants_stream_reports_a_request_once_and_then_its_answer() {
     let agent_principal = crate::agent::gateway_caller::node_principal(a.node_id());
     let url = format!("http://127.0.0.1:{http_port}/gateway/grants/stream");
     let early = tokio::spawn(sse_events(url.clone(), 2, Duration::from_secs(10)));
+    let whole = tokio::spawn(sse_events(url.clone(), 3, Duration::from_secs(10)));
     tokio::time::sleep(Duration::from_millis(200)).await;
     let args = serde_json::json!({"env": "prod", "replicas": 3});
     let (sm2, args2) = (Arc::clone(&sm), args.clone());
@@ -909,6 +1355,16 @@ async fn the_grants_stream_reports_a_request_once_and_then_its_answer() {
     assert_eq!(early[0].1["request"], request);
     assert_eq!(early[1].1["outcome"], "issued");
     assert_eq!(early[1].1["issuer"], SUPERVISOR);
+    // A revocation a member wrote is none; the issuing node's own is said, and names no asker.
+    let written = serde_json::json!({"issuer": "token:gw/mallory", "reason": "r", "at_ms": 1});
+    assert!(a.kv().set(format!("grant/{agent_principal}/{request}/revoked"), bytes::Bytes::from(written.to_string())));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let (status, answer) = supervisor(http_port, "alice-secret", reqwest::Method::POST, &format!("{path}/revoke"), None).await;
+    assert_eq!(status, 200, "{answer}");
+    let whole = whole.await.unwrap();
+    assert_eq!(whole.len(), 3, "{whole:?}");
+    let last = &whole[2].1;
+    assert_eq!((&last["outcome"], &last["issuer"], last["at_ms"].as_u64().is_some_and(|t| t > 1)), (&"revoked".into(), &serde_json::Value::Null, true), "{last}");
     // A request nobody answers lapses: the stream says so once, as `grant_expired` (#679's review, finding 6).
     let watching = tokio::spawn(sse_events(url.clone(), 2, Duration::from_secs(10)));
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -954,13 +1410,33 @@ async fn a_streamed_a2a_task_waiting_for_a_grant_reports_input_required_with_the
     crate::agent::capability_ops::until_advertised(&a.task_ctx, "depot", "dispatch").await;
     // The supervisor issues the first request that appears.
     let (a2, principal2) = (Arc::clone(&a), agent_principal.clone());
-    let issuing = tokio::spawn(async move { issue_pending(a2, http_port, principal2).await });
-    let stream_body = reqwest::Client::new()
+    let seen = Arc::new(std::sync::Mutex::new(String::new()));
+    let streamed = Arc::clone(&seen);
+    let issuing = tokio::spawn(async move {
+        // First a member refuses it, which no node signed: the task goes on waiting (#1222).
+        let prefix = format!("grant/{principal2}/");
+        assert!(until(|| !crate::store::scan_kv_prefix(&a2.task_ctx.kv_state, &prefix).is_empty(), Duration::from_secs(10)).await);
+        let key = crate::store::scan_kv_prefix(&a2.task_ctx.kv_state, &prefix)[0].0.to_string();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let before = streamed.lock().unwrap().clone();
+        assert!(a2.kv().set(format!("{key}/refused"), bytes::Bytes::from_static(br#"{"issuer":"token:gw/alice","reason":"a member's"}"#)));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let after = streamed.lock().unwrap().clone();
+        assert_eq!(before, after, "the stream says nothing of it");
+        let last = after.rsplit("\"state\":\"").next().and_then(|rest| rest.split('"').next());
+        assert_eq!(last, Some("input-required"), "the task waits, and that is the last the stream said: {after}");
+        issue_pending(a2, http_port, principal2).await
+    });
+    let mut stream = reqwest::Client::new()
         .post(format!("http://127.0.0.1:{http_port}/a2a"))
         .json(&serde_json::json!({"jsonrpc": "2.0", "id": 7, "method": "tasks/sendSubscribe", "params": {
             "id": "task-grant-1", "skillId": "depot/dispatch",
             "message": {"role": "user", "parts": [{"type": "text", "text": "deploy prod"}]}}}))
-        .send().await.expect("tasks/sendSubscribe").text().await.unwrap();
+        .send().await.expect("tasks/sendSubscribe");
+    while let Some(chunk) = stream.chunk().await.unwrap() {
+        seen.lock().unwrap().push_str(&String::from_utf8_lossy(&chunk));
+    }
+    let stream_body = seen.lock().unwrap().clone();
     let request = issuing.await.unwrap();
     let states: Vec<&str> = stream_body.match_indices("\"state\":\"").map(|(i, _)| { let rest = &stream_body[i + 9..]; &rest[..rest.find('"').unwrap_or(0)] }).collect();
     assert!(states.contains(&"input-required"), "the task reported the wait: {states:?}\n{stream_body}");
@@ -1136,7 +1612,7 @@ async fn issue_pending(a: Arc<GossipAgent>, http_port: u16, agent_principal: Str
         entries.iter().find_map(|(k, _)| {
             let rest = k.strip_prefix(prefix.as_str())?;
             if rest.contains('/') { return None; }
-            let answered = entries.iter().any(|(s, _)| s.as_ref() == format!("{k}/issued") || s.as_ref() == format!("{k}/consumed") || s.as_ref() == format!("{k}/refused"));
+            let answered = entries.iter().any(|(s, _)| s.as_ref() == format!("{k}/issued") || s.as_ref() == format!("{k}/consumed")) || crate::agent::grant_refusals::at(&a.task_ctx, k).is_some();
             (!answered).then(|| rest.to_string())
         })
     };
@@ -1239,7 +1715,7 @@ async fn a_protected_call_is_refused_when_its_grant_use_cannot_be_made_durable()
 /// **A revocation the disk will not take is refused by name, and the retried one survives a restart that keeps only
 /// the WAL** (external review 2026-10-31, #713's review, finding 1 — the sibling of the use marker). Before this, the
 /// route answered `200 {"ok":true,"local_durability":"failed"}`, the execution record said completed, and a restart
-/// over the WAL alone had no `…/revoked`: the call under the revoked grant ran. Now: the writer poisoned, the
+/// over the WAL alone had no revocation: the call under the revoked grant ran. Now: the writer poisoned, the
 /// revoke answers `503 not_durable` and its execution record says failed; the in-memory revocation still stands
 /// (the call is refused in this process); the disk repaired, the retried revoke answers `200`; after the WAL-only
 /// restart the call under the grant is refused. Seen failing with the records back on `kv_set_with_receipt`: the
@@ -1374,6 +1850,152 @@ async fn an_answer_the_disk_will_not_take_is_refused_and_the_request_stays_pendi
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// **An answer that was sent is not taken back** (the review of #1219, J1; the reviewer's probe): a member holds the key of the answer with the
+/// latest stamp there is, so that the store never holds this node's record, and the route answers `503 superseded`; but each try was sent,
+/// and the agent at the other node has it. The grant stays the issuing node's: it is shown, not issued again, and revoked, and the call is
+/// refused. A refusal stays its answer too, and the agent stops. Seen failing first: the grant was neither issued again nor revoked, `409`
+/// for both, and the call ran.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_answer_that_was_sent_is_not_taken_back() {
+    for decision in ["issue", "refuse"] {
+        let http = [alloc_port(), alloc_port()];
+        let cert_dir = std::env::temp_dir().join(format!("x3-grant-sent-{}", http[0]));
+        let _ = std::fs::remove_dir_all(&cert_dir);
+        let (a, ..) = node_with(http[0], Opts { cert_dir: Some(cert_dir.clone()), persist: true, fleet_grants: true, ..Opts::default() }).await;
+        let (b, _, ran) = node_with(http[1], Opts { cert_dir: Some(cert_dir.clone()), bootstrap: vec![a.node_id().clone()], fleet_grants: true, ..Opts::default() }).await;
+        GrantedAcross::know(&a, &b).await;
+        let sm = b.agent_state_machine(policy(20_000));
+        sm.transition(ExecutionState::Planning).await.unwrap();
+        let waiting = tokio::spawn(async move { sm.transition_invoking("deploy", &GrantedAcross::args()).await });
+        let prefix = format!("grant/{}/", crate::agent::gateway_caller::node_principal(b.node_id()));
+        let asked = || crate::store::scan_kv_prefix(&a.task_ctx.kv_state, &prefix).into_iter().map(|(k, _)| k.to_string()).next();
+        assert!(until(|| asked().is_some(), Duration::from_secs(10)).await);
+        let key = asked().unwrap();
+        crate::agent::grant_test_signer::past_the_start_fence(http[0]);
+        // At A alone, as far as the test goes: what A sends reaches B.
+        let plant = |record: &str| crate::store::apply_and_notify(&a.task_ctx.kv_state, &crate::framing::make_gossip_update_stamped(b.node_id(), 1, Arc::from(format!("{key}/{record}")), bytes::Bytes::from_static(b"~"), false, u64::MAX));
+        let path = format!("/gateway/{}", key.replacen("grant/", "grants/", 1));
+        let decide = || supervisor(http[0], "alice-secret", reqwest::Method::POST, &path, Some(serde_json::json!({"decision": decision, "ttl_secs": 600, "reason": "freeze"})));
+        let (status, body) = if decision == "issue" {
+            let hold = super::grants::hold_issue_after_checkpoint(a.node_id());
+            let held = async {
+                assert!(until(|| mycelium_core::ops::kv_get(&a.task_ctx, &format!("{key}/checkpoint")).is_some(), Duration::from_secs(10)).await);
+                plant("issued");
+                drop(hold);
+            };
+            tokio::join!(decide(), held).0
+        } else {
+            plant("refused");
+            decide().await
+        };
+        let answer = tokio::time::timeout(Duration::from_secs(25), waiting).await.unwrap().unwrap();
+        let request = key.rsplit('/').next().unwrap();
+        let (_, row) = supervisor(http[0], "alice-secret", reqwest::Method::GET, &format!("/gateway/grants/issued/{request}"), None).await;
+        let again = decide().await;
+        let revoked = supervisor(http[0], "alice-secret", reqwest::Method::POST, &format!("{path}/revoke"), Some(serde_json::json!({"reason": "freeze"}))).await;
+        let said = match &answer {
+            Ok(Some(mandate)) => {
+                assert!(until(|| crate::agent::grant_revocations::is_barred(&b.task_ctx, &key), Duration::from_secs(10)).await);
+                call_deploy(&b, None, mandate, &GrantedAcross::args()).await.map_or_else(|e| e, |_| "ran".into())
+            }
+            other => format!("{other:?}"),
+        };
+        a.shutdown().await;
+        b.shutdown().await;
+        let _ = std::fs::remove_dir_all(&cert_dir);
+        assert_eq!((status, body["error"].as_str()), (503, Some("superseded")), "{decision}: {body}");
+        assert!(!body["detail"].as_str().unwrap().contains("applied nothing"), "{decision}: {body}");
+        assert_eq!((again.0, again.1["error"].as_str()), (409, Some("already_answered")), "{decision}");
+        if decision == "issue" {
+            assert_eq!((&row["grants"][0]["state"], revoked.0), (&"live".into(), 200), "{row}, {}", revoked.1);
+            assert!(ended(&said), "{said}");
+        } else {
+            assert_eq!((&row["grants"][0]["state"], revoked.1["error"].as_str()), (&"refused".into(), Some("not_issued")), "{row}");
+            assert!(said.contains("GrantRefused") && said.contains("freeze"), "{said}");
+        }
+        assert_eq!(ran.load(Ordering::SeqCst), 0);
+    }
+}
+
+/// **A grant that was never sent is not remembered after a restart** (the confirmation of J1, T2): a member holds the key of the grant's first
+/// checkpoint with the latest stamp there is, so the issue ends before the grant is written. Seen failing first: the node that restarted
+/// showed the grant as live and issued it to nobody.
+#[tokio::test]
+async fn a_grant_that_was_never_sent_is_not_remembered_after_a_restart() {
+    let http_port = alloc_port();
+    let port = alloc_port();
+    let _ = std::fs::remove_dir_all(std::env::temp_dir().join(format!("x3-grant-{port}")));
+    let opts = Opts { gossip_port: Some(port), persist: true, ..Opts::default() };
+    let (a, ..) = node_with(http_port, opts.clone()).await;
+    let sm = a.agent_state_machine(policy(2_000));
+    sm.transition(ExecutionState::Planning).await.unwrap();
+    let waiting = tokio::spawn(async move { sm.transition_invoking("deploy", &GrantedAcross::args()).await });
+    let prefix = format!("grant/{}/", crate::agent::gateway_caller::node_principal(a.node_id()));
+    let asked = || crate::store::scan_kv_prefix(&a.task_ctx.kv_state, &prefix).into_iter().map(|(k, _)| k.to_string()).next();
+    assert!(until(|| asked().is_some(), Duration::from_secs(10)).await);
+    let key = asked().unwrap();
+    crate::store::apply_and_notify(&a.task_ctx.kv_state, &crate::framing::make_gossip_update_stamped(&NodeId::new("127.0.0.1", 1).unwrap(), 1, Arc::from(format!("{key}/checkpoint")), bytes::Bytes::from_static(b"~"), false, u64::MAX));
+    let (status, body) = supervisor(http_port, "alice-secret", reqwest::Method::POST, &format!("/gateway/{}", key.replacen("grant/", "grants/", 1)), Some(serde_json::json!({"decision": "issue", "ttl_secs": 600}))).await;
+    assert!(waiting.await.unwrap().is_err());
+    let held = |n: &GossipAgent| n.task_ctx.grant_decisions_spent.held(&key, n.task_ctx.hlc.decision_now_ms());
+    let before = held(&a);
+    GrantedAcross::stopped(a).await;
+    let (a, ..) = node_with(http_port, opts).await;
+    let after = held(&a);
+    a.shutdown().await;
+    let _ = std::fs::remove_dir_all(std::env::temp_dir().join(format!("x3-grant-{port}")));
+    assert_eq!((status, body["error"].as_str()), (503, Some("superseded")), "{body}");
+    assert_eq!((before, after), (None, None));
+}
+
+/// **An agent stops for a refusal of a node it takes grants from, and for nothing else** (#1222). B takes grants of its own node alone. A,
+/// another member, writes a refusal nobody signed at B's request; then B's own of another request; then one A signs in its own name. B's
+/// agent waits on, and stops for what its own supervisor says. A supervisor's stream at B tells of A's signed refusal as what it is: A's.
+/// Seen failing first: the agent stopped at the first of the three.
+#[tokio::test]
+async fn an_agent_stops_only_for_a_refusal_of_a_node_it_takes_grants_from() {
+    use crate::agent::grant_refusals::Refusal;
+    let http = [alloc_port(), alloc_port()];
+    let cert_dir = std::env::temp_dir().join(format!("x3-grant-refusals-{}", http[0]));
+    let _ = std::fs::remove_dir_all(&cert_dir);
+    let (a, ..) = node_with(http[0], Opts { cert_dir: Some(cert_dir.clone()), ..Opts::default() }).await;
+    let (b, ..) = node_with(http[1], Opts { cert_dir: Some(cert_dir.clone()), bootstrap: vec![a.node_id().clone()], ..Opts::default() }).await;
+    GrantedAcross::know(&a, &b).await;
+    let sm = b.agent_state_machine(policy(20_000));
+    sm.transition(ExecutionState::Planning).await.unwrap();
+    let told = tokio::spawn(sse_events(format!("http://127.0.0.1:{}/gateway/grants/stream", http[1]), 2, Duration::from_secs(15)));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let waiting = tokio::spawn(async move { sm.transition_invoking("deploy", &GrantedAcross::args()).await });
+    let agent_b = crate::agent::gateway_caller::node_principal(b.node_id());
+    let prefix = format!("grant/{agent_b}/");
+    assert!(until(|| !crate::store::scan_kv_prefix(&b.task_ctx.kv_state, &prefix).is_empty(), Duration::from_secs(10)).await);
+    let base = crate::store::scan_kv_prefix(&b.task_ctx.kv_state, &prefix)[0].0.to_string();
+    let signed = |by: &GossipAgent, base: &str| serde_json::to_vec(&Refusal::signed(&by.task_ctx, base, "token:gw/mallory", "a member's".into(), 1).unwrap()).unwrap();
+    let mut waited = Vec::new();
+    for (what, record) in [("unsigned", br#"{"issuer":"token:gw/alice","reason":"a member's"}"#.to_vec()), ("copied", signed(&b, &format!("{prefix}another"))), ("A's own", signed(&a, &base))] {
+        let key = format!("{base}/refused");
+        assert!(a.kv().set(key.clone(), bytes::Bytes::from(record.clone())));
+        assert!(until(|| mycelium_core::ops::kv_get(&b.task_ctx, &key).is_some_and(|v| v == record), Duration::from_secs(10)).await, "{what} arrived");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        waited.push((what, !waiting.is_finished()));
+    }
+    // To the stream and the lists A's signed refusal is one, in A's name. It is removed, and B's supervisor answers.
+    let told = told.await.unwrap();
+    assert!(a.kv().delete(format!("{base}/refused")));
+    assert!(until(|| mycelium_core::ops::kv_get(&b.task_ctx, &format!("{base}/refused")).is_none(), Duration::from_secs(10)).await);
+    let path = format!("/gateway/{}", base.replacen("grant/", "grants/", 1));
+    let (status, body) = supervisor(http[1], "alice-secret", reqwest::Method::POST, &path, Some(serde_json::json!({"decision": "refuse", "reason": "freeze"}))).await;
+    let end = waiting.await.unwrap();
+    a.shutdown().await;
+    b.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
+    assert!(waited.iter().all(|(_, still)| *still), "{waited:?}");
+    let told: Vec<(&str, &serde_json::Value, &serde_json::Value)> = told.iter().map(|(n, d)| (n.as_str(), &d["issuer"], &d["node"])).collect();
+    assert!(told.len() == 2 && told[1] == ("grant_answered", &"token:gw/mallory".into(), &a.node_id().to_string().into()), "{told:?}");
+    assert_eq!(status, 200, "{body}");
+    assert!(matches!(&end, Err(PolicyViolation::GrantRefused(why)) if why.contains(SUPERVISOR) && why.contains("freeze")), "{end:?}");
+}
+
 /// **The agent's own wait refuses a grant bound to other arguments**, before anything is called. The issued record under
 /// its request is this node's genuine grant with one thing changed: it is bound to another call's arguments, and signed
 /// again by the node that issued it. The wait answers `GrantRefused`, naming the binding, and the agent does not enter
@@ -1505,9 +2127,10 @@ async fn the_agents_wait_does_not_reuse_a_request_asked_before_i3() {
 /// the body against the key). Node A issues two grants for B's agent, `r1` and `r2` — same issuer, same holder.
 /// Node B, a member, copies `r2`'s genuine issued record over `r1`'s; the copy reaches A by gossip. The supervisor
 /// revokes `r1` at A: the record at `r1`'s key verifies under A's key and names B as holder, but its term is `r2`.
-/// It is refused `unreadable_grant` by name and counted, nothing is written under `r1` (no `…/revoked`, no
-/// checkpoint), both grants still run at B, and the honest revoke of `r2` at its own key is answered `200`. Seen
-/// failing first with the term and scope check removed: the revoke answered `200`, `r1`'s `…/revoked` was written,
+/// It is refused `unreadable_grant` by name and counted, nothing is written under `r1` (no
+/// checkpoint), both grants still run at B, and the honest revoke of `r2` at its own key is answered `200`.
+/// (A has forgotten issuing `r1`, as a node without `[persistence]` does over a restart; one that remembers goes by that.) Seen
+/// failing first with the term and scope check removed: the revoke answered `200`, `r1`'s revocation was written,
 /// and `r2` — the grant nobody revoked — was refused `revoked` at B while `r1` ran.
 #[tokio::test]
 async fn a_revoke_refuses_a_genuine_grant_copied_under_another_request() {
@@ -1536,16 +2159,18 @@ async fn a_revoke_refuses_a_genuine_grant_copied_under_another_request() {
         let [(r1, m1, args1), (r2, m2, args2)] = <[_; 2]>::try_from(grants).unwrap();
         let get = |x: &GossipAgent, k: &str| mycelium_core::ops::kv_get(&x.task_ctx, k);
         let (issued1, issued2) = (format!("grant/{agent_b}/{r1}/issued"), format!("grant/{agent_b}/{r2}/issued"));
-        let (cp1, revoked1) = (format!("grant/{agent_b}/{r1}/checkpoint"), format!("grant/{agent_b}/{r1}/revoked"));
+        let cp1 = format!("grant/{agent_b}/{r1}/checkpoint");
         assert!(until(|| get(&b, &issued2).is_some(), Duration::from_secs(10)).await);
         // B, a member, copies r2's genuine record over r1's; the copy reaches A by gossip.
         let genuine2 = get(&b, &issued2).unwrap();
         assert!(b.kv().set(issued1.clone(), genuine2.clone()));
         assert!(until(|| get(&a, &issued1).as_deref() == Some(&genuine2[..]), Duration::from_secs(10)).await, "the copy reached A");
+        // What a node that does not remember issuing it has to go by.
+        a.task_ctx.grant_decisions_spent.forget_for_test(&format!("grant/{agent_b}/{r1}"));
         let (status, body) = supervisor(http_a, "alice-secret", reqwest::Method::POST, &format!("/gateway/grants/{agent_b}/{r1}/revoke"), Some(serde_json::json!({"reason": "freeze"}))).await;
         // Whatever A now holds at r1's checkpoint key has reached B before the grants are presented there.
         assert!(until(|| get(&a, &cp1).is_some() && get(&b, &cp1) == get(&a, &cp1), Duration::from_secs(10)).await, "A's checkpoint at r1 reached B");
-        let r1_revoked_at_a = get(&a, &revoked1).is_some();
+        let r1_revoked_at_a = get(&a, &cp1).is_some_and(|b| String::from_utf8_lossy(&b).contains(r#""seq":2"#));
         let counted = a.task_ctx.grant_issued_refused.revoke.load(Ordering::Relaxed);
         let (_, stats) = supervisor(http_a, "alice-secret", reqwest::Method::GET, "/stats", None).await;
         let ran1 = call_deploy(&b, None, &m1, &args1).await;

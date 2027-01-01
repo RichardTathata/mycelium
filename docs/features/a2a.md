@@ -104,7 +104,8 @@ is a manual run with a real model.
   the disk refused, or a forward whose answer is not known — the send answers `-32603` and the task is kept for a
   second cancel; the cancel answers `-32603` only for the refused write, and delivery-unknown for the unknown answer
   (§9 O17); nothing reads `completed`. Two cancels of one task answer the same. A stream records
-  `working` and `input-required` before it says them, so a `tasks/get` after the event reads the same state; a unary
+  `working` and `input-required` before it says them, so a `tasks/get` after the event reads the same state. `working`
+  is said once, 100 ms on, unless the task was waiting for a grant by then, and again when that is answered. A unary
   send's task reads `submitted` until it ends. In `mycelium-py` and `mycelium-ts`, `A2aClient.send` raises
   `TaskCanceledError` for a cancelled task.
 - **A non-blocking send is refused by name** (decision D13): a task here is complete when its send returns, so

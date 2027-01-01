@@ -105,6 +105,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **`mycelium dev consent revoke`** (#1167): a person with a consent key ends a grant at the terminal, in the steps of `approve`; what is
+  revoked is shown before it is signed. New: `GET /gateway/grants/issued/{request}` (`grant:read`), which serves the grant.
+  `dev_consent::serve` takes `Asked::Requests { ttl_secs }` where it took `ttl_secs`.
+  A decision whose answer was lost reads `outcome_unknown`, for `approve` too, where it read `gateway` like one that was never sent;
+  `Gateway::decide` returns `NoAnswer` then.
 - **A catalogue line expires, and its size is signed** (2026-12-27, `deprecations.md` §282). A line is good for a year, or for
   `publish --expires-in-days`; then no node installs from it (`line_expired`), and what it installed stays. Hosts warn thirty days
   before (`mycelium_artifact_lines_expiring`, `mycelium_artifact_lines_expired`), and publishing again renews it.
@@ -342,6 +347,17 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   allocator had given to somebody else instead. The ledger now refuses every further change of rights as `LedgerRefusal::Unsettled`
   until it is opened again and has read what is on the disk. A full queue wrote nothing and stops nothing. `LedgerRefusal` has one
   variant more.
+- **A grant's revocation stands against what a member writes** (#1167, `docs/guide/deprecations.md` §295). A member could prevent one by writing an
+  unsigned `grant/…/revoked`, and undo one by writing the grant's first checkpoint back. The issuing node writes its signed
+  revocation at two keys and keeps it there while the grant stands; a door refuses on anything at the second, a deletion too. New for a holder:
+  the state `barred`. A grant record that another member wrote over is no longer answered as written (`503 superseded`).
+- **A streamed A2A task that waits for a grant says so to the end** (2027-01-01). One whose agent asked within its first 100 ms was reported
+  `input-required` and then `working`, while it still waited; one answered in that time was reported `working` twice.
+- **A refusal of a grant request is signed by the node that answered** (#1222, §295), as `grant/refusal`. Any member could write one, which stopped
+  the waiting agent and made the request unanswerable. An agent now goes only by the nodes it takes grants from. New in `/stats`:
+  `grant_refusals_unverified`; the stream's `grant_answered` names the `node`.
+- **No member prevents a revocation by removing or overwriting the grant's record** (#1219, §295). The issuing node journals the grant it issues and revokes by that;
+  a gateway that issues grants needs `[persistence]` to remember over a restart. Grants issued before a key rotation are collected now.
 - **`mycelium-artifact publish` refuses a name every node refuses** (#1128): one of the shadow lane's or of the substrate's. It signed
   and stored the line, and no node took it. The gateway's publish route refuses a shadow-lane name too.
 - **A silent holder no longer holds up a stem's installs** (2026-12-27). A stem fetched artifacts inside its provisioning round, one after

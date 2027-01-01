@@ -765,7 +765,7 @@ fn the_key_and_its_certificate_are_checked_again_before_every_prompt() {
     handle.offer("r2").unwrap();
     drop(handle);
     let mut said: Vec<(String, String, Value)> = Vec::new();
-    runtime().block_on(async { tokio::time::timeout(std::time::Duration::from_secs(30), dc::serve(&gateway, &store, &mut approver, queue, 300, &mut |r, a| said.push((r.to_string(), a.word().to_string(), a.line(r))))).await.expect("served within 30 s") });
+    runtime().block_on(async { tokio::time::timeout(std::time::Duration::from_secs(30), dc::serve(&gateway, &store, &mut approver, queue, dc::Asked::Requests { ttl_secs: 300 }, &mut |r, a| said.push((r.to_string(), a.word().to_string(), a.line(r))))).await.expect("served within 30 s") });
     let words: Vec<(&str, &str)> = said.iter().map(|(r, w, _)| (r.as_str(), w.as_str())).collect();
     assert_eq!(words, [("r1", "signed"), ("r2", "enrolment_refused")], "the second request was signed, or misnamed: {said:?}");
     assert_eq!(said[1].2["refusal"], "grade_not_this_keys", "{}", said[1].2);
@@ -913,4 +913,102 @@ fn enrol_takes_the_fleet_from_the_issuers_file_or_a_ca_directory_and_from_no_gat
     let o = enrol(&[]);
     assert!(o.status.success() && text(&o).contains(&fleet.to_string()), "from the file beside the certificate: {}", text(&o));
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// **A person who may revoke, revokes, with the shipped binary and a real node** (#1167), in the steps of approving: publish the
+/// certificate, approve two requests of a client at the terminal, revoke one of the grants there, and the node's tool answers
+/// the client under the other and refuses the revoked one. What does not hold a grant is said by name: nothing under the id, and
+/// a grant that is revoked already. The gateway is this library's node, not the stub, and an answer is typed by the helper.
+#[test]
+fn the_binary_revokes_a_grant_at_a_node_and_the_tool_refuses_it() {
+    use mycelium::config::{AuthorityConfig, GatewayConsentPrincipal, GatewayNamedToken, GossipConfig, PersistenceConfig, TlsConfig};
+    use rustls::pki_types::pem::PemObject as _;
+    use ed25519_dalek::pkcs8::DecodePrivateKey as _;
+    const TOOL: &str = "weather.forecast";
+    let root = scratch("revoke");
+    let (work, home, _) = set_up(&root, "tty", true);
+    let free = || std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let (port, http) = (free(), free());
+    let units = root.join("units");
+    std::fs::create_dir_all(&units).unwrap();
+    let rule = |actor: &str, operation: &str, rest: &str| format!("[[rule]]\nactor = \"{actor}\"\noperation = \"{operation}\"\nresource = \"tool:{TOOL}\"\n{rest}\n");
+    let rules = [rule("token:fleet/forecaster", "tools/call", "requires_grant = true"), rule("consent:fleet/alex", "grant.issue", ""), rule("consent:fleet/alex", "grant.revoke", "")];
+    std::fs::write(units.join("weather.toml"), format!("principal = \"weather\"\n\n{}", rules.concat())).unwrap();
+    let mut cfg = GossipConfig::default();
+    (cfg.bind_port, cfg.http_port) = (port, Some(http));
+    let mut tls = TlsConfig::default();
+    tls.auto_cert_dir = root.join("ca");
+    cfg.tls = Some(tls);
+    cfg.persistence = Some(PersistenceConfig::new(root.join("persist")));
+    cfg.gateway_identity_issuer = Some("fleet".into());
+    cfg.gateway_named_tokens = vec![
+        GatewayNamedToken::new("forecaster", "fc", vec!["mcp:invoke".into()]),
+        GatewayNamedToken::new("relay", "relay", vec!["grant:read".into(), "grant:relay".into(), "identity:write".into()]),
+    ];
+    cfg.gateway_consent_principals = vec![GatewayConsentPrincipal::new("alex", "tty")];
+    cfg.authority = Some(AuthorityConfig::new(units, "weather", root.join("evidence.log")));
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+    let base = format!("http://127.0.0.1:{http}");
+    let agent = mycelium::GossipAgent::new(mycelium::NodeId::new("127.0.0.1", port).unwrap(), cfg);
+    let _tool = rt.block_on(async {
+        agent.start().await.expect("the node starts");
+        agent.mcp().register_mcp_tool(TOOL, json!({"type": "object"}), |_| async { Ok(json!("sunny")) })
+    });
+    let (cert, key) = mycelium::issue_client_cert(&root.join("ca"), "fleet", "forecaster", &root.join("client")).unwrap();
+    agent.publish_client_cert(rustls::pki_types::CertificateDer::from_pem_file(&cert).unwrap().as_ref()).expect("published");
+    let key = ed25519_dalek::SigningKey::from_pkcs8_der(rustls::pki_types::PrivatePkcs8KeyDer::from_pem_file(&key).unwrap().secret_pkcs8_der()).unwrap();
+    let fleet = agent.fleet_id().unwrap();
+    let send = |path: &str, body: Option<Value>| {
+        let client = reqwest::Client::new();
+        let request = match body {
+            Some(body) => client.post(format!("{base}{path}")).json(&body),
+            None => client.get(format!("{base}{path}")),
+        };
+        rt.block_on(async { request.bearer_auth("fc").timeout(std::time::Duration::from_secs(30)).send().await.expect("the gateway answers").json::<Value>().await.expect("JSON") })
+    };
+    let dev = |answers: &str, args: &[&str]| {
+        let whole = [&["dev", "consent"], args, &["--issuer", "fleet", "--name", "alex", "--gateway", &base, "--token", "relay"]].concat();
+        helped(&work, &home, "pty", answers, "", &whole)
+    };
+
+    let cert = root.join("out").join("consent-fleet-alex.cert.pem");
+    let published = dev("", &["enrol", "--cert", cert.to_str().unwrap()]);
+    let cities = ["Lyon", "Brest"];
+    let requests: Vec<String> = cities.iter().map(|city| {
+        let asked = send("/gateway/grants/request", Some(json!({"tool": TOOL, "arguments": {"city": city}})));
+        asked["request"].as_str().unwrap_or_else(|| panic!("{asked}")).to_string()
+    }).collect();
+    let approved = dev("approve|approve", &["approve", &requests[0], &requests[1]]);
+    let revoked = dev("revoke", &["revoke", &requests[0], "no-such-request"]);
+    let again = dev("revoke", &["revoke", &requests[0]]);
+    let calls: Vec<Value> = cities.iter().zip(&requests).map(|(city, request)| {
+        let arguments = json!({"city": city});
+        let encoded: String = request.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+        let key_path = format!("/gateway/grants/issued/{encoded}");
+        let client = reqwest::Client::new().get(format!("{base}{key_path}")).bearer_auth("relay");
+        let row = rt.block_on(async { client.send().await.unwrap().json::<Value>().await.unwrap() });
+        let grant: mycelium::mandate::grant::SignedMandateGrant = serde_json::from_value(row["grants"][0]["grant"].clone()).unwrap_or_else(|e| panic!("{e}: {row}"));
+        let bytes = mycelium::possession_request("tools/call", grant.mandate.grant_resource().unwrap(), &mycelium::arguments_digest(&arguments));
+        let proof = mycelium::mandate::grant::prove_possession(&grant.mandate, &bytes, &mycelium::sig::SecretKey::ed25519(&key), fleet).unwrap();
+        let mut meta = mycelium::ClientSigner::meta(&mycelium::ClientSigner::new(key.clone(), "token:fleet/forecaster", fleet).sign_tools_call(TOOL, &arguments).unwrap());
+        meta["mandate"] = json!(mycelium::PresentedMandate::new(grant, &proof));
+        send("/mcp", Some(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": TOOL, "arguments": arguments, "_meta": meta}})))
+    }).collect();
+    rt.block_on(agent.shutdown());
+    let _ = std::fs::remove_dir_all(&root);
+
+    let words = |o: &Output| lines(&text(o)).into_iter().map(|(_, a, l)| (a, l["gateway_status"].as_u64())).collect::<Vec<_>>();
+    assert!(published.status.success(), "{}", text(&published));
+    assert_eq!(words(&approved), [("signed".into(), Some(200)), ("signed".into(), Some(200))], "{}", text(&approved));
+    assert_eq!(words(&revoked), [("signed".into(), Some(200)), ("unknown_request".into(), None)], "{}", text(&revoked));
+    assert_eq!((revoked.status.code(), again.status.code()), (Some(1), Some(1)), "one of the two ids was no grant, and the second time neither was");
+    let shown = text(&revoked);
+    let shown = &shown[..shown.find("unanswered: ").expect("a prompt")];
+    for line in ["token:fleet/forecaster", TOOL, "Lyon", "a grant to revoke"] {
+        assert!(shown.contains(line), "before the answer the prompt shows {line}:\n{shown}");
+    }
+    assert_eq!(words(&again), [("already_revoked".into(), None)], "{}", text(&again));
+    assert!(!text(&again).contains("unanswered: "), "and asks nothing");
+    assert!(calls[0].get("error").is_some() && calls[0].to_string().contains("revoked"), "the revoked grant runs nothing: {}", calls[0]);
+    assert!(calls[1].get("result").is_some(), "the other still does: {}", calls[1]);
 }

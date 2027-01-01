@@ -555,7 +555,7 @@ async fn admit_after(ctx: &Arc<TaskCtx>, principal: &str, call: Option<&Admitted
         super::gateway_authority::feed_grant_checkpoint(ctx, authority, &presented.grant.mandate, now);
         // From the arguments, as the preflight assessed them: the RFC 8785 digest only since identity-and-lifecycle §9 O5.
         let assessed = authority.assess_arguments(principal, &call.operation, &call.resource, &call.arguments, Some(&presented), now, super::fleet_of(ctx), &super::gateway_member_keys(ctx));
-        let state = assessed.binding.map(|b| b.state);
+        let state = super::gateway_authority::unless_barred(ctx, &presented.grant.mandate, assessed).binding.map(|b| b.state);
         if let Some(why) = lapsed.as_mut() {
             *why = match &state {
                 Some(super::action_evaluator::MandateState::Established) => String::new(),
