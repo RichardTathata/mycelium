@@ -104,6 +104,32 @@ def a_missing_anchor_fails():
 
 
 @case
+def links_in_every_spelling_are_read():
+    for text, say in [("[x](missing.md 'title')", 'missing.md: no such file'), ('[x](missing.md (title))', 'missing.md: no such file'),
+                      ('[x]( missing.md )', 'missing.md: no such file'), ('[x](/missing.md)', 'a link from the root'),
+                      ('<a href=missing.md>x</a>', 'missing.md: no such file'), ('<!-- a note --> [x](missing.md)', 'missing.md: no such file'),
+                      ('[x][nope]', 'no line defines that name'), ('[nope][]', 'no line defines that name'),
+                      ('[x][it]\n\n[it]: missing.md', 'missing.md: no such file'), ('[x](../../CHANGELOG.md#no-such)', '#no-such: no such anchor'),
+                      ('[x](../../src/lib.rs#L9)', 'the file has no such line')]:
+        has(stage(text + '\n', **{'CHANGELOG.md': '# Changes\n'})[0], say)
+    fine = "[x](../README.md 'title') <a href=../README.md>x</a> [y][it] <!-- [z](no.md) --> [w](../../CHANGELOG.md#changes) [v](../../src/lib.rs#L1)\n\n[it]: ../README.md\n"
+    problems, out = stage(fine, **{'CHANGELOG.md': '# Changes\n', 'src/lib.rs': 'x\n'})
+    assert not problems, problems
+    assert 'href="../../documentation-map/"' in out['docs/guide/one.md'] and '[it]: ../documentation-map.md' in out['docs/guide/one.md']
+
+
+@case
+def a_link_baseline_added_with_the_link_does_not_excuse_it():
+    with repo({**SITE, 'docs/guide/one.md': '[x](no.md)\n'}, commit=True) as root:
+        (root / 'scripts').mkdir()
+        (root / site.BASELINE).write_text('docs/guide/one.md: no.md: no such file\n')
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            assert site.main(['--root', str(root), '--stage-only']) == 0, out.getvalue()
+            assert site.main(['--root', str(root), '--stage-only', '--base', 'HEAD']) == 1
+        assert 'mend the link instead' in out.getvalue()
+
+
+@case
 def a_link_out_of_the_repository_fails():
     has(stage('[a](../../../etc/hosts)\n')[0], 'no such file')
 
@@ -280,6 +306,8 @@ FAULTS = {
     'a-step-without-a-link': ('id="step-4"', 'id="x"', 'no link that shows step 4'),
     'another-ci-cell': ('ci: "✓"', 'ci: "·"', 'ci is'),
     'an-unknown-feature': ('features: [contract-net]', 'features: [magic]', 'feature magic has no page'),
+    'printed-output-without-a-mark': ('<!-- output: examples::redistribution_cn -->\n', '', 'a printed block has no output mark'),
+    'code-without-its-snippet-line': ('## Tested by', '```rust\nfn invented() {}\n```\n\n## Tested by', 'a rust block has no snippet line'),
     'an-unknown-theme': ('themes: [develop, ', 'themes: [marketing, ', 'theme marketing is not one of'),
     'a-theme-without-its-link': ('(../audit/README.md)', '(../develop/README.md)', 'does not link the audit hub'),
     'other-patterns': ('patterns: [P21]', 'patterns: [P20]', 'the scene\'s patterns are'),
@@ -291,6 +319,28 @@ for _name, (_old, _new, _say) in FAULTS.items():
 @case
 def the_example_page_passes():
     assert not page_problems(), page_problems()
+
+
+LOG = ('2027-01-01T10:00:00.0000000Z @@case@@ examples::a\n2027-01-01T10:00:00.0000000Z \x1b[1m  Running\x1b[0m a\n'
+       '2027-01-01T10:00:01.0000000Z one: 7 crates\n2027-01-01T10:00:01.0000000Z two\n2027-01-01T10:00:01.0000000Z three\n'
+       '2027-01-01T10:00:02.0000000Z ##[group]next step\n2027-01-01T10:00:02.0000000Z late\n')
+
+
+def compared(block, log=LOG, mark='<!-- output: examples::a -->'):
+    with repo({'docs/examples/a.md': f'# A\n\n{mark}\n```text\n{block}\n```\n', 'logs/job.txt': log}) as root:
+        return pages.check_executed(root, root / 'logs')
+
+
+@case
+def printed_output_is_what_the_run_printed():
+    for block in ('one: 7 crates\ntwo\nthree', 'one: … crates\ntwo', 'one: 7 crates\n…\nthree', 'two\n\nthree'):
+        assert not compared(block)[0], (block, compared(block)[0])
+    for block, say in [('one: 9 crates\ntwo', 'one: 9 crates'), ('one: 7 crates\nthree', 'three'), ('three\n…\none: 7 crates', 'one: 7 crates'),
+                       ('two\nlate', 'late'), ('one: 7', 'one: 7')]:
+        has(compared(block)[0], f'did not print, where it should stand: {say}')
+    has(compared('two', mark='<!-- output: examples::b -->')[0], 'no job of this run printed @@case@@ examples::b')
+    problems, n, left = compared('anything', mark='<!-- output: not compared: it needs a model -->')
+    assert not problems and not n and left == ['docs/examples/a.md: not compared: it needs a model'], (problems, n, left)
 
 
 @case
@@ -402,7 +452,15 @@ def a_merged_page_may_go_and_its_row_stays():
 def a_page_outside_the_nav_says_why():
     nav = MAPPED['mkdocs.yml'].replace('  - A: docs/guide/a.md\n', '')
     has(map_problems(mkdocs_dot_yml=nav), 'docs/guide/a.md: is not in mkdocs.yml\'s nav')
-    assert not map_problems([('fate = "kept" }', 'fate = "kept", off_site = "why" }')], mkdocs_dot_yml=nav)
+    has(map_problems([('fate = "kept" }', 'fate = "kept", off_site = "x" }')], mkdocs_dot_yml=nav), 'off_site gives no reason')
+    assert not map_problems([('fate = "kept" }', 'fate = "kept", off_site = "read in the repository" }')], mkdocs_dot_yml=nav)
+
+
+@case
+def a_refreshed_page_does_not_go_back_without_a_reason():
+    row = ('"docs/guide/a.md" = { state = "refreshed", fate = "kept" }', '"docs/guide/a.md" = { state = "old", fate = "kept" }')
+    has(map_problems([row], base='HEAD'), 'was refreshed at HEAD and is old now')
+    assert not map_problems([(row[0], row[1].replace(' }', ', reopened = "the feature changed shape" }'))], base='HEAD')
 
 
 @case

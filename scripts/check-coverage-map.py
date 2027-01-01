@@ -9,7 +9,8 @@ Which files are reader pages is decided in scripts/check-no-history.py (kind()),
   * when a row is `refreshed` and its page has history on it (the whole file, not only new lines), or a line in
     scripts/example-pages-baseline.txt; or its fate is to go and the file is still there, or a destination is not;
   * when a page that stays is not in mkdocs.yml's nav, and its row does not say why (`off_site`);
-  * with --base REF, when a file with a row at REF is gone and its row with it.
+  * with --base REF, when a file with a row at REF is gone and its row with it, or a row that was `refreshed` at REF is
+    `old` now and does not say why (`reopened`).
 
     check-coverage-map.py [--root DIR] [--base REF] [--summary] [--final]
 --summary counts the rows by fate and state. --final, for the 3.0 cut, also fails on any row that is `old`.
@@ -26,7 +27,7 @@ MAP = 'docs/coverage-map.toml'
 STATES = ('old', 'refreshed')
 STAYS = ('kept', 'new')                            # the file stays at its path
 GOES = ('replaced', 'merged', 'split', 'deleted')  # its content goes `into` other pages, and the file is deleted
-KEYS = {'state', 'fate', 'into', 'off_site'}
+KEYS = {'state', 'fate', 'into', 'off_site', 'reopened'}
 OUTSIDE = {  # tracked .md and .html files that are no reader page and that check-no-history.py does not name
     'CLA.md': 'a legal text', 'CODE_OF_CONDUCT.md': 'a community text',
     '.github/': 'what a pull request starts from', 'tests/': 'notes beside test fixtures',
@@ -113,6 +114,9 @@ def check(root, final=False, base_ref=None):
                 fail(f'is refreshed, and has a line in {pages_gate.BASELINE}')
         if here and path.endswith('.md') and path not in nav and not row.get('off_site'):
             fail('is not in mkdocs.yml\'s nav, and its row does not say why (off_site)')
+        for k in ('off_site', 'reopened'):
+            if k in row and (not isinstance(row[k], str) or len(row[k]) < 12):
+                fail(f'{k} gives no reason')
         if path in nav and row.get('off_site'):
             fail('says off_site, and is in the nav')
         if final and state == 'old':
@@ -136,7 +140,9 @@ def check(root, final=False, base_ref=None):
     if base_ref:
         r = subprocess.run(['git', 'show', f'{base_ref}:{MAP}'], cwd=root, capture_output=True, text=True)
         if r.returncode == 0:  # the change that adds the map has nothing to compare with
-            for p in tomllib.loads(r.stdout).get('page', {}):
+            for p, was in tomllib.loads(r.stdout).get('page', {}).items():
+                if was.get('state') == 'refreshed' and rows.get(p, {}).get('state') == 'old' and not rows[p].get('reopened'):
+                    problems.append(f'{p}: was refreshed at {base_ref} and is old now: say why (reopened)')
                 if p not in rows:
                     problems.append(f'{p}: had a row at {base_ref}, and has none now: a page that goes keeps its row')
     return problems, rows

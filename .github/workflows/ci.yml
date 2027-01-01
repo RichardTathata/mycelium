@@ -58,7 +58,7 @@ jobs:
       # The documentation site, as far as it needs no package, browser or recording (docs-site.yml has the rest):
       # every link and anchor of its pages, the code quoted on them, the pages' shape, the map of the refresh, the
       # scenes' names, and the player, renderer and figures (Node is on the runner).
-      - run: python3 scripts/build-docs-site.py --stage-only
+      - run: python3 scripts/build-docs-site.py --stage-only --base HEAD^1
       - run: python3 scripts/sync-snippets.py --check
       - run: python3 scripts/check-example-pages.py --base HEAD^1
       - run: python3 scripts/check-coverage-map.py --base HEAD^1 --summary
@@ -1952,7 +1952,7 @@ jobs:
           python-version: '3.12'
       - run: pip install ./mycelium-py ./strands-session-mycelium cryptography httpx
       # Warnings, and the mesh's "No writer for …; frame dropped" (debug in the agent's tasks), in each node's log (#990).
-      - run: python examples/strands_fleet/run_demo.py
+      - run: echo "@@case@@ examples::strands_fleet_node" && python examples/strands_fleet/run_demo.py
         env:
           RUST_LOG: warn,mycelium::agent::tasks=debug
 
@@ -1990,7 +1990,7 @@ jobs:
       - run: ./target/debug/examples/eve_fleet_node ca-init "$RUNNER_TEMP/eve-ca"
       # RUST_LOG: warnings, and the mesh's "No writer for …; frame dropped" (debug in the agent's tasks), in each node's
       # log, which the driver prints on a failure with each node's /stats drop counters (#990).
-      - run: node examples/eve_weather/run_demo.mjs | tee "$RUNNER_TEMP/eve-fleet.log"
+      - run: echo "@@case@@ examples::eve_fleet_node" && node examples/eve_weather/run_demo.mjs | tee "$RUNNER_TEMP/eve-fleet.log"
         env:
           EVE_FLEET_CA: ${{ runner.temp }}/eve-ca
           RUST_LOG: warn,mycelium::agent::tasks=debug
@@ -2088,4 +2088,7 @@ jobs:
       # step fails too, so a missing test is reported beside the coverage finding.
       - if: success() || failure()
         run: python3 scripts/check-feature-pages.py --executed "$RUNNER_TEMP/job-logs"
+      # What an example page says a program prints is what it printed in this run.
+      - if: success() || failure()
+        run: python3 scripts/check-example-pages.py --executed "$RUNNER_TEMP/job-logs"
 

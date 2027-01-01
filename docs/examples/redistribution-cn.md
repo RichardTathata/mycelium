@@ -13,7 +13,7 @@ ci: "✓"
 
 ## In brief
 
-The Food-Rescue Co-op of Riverside has six crates of surplus food to collect, and three drivers. There is no
+The Food-Rescue Co-op of Riverside has surplus food to collect at six places, and three drivers. There is no
 dispatcher. The hub announces each pickup, the drivers who can reach it offer, and the hub accepts one offer for each
 pickup by a fixed rule that everybody can check. The driver reports back, and a food-bank auditor, not the hub, signs
 that the food arrived. This way of sharing work is called a contract net: nobody gives a driver a job the driver did
@@ -74,6 +74,7 @@ cargo run -p mycelium-commitment --example redistribution_cn
 
 **You should see** this. Here the last part of each receipt is shortened to `…`; it differs from run to run:
 
+<!-- output: examples::redistribution_cn -->
 ```text
 hub: announced 6 pickups
 drivers: 8 offers made
@@ -96,7 +97,7 @@ All assertions passed
 Each award is applied on the node and its receipt names the pickup. The pickup all three want goes to `driver-a`, and
 every other one to the only driver who offered. A second award of the first pickup is refused. Each award has exactly
 one report, tied to that award and signed by its driver. The auditor's assessment verifies under the auditor's key and
-under no other, and an unsigned one does not verify. Without a check the forged offer wins; on the checked path it is
+not under another that the run tries, and an unsigned one does not verify. Without a check the forged offer wins; on the checked path it is
 not a candidate. A signature made in this fleet does not verify in another.
 
 **What is a stand-in.** One node plays the hub, the drivers and the auditor, so no message crosses a network. In the
@@ -104,7 +105,8 @@ diagram they are drawn apart. The keys are made from fixed bytes, and the list t
 in the example; a deployment keeps its own.
 
 **What was in force.** The node has a certificate, because a signature is made for one fleet and the certificate names
-it. Nothing is written to disk, which is why each receipt says `NotConfigured`. No mandate limits who may accept work.
+it. No record is written to disk, which is why each receipt says `NotConfigured`; only the certificate lies in a temporary
+folder while the run lasts. No mandate limits who may accept work.
 
 **What it does not exercise.**
 
