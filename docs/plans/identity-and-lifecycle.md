@@ -3762,8 +3762,7 @@ Items found while building a row that the row does not own. Each names its home,
     call to a peer outside the forwarding set that has just restarted ends as `CalleeRestarted`, though nothing ran it, because the writer is given the frame
     under the last name it may have to go to relays with. A mend: give the writer the frame unnamed and the name beside it, written in only when it goes
     to relays. In a fleet larger than the forwarding set (eight at that size) a call to a peer in no node's
-    set went by relay and was lost, half of the first calls to nodes that had just joined; it goes straight since #1194, but not with
-    `group_aware_forwarding = false`. The evidence, with its bounds:
+    set went by relay and was lost, half of the first calls to nodes that had just joined; it goes straight since #1194. The evidence, with its bounds:
     [what-is-proven](../operations/what-is-proven.md#requests-and-replies-reach-a-restarted-peer).
 - **O3 · Refusing an unsigned call from a certificate holder** *(**built 2026-12-20, closed on evidence below**, scheduled by the maintainer for v2.44.0; I1's "then refused"; `deprecations.md` §87, closed by §242)*. A `token:` principal with
   a client certificate on record calling without `cs` is counted (`gateway_actions_unsigned`, `provider_actions_unsigned`)

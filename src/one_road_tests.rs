@@ -35,14 +35,25 @@ fn twice(ran: &Ran) -> usize {
 /// joiners stay, the gateway calls each at once. Before: 30 of 60 lost, all from the eighth on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
 async fn the_first_call_to_a_node_that_joined_through_another_is_answered() {
+    joiners_are_called(|_| {}).await;
+}
+
+/// **The same without group-aware forwarding**, where every frame goes to the whole forwarding set: a call to a peer outside it would end there. Seen failing
+/// first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn the_first_call_to_a_joiner_is_answered_without_group_aware_forwarding() {
+    joiners_are_called(|c| c.group_aware_forwarding = false).await;
+}
+
+async fn joiners_are_called(tune: impl Fn(&mut crate::GossipConfig) + Copy) {
     let (relay, gateway) = (alloc_port(), alloc_port());
-    let r = node(relay, &[], |_| {}).await;
-    let g = node(gateway, &[id(relay)], |_| {}).await;
+    let r = node(relay, &[], tune).await;
+    let g = node(gateway, &[id(relay)], tune).await;
     assert!(until(Duration::from_secs(30), || connected(&g, &id(relay)) && connected(&r, &id(gateway))).await);
     let (mut up, mut lost) = (Vec::new(), Vec::new());
     for n in 0..15 {
         let port = alloc_port();
-        let p = node(port, &[id(relay)], |_| {}).await;
+        let p = node(port, &[id(relay)], tune).await;
         serve(&p, &Arc::new(AtomicUsize::new(0)));
         assert!(until(Duration::from_secs(20), || g.peers().contains(&id(port))).await, "the gateway hears of it");
         if !call(&g, &id(port), Duration::from_secs(4)).await { lost.push(format!("joiner {n}: {:?}", doors(&g))); }

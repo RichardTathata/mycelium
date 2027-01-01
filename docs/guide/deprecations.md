@@ -236,6 +236,7 @@ the notice.
 | 288 | an alert or a dashboard on the reading `legacy` of `GET /stats` `grant_use` or `mycelium_grant_use_reads_total`, or on `GET /stats` `grant_markers_without_window` | 3.0.0 | remove it; watch `unverifiable` | **No** — the names are no longer there ([§288](#288-the-reading-legacy-of-a-grants-use-marker-and-the-counter-of-markers-without-a-window-are-gone-300)) |
 | 289 | Rust code that signs, checks or stores knowledge records, stream heads, cohort declarations or rights heads; **an application that publishes stream heads, at each rotation and start**; **an operator that signs cohort declarations, for each fleet**; **a program with a `DurableKnowledgeStore` that 2.x wrote**; a tool that signs or checks these outside Mycelium; a node that publishes a signed rights head without `[tls]` | 3.0.0 | sign with `SignedRecord::sign`, `sign_knowledge_head`, `SignedCohortDeclaration::sign`; pass `GossipAgent::fleet_id()` to each reader; move the old record journal away and have the records signed again; send `own_knowledge_heads()` again after each rotation and start; sign cohorts for the fleet's id (`mycelium tls show`) | **Yes** for Rust; **no** for the journal, which refuses to open and says why, nor for the rights head without `[tls]`, which goes out unsigned with a warning ([§289](#289-knowledge-records-cohort-declarations-and-rights-heads-are-signed-in-the-signing-envelope-300)) |
 | 290 | **a fleet that removes members or sets policies over capabilities**: code that calls `with_membership_authorities`, `offer_member_removal`, `with_capauthz_authorities`, `set_capability_authz`, `set_capability_authz_signed` or `set_capability_authz_via_consensus`, or names `mycelium::membership`; whoever holds such an authority's key | 3.0.0 | make a key with `mycelium authority keygen`, list it on every node, sign the removals and policies again ([§290](#290-an-authority-over-the-fleet-is-a-key-of-its-own-and-never-a-nodes-300)) | **Yes** for the calls; no for a policy that nobody signed: at a node that lists an authority for policies it closes its capability, at any other it is ignored |
+| 292 | Rust code that builds a `SystemStats` literal; an alert on `inbound_signal_silent_rounds` | 3.0.0 (#922) | add `inbound_route_asked`, `inbound_route_helped` and `inbound_route_holds`; read them beside the alert | **Yes** for the literal; no for the alert ([§292](#292-a-node-that-nobody-forwards-to-asks-for-a-route-300)) |
 | 293 | a capability of your own whose name ends in `.store` | 3.0.0 | rename it, at its provider and its callers ([§293](#293-a-capability-name-that-ends-in-store-is-reserved-300-1176)) | no |
 | 295 | a gateway that issues grants without `[persistence]`; a client that reads the state of its grant (`barred` is new); whoever shows a holder who revoked a grant and why; a program that reads `grant/…/revoked` | 3.0.0 (#1167, #1219) | give it `[persistence]`; treat `barred` as `revoked`; read who and why with `audit:read` at the node that issued the grant |
 | 296 | Rust code that matches `ClientError` or builds `ClientError::Egress`, `ClientError::Transport` or `TlsRefusal::PinMismatch`; a caller of `POST /gateway/federation/call` that reads `delivery` or `error`; an alert on federated calls recorded `failed` | 3.0.0 | treat `outcome-unknown` as a call that may have run ([§296](#296-a-partners-answer-that-does-not-know-is-unknown-not-a-refusal-300)) | the three variants only |
@@ -13416,10 +13417,7 @@ them after a restart. Announce again what was open: its offers must be made agai
 ([signal mesh](../features/signal-mesh.md)). Past about nine nodes a first call to a node that had just joined was lost, half of them
 in a fleet of seventeen, and so was the reply to one that called first. For such a call the node opens a link, which closes after
 2 s without a frame; 64 at most. It opens one only to a node it has reason to know, so a client of the gateway cannot make it dial an
-address of its choosing.
-
-**With `group_aware_forwarding = false` this is not so.** A call goes to the forwarding set alone there, as every frame does: 17 of 24 first calls to newcomers
-were lost in one test, and no counter names one. Leave the setting at its default, `true`, where nodes call nodes that have just joined.
+address of its choosing. With `group_aware_forwarding = false` too, where everything else a node sends still goes to its whole set.
 
 **The first call to a peer outside the set that has just restarted ends as `CalleeRestarted`**, although nothing ran it, until the name of its new
 process has reached the caller (12 of 12 in a test). The caller cannot tell that from a call that ran: send it again at once if it may run twice, else ask the peer
@@ -13673,6 +13671,35 @@ refused as that.
 
 - ***Check:*** `cargo test --lib --features compliance -- standing_tests capauthz_door_tests authority::tests`; `cargo test -p mycelium-core --features tls --lib tls::standing`.
 - **Code:** `mycelium-core/src/tls/standing.rs`, `src/agent/standing.rs`, `src/authority.rs`.
+
+## 292. A node that nobody forwards to asks for a route (3.0.0)
+
+**What changes.** Under SWIM a seed that every node names can end up in no node's forwarding set. It then received no fleet-wide or
+group signal, consensus proposals among them, and could only report it. Now it asks: after three health ticks without a
+forwarded frame (six after it joined), when a state pull has brought something written meanwhile, it asks three members, and each forwards to it for 6
+ticks. It asks for longer when it needs the route again ([signal mesh](../features/signal-mesh.md)).
+
+**Without SWIM** the seed is safe, and a node that joins late is not: nothing is shuffled there, so one that joined when every forwarding set was full stood in
+none for good, heard no fleet-wide signal and dropped its peers after three ticks. It asks as soon as it knows more peers than
+a set holds, and later whenever a whole tick brings no `Ping`. In three runs at the defaults one that joined fourteen nodes heard the fleet after 15 to 19 s: its
+second tick, and then the next tick of a member it asked. A shorter `health_check_interval_secs` shortens that. Until then it has the fleet's writes by its own pulls.
+
+**What you see.** `GET /stats` has `inbound_route`: `asked`, `helped` and `holds`. `asked` that rises while `helped` does not says
+that the members asked do not reach the node. `inbound_signal_silent_rounds` leaves out a call or a reply that its sender brought to
+the node itself, so an alert on it can fire on a node that is called and that nobody forwards to.
+
+**What it costs.** Three links for a node that nobody keeps, in an idle fleet too. A member keeps three such peers at most. One that never stops asking gives its place up after 48 ticks if
+another asks, and a configured peer that
+lives is the last to go for one. In plaintext one host can name as many nodes as it likes and so hold the three places of each member it reaches: use `[tls]` where
+members are not trusted. Behind a translated address, in plaintext, a node's request is not taken, since it does not come from the host it names; the member logs
+that once.
+
+**Who is affected.** Rust code that builds a `SystemStats` literal (three new fields).
+
+**Will the compiler tell me?** Yes for the literal. No for the alert.
+
+- ***Check:*** `curl -s http://NODE:HTTP_PORT/stats | jq '.inbound_route, .inbound_signal_silent_rounds'`.
+- **Code:** `mycelium-core/src/route_ask.rs`, `src/agent/inbound_route.rs`, `src/agent/tasks.rs` (`run_health_monitor`).
 
 ## 293. A capability name that ends in `.store` is reserved (3.0.0, #1176)
 

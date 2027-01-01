@@ -451,8 +451,14 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   others now, up to 2 s in all: of 90 free seats, twelve calls at once on a loaded machine took 80, where they took 64. All can still be
   refused where the machine stands still; trying again is right then. A seat's lease is longer by the same: one whose holder crashed
   stays held for the window and about 21 s, where it was 19 s. Never more calls than seats in one window, as before.
-- **A first call to a node that has just joined, and one that it makes, is answered in a fleet of any size, at the default** (#1194).
-  With `group_aware_forwarding = false` a call still goes to the forwarding set alone, and a first call to a newcomer can be lost, uncounted. Past about nine nodes
+- **A node that nobody forwards to asks for a route** (#922, `deprecations.md` §292): three members, each of which forwards to it for a limited time.
+  `inbound_route` on `GET /stats` says so. It happened in two ways:
+  - **With SWIM, a seed that every node names** could end up in no node's forwarding set. It received no fleet-wide signal and no consensus proposal.
+  - **With `swim_failure_detector = false`, a node that joined a fleet of nine or more** found every set full and stood in none for good. It heard no
+    fleet-wide signal, and its list of peers emptied.
+- **With `group_aware_forwarding = false` a node's own call goes straight to its target too** (#922). It went to the forwarding set alone, and a first call
+  to a node that had just joined was lost, uncounted.
+- **A first call to a node that has just joined, and one that it makes, is answered in a fleet of any size** (#1194). Past about nine nodes
   a newcomer is in no node's forwarding set until a health tick, and half of the first calls to one were lost, with no counter. A
   node's own call goes straight to its target now, over a link that closes after 2 s idle, 64 at most beside those that are closing, and only to a node it has
   reason to know: a client of the gateway cannot make it dial an address of its choosing.
