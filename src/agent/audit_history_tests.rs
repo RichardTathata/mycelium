@@ -869,8 +869,10 @@ async fn a_seal_that_waited_through_a_change_of_keys_signs_with_the_new_one() {
         let held = a.task_ctx.audit_chain.lock().unwrap();
         let (b, (tx, begun)) = (Arc::clone(&a), std::sync::mpsc::channel());
         let sealing = std::thread::spawn(move || {
+            let event = crate::agent::audit_start::Event { hlc: b.task_ctx.hlc.tick(), principal: "p".into(), action: AuditAction::Write, target: "waited".into(), outcome: AuditOutcome::Success, detail: None };
             tx.send(()).unwrap();
-            seal(&b, "waited");
+            // Past the question whether records wait, which takes the same lock and would hide what is asked here.
+            crate::agent::audit::seal_now(&b.task_ctx, event).unwrap();
         });
         begun.recv().unwrap();
         // Time to come to the lock, where a seal that had read its key already would stand with the old one.
@@ -905,13 +907,17 @@ async fn what_a_caller_had_checked_is_not_checked_again() {
     look(&a.task_ctx);
     checked.push(CHECKED.replace(0));
     let judged = a.task_ctx.audit_history.lock().chains.contains_key(&id);
+    // A name without a stream leaves nothing behind.
+    let nobody = NodeId::new("10.9.9.9", 9).unwrap();
+    let _ = a.audit_verify(&nobody);
+    let kept = a.task_ctx.audit_history.checked.pin().contains_key(&nobody);
     let turn = a.task_ctx.audit_history.turn().await;
     let second = tokio::time::timeout(std::time::Duration::from_millis(50), a.task_ctx.audit_history.turn()).await;
     drop(turn);
     let third = a.task_ctx.audit_history.turn().await;
     a.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
-    assert_eq!((checked, judged), (vec![5, 0, 0], true));
+    assert_eq!((checked, judged, kept), (vec![5, 0, 0], true, false));
     assert!(second.is_err() && third.is_some());
 }
 

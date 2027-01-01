@@ -31,98 +31,101 @@ pub(super) async fn gw_audit(
     State(ctx): State<Arc<HttpCtx>>,
     Query(q): Query<AuditQuery>,
 ) -> Response {
-    // Reading a stream costs its length in signatures: off the runtime.
-    let tc = Arc::clone(&ctx.agent_ctx);
-    let on = tokio::runtime::Handle::current();
-    tokio::task::spawn_blocking(move || audit_answer(&tc, &q, &on)).await.unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
-}
-
-#[cfg(feature = "compliance")]
-fn audit_answer(tc: &TaskCtx, q: &AuditQuery, on: &tokio::runtime::Handle) -> Response {
-    let asked: Vec<(crate::node_id::NodeId, super::audit::StreamRows)> = match q.node.as_deref() {
-        Some(s) => match s.parse() {
-            Ok(n) => {
-                let rows = super::audit::StreamRows::of(tc, &n);
-                vec![(n, rows)]
-            }
-            Err(_) => {
-                return (StatusCode::BAD_REQUEST, Json(json!({"error": "invalid node id"})))
-                    .into_response();
-            }
-        },
-        None => super::audit::StreamRows::of_all(tc).into_values().collect(),
+    let asked = match q.node.as_deref().map(str::parse::<crate::node_id::NodeId>) {
+        Some(Err(_)) => return (StatusCode::BAD_REQUEST, Json(json!({"error": "invalid node id"}))).into_response(),
+        Some(Ok(node)) => Some(node),
+        None => None,
     };
     let limit = q.limit.unwrap_or(usize::MAX);
-
-    let mut streams = Vec::with_capacity(asked.len());
-    for (node, rows) in asked {
-        let turn = on.block_on(tc.audit_history.turn());
-        let read = super::audit::judge_rows(tc, &node, &rows);
-        drop(turn);
-        let verify = read.verify();
-        let (judged, seg) = (read.judged, read.seg);
-        let records = &judged.records;
-        let head_hash = records.last().map(|j| hex32(&j.signed.record.content_hash()));
-        let shown: Vec<_> = records
-            .iter()
-            .rev()
-            .take(limit)
-            .rev()
-            .map(|j| {
-                let r = &j.signed.record;
-                json!({
-                    "seq":          r.seq,
-                    "hlc":          r.hlc,
-                    "principal":    r.principal,
-                    "action":       format!("{:?}", r.action),
-                    "target":       r.target,
-                    "outcome":      format!("{:?}", r.outcome),
-                    "detail":       r.detail,
-                    "content_hash": hex32(&r.content_hash()),
-                    "standing":     standing_json(&j.standing),
-                })
-            })
-            .collect();
-        // How many records stand, on what basis, and how many do not and why. Never one yes for a stream.
-        let mut tally = std::collections::BTreeMap::new();
-        for j in records {
-            *tally.entry(format!("{}:{}", j.standing.name(), j.standing.basis())).or_insert(0u64) += 1;
+    // Reading a stream costs its length in signatures: off the runtime.
+    let tc = Arc::clone(&ctx.agent_ctx);
+    let taken = tokio::task::spawn_blocking(move || match asked {
+        Some(node) => {
+            let rows = super::audit::StreamRows::of(&tc, &node);
+            vec![(node, rows)]
         }
-        streams.push(json!({
-            "node":         node.to_string(),
-            "count":        records.len(),
-            "standing":     tally,
-            "conflict_from_seq": judged.conflict,
-            // The points this node remembers of the other history: what `POST /gateway/audit/branch` on the node itself takes.
-            "conflict_points": judged.unexplained.iter().map(|p| json!({ "seq": p.seq, "content_hash": hex32(&p.hash), "seen_at_ms": p.at_ms })).collect::<Vec<_>>(),
-            "explained_branches": judged.explained.iter().map(|b| json!({
-                "seq": b.seq, "content_hash": hex32(&b.content_hash), "reason": b.reason, "asked_by": b.asked_by, "said_at_seq": b.said_at_seq,
-            })).collect::<Vec<_>>(),
-            "verify_error": verify.err().map(|e| format!("{e:?}")),
-            // Post-360 plan row Q: which records a key of the node signed and a hash links to the ones before (the prefix and the tail linked to it), and
-            // which not — kept, never sealed over. **Not whose records they are**: a stolen key signs and links too; that is `standing`.
-            "segments": {
-                "signed_and_linked": seg.linked.len(),
-                "unverified": seg.unverified.len(),
-                "unverified_seqs": seg.unverified.iter().take(64).collect::<Vec<_>>(),
-                // #995: records among `signed_and_linked` that link across a gap (signed by the node; the slots between them
-                // and the previous record are held, or lost from the store below the head journal's high-water).
-                "linked_across_gap": seg.linked_across_gap.len(),
-                "linked_across_gap_seqs": seg.linked_across_gap.iter().take(64).collect::<Vec<_>>(),
-                "malformed_keys": seg.malformed,
-                "head_seq": seg.head.map(|(s, _)| s),
-            },
-            "head_hash":    head_hash,
-            "records":      shown,
-        }));
+        None => super::audit::StreamRows::of_all(&tc).into_values().collect(),
+    });
+    let Ok(taken) = taken.await else { return StatusCode::INTERNAL_SERVER_ERROR.into_response() };
+    let mut streams = Vec::with_capacity(taken.len());
+    for (node, rows) in taken {
+        // The turn is waited for here, not on a thread of the pool, where the journals write too.
+        let (tc, turn) = (Arc::clone(&ctx.agent_ctx), ctx.agent_ctx.audit_history.turn().await);
+        match tokio::task::spawn_blocking(move || stream_answer(&tc, &node, rows, limit, turn)).await {
+            Ok(stream) => streams.push(stream),
+            Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        }
     }
     // Whose refusals this gateway's evidence leaves out (#1079): the journal and the streams above hold nothing of them.
-    let left_out = tc.refusal_rate.left_out();
+    let left_out = ctx.agent_ctx.refusal_rate.left_out();
     // 64 of each point, so that the names one gateway sends to a provider push nobody else off the list.
     let presenters = left_out.len();
     let mut of_point = std::collections::BTreeMap::<String, usize>::new();
     let shown: Vec<_> = left_out.into_iter().filter(|p| { let n = of_point.entry(p.point.clone()).or_default(); *n += 1; *n <= 64 }).collect();
     Json(json!({ "streams": streams, "refusals_not_recorded": { "presenters": presenters, "most": shown } })).into_response()
+}
+
+/// One stream of `GET /gateway/audit`.
+#[cfg(feature = "compliance")]
+fn stream_answer(tc: &TaskCtx, node: &crate::node_id::NodeId, rows: super::audit::StreamRows, limit: usize, turn: Option<tokio::sync::OwnedSemaphorePermit>) -> serde_json::Value {
+    let read = super::audit::judge_rows(tc, node, &rows);
+    drop(turn);
+    let verify = read.verify();
+    let (judged, seg) = (read.judged, read.seg);
+    let records = &judged.records;
+    let head_hash = records.last().map(|j| hex32(&j.signed.record.content_hash()));
+    let shown: Vec<_> = records
+        .iter()
+        .rev()
+        .take(limit)
+        .rev()
+        .map(|j| {
+            let r = &j.signed.record;
+            json!({
+                "seq":          r.seq,
+                "hlc":          r.hlc,
+                "principal":    r.principal,
+                "action":       format!("{:?}", r.action),
+                "target":       r.target,
+                "outcome":      format!("{:?}", r.outcome),
+                "detail":       r.detail,
+                "content_hash": hex32(&r.content_hash()),
+                "standing":     standing_json(&j.standing),
+            })
+        })
+        .collect();
+    // How many records stand, on what basis, and how many do not and why. Never one yes for a stream.
+    let mut tally = std::collections::BTreeMap::new();
+    for j in records {
+        *tally.entry(format!("{}:{}", j.standing.name(), j.standing.basis())).or_insert(0u64) += 1;
+    }
+    json!({
+        "node":         node.to_string(),
+        "count":        records.len(),
+        "standing":     tally,
+        "conflict_from_seq": judged.conflict,
+        // The points this node remembers of the other history: what `POST /gateway/audit/branch` on the node itself takes.
+        "conflict_points": judged.unexplained.iter().map(|p| json!({ "seq": p.seq, "content_hash": hex32(&p.hash), "seen_at_ms": p.at_ms })).collect::<Vec<_>>(),
+        "explained_branches": judged.explained.iter().map(|b| json!({
+            "seq": b.seq, "content_hash": hex32(&b.content_hash), "reason": b.reason, "asked_by": b.asked_by, "said_at_seq": b.said_at_seq,
+        })).collect::<Vec<_>>(),
+        "verify_error": verify.err().map(|e| format!("{e:?}")),
+        // Post-360 plan row Q: which records a key of the node signed and a hash links to the ones before (the prefix and the tail linked to it), and
+        // which not — kept, never sealed over. **Not whose records they are**: a stolen key signs and links too; that is `standing`.
+        "segments": {
+            "signed_and_linked": seg.linked.len(),
+            "unverified": seg.unverified.len(),
+            "unverified_seqs": seg.unverified.iter().take(64).collect::<Vec<_>>(),
+            // #995: records among `signed_and_linked` that link across a gap (signed by the node; the slots between them
+            // and the previous record are held, or lost from the store below the head journal's high-water).
+            "linked_across_gap": seg.linked_across_gap.len(),
+            "linked_across_gap_seqs": seg.linked_across_gap.iter().take(64).collect::<Vec<_>>(),
+            "malformed_keys": seg.malformed,
+            "head_seq": seg.head.map(|(s, _)| s),
+        },
+        "head_hash":    head_hash,
+        "records":      shown,
+    })
 }
 
 #[cfg(feature = "compliance")]

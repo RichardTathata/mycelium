@@ -322,6 +322,8 @@ So whether a fleet can be upgraded a node at a time depends on the two releases:
 - **The same wire version:** node by node. Replace one node's binary, restart it, and it learns the state again from its
   peers (the [restart](#restart-behaviour) path). Read its `GET /stats` before the next: `dropped_frames` steady, and it
   hears its peers. There is no cluster-wide upgrade command: rolling a fleet is your orchestrator's job.
+  With an audit log (`compliance`) and no `[persistence]`, also wait until the node has the others' audit logs again, or records are lost
+  ([how to tell](audit.md#two-branches)).
 - **Another wire version:** stop the whole fleet and start it on the new release. The two do not talk to each other, and
   a fleet that is half upgraded is two fleets.
 
