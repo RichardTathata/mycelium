@@ -8,7 +8,8 @@ is right.
 > **What is not signed in this form.** Every record of the [registry](#the-registry-of-domains) is, but for two: a node's role claim
 > (`identity/role`) and a CA's commitment to its successor (`ca/succession`). Both names are kept for them, and both are still signed in
 > a way of their own. So are three things that are in no registry: a write on its way to other nodes, a node's identity record, and what an
-> application signs with `sign_with_identity`. Tokens keep the format of their own standard. The places that still sign by hand are listed in
+> application signs with `sign_with_identity`. Tokens, certificates and the TLS handshake keep the format of their own
+> standard. The places that still sign by hand are listed in
 > [`scripts/signature-sites-baseline.txt`](../../scripts/signature-sites-baseline.txt).
 
 ## The signed bytes
