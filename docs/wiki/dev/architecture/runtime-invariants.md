@@ -1312,8 +1312,8 @@ acknowledgement proves — and does not — is inventoried site by site in
 (local application · local sync · replica sync · destination commit) it commits PRs 2–4 to return. The
 **regression floor** pins today's meanings (`floor_a_commit_with_no_persistence_reads_not_configured`, which replaced the pin on `persisted: true` in 3.0.0, plus the
 durability tests named here); the **golden on-disk fixtures** (`tests/fixtures/persistence/<format>/`, replayed by
-`golden_fixture_replays_every_released_on_disk_format`) pin that every released `wal.bin` /
-`snapshot.bin` still replays — one family, `fixint-v1`, since v1.0.0. Persist-first on the strong path
+`golden_fixture_replays_every_on_disk_format_of_this_major`) pin that every `wal.bin` /
+`snapshot.bin` of this major still replays: one family, `kv-frames-1`. That of 1.0 to 2.x, `fixint-v1`, is refused by name. Persist-first on the strong path
 (PR 3) is admissible **only** because invariant 2 holds; the two regression tests above are its pin.
 
 **An ack is a durability claim — at the `WalHandle` level.** `append` (Flush), `append_sync`,
