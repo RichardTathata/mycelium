@@ -26,7 +26,7 @@ use mycelium_core::error::GossipError;
 use mycelium_core::sig::KeyId;
 use mycelium_core::tls::sha256;
 use mycelium_core::tls::standing::{parse_authority, StandingRecord, StandingRefused, Statement, CAPABILITY_POLICY_PREFIX};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
@@ -417,7 +417,7 @@ pub(crate) fn carry(ctx: &TaskCtx, text: &str) -> Result<Carried, GossipError> {
 /// for one capability the latest is.
 #[cfg(feature = "gateway")]
 pub(crate) fn counted(ctx: &TaskCtx) -> Vec<(StandingRecord, bool)> {
-    let held: BTreeMap<String, Held> = ledger(ctx).held.pin().values().map(|h| (h.record.path(), h.clone())).collect();
+    let held: std::collections::BTreeMap<String, Held> = ledger(ctx).held.pin().values().map(|h| (h.record.path(), h.clone())).collect();
     let mut latest: HashMap<String, (u64, [u8; 32])> = HashMap::new();
     for h in held.values() {
         let top = latest.entry(h.record.statement.place()).or_insert_with(|| rank(h));

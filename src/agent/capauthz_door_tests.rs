@@ -37,12 +37,17 @@ fn seed(ctx: &TaskCtx) -> (NodeId, NodeId) {
 const PATH: &str = "sys/capauthz/compute/queue";
 const LISTED: u8 = 7;
 
+/// Read the store to the end, as the node's task does.
+fn read_all(ctx: &TaskCtx) {
+    assert!((0..20).any(|_| !super::standing::ingest(ctx)), "NEVER DONE: the same values are read again at every pass");
+}
+
 /// Put `value` below the place of `compute/queue`, at its own path where it is a record about that, and read the store as the node's
 /// task does.
 fn put_policy(ctx: &TaskCtx, value: bytes::Bytes) {
     let own = crate::StandingRecord::decode(&value).ok().map(|r| r.path()).filter(|p| p.starts_with(PATH));
     put(ctx, &own.unwrap_or_else(|| format!("{PATH}/{}", "0".repeat(64))), value);
-    while super::standing::ingest(ctx) {}
+    read_all(ctx);
 }
 
 fn fleet() -> mycelium_core::sig::FleetId {
@@ -169,7 +174,7 @@ fn a_policy_not_read_yet_closes_the_capability() {
     put(&ctx, &crate::StandingRecord::decode(&genuine).unwrap().path(), genuine);
     assert!(super::standing::ingest(&ctx), "setup: it waits");
     assert_eq!(doors(&ctx), SHUT, "OPENED: by what nobody has read");
-    while super::standing::ingest(&ctx) {}
+    read_all(&ctx);
     assert_eq!(doors(&ctx), OPEN, "read, and it lets everybody");
 }
 
@@ -194,7 +199,7 @@ fn the_last_verified_policy_stands_whatever_is_written_over_it() {
         let deleted = crate::framing::make_gossip_update_stamped(&peer(9999), 5, path, bytes::Bytes::new(), true, crate::hlc::pack(now() + 1_000, 0));
         crate::store::apply_and_notify(&ctx.kv_state, &deleted);
     }
-    while super::standing::ingest(&ctx) {}
+    read_all(&ctx);
     assert!(crate::store::scan_kv_prefix(&ctx.kv_state, PATH).is_empty(), "setup");
     assert_eq!(doors(&ctx), SHUT, "OPENED by a delete marker");
 }
