@@ -3522,3 +3522,40 @@ async fn a_cancel_of_a_skill_that_still_runs_is_canceled_at_once() {
     assert_eq!((v["result"]["status"]["state"].as_str(), runs), (Some("canceled"), 1), "{v}");
     assert_eq!(sent["result"]["status"]["state"], "canceled", "{sent}");
 }
+
+/// **`not_running` beside a call answered `cancelled` is unknown, not a completion**: there is no result to record. The provider has
+/// stopped the skill on a revocation that came another way, has dropped the stop's record since, and answers the forward as if the call
+/// had ended by itself.
+#[cfg(feature = "a2a")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_answered_cancelled_that_does_not_run_is_unknown() {
+    let (g, p, answered, cert_dir) = a2a_running("t-not-running", "go").await;
+    let _bound = bound(&g, NOT_THIS_TESTS_BOUND_MS);
+    let (node, provider) = (g.a.node_id().to_string(), p.a.node_id().to_string());
+    let held = call_issuer::test_hooks::hold_revoke_writes(g.a.node_id());
+    let forward = Arc::new(tokio::sync::Semaphore::new(0));
+    call_cancel::test_hooks::HOLD_FORWARD.pin().insert(node.clone(), Arc::clone(&forward));
+    let cancel = cancel_task(&g, "t-not-running");
+    assert!(until(|| held.reached() == 1, Duration::from_secs(10)).await, "the cancel reached its durable write");
+    let term = g.ctx().call_issuer.issued_terms().pop().expect("minted");
+    let v = forward_from(g.ctx(), p.a.node_id(), &call_issuer::test_sign_checkpoint(g.ctx(), &term, 2, g.now(), true)).await;
+    assert_eq!(v["class"], "stopped", "{v}");
+    assert!(until(|| call_cancel::test_hooks::PARKED_TASKS.pin().contains("t-not-running"), Duration::from_secs(10)).await, "the send's end is held");
+    p.authority.evict_stop_records();
+    call_cancel::test_hooks::ANSWER_AS_PREDATING.pin().insert(provider.clone(), ());
+    forward.add_permits(1);
+    let not_running = until(|| stat(&g, "receipts", "not_running") == 1, Duration::from_secs(10)).await;
+    held.release(1);
+    let v = tokio::time::timeout(Duration::from_secs(20), cancel).await.expect("the cancel is answered").unwrap();
+    let sent = tokio::time::timeout(Duration::from_secs(15), answered).await.expect("the send is answered").unwrap();
+    call_cancel::test_hooks::ANSWER_AS_PREDATING.pin().remove(&provider);
+    call_cancel::test_hooks::HOLD_FORWARD.pin().remove(&node);
+    forward.close();
+    drop(held);
+    g.a.shutdown().await;
+    p.a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
+    assert!(not_running, "the provider answered the forward not_running");
+    assert_delivery_unknown(&v);
+    assert_eq!(sent["error"]["code"], -32603, "{sent}");
+}
