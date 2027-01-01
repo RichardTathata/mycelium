@@ -241,6 +241,7 @@ the notice.
 | 297 | **every caller that treats a call without an answer**; whoever acts on a signal to a group or to all; Rust code that builds a `Signal`, or matches `BulkError` in full | 3.0.0 | treat `CalleeRestarted`, `504 callee_restarted` and `CalleeRestartedError` as a timeout: the call may have run | the literals and the match only ([§297](#297-a-call-that-leaves-by-relays-names-the-process-it-is-for-and-a-call-can-end-as-calleerestarted-300)) |
 | 298 | **a backup job, a sidecar, a log shipper or a person that reads a node's files as another user**; a node that is not always run as the same user | 3.0.0 | run the reader as the node's user ([§298](#298-what-a-node-keeps-on-disk-is-its-own-users-alone-to-read-300)) | **No** — the reader is refused by the file system |
 | 299 | code that calls `ExecutionAuthority::assess_call`, or matches `CancelRefusal`; whoever matches the cause of a refused `call:` mandate | 3.0.0 (#1225) | return what the store holds, a deletion included; treat `barred` as `revoked`; cancel again on `NotStanding` ([§299](#299-a-cancel-stands-against-what-a-member-writes-300-1225)) | **Yes** for `assess_call`; **no** for the two names |
+| 312 | **every node whose clock is not kept in step**; Rust code that reads `Hlc::decision_now_ms`, or calls a check of a mandate with a number it does not name the type of; a program that gives `valid_from_ms` a time ahead of its own clock | 3.0.0 | run NTP on each node and watch `clock_set_back` in `/stats`; pass `GossipAgent`'s own moment or a `u64` ([§312](#312-a-node-decides-by-its-own-clock-300)) | **No** |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -13796,3 +13797,41 @@ count as absent, and the call ran. Only who has seen the mandate knows the key: 
 
 - ***Check:*** `curl -s http://GATEWAY:HTTP_PORT/stats | jq .call_checkpoints_reasserted`: a number that keeps rising means a member writes over this gateway's records.
 - **Code:** `src/agent/call_issuer.rs` (`write_cancel`, `look_at`, `forward_again`), `src/agent/gateway_authority.rs` (`assess_call`).
+
+## 312. A node decides by its own clock (3.0.0)
+
+Whether a grant, a mandate or a call has ended was read from the later of the node's wall clock and the newest stamp it had seen, whoever wrote
+that. Stamps of other nodes have no part in it now. They order writes, as before.
+
+| It asks | It reads |
+|---|---|
+| has this ended, is it too old? | the highest time this node's wall clock has shown it. A clock that is set back by up to two hours brings nothing back that had ended |
+| has this begun, is it dated ahead? | the wall clock. A mandate may begin `[authority].skew_ms` early (1 s by default), so that a grant is honoured at once by a node that is a little behind |
+| what time do I write into what I sign? | the wall clock |
+| may I forget this? | as for an end; but after a leap forward of more than two hours nothing is forgotten until the clock has gone on for two hours. So also after a node was away for longer |
+
+**When the clock goes back by more than two hours**, the node takes it for right from then on, says so in the log and counts it in `/stats`
+`clock_set_back`. Otherwise one wrong reading, hours ahead, would end everything until time had caught up.
+**That is so for what the node decides, and not for what it wrote while it was ahead**: those records are stamped with that time, and stand at every node
+over its later ones until then, its capabilities among them. A restart does not change that.
+
+**Over a restart** a node with `[persistence]` goes on from the newest time its grant and call journals hold. Each keeps, when it drops what has
+ended, by which time that was.
+
+**What this rests on, and you provide:** each node's clock, kept in step ([clocks](../operations/confined-fleet.md)).
+
+- A clock that is slow lets things end late by as much, and refuses what other nodes have just issued once it is more than the skew behind. The
+  node says in its log when other nodes' stamps are ahead of it by more than the skew.
+- A clock that is fast by less than two hours and is then set right: until time has caught up, the node goes on ending things early, and may refuse
+  the envelopes of other nodes as too old. Only time ends that, and a restart does not where the node keeps journals. Do not move them away: they say
+  which grants were used.
+- A node without `[persistence]`, or one that wrote nothing to those journals since, does not know after a restart that its clock was set back. A grant
+  that had run out meanwhile counts again there, as at a slow node.
+
+**What you do.** Run NTP, or its like, on every node. Nothing else for a fleet whose clocks agree to within a second.
+
+**Will the compiler tell me?** No. The checks of `mycelium::mandate` and `ExecutionAuthority` take `impl Into<Moment>` where they took a `u64`, and
+a `u64` still fits.
+
+- ***Check:*** `curl -s http://NODE:HTTP_PORT/stats | jq .clock_set_back`: `0`. A node where it rises has a clock that jumps.
+- **Code:** `mycelium-core/src/decision_clock.rs`, `Hlc::moment`.

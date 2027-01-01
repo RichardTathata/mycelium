@@ -14,6 +14,8 @@ the count stays per enforcement point, so an actor spread over N gateways can be
 - **Not when** a per-point limit is enough; the limit is above 1 024 in a window or the window is longer than 24
   hours (not established); or the exact scope cannot reach a quorum, or the tally's coverage cannot be established —
   a member without a fresh heartbeat, including any member not built with `gateway` and `tls` (both fail closed).
+- **A limit over a window is as good as the clock of the node that counts**: the window is counted back from it, and each call is dated by the clock
+  of the node that let it through. A clock that jumps ahead begins a new window ([clocks](../operations/confined-fleet.md)).
 
 ## Turn it on
 

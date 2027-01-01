@@ -57,7 +57,7 @@ for an old key has a new serial and the same first issue, so it never lifts the 
 - A certificate whose issuance is later than `wall_now_ms` plus the skew bound gives no standing. It is counted
   (`identity_cert_future` on `/stats`, with a warning naming the node) and re-judged at the next fold.
   - The skew bound is `max_clock_drift_ms`, or 300 s when that is 0.
-  - `wall_now_ms` is used rather than `decision_now_ms`, because a peer frame can push the HLC forward without bound.
+  - `wall_now_ms`, as for everything that is asked whether it has begun.
 
 **Anchored versus legacy.**
 - A node with a valid record is **anchored**. Its trusted keys are **exactly its anchored keys that it has not

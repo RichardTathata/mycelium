@@ -153,6 +153,9 @@ curl -s http://node:8080/stats | jq
   restart. Non-zero `tool_name_too_long`: the operator's `require_grant_for` names a tool longer than a grant may be
   asked for. The HTTP door's refusals are answered to its caller and not counted here. With `metrics`:
   `mycelium_grant_request_refusals_total{code}`. Its [upgrade note](../guide/deprecations.md) says what to check before upgrading.
+- `clock_set_back` — how often this node's clock went back by more than two hours, or was that far behind what its journals say at a start. From there
+  on the node judges by it what has ended, so a grant that had run out may count again if the clock is wrong now. `0` on a node whose clock
+  is kept in step; the log says by how much it was.
 - `kv_future_stamps` — inbound KV entries whose stamp was **beyond this node's drift bound**: physical
   time past this node's wall clock plus `max_clock_drift_ms` (300 s by default). **Counted and still
   applied**: under last-writer-wins such an entry holds its key until the wall clock passes its stamp, and

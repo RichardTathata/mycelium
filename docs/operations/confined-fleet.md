@@ -106,7 +106,10 @@ share the undeclared pool. Watch `cohort_budget_refusals()`.
 
 **Keep every node's clock in sync** (closure plan C11). Every expiry and freshness check assumes each node's wall
 clock is within *s* of real time: run NTP (or equivalent) and monitor it. The node's report says
-`clock_sync: Unverified`, because a node cannot vouch for its own clock.
+`clock_sync: Unverified`, because a node cannot vouch for its own clock. **Nothing else helps a node whose clock is wrong**: what ends, begins and is
+issued is judged by its own clock alone, and other nodes' stamps have no part in it ([what it does when the clock is slow, fast or set
+back](../guide/deprecations.md#312-a-node-decides-by-its-own-clock-300)). Watch `clock_set_back` in `/stats`, and the log for
+"stamps are ahead of this node's clock".
 
 **Be able to remove a member** (closure plan C5). Keep the fleet CA's private key **off** member nodes: issue each
 node its certificate from an operator-held CA, and do not leave `ca-key.pem` in its `auto_cert_dir`. A node that
