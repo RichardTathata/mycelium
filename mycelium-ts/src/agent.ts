@@ -343,6 +343,18 @@ export class SupersededError extends Error {
 }
 
 /**
+ * A lock or a leadership was won too late: its lease had run out before the decision was made (HTTP 409 `expired_before_grant`). Nobody holds it
+ * through this call, and nobody else has to have wanted it, so it is no {@link SupersededError}: try again, or ask for a longer lease.
+ */
+export class ExpiredBeforeGrantError extends Error {
+  readonly status = 409;
+  constructor() {
+    super("won too late: the lease had run out before the decision was made (409 expired_before_grant); try again, or ask for a longer lease");
+    this.name = "ExpiredBeforeGrantError";
+  }
+}
+
+/**
  * The node a call went to restarted while the call was under way (HTTP 504 `callee_restarted`).
  *
  * **Unknown, as a timeout is, never a negative**: its last process may have run the call; its new one did not. So its `name` is
@@ -365,6 +377,30 @@ export class CalleeBusyError extends Error {
   constructor(what: string) {
     super(`${what}: the target is full and did not run the call`);
     this.name = "CalleeBusyError";
+  }
+}
+
+/**
+ * The node a call went to refused it, and says why (HTTP 403 `refused_by_provider`): `reason`, a stable name such as `not_a_named_gateway` or
+ * `action_denied`, `detail`, a sentence, and `data`, what else it said.
+ *
+ * **Nothing ran, unless `mayHaveRun`**: a call whose authority ended while it ran (`cancelled`, HTTP 409) may have done some or all of its work. That is
+ * the target's word, which nobody signed: repeat only what can be done twice. What a program answers is never this error, whatever it looks like.
+ */
+export class CalleeRefusedError extends Error {
+  readonly reason: string;
+  readonly detail: string;
+  readonly data: unknown;
+  constructor(what: string, readonly status: number, answer: { reason?: string; detail?: string; data?: unknown }) {
+    const reason = answer.reason || "refused";
+    super(`${what}: the target refused the call (${reason}): ${answer.detail ?? ""}`);
+    this.name = "CalleeRefusedError";
+    this.reason = reason;
+    this.detail = answer.detail ?? "";
+    this.data = answer.data ?? null;
+  }
+  get mayHaveRun(): boolean {
+    return this.reason === "cancelled";
   }
 }
 
@@ -600,6 +636,11 @@ export class MyceliumAgent {
   /** Throws for a non-2xx answer: the typed refusals by their `error` code, else the status and body. */
   private async _fail(method: string, path: string, resp: Response, subject: Subject): Promise<never> {
     const text = await resp.text().catch(() => "");
+    if (resp.status === 403 || resp.status === 409) {
+      let body: { error?: string; reason?: string; detail?: string; data?: unknown } = {};
+      try { body = (parseLossless(text) as typeof body) ?? {}; } catch { /* not JSON: fall through */ }
+      if (body.error === "refused_by_provider") throw new CalleeRefusedError(`${method} ${path}`, resp.status, body);
+    }
     if (resp.status === 403) {
       let body: { error?: string; kind?: string; message?: string } = {};
       try { body = JSON.parse(text) ?? {}; } catch { /* not JSON: fall through */ }
@@ -620,6 +661,7 @@ export class MyceliumAgent {
       let body: { error?: string } = {};
       try { body = JSON.parse(text) ?? {}; } catch { /* not JSON: fall through */ }
       if (body.error === "superseded") throw new SupersededError();
+      if (body.error === "expired_before_grant") throw new ExpiredBeforeGrantError();
     }
     if (resp.status === 503) {
       let body: { error?: string } = {};
@@ -1095,7 +1137,7 @@ export class MyceliumAgent {
 
   /**
    * Blocking point-to-point RPC call. Throws `TimeoutError` if no reply arrives; a {@link CalleeRestartedError}, as unknown and of the
-   * same name, if the target restarted meanwhile. `timeoutSecs` is
+   * same name, if the target restarted meanwhile; a {@link CalleeRefusedError} if its node refused the call. `timeoutSecs` is
    * whole seconds, a fraction rounded up (the gateway clamps to 1–300).
    *
    * Protected kinds (`mcp.invoke`, `skill.invoke`, `llm.invoke`, and any the operator lists) are

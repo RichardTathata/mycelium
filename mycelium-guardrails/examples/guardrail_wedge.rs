@@ -133,12 +133,8 @@ async fn main() {
         .service()
         .rpc_call(provider.node_id().clone(), KIND, b"do-something".to_vec(), Duration::from_secs(10))
         .await
-        .expect("unauthorized call still gets a reply (an error), not a timeout");
-    assert!(
-        String::from_utf8_lossy(&denied).contains("unauthorized"),
-        "the unauthorized caller is refused: {}",
-        String::from_utf8_lossy(&denied)
-    );
+        .expect_err("the unauthorized call is refused");
+    assert!(matches!(&denied, mycelium::RpcError::Refused(r) if r.reason == "unauthorized"), "refused, not a timeout: {denied:?}");
     println!("✗ unauthorized agent structurally stopped at the provider gate");
 
     // ── (4) The authorized agent invokes → admitted, handler runs. ──

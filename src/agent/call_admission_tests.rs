@@ -3,6 +3,8 @@
 //! One node is the gateway that frames each envelope (with its node key, minting through the test-only `call_mint`:
 //! the gateway's own mint is the row's next PR) and the provider that serves it through its real serve loops.
 
+#[allow(unused_imports)] // by the features of the build
+use crate::agent::rpc::Said;
 use super::action_evaluator::{AeEvidence, Execution, RecordKind};
 use super::gateway_authority::{arguments_digest, call_checkpoint_key, call_mint, mandate_operation, possession_request, ExecutionAuthority, PresentedMandate};
 use super::gateway_caller::{frame_envelope_minting_at, node_principal};
@@ -282,7 +284,7 @@ impl Node {
     }
     /// Send a framed call to this node's own serve loop and return its reply.
     async fn send(&self, call: &Call, framed: Bytes) -> Vec<u8> {
-        super::rpc::rpc_call_framed(&self.a.task_ctx, self.a.node_id().clone(), Arc::from(call.kind), framed, Duration::from_secs(60)).await.expect("a reply").to_vec()
+        super::rpc::rpc_call_framed(&self.a.task_ctx, self.a.node_id().clone(), Arc::from(call.kind), framed, Duration::from_secs(60)).await.said().expect("a reply").to_vec()
     }
     async fn call(&self, call: &Call, grant: Option<&serde_json::Value>, cm: Cm) -> (Vec<u8>, u64) {
         let (framed, id, _) = self.frame(call, grant, cm);
@@ -628,7 +630,7 @@ async fn refused_by_cause(opts: Opts, bare: bool, cm: Cm, cause: &str, found: &s
     let n = node_with(opts).await;
     let slow = n.tool("slow");
     let reply = if bare {
-        super::rpc::rpc_call_framed(&n.a.task_ctx, n.a.node_id().clone(), Arc::from(MCP), Bytes::from(slow.payload.clone()), Duration::from_secs(20)).await.expect("a reply").to_vec()
+        super::rpc::rpc_call_framed(&n.a.task_ctx, n.a.node_id().clone(), Arc::from(MCP), Bytes::from(slow.payload.clone()), Duration::from_secs(20)).await.said().expect("a reply").to_vec()
     } else {
         n.call(&slow, None, cm).await.0.to_vec()
     };
@@ -1547,7 +1549,7 @@ async fn member_of(n: &Node) -> Arc<GossipAgent> {
 fn bare_call(member: &Arc<GossipAgent>, n: &Node) -> tokio::task::JoinHandle<Vec<u8>> {
     let (member, target) = (Arc::clone(member), n.a.node_id().clone());
     tokio::spawn(async move {
-        member.service().rpc_call(target, PLAIN_RPC, Bytes::from_static(b"work"), Duration::from_secs(20)).await.expect("a reply").to_vec()
+        member.service().rpc_call(target, PLAIN_RPC, Bytes::from_static(b"work"), Duration::from_secs(20)).await.said().expect("a reply").to_vec()
     })
 }
 

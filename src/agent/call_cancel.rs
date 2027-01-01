@@ -844,6 +844,11 @@ async fn attempt(ctx: &TaskCtx, target: NodeId, framed: Bytes) -> Result<Bytes, 
     // B1: the forward rides the control lane too, so it waits behind none of this node's gossip to the provider, nor
     // behind the provider's reader of that gossip (`docs/design/control-lane.md`).
     let reply = super::rpc::rpc_call_framed_control(ctx, target, Arc::from(CANCEL_RPC_KIND), framed, Duration::from_millis(CANCEL_FORWARD_TIMEOUT_MS)).await;
+    // A refusal is an answer here, and read as the provider's own are (`read_answer`).
+    let reply = match reply {
+        Err(super::rpc::RpcError::Refused(r)) => Ok(r.body().into()),
+        reply => reply,
+    };
     // A test stands in for a forward delivered whose answer is lost (#821's confirm round): the provider acted on it.
     #[cfg(test)]
     if reply.is_ok() && test_hooks::answer_lost(&ctx.node_id) {

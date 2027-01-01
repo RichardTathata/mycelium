@@ -3,6 +3,7 @@
 
 use super::action_evaluator::{ReferenceEvaluator, Rule};
 use super::gateway_caller::{self, CallerError, TOKEN_OF_ANOTHER_GATEWAY};
+use super::rpc::Said;
 use super::GossipAgent;
 use crate::config::{GossipConfig, TlsConfig};
 use crate::node_id::NodeId;
@@ -90,7 +91,7 @@ impl Fleet {
     pub(super) async fn call(&self, from: &GossipAgent, principal: &str, kind: &str) -> String {
         let payload = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "greet", "arguments": {}}}).to_string();
         let framed = gateway_caller::frame_with_context(&from.task_ctx, self.provider.node_id(), kind, principal, &["mcp:invoke".into()], Bytes::from(payload)).unwrap();
-        let answer = super::rpc::rpc_call_framed(&from.task_ctx, self.provider.node_id().clone(), Arc::from(kind), framed, Duration::from_secs(10)).await;
+        let answer = super::rpc::rpc_call_framed(&from.task_ctx, self.provider.node_id().clone(), Arc::from(kind), framed, Duration::from_secs(10)).await.said();
         String::from_utf8(answer.expect("an answer").to_vec()).unwrap()
     }
 

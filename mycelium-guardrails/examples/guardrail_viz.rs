@@ -289,12 +289,13 @@ async fn serve_http(ctx: Arc<Ctx>, state: Arc<Mutex<VizState>>) {
                     Ok(r) if &r[..] == b"tool-ack" => {
                         (true, "Tier C — on the allowlist: admitted, the governed tool ran.".to_string())
                     }
-                    Ok(_) => (
+                    Err(mycelium::RpcError::Refused(_)) => (
                         false,
                         "Tier C — not on the allowlist: structurally stopped at the provider's gate, \
                          the denial sealed into its audit chain."
                             .to_string(),
                     ),
+                    Ok(_) => (false, "an answer that is not the tool's".to_string()),
                     Err(e) => (false, format!("stopped ({e})")),
                 };
                 {

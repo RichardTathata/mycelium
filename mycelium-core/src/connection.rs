@@ -531,7 +531,7 @@ fn stamp_alive(ctx: &CoreCtx, origin: u64) {
 /// the caller knows at once that nothing here ran it, and whom to call now. Not answered: a copy of one this process has, or an answer,
 /// for which nobody waits.
 fn refuse_for_another_process(ctx: &crate::CoreCtx, sender: &NodeId, from: u64, (nonce, ts): (u64, u64), kind: &str, payload: &bytes::Bytes) {
-    use crate::signal::signal_kind::{BULK_RESULT, RPC_RESULT};
+    use crate::signal::signal_kind::{BULK_RESULT, CALL_REFUSED, RPC_RESULT};
     let n = ctx.names.refused.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     #[cfg(feature = "metrics")]
     metrics::counter!("gossip_other_process_refused_total").increment(1);
@@ -540,7 +540,7 @@ fn refuse_for_another_process(ctx: &crate::CoreCtx, sender: &NodeId, from: u64, 
     }
     // Each relay's copy comes here: one answer for all of them.
     let again = ctx.seen.mark_and_check(nonce, ts);
-    if again || [RPC_RESULT, BULK_RESULT, crate::process::PROCESS_IS, crate::busy::CALL_BUSY].contains(&kind) { return; }
+    if again || [RPC_RESULT, BULK_RESULT, CALL_REFUSED, crate::process::PROCESS_IS, crate::busy::CALL_BUSY].contains(&kind) { return; }
     crate::ops::emit_answer(ctx, Arc::from(crate::process::PROCESS_IS), sender.clone(), from, ctx.names.answer(payload));
 }
 /// How long a connection asked to make room is read on.

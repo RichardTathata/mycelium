@@ -262,6 +262,7 @@ gateway answers an expired deadline with 504 (0.2.1; before it, a plain `Error` 
 If the target
 restarted meanwhile it is a `CalleeRestartedError`, of the same name. Either way the call may have run. A
 `CalleeBusyError` says that the target was full and did **not** run it: send it again after a pause, longer each time. The SDK has no call that does so by itself.
+`CalleeRefusedError` says that the target's node refused the call, with its `reason`: nothing ran, unless `mayHaveRun` is true (the call was stopped while it ran).
 
 ```typescript
 const result = await agent.rpcCall("127.0.0.1:57001", "echo", Buffer.from("hello"), {

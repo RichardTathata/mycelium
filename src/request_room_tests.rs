@@ -509,7 +509,6 @@ async fn disconnect_peer_ends_a_pinned_writer_that_is_backing_off() {
 /// ran, and not `NotSent`, which would say that nothing was sent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_copy_that_found_no_room_leaves_the_refusal_as_the_answer() {
-    const REFUSAL: &[u8] = br#"{"error":"caller context refused: caller context signer is not a trusted key for the gateway","reason":"unknown_signer"}"#;
     let (a, b, nb, _served) = pair().await;
     let (came, comes) = tokio::sync::oneshot::channel::<()>();
     let (full, is_full) = tokio::sync::oneshot::channel::<()>();
@@ -519,7 +518,7 @@ async fn a_copy_that_found_no_room_leaves_the_refusal_as_the_answer() {
             let first = rx.recv().await.expect("the call");
             let _ = came.send(());
             let _ = is_full.await;
-            b2.service().rpc_respond(&first, REFUSAL.to_vec());
+            b2.service().rpc_refuse(&first, "unknown_signer", "not a trusted key");
         });
     }
     let (a2, nb2) = (Arc::clone(&a), nb.clone());
@@ -537,5 +536,5 @@ async fn a_copy_that_found_no_room_leaves_the_refusal_as_the_answer() {
     a.shutdown().await;
     b.shutdown().await;
     assert_eq!(not_sent, 1, "the second copy found no room");
-    assert_eq!(reply, Ok(Bytes::from_static(REFUSAL)));
+    assert!(matches!(&reply, Err(crate::RpcError::Refused(r)) if r.reason == "unknown_signer"), "{reply:?}");
 }

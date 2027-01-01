@@ -3,6 +3,7 @@
 
 use super::gateway_caller::{self, NOT_A_NAMED_GATEWAY};
 use super::token_gateway_tests::{Fleet, MINE};
+use super::rpc::Said;
 use super::GossipAgent;
 use crate::config::{GossipConfig, TlsConfig};
 use crate::error::GossipError;
@@ -37,7 +38,7 @@ async fn only_a_named_gateway_speaks_for_a_client() {
     }
     let mut itself = Vec::new();
     for a in [&f.gateway, &f.member] {
-        let answer = a.service().rpc_call(f.provider.node_id().clone(), MINE, Bytes::new(), Duration::from_secs(10)).await;
+        let answer = a.service().rpc_call(f.provider.node_id().clone(), MINE, Bytes::new(), Duration::from_secs(10)).await.said();
         itself.push(String::from_utf8(answer.expect("an answer").to_vec()).unwrap());
     }
     let long = format!("token:fleet/{}", "x".repeat(4_096));
@@ -79,7 +80,7 @@ async fn without_the_list_a_provider_with_enforcement_refuses_and_another_counts
         let own = {
             let framed = gateway_caller::frame_with_context(&f.provider.task_ctx, f.provider.node_id(), MINE, CLIENTS[0], &[], Bytes::new()).unwrap();
             let id = f.provider.node_id().clone();
-            let answer = super::rpc::rpc_call_framed(&f.provider.task_ctx, id, Arc::from(MINE), framed, Duration::from_secs(10)).await;
+            let answer = super::rpc::rpc_call_framed(&f.provider.task_ctx, id, Arc::from(MINE), framed, Duration::from_secs(10)).await.said();
             String::from_utf8(answer.expect("an answer").to_vec()).unwrap()
         };
         let gateway = f.gateway.node_id().to_string();

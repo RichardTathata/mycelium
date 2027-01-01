@@ -5,6 +5,8 @@
 //! node as the binary built it until this row — the table read, nothing enforced), the call no rule permits runs at
 //! the gateway door and the call under a revoked grant runs at the provider door.
 
+#[allow(unused_imports)] // by the features of the build
+use crate::agent::rpc::Said;
 use crate::agent::action_evaluator::AeEvidence;
 use crate::agent::state_machine::{AgentPolicy, ExecutionState};
 use crate::config::{AuthorityConfig, AuthorityTier, GatewayNamedToken, GrantEntitlement, TlsConfig};
@@ -710,6 +712,7 @@ async fn door_answers(tag: &str, unit: Option<&str>, call: MemberCall, make: imp
             crate::agent::rpc::rpc_call_framed(&a.task_ctx, id.clone(), Arc::from(kind.as_str()), framed, within).await
         }
     }
+    .said()
     .unwrap_or_else(|e| panic!("{tag}: no answer within 20 s: {e:?}"));
     let reply: serde_json::Value = serde_json::from_slice(&reply).unwrap_or_default();
     let ran = ran.load(Ordering::SeqCst);

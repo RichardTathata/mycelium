@@ -791,7 +791,10 @@ impl InferenceRouter {
                         .service()
                         .rpc_call(node.clone(), signal_kind::LLM_INVOKE, payload.clone(), per_attempt_timeout)
                         .await
-                        .map_err(|e| e.to_string()),
+                        .or_else(|e| match e {
+                            mycelium::RpcError::Refused(r) => Ok(as_reply(&r)),
+                            e => Err(e.to_string()),
+                        }),
                     #[cfg(feature = "gateway")]
                     Dispatch::ForClient { caller, enforcement_point, class } => {
                         // The same preflight `/mcp`, `/a2a` and `/gateway/llm/call` run, between the
@@ -858,7 +861,10 @@ impl InferenceRouter {
                             .rpc_call_as(caller, node.clone(), signal_kind::LLM_INVOKE, payload.clone(), per_attempt_timeout)
                             .await;
                         self.agent.gateway_record_execution(&preflight, &dispatched).await;
-                        dispatched.map_err(|e| e.to_string())
+                        dispatched.or_else(|e| match e {
+                            mycelium::GatewayDispatchError::Refused(r) => Ok(as_reply(&r)),
+                            e => Err(e.to_string()),
+                        })
                     }
                 }
             };
@@ -938,6 +944,13 @@ impl InferenceRouter {
         metrics::counter!("mycelium_reason_route_exhausted_total").increment(1);
         Err(RouteError::Exhausted(failures))
     }
+}
+
+/// A refusal by the provider's node, as the built-in provider words its own, so that one rule decides what is final ([`is_cancelled`]).
+fn as_reply(r: &mycelium::Refusal) -> bytes::Bytes {
+    let mut data = if r.data.is_object() { r.data.clone() } else { serde_json::json!({}) };
+    data["reason"] = r.reason.clone().into();
+    serde_json::json!({ "error": r.reason, "detail": r.message, "data": data }).to_string().into()
 }
 
 /// **Is this provider reply a cancellation?** (identity-and-lifecycle I4.) The built-in `llm.invoke` provider answers a

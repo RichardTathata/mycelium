@@ -7,6 +7,8 @@
 //! enforcement point's and the network between the nodes is real. Multi-node consensus: a listener on every voting
 //! node, registered before the first proposal, and a structural peer-ready poll, never a fixed sleep.
 
+#[allow(unused_imports)] // by the features of the build
+use crate::agent::rpc::Said;
 use super::super::action_evaluator::{AeEvidence, FleetState, HistoryScope, PreflightRefusal};
 use super::super::evidence_journal::{EvidenceJournal, EvidenceProfile};
 use super::super::http::{ae_preflight, Preflight};
@@ -651,7 +653,7 @@ async fn alice_calls(
         &from.task_ctx, target, kind, ALICE, &["mcp:invoke".to_string()], bytes::Bytes::from(app), None, resource,
     )
     .expect("an envelope");
-    super::super::rpc::rpc_call_framed(&from.task_ctx, target.clone(), Arc::from(kind), framed, within).await
+    super::super::rpc::rpc_call_framed(&from.task_ctx, target.clone(), Arc::from(kind), framed, within).await.said()
 }
 
 fn slow_call() -> Vec<u8> {
@@ -1423,7 +1425,7 @@ async fn the_rpc_serve_stream_does_not_stall_on_a_claim() {
     });
     until_deferred(&a_id, 1).await; // alice's check is waiting on its claim
     let started = std::time::Instant::now();
-    let theirs = b.service().rpc_call(a_id.clone(), "depot.custom", b"work".to_vec(), Duration::from_secs(3)).await;
+    let theirs = b.service().rpc_call(a_id.clone(), "depot.custom", b"work".to_vec(), Duration::from_secs(3)).await.said();
     let took = started.elapsed();
     let body = theirs.expect("answered within 3 s");
     assert!(String::from_utf8_lossy(&body).contains("resource_unnamed"), "{}", String::from_utf8_lossy(&body));

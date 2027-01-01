@@ -112,8 +112,8 @@ async fn prove_denials_reconstructs_the_sealed_denial() {
         .service()
         .rpc_call(provider.node_id().clone(), KIND, b"payload".to_vec(), Duration::from_secs(10))
         .await
-        .expect("unauthorized call gets an error reply");
-    assert!(String::from_utf8_lossy(&denied).contains("unauthorized"), "the caller is refused");
+        .expect_err("an unauthorized call is refused");
+    assert!(matches!(&denied, mycelium::RpcError::Refused(r) if r.reason == "unauthorized"), "the caller is refused: {denied:?}");
 
     // Authorized caller invokes → admitted (so its own chain holds no denial).
     let ok = ok_caller

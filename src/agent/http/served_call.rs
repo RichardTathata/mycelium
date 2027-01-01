@@ -364,7 +364,7 @@ async fn run(http: &Arc<HttpCtx>, req: &rpc::RpcRequest, principal: &str, stream
     let asked = admission.stop_requested_ms().unwrap_or_else(|| http.agent_ctx.hlc.decision_now_ms()).max(1);
     let _ = entry.stop_asked_ms.compare_exchange(0, asked, Ordering::AcqRel, Ordering::Acquire);
     if matches!(super::mesh::answer_served_rpc(http, req.sender(), req.nonce(), principal), super::mesh::ServedAnswer::First(_)) {
-        rpc::rpc_respond_ctx(&http.agent_ctx, req, cancelled_body("sdk_serve"));
+        rpc::rpc_refuse_ctx(&http.agent_ctx, req, cancelled_body("sdk_serve"));
         super::provider_enforcement::count_door_stop(&http.agent_ctx, "sdk_serve");
     }
     // Every stream the call went out on is told on its own stream (#806's review, M3) — unless it had answered already.

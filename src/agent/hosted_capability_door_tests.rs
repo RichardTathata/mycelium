@@ -10,6 +10,8 @@
 //!
 //! Needs `gateway` + `tls` (the provider check's own gate): it runs on both of CI's lib lines.
 
+#[allow(unused_imports)] // by the features of the build
+use crate::agent::rpc::Said;
 use super::action_evaluator::{AeEvidence, DecisionKind, RecordKind};
 use super::gateway_authority::{arguments_digest, possession_request, ExecutionAuthority, PresentedMandate};
 use super::gateway_caller::{frame_with_context_and_mandate, node_principal};
@@ -175,19 +177,19 @@ impl Door {
         self.call_within(kind, payload, Duration::from_secs(20)).await.expect("a reply")
     }
     async fn call_within(&self, kind: &str, payload: &[u8], within: Duration) -> Option<Value> {
-        let reply = self.a.service().rpc_call(self.a.node_id().clone(), kind.to_string(), payload.to_vec(), within).await.ok()?;
+        let reply = self.a.service().rpc_call(self.a.node_id().clone(), kind.to_string(), payload.to_vec(), within).await.said().ok()?;
         Some(serde_json::from_slice(&reply).unwrap_or_else(|_| json!({ "raw": String::from_utf8_lossy(&reply) })))
     }
     /// A call of `kind` framed for `principal`, its envelope claiming `claim`.
     async fn call_framed(&self, principal: &str, kind: &str, payload: &[u8], claim: Option<&str>) -> Value {
         let framed = frame_with_context_and_mandate(&self.a.task_ctx, self.a.node_id(), kind, principal, &[], Bytes::copy_from_slice(payload), None, claim).expect("fits");
-        let reply = super::rpc::rpc_call_framed(&self.a.task_ctx, self.a.node_id().clone(), Arc::from(kind), framed, Duration::from_secs(20)).await.expect("a reply");
+        let reply = super::rpc::rpc_call_framed(&self.a.task_ctx, self.a.node_id().clone(), Arc::from(kind), framed, Duration::from_secs(20)).await.said().expect("a reply");
         serde_json::from_slice(&reply).unwrap_or_else(|_| json!({ "raw": String::from_utf8_lossy(&reply) }))
     }
     /// A call of `kind` framed for `principal`, presenting `mandate`.
     async fn call_under(&self, principal: &str, kind: &str, payload: &[u8], mandate: &Value) -> Value {
         let framed = frame_with_context_and_mandate(&self.a.task_ctx, self.a.node_id(), kind, principal, &[], Bytes::copy_from_slice(payload), Some(mandate), None).expect("fits");
-        let reply = super::rpc::rpc_call_framed(&self.a.task_ctx, self.a.node_id().clone(), Arc::from(kind), framed, Duration::from_secs(20)).await.expect("a reply");
+        let reply = super::rpc::rpc_call_framed(&self.a.task_ctx, self.a.node_id().clone(), Arc::from(kind), framed, Duration::from_secs(20)).await.said().expect("a reply");
         serde_json::from_slice(&reply).unwrap_or_else(|_| json!({ "raw": String::from_utf8_lossy(&reply) }))
     }
     /// The operator's first checkpoint for `depot`, revoking nothing: the authority has heard from it.
@@ -549,7 +551,7 @@ async fn the_serve_stream_decides_a_hosted_capability_kind_before_streaming_it()
 
     let call = |name: &'static str| {
         let a = Arc::clone(&a);
-        async move { a.service().rpc_call(a.node_id().clone(), kind("sdk", name), b"{}".to_vec(), Duration::from_millis(1500)).await }
+        async move { a.service().rpc_call(a.node_id().clone(), kind("sdk", name), b"{}".to_vec(), Duration::from_millis(1500)).await.said() }
     };
     let refused = call("shut").await.expect("STREAMED UNDECIDED: the unruled call was not answered with a refusal");
     let refused: Value = serde_json::from_slice(&refused).unwrap();

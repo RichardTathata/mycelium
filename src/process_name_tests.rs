@@ -277,7 +277,7 @@ async fn an_envelope_sent_again_does_not_run_in_the_next_process() {
     forged.extend(crate::agent::rpc::caller_refusal_body(&CallerError::UnknownSigner));
     let reply = WireMessage::Signal {
         ttl: 3, nonce: 77, from: 1, to: a.task_ctx.names.mine(), sender: to.clone(), scope: SignalScope::Individual(a.node_id().clone()),
-        kind: Arc::from("rpc.result"), payload: Bytes::from(forged), hlc_seq: None,
+        kind: Arc::from(crate::signal::signal_kind::CALL_REFUSED), payload: Bytes::from(forged), hlc_seq: None,
     };
     mycelium_core::framing::dispatch_gossip_try_send(&c.task_ctx.gossip_txs, reply, c.node_id().id_hash(),
         mycelium_core::framing::ForwardHint::Individual(a.node_id().clone()), &c.task_ctx.kv_state.dropped_frames);

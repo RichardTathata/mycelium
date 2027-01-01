@@ -194,12 +194,12 @@ async fn busy_for_a_second_copy_does_not_speak_for_the_first() {
     let calling = { let (a, b) = (Arc::clone(a), b.node_id().clone()); tokio::spawn(async move { call_until_known(&a.task_ctx, b, Arc::from(SLOW), Bytes::from_static(b"x"), LONG, || false).await }) };
     let first = tokio::time::timeout(LONG, rx.recv()).await.unwrap().unwrap();
     let _rx = { for i in 0..QUEUE { let _ = b.mesh().emit(SLOW, crate::signal::SignalScope::Individual(b.node_id().clone()), Bytes::from(format!("{i:08}"))); } rx };
-    let refusal = Bytes::from(crate::agent::rpc::caller_refusal_body(&CallerError::UnknownSigner));
-    b.service().rpc_respond(&first, refusal.clone());
+    crate::agent::rpc::rpc_refuse_ctx(&b.task_ctx, &first, crate::agent::rpc::caller_refusal_body(&CallerError::UnknownSigner));
     let answer = tokio::time::timeout(LONG, calling).await.expect("the second copy is answered").unwrap();
     let heard = count(&a.task_ctx.busy.heard);
     for n in &nodes { n.shutdown().await; }
-    assert_eq!((answer, heard), (Ok(refusal), 1), "TWICE: the first copy may have run");
+    assert!(matches!(&answer, Err(crate::RpcError::Refused(r)) if r.reason == "unknown_signer"), "TWICE: the first copy may have run: {answer:?}");
+    assert_eq!(heard, 1);
 }
 
 /// **Full means that nobody took it**: not where one receiver of two has room, not where nobody serves the kind; and an observer that has a copy

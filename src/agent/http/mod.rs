@@ -1022,6 +1022,8 @@ mod schedule_run_tests;
 /// gateway must refuse, the `authorized_callers` gate, and the `/a2a` principal.
 #[cfg(test)]
 mod gateway_caller_tests;
+#[cfg(all(test, feature = "a2a"))]
+mod refused_call_tests;
 
 /// #802: a provider whose caller-context marker the gateway does not yet hold is not yet one it sends to.
 #[cfg(test)]

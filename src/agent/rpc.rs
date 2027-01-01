@@ -279,7 +279,7 @@ impl RpcRequestRx {
                 Err(e) => {
                     tracing::warn!(kind = %req.kind(), sender = %req.sender(),
                         "rpc_rx: caller context refused, answering with an error: {e}");
-                    rpc_respond_ctx(&self.ctx, &req, Bytes::from(caller_refusal_body(&e)));
+                    rpc_refuse_ctx(&self.ctx, &req, caller_refusal_body(&e));
                 }
             }
         }
@@ -318,7 +318,7 @@ impl RpcRequestRx {
             Err(refusal) => {
                 tracing::warn!(kind = %req.kind(), sender = %req.sender(), reason = %refusal.reason,
                     "rpc_rx: refused by provider enforcement");
-                rpc_respond_ctx(&self.ctx, &req, Bytes::from(refusal.rpc_body()));
+                rpc_refuse_ctx(&self.ctx, &req, refusal.rpc_body());
                 None
             }
         }
@@ -340,7 +340,7 @@ impl RpcRequestRx {
     fn answer_withdrawn(&mut self) {
         for req in self.pending.abandon() {
             let refusal = super::provider_enforcement::withdrawn();
-            rpc_respond_ctx(&self.ctx, &req, Bytes::from(refusal.rpc_body()));
+            rpc_refuse_ctx(&self.ctx, &req, refusal.rpc_body());
         }
     }
 }
@@ -367,6 +367,56 @@ pub enum RpcError {
     /// **The target is full and did not run the call** (`mycelium_core::busy`): every queue of its receivers for the kind was. A negative, and it comes at
     /// once: the call may be sent again, after a pause, and runs once. Under `[tls]` the target has signed it. The library does not send the call again by itself.
     Busy,
+    /// **The target's node refused the call**, for who calls or for what the caller may do, and says why: nothing ran. But where the reason is
+    /// `cancelled` the call's authority ended while it ran, and some or all of its work may have been done ([`Refusal::may_have_run`]).
+    /// An application's own error is its reply, `Ok`, whatever it looks like.
+    Refused(Box<Refusal>),
+}
+
+/// What a node said when it refused a call ([`RpcError::Refused`]), or an application with [`ServiceHandle::rpc_refuse`](crate::ServiceHandle::rpc_refuse).
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    /// A stable name, `not_a_named_gateway` or `action_denied` for instance.
+    pub reason: String,
+    /// A sentence for a person.
+    pub message: String,
+    /// What else the refusal carries; `null` for none.
+    pub data: serde_json::Value,
+}
+
+impl Refusal {
+    pub(crate) fn new(reason: impl Into<String>, message: impl Into<String>) -> Self {
+        Self { reason: reason.into(), message: message.into(), data: serde_json::Value::Null }
+    }
+
+    /// The call was stopped while it ran: a refusal of any other kind means that nothing ran.
+    pub fn may_have_run(&self) -> bool { self.reason == "cancelled" }
+
+    fn read(body: &[u8]) -> Self {
+        let mut v: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+        let text = |v: &serde_json::Value| v.as_str().map(str::to_string);
+        Self {
+            reason: text(&v["reason"]).unwrap_or_else(|| "refused".into()),
+            message: text(&v["error"]).unwrap_or_else(|| "the node refused the call and gave no reason that can be read".into()),
+            data: v.get_mut("data").map(serde_json::Value::take).unwrap_or_default(),
+        }
+    }
+
+    /// What the doors that answer a structured `data` give: the refusal's own, with its `reason`.
+    #[cfg(feature = "gateway")]
+    pub(crate) fn data_with_reason(&self) -> serde_json::Value {
+        let mut data = if self.data.is_object() { self.data.clone() } else { serde_json::json!({}) };
+        data["reason"] = self.reason.clone().into();
+        data
+    }
+
+    /// As it is sent.
+    pub(crate) fn body(&self) -> Vec<u8> {
+        let mut v = serde_json::json!({ "error": self.message, "reason": self.reason });
+        if !self.data.is_null() { v["data"] = self.data.clone(); }
+        v.to_string().into_bytes()
+    }
 }
 
 /// **This node's own RPC requests, by how each left** (#864, `docs/design/gateway-own-flood.md`): `GET /stats`
@@ -479,6 +529,7 @@ impl Drop for PendingReply<'_> {
 fn answered(sig: &Signal) -> Result<Bytes, RpcError> {
     if &*sig.kind == mycelium_core::process::PROCESS_IS { return Err(RpcError::CalleeRestarted); }
     if &*sig.kind == mycelium_core::busy::CALL_BUSY { return Err(RpcError::Busy); }
+    if &*sig.kind == signal_kind::CALL_REFUSED { return Err(RpcError::Refused(Box::new(Refusal::read(&sig.payload[8..])))); }
     Ok(sig.payload.slice(8..))
 }
 
@@ -620,6 +671,7 @@ impl std::fmt::Display for RpcError {
         match self {
             RpcError::Timeout => f.write_str("rpc call timed out — no reply from target"),
             RpcError::ContextTooLarge => f.write_str("rpc call not sent — the caller envelope with its mandate is over the size limit"),
+            RpcError::Refused(r) => write!(f, "the target refused the call ({}): {}", r.reason, r.message),
             RpcError::Busy => f.write_str("the target is full and did not run the call; it may be sent again"),
             RpcError::CalleeRestarted => f.write_str("rpc call unanswered — the target restarted; its last process may have run the call, its new one did not"),
             RpcError::NotSent => f.write_str("rpc call not sent — no queue toward the target took the request before the timeout (this node's writer to it stayed full); nothing ran there"),
@@ -634,7 +686,23 @@ impl std::error::Error for RpcError {}
 /// Used by callers that hold an `Arc<TaskCtx>` rather than a full `GossipAgent`
 /// (e.g. MCP task functions). [`ServiceHandle::rpc_respond`](crate::ServiceHandle::rpc_respond) delegates here.
 pub(crate) fn rpc_respond_ctx(ctx: &TaskCtx, request: &RpcRequest, result: impl Into<Bytes>) {
-    respond(ctx, request, result.into(), false);
+    respond(ctx, request, result.into(), Answer::Result);
+}
+
+/// **The node refuses `request`**: `body` ([`caller_refusal_body`], `ProviderRefusal::rpc_body`) goes under a kind of its own, and the caller has
+/// [`RpcError::Refused`]. By the shared path alone: the sender of a request refused at its receive boundary is not proven.
+pub(crate) fn rpc_refuse_ctx(ctx: &TaskCtx, request: &RpcRequest, body: impl Into<Bytes>) {
+    respond(ctx, request, body.into(), Answer::Refusal);
+}
+
+/// How an answer goes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Answer {
+    Result,
+    Refusal,
+    /// A result, with a copy on the control lane.
+    #[cfg(all(feature = "gateway", feature = "tls"))]
+    OnTheLane,
 }
 
 /// [`rpc_respond_ctx`] for the reply to a request of a **control kind** (B1): the reply goes by the shared path as
@@ -646,10 +714,10 @@ pub(crate) fn rpc_respond_ctx(ctx: &TaskCtx, request: &RpcRequest, result: impl 
 /// shared path only.
 #[cfg(all(feature = "gateway", feature = "tls"))] // its one caller, `call_cancel`, is
 pub(crate) fn rpc_respond_control(ctx: &TaskCtx, request: &RpcRequest, result: impl Into<Bytes>) {
-    respond(ctx, request, result.into(), true);
+    respond(ctx, request, result.into(), Answer::OnTheLane);
 }
 
-fn respond(ctx: &TaskCtx, request: &RpcRequest, result_bytes: Bytes, lane: bool) {
+fn respond(ctx: &TaskCtx, request: &RpcRequest, result_bytes: Bytes, how: Answer) {
     // `Bytes::slice` **asserts** `end <= len`, so an under-length payload panicked here — and the
     // panic was remotely reachable through item 7's own refusal path: a 0–7 byte signal on a kind a
     // provider serves fails `verify` with `Missing`, and the refusal branch in `RpcRequestRx::recv`
@@ -666,16 +734,18 @@ fn respond(ctx: &TaskCtx, request: &RpcRequest, result_bytes: Bytes, lane: bool)
     // I4: a receiver that declared it stops on a lapse, answering well after its call's authority lapsed, is counted.
     #[cfg(all(feature = "gateway", feature = "tls"))]
     super::provider_enforcement::assess_answer(ctx, request);
-    // §9 O14: the first reply to a remembered frame is what its exact repeats are answered.
+    // §9 O14: the first reply to a remembered frame is what its exact repeats are answered. A refusal is not kept: the entry is given up with the
+    // request, and a repeat is checked, and refused, anew.
     #[cfg(all(feature = "gateway", feature = "tls"))]
-    if let Some(lead) = &request.1.1 {
+    if how != Answer::Refusal && let Some(lead) = &request.1.1 {
         lead.answered(&result_bytes);
     }
     let nonce_bytes = request.0.payload.slice(..8);
     let mut buf = BytesMut::with_capacity(8 + result_bytes.len());
     buf.put_slice(&nonce_bytes);
     buf.put(result_bytes);
-    if lane {
+    #[cfg(all(feature = "gateway", feature = "tls"))]
+    if how == Answer::OnTheLane {
         let _ = mycelium_core::ops::emit_signal_control(
             ctx,
             Arc::from(signal_kind::RPC_RESULT),
@@ -685,7 +755,8 @@ fn respond(ctx: &TaskCtx, request: &RpcRequest, result_bytes: Bytes, lane: bool)
         );
         return;
     }
-    mycelium_core::ops::emit_reply(ctx, Arc::from(signal_kind::RPC_RESULT), request.0.sender.clone(), request.0.process, buf.freeze());
+    let kind = if how == Answer::Refusal { signal_kind::CALL_REFUSED } else { signal_kind::RPC_RESULT };
+    mycelium_core::ops::emit_reply(ctx, Arc::from(kind), request.0.sender.clone(), request.0.process, buf.freeze());
 }
 
 /// Core `rpc_call` logic operating on [`TaskCtx`] directly — **the node's own action**.
@@ -841,6 +912,23 @@ pub(crate) fn caller_refusal_body(e: &super::gateway_caller::CallerError) -> Vec
     serde_json::json!({ "error": format!("caller context refused: {e}"), "reason": e.code() })
         .to_string()
         .into_bytes()
+}
+
+/// For a test that asks what the node said, and not how it came: a refusal as the body it was sent with.
+#[cfg(test)]
+#[allow(dead_code)] // by the features of the build
+pub(crate) trait Said {
+    fn said(self) -> Self;
+}
+
+#[cfg(test)]
+impl Said for Result<Bytes, RpcError> {
+    fn said(self) -> Self {
+        match self {
+            Err(RpcError::Refused(r)) => Ok(r.body().into()),
+            answer => answer,
+        }
+    }
 }
 
 #[cfg(test)]

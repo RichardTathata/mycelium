@@ -827,12 +827,16 @@ pub(crate) fn assess_answer(ctx: &TaskCtx, request: &RpcRequest) {
 ///
 /// So work that ended just after the lapse is answered `cancelled` too: nobody can tell the two apart here, and `cancelled`
 /// says that the work may have been done. A lapse the authority has not yet noticed (its sweep) changes nothing. Only the
-/// kinds whose readers know the refusal are answered so ([`cancelled_answer`]); any other keeps its own reply.
-pub(crate) fn answer_or_cancelled(request: &RpcRequest, reply: bytes::Bytes) -> bytes::Bytes {
+/// kinds whose readers know the refusal are answered so ([`cancelled_answer`]); any other keeps its own reply. `Err`: a refusal, to be sent as one.
+pub(crate) fn answer_or_cancelled(request: &RpcRequest, reply: bytes::Bytes) -> Result<bytes::Bytes, bytes::Bytes> {
     if !request.admission().is_some_and(Admission::is_lapsed) {
-        return reply;
+        return Ok(reply);
     }
-    cancelled_answer(request.kind(), &request.payload()).unwrap_or(reply)
+    match cancelled_answer(request.kind(), &request.payload()) {
+        // The node's refusal, sent as one; the other two kinds' readers know it by a form of their own.
+        Some(refusal) if &**request.kind() == "skill.invoke" => Err(refusal),
+        answer => Ok(answer.unwrap_or(reply)),
+    }
 }
 
 /// The refusal `cancelled` in the form the readers of `kind` take: `skill.invoke`, `mcp.invoke` (under the request's own id)
@@ -1353,7 +1357,8 @@ mod tests {
             let (ctx, me) = (Arc::clone(&ctx), me.clone());
             async move {
                 let framed = gateway_caller::frame_with_context(&ctx, &me, "depot.custom", &principal, &[], Bytes::from_static(b"go")).unwrap();
-                match super::super::rpc::rpc_call_framed(&ctx, me, Arc::from("depot.custom"), framed, Duration::from_millis(800)).await {
+                use super::super::rpc::Said;
+                match super::super::rpc::rpc_call_framed(&ctx, me, Arc::from("depot.custom"), framed, Duration::from_millis(800)).await.said() {
                     Ok(b) => serde_json::from_slice::<Value>(&b).map(|v| v["reason"].as_str().unwrap_or("").to_string()).unwrap_or_default(),
                     Err(_) => "held".to_string(), // admitted, and never answered
                 }

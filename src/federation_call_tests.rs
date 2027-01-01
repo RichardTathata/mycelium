@@ -41,14 +41,12 @@ async fn partner(http_port: u16, reached: Arc<AtomicUsize>) -> (Arc<GossipAgent>
     tokio::spawn(async move {
         while let Some(req) = rx.recv().await {
             reached.fetch_add(1, Ordering::SeqCst);
-            let refusal = |reason: &str| serde_json::json!({ "error": reason, "reason": reason, "data": { "reason": reason } }).to_string();
-            let reply = match &req.payload()[..] {
-                b"never answer" => continue,
-                b"stop it" => refusal("cancelled"),
-                b"refuse" => refusal("not_admitted"),
-                _ => "done".to_string(),
-            };
-            serving.service().rpc_respond(&req, reply.into_bytes());
+            match &req.payload()[..] {
+                b"never answer" => {}
+                b"stop it" => serving.service().rpc_refuse(&req, "cancelled", "cancelled"),
+                b"refuse" => serving.service().rpc_refuse(&req, "not_admitted", "not admitted"),
+                _ => serving.service().rpc_respond(&req, "done"),
+            }
         }
     });
     let ad = agent.capabilities().advertise_capability(crate::Capability::new("demo", "work"), Duration::from_secs(30));
