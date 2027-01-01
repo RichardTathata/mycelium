@@ -31,8 +31,8 @@ async fn stopped(a: Arc<GossipAgent>) {
 /// bearer issues a fourth. Each is answered `200`. Then **B** tombstones each answer over gossip — `issued`, `refused`,
 /// `checkpoint`, `issued` — and the same bodies are sent again, inside their window: the issues and the refusal are
 /// refused `409 already_answered`, nothing is written again, the evaluator is not asked a second time, and `/stats`
-/// counts three `answered_off_record`. The revocation is on the denial side and the memory never blocks one (#886's
-/// review, D-b): it is **re-stated** — `…/checkpoint` written again, counted `revocations_restated`. Seen failing first:
+/// counts three `answered_off_record`. The revocation A writes back by itself (#1167), while nobody asks; revoked again after that, it is
+/// `already_revoked`. (Where it does not stand whole it is re-stated: `an_issuing_node_whose_store_is_full_revokes_all_the_same`.) Seen failing first:
 /// before the change every issue and refusal replay was answered `200` — two `grant.issue` records from one
 /// signature, a second refusal.
 #[tokio::test]
@@ -72,14 +72,18 @@ async fn a_decision_replayed_after_a_member_tombstones_its_answer_is_refused_and
     for k in &answers {
         assert!(b.kv().delete(k.as_str()), "B tombstones {k}");
     }
-    let gone = until(|| answers.iter().all(|k| mycelium_core::ops::kv_get(&a.task_ctx, k).is_none()), Duration::from_secs(15)).await;
+    // Each by itself: the revocation does not stay deleted. That B's deletion of it reached A is what A counts when it writes it back.
+    let at_a = |k: &String| mycelium_core::ops::kv_get(&a.task_ctx, k);
+    let gone = until(|| [0, 1, 3].iter().all(|i| at_a(&answers[*i]).is_none()), Duration::from_secs(15)).await;
+    let whole = || crate::agent::grant_revocations::stands_whole(&a.task_ctx, &key_of(&requests[2]));
+    let written_back = until(|| a.task_ctx.grant_decisions_spent.reasserted.load(std::sync::atomic::Ordering::Relaxed) >= 1 && whole(), Duration::from_secs(15)).await;
 
     let replays = [
         ("ISSUE", post_decision(http_a, "relay-secret", &requests[0], issue).await, "already_answered"),
         ("REFUSAL", post_decision(http_a, "relay-secret", &requests[1], refuse).await, "already_answered"),
         ("BEARER", post_decision(http_a, "treasurer-secret", &requests[3], bearer).await, "already_answered"),
     ];
-    let restated = post_revoke(http_a, "relay-secret", &requests[2], revoke).await;
+    let revoked_again = post_revoke(http_a, "relay-secret", &requests[2], revoke).await;
     let rewritten: Vec<bool> = answers.iter().map(|k| mycelium_core::ops::kv_get(&a.task_ctx, k).is_some()).collect();
     let (_, stats) = http(http_a, "treasurer-secret", reqwest::Method::GET, "/stats", None).await;
     b.shutdown().await;
@@ -92,16 +96,16 @@ async fn a_decision_replayed_after_a_member_tombstones_its_answer_is_refused_and
     for answer in &first {
         assert_eq!(answer.0, 200, "the first answer: {}", answer.1);
     }
-    assert!(reached_b && gone, "the answers reached B and B's tombstones reached A");
+    assert!(reached_b && gone && written_back, "the answers reached B {reached_b}, B's tombstones A {gone}, and A wrote its revocation back {written_back}");
     for (what, answer, done) in &replays {
         assert_eq!(code(answer), (409, Some((*done).into())), "REPLAYED: the {what} was admitted again: {}", answer.1);
         assert!(answer.1["detail"].as_str().unwrap_or_default().contains("its own record of the answer holds it"), "{what}: {}", answer.1);
     }
-    assert_eq!(restated.0, 200, "RESTATED: a revocation is never blocked by the memory: {}", restated.1);
+    assert_eq!(code(&revoked_again), (409, Some("already_revoked".into())), "it stands: {}", revoked_again.1);
     assert_eq!(rewritten, [false, false, true, false], "nothing written again but the revocation");
-    assert_eq!((memory(&stats, "answered_off_record"), memory(&stats, "revocations_restated")), (Some(3), Some(1)), "COUNTED: {stats}");
+    assert_eq!((memory(&stats, "answered_off_record"), memory(&stats, "revocations_restated")), (Some(3), Some(0)), "COUNTED: {stats}");
     let decided = |op: &str| journal.iter().filter(|r| r.kind == RecordKind::Decided && evaluated(r) && r.operation == op).count();
-    assert_eq!((decided("grant.issue"), decided("grant.refuse"), decided("grant.revoke")), (3, 1, 2), "EVALUATOR: asked once per answer, and for the re-stated revocation");
+    assert_eq!((decided("grant.issue"), decided("grant.refuse"), decided("grant.revoke")), (3, 1, 1), "EVALUATOR: asked once per answer");
 }
 
 /// **The memory survives a restart over its journal; where it cannot remember, the start fence holds** (I7-S, PR 2).

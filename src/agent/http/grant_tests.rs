@@ -1085,6 +1085,9 @@ async fn an_issuing_node_whose_store_is_full_revokes_all_the_same() {
         }
         let (status, body) = f.revoke().await;
         let before = f.revoked_at(&f.a, "revoked");
+        // Again, while it does not stand whole: no memory of it blocks that, and it is re-stated.
+        let again = f.revoke().await;
+        let restated = f.a.task_ctx.grant_decisions_spent.restated.load(Ordering::Relaxed);
         let barred = until(|| crate::agent::grant_revocations::is_barred(&f.b.task_ctx, &f.key), Duration::from_secs(10)).await;
         f.stop_b().await;
         f.start_b().await;
@@ -1100,6 +1103,7 @@ async fn an_issuing_node_whose_store_is_full_revokes_all_the_same() {
         } else {
             assert_eq!((status, &body["stands"]), (200, &serde_json::json!({"revoked": "deletion", "checkpoint": "signed"})), "{body}");
         }
+        assert_eq!((again.0, restated), (status, 1), "{}", again.1);
         assert!(barred && ended(&said), "{checkpoint_deleted}: {barred}, {said}");
         assert_eq!((before, whole), (false, true), "{checkpoint_deleted}: signed when there is room");
     }
