@@ -541,7 +541,10 @@ alone, as a `stop(0ms)` on its own stream, and that check then failed on whateve
   off or cancelled in it, and so is this one. If no choice is made for a minute of the machine's time it asks and diverges by name.
 - **A loop looks at its stop first, `biased`,** so it takes no wait after the signal. `scripts/check-stop-races.py` (in `make check` and CI) reads
   every recorded wait in a `select!` and refuses another order; a wait that races no stop is listed with what it races in
-  `scripts/stop-races-baseline.txt`. Twelve loops were unbiased or had the wait first.
+  `scripts/stop-races-baseline.txt`. Thirteen loops were unbiased or had the wait first.
+- **What a replay cannot refuse, it names.** A build with a loop more, or a wait more in a pass, is held there and stopped, and the trace is
+  consumed all the same. `sim_seam::waits_not_recorded` lists the streams it held that the recording has nowhere; the node replay
+  tests compare the list with the waits known to be longer than their run.
 
 **What the recording says about a pass that began before the stop and ended after it:** its choices after the fence stand after
 the fence in the trace. The replay's pass asks for them there, in their order among the shutdown's own, and the loop then finds the signal.
@@ -588,6 +591,14 @@ together the first in the list: the receipt, so that it says what the attempts m
 round, both clocks) with its two `before_833_*` plants, `a_bound_replays_over_work_that_was_slow_on_the_wall`,
 `bounds_of_one_site_that_wait_at_once_replay_their_own_outcomes`, `the_first_of_two_bounds_replays_in_order` and the three that
 diverge by name; on a node by `a_recorded_answer_to_a_cancel_replays` and `a_recorded_forward_that_nobody_answers_replays`.
+
+**A loop that must stop at a bound** (`within`): a log group's consumer (`clog/term`, `clog/lease`, `clog/renew`) queues nothing once its lease
+has ended, though an entry is ready. In a replay the other side is polled until the bound's place has come, so its recorded waits and
+readings replay; every wait of that loop is recorded for this (`clog/idle`, `clog/converge`, `clog/stand-by`). Pinned by
+`a_loop_within_its_bounds_stops_at_the_first_and_replays` and `a_recorded_log_group_consumer_replays`. **Two consumers at one recorded
+node** still diverge now and then: the one polls every 100 ms while the other proposes, and a proposal's messages between the tasks of a
+node make readings that no replay holds back to their place behind a timer. The first wait of the caller-context marker, until a peer is
+there, is recorded since this too (`caller-context-marker-grace`).
 
 **Limits.** `n` is the order in which one site's bounds were made: two of one site made in the other order in the replay take each
 other's outcomes, **and nothing says so**. A replay that takes a bound's running out does not poll the other side, so a `Deadline` or a

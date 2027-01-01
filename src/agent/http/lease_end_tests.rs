@@ -183,7 +183,7 @@ async fn a_leaving_node_takes_no_claim_up_again() {
     assert_eq!(tokio::time::timeout(Duration::from_secs(15), first.next()).await.expect("served").expect("open")["hlc"], 0x100);
     let _waiting: Vec<_> = (0..4).map(|_| mk()).collect();
     a.task_ctx.soft_state_gate.close();
-    super::leave_log_groups(&a.task_ctx).await;
+    super::leave_log_groups(&a.task_ctx, Duration::from_secs(5)).await;
     let end = Instant::now() + Duration::from_secs(4);
     while Instant::now() < end {
         assert!(crate::consensus::live_decision(&a.task_ctx.kv_state, "clog/leave.s/g/claim").is_none(), "taken up again");
@@ -194,8 +194,8 @@ async fn a_leaving_node_takes_no_claim_up_again() {
 }
 
 /// **A claim that is being decided when its node leaves is released too.** The listeners are held on the claim's proposal, the node begins
-/// to leave, and the claim is decided 300 ms later; and a renewal, the same way. Seen failing first, each: the release had gone out, the
-/// claim committed after it, and stood for its lease.
+/// to leave, and the claim is decided 300 ms later; and a renewal, the same way. Seen failing first for the claim: the release was
+/// done, and it committed after it. A renewal is of its claim's lineage, so the release that names the lineage ended it before too.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_claim_under_way_when_its_node_leaves_is_released() {
     use tokio_stream::StreamExt as _;
@@ -222,17 +222,17 @@ async fn a_claim_under_way_when_its_node_leaves_is_released() {
             tokio::time::sleep(Duration::from_millis(300)).await;
             drop(held);
         };
-        tokio::join!(super::leave_log_groups(&a.task_ctx), decided_late);
-        // The claim ends with the leaving, and nothing takes it up: every consumer's task is over.
-        let _ = tokio::time::timeout(Duration::from_secs(5), task).await.expect("the consumer ended");
-        let until = Instant::now() + Duration::from_secs(2);
+        tokio::join!(super::leave_log_groups(&a.task_ctx, Duration::from_secs(5)), decided_late);
+        // From here the shutdown flushes and stops the writers, so nothing may stand at this node, not for a moment: what is given back
+        // later does not get out. The other node hears of it by gossip.
+        let until = Instant::now() + Duration::from_secs(3);
         while Instant::now() < until {
-            for n in [&a, &b] {
-                assert!(crate::consensus::live_decision(&n.task_ctx.kv_state, slot).is_none() || Instant::now() < until - Duration::from_secs(1),
-                    "renewal {renewal}: LEFT BEHIND: the claim stands at {}", n.node_id());
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            let stands = |n: &GossipAgent| crate::consensus::live_decision(&n.task_ctx.kv_state, slot).is_some();
+            assert!(!stands(&a), "renewal {renewal}: LEFT BEHIND: a claim stands after its node gave its claims back");
+            assert!(!stands(&b) || Instant::now() < until - Duration::from_secs(1), "renewal {renewal}: the claim stands at the other node");
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
+        assert!(task.is_finished(), "the consumer goes on");
         a.shutdown().await;
         b.shutdown().await;
     }
@@ -256,7 +256,7 @@ async fn a_claim_of_an_ended_consumer_is_released_by_the_leaving() {
         if waits { consumers.push(super::log_group_events(Arc::clone(&a.task_ctx), stream, "g".into())); }
         // The gate closes once, with the second case: the first has nobody to end.
         if waits { a.task_ctx.soft_state_gate.close(); }
-        super::leave_log_groups(&a.task_ctx).await;
+        super::leave_log_groups(&a.task_ctx, Duration::from_secs(5)).await;
         assert!(stands(&slot).is_none(), "a consumer waits {waits}: LEFT BEHIND");
     }
     a.shutdown().await;
@@ -272,4 +272,94 @@ async fn a_consumer_counts_before_its_tasks_first_turn() {
     assert!(a.task_ctx.soft_state_gate.has_claims(), "a shutdown now would pass it by");
     a.shutdown().await;
     b.shutdown().await;
+}
+
+/// **A claim carried through for a consumer that has ended is released by the shutdown's last look**, whether it is known by its record or
+/// by its committed key, and though no consumer is left. One that another process made under the same node id is not. Seen failing
+/// first: with no consumer left nothing was looked at, a record alone was not found, and the other process lost its claim.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_last_look_releases_this_processs_claims_and_no_others() {
+    let (a, b) = crate::test_util::linked_pair(|_| {}).await;
+    let _la = a.consensus().start_consensus_listener(ConsensusConfig::default());
+    let _lb = b.consensus().start_consensus_listener(ConsensusConfig::default());
+    let gone = super::log_consumer(&a.task_ctx);
+    let another = Bytes::from(format!("{}:{:016x}{:016x}", a.node_id(), 1, 2));
+    let slot = |case: &str| format!("clog/last.{case}/g/claim");
+    for (case, value) in [("both", &gone), ("record", &gone), ("another", &another)] {
+        let cfg = ConsensusConfig { committed_lease_secs: Some(30), ..ConsensusConfig::default() };
+        let _ = a.consensus().cluster_propose(slot(case).as_str(), value.clone(), cfg).await;
+    }
+    let _ = a.kv().delete(format!("consensus/committed/{}", slot("record")));
+    let stands = |case: &str| crate::consensus::live_decision(&a.task_ctx.kv_state, &slot(case)).is_some();
+    assert!(stands("both") && stands("record") && stands("another"), "the case is not the one meant");
+    a.task_ctx.soft_state_gate.close();
+    super::leave_log_groups(&a.task_ctx, Duration::from_secs(5)).await;
+    assert_eq!((stands("both"), stands("record"), stands("another")), (false, false, true));
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// **A shutdown's timeout holds with a consumer that does not come to its end**: the wait for the claims is part of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_shutdowns_timeout_counts_the_wait_for_the_claims() {
+    let (a, b) = crate::test_util::linked_pair(|_| {}).await;
+    let _ = super::log_consumer(&a.task_ctx);
+    a.task_ctx.soft_state_gate.claimed(); // and never given back
+    a.task_ctx.soft_state_gate.close();
+    let waited = super::leave_log_groups(&a.task_ctx, Duration::from_millis(200)).await;
+    assert!(waited >= Duration::from_millis(200) && waited < Duration::from_millis(1_000), "{waited:?}");
+    b.shutdown().await;
+}
+
+/// **A recorded consumer replays**: its claim, the entries it queues, its renewal or the end of its lease, what it waits for between them,
+/// and the shutdown that ends it. Seen failing first: none of its waits was recorded, and the replay came to its next reading too early.
+///
+/// One consumer, and its renewal a quarter of a second away from the other loops' ticks. A proposal is a few messages between tasks of one
+/// node, each with readings that no replay can hold back; a timer of another task that the recording's machine completed between two
+/// of them is out of place in the replay. Two consumers meet that often, the one polling while the other proposes.
+#[cfg(feature = "sim")]
+#[test]
+fn a_recorded_log_group_consumer_replays() {
+    use mycelium_core::sim_seam::{install, pause_clock_for_replay, resume_clock_after_replay, sleep_ms, take, SimContext};
+    use mycelium_sim::{Kernel, Mode, Sources};
+    // A node whole on this thread: its claim is decided by its own vote.
+    fn run(kernel: Kernel, port: u16, lease_ms: u64, shutdown: bool) -> (Vec<u64>, Kernel) {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async move {
+            let replaying = kernel.mode() == Mode::Replay;
+            install(SimContext { kernel, sources: Sources::seeded(5, 1_700_000_000_000), node: "n".into(), offsets: Default::default() });
+            if replaying { pause_clock_for_replay(); }
+            let mut cfg = crate::GossipConfig::default();
+            cfg.bind_port = port;
+            let a = GossipAgent::new(crate::NodeId::new("127.0.0.1", port).unwrap(), cfg);
+            a.start().await.unwrap();
+            let _l = a.consensus().start_consensus_listener(ConsensusConfig::default());
+            put_log(&a, "rec.s", 0x100, "10.0.0.1:1", "x");
+            let active = Arc::new(std::sync::atomic::AtomicBool::new(true));
+            let (mut rx, _task) = super::log_group_task(Arc::clone(&a.task_ctx), "rec.s".into(), "g".into(), super::log_consumer(&a.task_ctx), active, 8, Duration::from_millis(lease_ms));
+            sleep_ms("test/settle", 2_600).await;
+            put_log(&a, "rec.s", 0x200, "10.0.0.1:1", "x");
+            sleep_ms("test/settle", 2_500).await;
+            // Without a shutdown the last recorded choice is the wait above.
+            if shutdown { a.shutdown().await; }
+            let kernel = take().expect("installed").kernel;
+            if replaying { resume_clock_after_replay(); }
+            let mut got = Vec::new();
+            while let Ok((_, row)) = rx.try_recv() { got.push(row.hlc); }
+            (got, kernel)
+        })
+    }
+    // A recording's wall clock counts every task's waits, one after the other, so it runs several times as fast as the machine's: a lease of
+    // 30 s outlives the run, and one of 6.75 s is renewed or runs out in it, which of the two is the recording's to say.
+    for (lease_ms, shutdown) in [(30_000, false), (30_000, true), (6_750, false), (6_750, true)] {
+        let case = format!("a lease of {lease_ms} ms, shutdown {shutdown}");
+        let port = crate::test_util::alloc_port();
+        let (recorded, kernel) = run(Kernel::recording(), port, lease_ms, shutdown);
+        let trace = kernel.trace().clone();
+        let ran_out = trace.entries().iter().filter(|c| ["clog/renew#", "clog/lease#", "clog/term#"].iter().any(|s| c.stream.starts_with(s))).count();
+        assert!(recorded.first() == Some(&0x100) && if lease_ms == 30_000 { recorded == [0x100, 0x200] } else { ran_out > 0 },
+            "{case}: not the one meant: {recorded:x?}, {ran_out} bounds ran out:\n{}", trace.to_text());
+        let (replayed, kernel) = run(Kernel::replaying(trace.clone()), port, lease_ms, shutdown);
+        assert_eq!(replayed, recorded, "{case}");
+        assert!(kernel.is_exhausted(), "{case}: the replay stopped at {} of {}", kernel.position(), trace.len());
+    }
 }
