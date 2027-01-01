@@ -103,6 +103,9 @@ node, or take one snapshot of the file system. A copy of a directory that is bei
 
 **Running it**
 
+- [ ] `swim_failure_detector` has the same value on every node, and you chose it. It finds a dead node sooner, and past about 100
+      nodes you need it. Its messages are not authenticated, so have it on only where no machine but the fleet's can reach the port,
+      and then give locks and leaders a [fixed group of voters](../develop/agreeing.md#fix-who-may-vote).
 - [ ] The sizes fit your number of nodes ([tuning and scaling](tuning-and-scaling.md)).
 - [ ] `/metrics` is collected, and [the alerts](../operations/metrics.md) are loaded.
 - [ ] The load balancer asks `/ready` and not only `/health` ([watching the fleet](watching-the-fleet.md)).
