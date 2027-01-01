@@ -57,6 +57,10 @@ each pulling from the deepest pending lane. CI runs it. That a secondary promote
 - **An accepted item is lost only with every store that has it.** `put` and `complete` answer when the primary holds the item, and
   with a log has written it; its mirrors have it a moment later, and the disk within about a second. A primary that dies in that moment takes the last
   changes with it, until it is back with its log. So use a mirror, a log, or both.
+- **The answer says nothing about a mirror.** `put`, `complete` and `ack` do not wait for one. "A moment later" holds for a healthy network: in simulated runs where about a third of
+  the messages came late, a mirror was a minute or more behind. If the primary is **lost for good** in that time, its disk with it, what its mirrors did not have yet is gone: an item that
+  was put since is lost; one that was completed is back at the stage before, without the result; one that was acked is handed out again. Compare `store.held` of the nodes in the overview
+  to see that a mirror keeps up. For work that must not be lost, let the producer keep it until its effect is [at its destination](destination-commit.md).
 - **A primary that is back does not hide what its mirror has.** Before it opens it makes a pass over the mirrors in sight, also when its
   log was lost, or is older. One whose log was damaged lets a mirror that lost nothing serve, and the status says that its last changes may be lost.
 - **Two primaries become one**, whether a partition made them or a slow start. Neither stops serving while they compare, no

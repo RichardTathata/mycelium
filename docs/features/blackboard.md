@@ -66,6 +66,10 @@ logs and two primaries are in [`tests/board_stores.rs`](../../mycelium-blackboar
 - **An accepted fact is lost only with every store that has it.** `post` answers when the primary holds the fact, and with a log has written it; its mirrors have it a
   moment later, and the disk within about a second. A primary that dies in that moment takes the last changes with it, until it is back with its
   log. So use a mirror, a log, or both.
+- **The answer says nothing about a mirror.** `post` and `ack` do not wait for one. "A moment later" holds for a healthy network: in simulated runs where about a third of the messages
+  came late, a mirror was a minute or more behind. If the primary is **lost for good** in that time, its disk with it, what its mirrors did not have yet is gone: a fact that was posted
+  since is lost, and one that was acked can be claimed again. Compare `held` in the `status()` of the nodes to see that a mirror keeps up. For facts that must not be lost, let the poster
+  keep them until their effect is [at its destination](destination-commit.md).
 - **A primary that is back does not hide what its mirror has.** Before it opens it makes a pass over the mirrors in sight, also when its log was lost, or is older, so
   no acked fact comes back. One whose log was damaged lets a mirror that lost nothing serve, and the status says that its last changes may be lost.
 - **Two primaries become one**, whether a partition made them or a slow start. No fact is lost, and what one of them acked stays acked. **Until they
