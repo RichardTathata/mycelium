@@ -51,6 +51,8 @@ THE RULES (each failure names its rule)
                are `attest-amd64`, `attest-arm64`, `attest-index`, each of its own digest; the image verification
                names the amd64, arm64 and index digests once each, each with its own bundle, each from its own step's
                output.
+  component    `bundle` needs the job `component`, which has `contents: read` only and runs exactly the component's
+               `build.sh --check`: the sample component is built again before its sum is signed.
   upload       `gh release create` names no asset; `gh release upload` names exactly the four verified globs, after
                `… assets` in the same step and after the files' and every image's verification; nothing else
                publishes (gh release and imagetools only in `publish`; `buildx build` only in `linux`; a push —
@@ -151,6 +153,7 @@ VERIFY_STEP_LINE = re.compile(r'^(set -euo pipefail|cp "\$BUNDLE_(PATH|AMD64|ARM
                               r'"bundle/mycelium-\$VERSION(-image-(amd64|arm64|index))?\.sigstore\.json")$')
 FILES_SUBJECTS = ["bundle/mycelium-*.tar.gz", "bundle/seeds-lookup.wasm", "bundle/SHA256SUMS"]
 ARCHES = ("amd64", "arm64", "index")
+COMPONENT_CHECK = "bash mycelium-wasm-host/tests/fixtures/seeds-lookup-component/build.sh --check"
 # The image verification: each bundle copied from its own attestation, verified against its own digest, once each.
 IMAGE_ENV = {**{f"BUNDLE_{a.upper()}": f"${{{{ steps.attest-{a}.outputs.bundle-path }}}}" for a in ARCHES},
              **{f"DIGEST_{a.upper()}": f"${{{{ steps.index.outputs.{a} }}}}" for a in ARCHES}}
@@ -380,11 +383,24 @@ def check(wf, mirror=None):
         E.append("dry-run: bundle's ATTEST is not the known expression (a dispatch on a tag must not sign as the tag)")
     E += check_version(jobs.get("version") or {})
     E += check_job_order(jobs)
+    E += check_component(jobs)
     return E
 
 
 def verifies(step, mode):
     return [ln for ln in lines(step.get("run")) if VERIFY.match(ln) and ln.split()[1] == mode]
+
+
+def check_component(jobs):
+    job, bundle = jobs.get("component") or {}, jobs.get("bundle") or {}
+    E = []
+    if "component" not in (bundle.get("needs") or []):
+        E.append("component: `bundle` does not need the job `component`, so it bundles a component nobody built again")
+    if job.get("permissions") != {"contents": "read"}:
+        E.append("component: the job that builds the component runs its dependencies' code, and has exactly `contents: read`")
+    if [ln for s in job.get("steps") or [] for ln in lines(s.get("run"))] != [COMPONENT_CHECK]:
+        E.append(f"component: the job runs exactly `{COMPONENT_CHECK}`")
+    return E
 
 
 def check_version(job):
@@ -685,6 +701,9 @@ def plants():
     P["the re-check before the move dropped"] = lambda w: edit(w, "publish", L, 'if [ "$again" != "true" ]; then', "if false; then")
     P["release-is-latest overwritten"] = lambda w: edit(w, "publish", T, K, "printf 'print(1)' > scripts/release-is-latest.py\n" + K)
     # A job with no time limit runs to GitHub's 6-hour default (v2.43.0's Linux aarch64 build, 2026-12-14).
+    P["the component bundled unbuilt"] = lambda w: w["jobs"]["bundle"]["needs"].remove("component")
+    P["the component written, not compared"] = lambda w: w["jobs"]["component"]["steps"][-1].update(run=COMPONENT_CHECK.replace(" --check", ""))
+    P["the component's build may sign"] = lambda w: w["jobs"]["component"]["permissions"].update({"id-token": "write"})
     P["a build job's timeout removed"] = lambda w: w["jobs"]["macos"].pop("timeout-minutes")
     P["a timeout past the ceiling"] = lambda w: w["jobs"]["linux"].update({"timeout-minutes": 360})
     P["a timeout from an expression"] = lambda w: w["jobs"]["publish"].update({"timeout-minutes": "${{ 360 }}"})

@@ -735,7 +735,7 @@ jobs:
           cargo build --bin mycelium --features cli,tls,compliance,llm
           examples/first_fleet/ci_smoke.sh target/debug
       # The sample component the Release publishes (docs/examples/first-fleet.md) is the one its source builds: a reader
-      # reads that source and signs these bytes.
+      # reads that source and the dependencies in its lock file, and signs these bytes.
       - run: bash mycelium-wasm-host/tests/fixtures/seeds-lookup-component/build.sh --check
       # S1's resident-memory gate owns the process (it measures RSS), so it runs alone.
       - run: cargo test -p mycelium-wasm-host --lib a_large_blob_stages_to_disk_within_a_memory_bound -- --ignored

@@ -8,7 +8,7 @@
 #   `scripts/check-release-workflow.py` (in `make check`) fails if an upload or a tag move is not preceded by a call to
 #   it. Operators use the commands in RELEASING.md § 8; this script is the workflow's copy, with the same pins.
 #
-# USAGE
+# USAGE (a copy checks the release it was tagged with: an earlier or later one may publish other files)
 #   verify-release-attestation.sh files <dir> <version>
 #     <dir> must hold exactly the three tarballs, seeds-lookup.wasm, SHA256SUMS and mycelium-<version>.sigstore.json, each a regular
 #     file (not a symlink, not a directory); anything else fails, dotfiles included. Each of them but the bundle is
