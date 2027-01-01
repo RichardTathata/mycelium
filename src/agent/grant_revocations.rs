@@ -172,6 +172,19 @@ pub(crate) fn stands(ctx: &TaskCtx, key: &str, value: &bytes::Bytes) -> bool {
     held()
 }
 
+/// Write this node's revocation of the grant at `base`, made at `at_ms`, where it does not stand; `false` without an identity.
+pub(crate) fn write_again(ctx: &TaskCtx, base: &str, at_ms: u64) -> bool {
+    let Some(ours) = sign(ctx, base, at_ms).and_then(|s| serde_json::to_vec(&s).ok()) else { return false };
+    let (keys, request) = (keys_of(base), base.rsplit('/').next().unwrap_or_default());
+    let right = keys.each_ref().map(|k| entry(ctx, k).and_then(|(_, b)| b).is_some_and(|b| revocation_by(ctx, request, &ctx.node_id, &b).is_some()));
+    ctx.grant_decisions_spent.reasserted.fetch_add(put_right(ctx, &keys, right, &bytes::Bytes::from(ours)), Ordering::Relaxed);
+    // No room for it, and nothing there: the deletion, again where the store has dropped the one before.
+    if !is_barred(ctx, base) {
+        let _ = mycelium_core::ops::kv_delete(ctx, Arc::from(keys[0].as_str()));
+    }
+    true
+}
+
 /// How one revoked grant stands with the re-assertion.
 #[derive(Default)]
 struct Kept {
@@ -206,11 +219,8 @@ fn pass(ctx: &TaskCtx, kept: &mut HashMap<String, Kept>, now_ms: u64) -> u64 {
             again = again.min(k.pace.wait(now_ms));
             continue;
         }
-        let Some(ours) = sign(ctx, &base, at_ms).and_then(|s| serde_json::to_vec(&s).ok()) else { continue };
-        ctx.grant_decisions_spent.reasserted.fetch_add(put_right(ctx, &keys, right, &bytes::Bytes::from(ours)), Ordering::Relaxed);
-        // No room for it, and nothing there: the deletion, again where the store has dropped the one before.
-        if !is_barred(ctx, &base) {
-            let _ = mycelium_core::ops::kv_delete(ctx, Arc::from(keys[0].as_str()));
+        if !write_again(ctx, &base, at_ms) {
+            continue;
         }
         tracing::warn!(key = base, whole = stands_whole(ctx, &base), "a revocation this node made does not stand as it wrote it; it is written again");
         again = again.min(k.pace.written(now_ms));

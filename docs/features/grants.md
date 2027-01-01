@@ -46,8 +46,7 @@ This feature is turned on in code.
   holder's key. **A body without `signed` is refused `403
   decision_unsigned`, whichever scope the bearer holds** (signed decisions below). Issuing, refusing and revoking are actions the evaluator sees (`grant.issue` · `grant.refuse` ·
   `grant.revoke` on `tool:{tool}@{agent node}`, the caller as the actor; a `503 not_durable` on revoke means the supervisor
-  owes a retry — until the retried revoke is on disk the revocation holds only in this process, and any restart re-arms the
-  grant, `deprecations.md` §77): a client holding `grant:issue` is not thereby
+  owes a retry: the revocation is in force and sent, and this node's log does not have it, [below](#what-it-guarantees-and-what-it-does-not)): a client holding `grant:issue` is not thereby
   an approver of everything, and a gateway with no evaluator answers nothing. The two scopes are checked only in a build
   with `compliance` (the published node has it); without it any valid bearer reaches the routes and the evaluator
   alone decides. The revoke acts only on the grant recorded at the path's `…/issued` that this node signed (under any
@@ -491,8 +490,9 @@ has no row for this feature. The tests: in [`src/mandate/grant.rs`](../../src/ma
     away learns of it when it is back. `503 superseded` says that a member keeps writing over the records; the detail says
     whether the grant is refused all the same. `507 store_full`: the checkpoint was deleted too, and a deletion at `…/revoked` is all there
     is. New calls are refused; work under way at another node goes on until the signed record has room, which the node keeps trying.
-    `503 not_durable`: this node's disk did not take it. Usually no other node has heard of it, and it ends with this
-    process, so repeat it; where the signed record at `…/revoked` was written before the disk failed, the detail says that it stands.
+    `503 not_durable`: the log on this node's disk did not take it. The node has ended the grant all the same and sent the revocation to the
+    others. Repeat it until the disk takes it; the detail says whether the decision journal has it, without which a restart before then
+    may forget it here.
   - **Work under way** is stopped by the issuing node's signature alone, not by what a member writes.
   - **What can still hide a revocation**, until an honest answer comes or the grant ends, an hour after its issue at most. *Not built.*
     - A member deletes the record at `…/revoked` **and writes the grant's first checkpoint back**, while a provider is away. A node that comes back is

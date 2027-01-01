@@ -1720,7 +1720,7 @@ async fn a_protected_call_is_refused_when_its_grant_use_cannot_be_made_durable()
 /// the WAL** (external review 2026-10-31, #713's review, finding 1 — the sibling of the use marker). Before this, the
 /// route answered `200 {"ok":true,"local_durability":"failed"}`, the execution record said completed, and a restart
 /// over the WAL alone had no revocation: the call under the revoked grant ran. Now: the writer poisoned, the
-/// revoke answers `503 not_durable` and its execution record says failed; the in-memory revocation still stands
+/// revoke answers `503 not_durable` and its execution record says failed; the revocation stands all the same, in the store and sent, and a retry is asked for while the disk is gone
 /// (the call is refused in this process); the disk repaired, the retried revoke answers `200`; after the WAL-only
 /// restart the call under the grant is refused. Seen failing with the records back on `kv_set_with_receipt`: the
 /// poisoned revoke answered `200`.
@@ -1743,7 +1743,11 @@ async fn a_revocation_the_disk_will_not_take_is_refused_and_the_retried_one_surv
     let (status, body) = revoke("disk gone").await;
     assert_eq!(status, 503, "a revocation the disk will not take is refused by name: {body}");
     assert_eq!(body["error"], "not_durable", "{body}");
-    assert!(body["detail"].as_str().unwrap_or_default().contains("revocation not recorded durably"), "{body}");
+    let detail = body["detail"].as_str().unwrap_or_default();
+    assert!(detail.contains("revocation not recorded durably") && detail.contains("a restart does not forget it"), "{body}");
+    // Whichever came first, the node's own loop or the failure: the records are in the store and sent, and the disk is still asked for them.
+    let base = format!("grant/{agent_principal}/{request}");
+    assert!(crate::agent::grant_revocations::stands_whole(&a.task_ctx, &base));
     a.task_ctx.evidence_journal.get().unwrap().refusals_recorded().await;
     let failed = records(&journal).iter().filter(|r| r.execution == crate::agent::action_evaluator::Execution::Failed).count();
     assert_eq!(failed, 1, "the execution record says the revocation was not completed");
@@ -1751,10 +1755,13 @@ async fn a_revocation_the_disk_will_not_take_is_refused_and_the_retried_one_surv
     let err = call_deploy(&a, None, &mandate, &args).await.expect_err("revoked here");
     assert!(err.contains("revoked") || err.contains("checkpoint"), "{err}");
     assert_eq!(ran.load(Ordering::SeqCst), 0);
+    let (status, body) = revoke("still gone").await;
+    assert_eq!((status, body["error"].as_str()), (503, Some("not_durable")), "it stands, and not on the disk: {body}");
     // The disk is back; the operator retries, and this time the records are on the WAL.
     a.task_ctx.wal.get().unwrap().trigger_snapshot().await.unwrap();
     let (status, body) = revoke("retried").await;
     assert_eq!(status, 200, "{body}");
+    assert_eq!(revoke("and again").await.1["error"], "already_revoked");
     let kv_dir = kv_dir_under(&dir.join("persist"));
     sabotage_exit_snapshot(&kv_dir);
     a.shutdown().await;
@@ -1855,20 +1862,23 @@ async fn an_answer_the_disk_will_not_take_is_refused_and_the_request_stays_pendi
 }
 
 /// **An answer that was sent is not taken back** (the review of #1219, J1; the reviewer's probe): a member holds the key of the answer with the
-/// latest stamp there is, so that the store never holds this node's record, and the route answers `503 superseded`; but each try was sent,
-/// and the agent at the other node has it. The grant stays the issuing node's: it is shown, not issued again, and revoked, and the call is
+/// latest stamp there is, so that the store does not hold this node's record when it is read back, and the route answers `503 superseded`; but
+/// it was sent, and the agent at the other node has it (the order is made: the member writes once the agent has gone by the answer). The grant stays the issuing node's: it is shown, not issued again, and revoked, and the call is
 /// refused. A refusal stays its answer too, and the agent stops. Seen failing first: the grant was neither issued again nor revoked, `409`
 /// for both, and the call ran.
+///
+/// Where the member's record came to the agent's node first, no refusal is heard there: the agent waits to the end of its request, as the
+/// answer says, and the issuing node's answer is the same.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_answer_that_was_sent_is_not_taken_back() {
-    for decision in ["issue", "refuse"] {
+    for (decision, first) in [("issue", false), ("refuse", false), ("refuse", true)] {
         let http = [alloc_port(), alloc_port()];
         let cert_dir = std::env::temp_dir().join(format!("x3-grant-sent-{}", http[0]));
         let _ = std::fs::remove_dir_all(&cert_dir);
         let (a, ..) = node_with(http[0], Opts { cert_dir: Some(cert_dir.clone()), persist: true, fleet_grants: true, ..Opts::default() }).await;
         let (b, _, ran) = node_with(http[1], Opts { cert_dir: Some(cert_dir.clone()), bootstrap: vec![a.node_id().clone()], fleet_grants: true, ..Opts::default() }).await;
         GrantedAcross::know(&a, &b).await;
-        let sm = b.agent_state_machine(policy(20_000));
+        let sm = b.agent_state_machine(policy(if first { 4_000 } else { 20_000 }));
         sm.transition(ExecutionState::Planning).await.unwrap();
         let waiting = tokio::spawn(async move { sm.transition_invoking("deploy", &GrantedAcross::args()).await });
         let prefix = format!("grant/{}/", crate::agent::gateway_caller::node_principal(b.node_id()));
@@ -1876,23 +1886,24 @@ async fn an_answer_that_was_sent_is_not_taken_back() {
         assert!(until(|| asked().is_some(), Duration::from_secs(10)).await);
         let key = asked().unwrap();
         crate::agent::grant_test_signer::past_the_start_fence(http[0]);
-        // At A alone, as far as the test goes: what A sends reaches B.
-        let plant = |record: &str| crate::store::apply_and_notify(&a.task_ctx.kv_state, &crate::framing::make_gossip_update_stamped(b.node_id(), 1, Arc::from(format!("{key}/{record}")), bytes::Bytes::from_static(b"~"), false, u64::MAX));
+        let record = format!("{key}/{}", if decision == "issue" { "issued" } else { "refused" });
+        let plant = |at: &GossipAgent| crate::store::apply_and_notify(&at.task_ctx.kv_state, &crate::framing::make_gossip_update_stamped(b.node_id(), 1, Arc::from(record.as_str()), bytes::Bytes::from_static(b"~"), false, u64::MAX));
         let path = format!("/gateway/{}", key.replacen("grant/", "grants/", 1));
         let decide = || supervisor(http[0], "alice-secret", reqwest::Method::POST, &path, Some(serde_json::json!({"decision": decision, "ttl_secs": 600, "reason": "freeze"})));
-        let (status, body) = if decision == "issue" {
-            let hold = super::grants::hold_issue_after_checkpoint(a.node_id());
-            let held = async {
-                assert!(until(|| mycelium_core::ops::kv_get(&a.task_ctx, &format!("{key}/checkpoint")).is_some(), Duration::from_secs(10)).await);
-                plant("issued");
-                drop(hold);
-            };
-            tokio::join!(decide(), held).0
+        let heard = async { tokio::time::timeout(Duration::from_secs(25), waiting).await.unwrap().unwrap() };
+        let ((status, body), answer) = if first {
+            plant(&a);
+            plant(&b);
+            tokio::join!(decide(), heard)
         } else {
-            plant("refused");
-            decide().await
+            let hold = super::grants::hold_before_read_back(a.node_id(), &record);
+            tokio::join!(decide(), async {
+                let answer = heard.await;
+                plant(&a);
+                drop(hold);
+                answer
+            })
         };
-        let answer = tokio::time::timeout(Duration::from_secs(25), waiting).await.unwrap().unwrap();
         let request = key.rsplit('/').next().unwrap();
         let (_, row) = supervisor(http[0], "alice-secret", reqwest::Method::GET, &format!("/gateway/grants/issued/{request}"), None).await;
         let again = decide().await;
@@ -1915,7 +1926,7 @@ async fn an_answer_that_was_sent_is_not_taken_back() {
             assert!(ended(&said), "{said}");
         } else {
             assert_eq!((&row["grants"][0]["state"], revoked.1["error"].as_str()), (&"refused".into(), Some("not_issued")), "{row}");
-            assert!(said.contains("GrantRefused") && said.contains("freeze"), "{said}");
+            assert!(if first { said.contains("GrantNotPresented") } else { said.contains("GrantRefused") && said.contains("freeze") }, "heard first {first}: {said}");
         }
         assert_eq!(ran.load(Ordering::SeqCst), 0);
     }

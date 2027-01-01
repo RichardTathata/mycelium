@@ -225,8 +225,20 @@ async fn an_issue_reads_a_checkpoint_only_as_this_nodes_for_this_request() {
     let answers: Vec<_> = futures_util::future::join_all(requests[1..].iter().map(|r| post_decision(http_port, "relay-secret", r, issue(r)))).await;
     let held: serde_json::Value = mycelium_core::ops::kv_get(&a.task_ctx, &format!("{}/checkpoint", key_of(&requests[3]))).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let (_, stats) = http(http_port, "treasurer-secret", reqwest::Method::GET, "/stats", None).await;
+    // The node takes its own up and writes it at the revocation key too (#1167), at some moment near the issue: the answer is the same once it
+    // has, and where it stands at that key and is not remembered.
+    let (spent, last) = (&a.task_ctx.grant_decisions_spent, key_of(&requests[3]));
+    let now_held = || spent.held(&last, a.task_ctx.hlc.decision_now_ms());
+    let taken_up = until(|| now_held() == Some(crate::agent::grant_spent::Answer::Revoked) && crate::agent::grant_revocations::stands_whole(&a.task_ctx, &last), Duration::from_secs(15)).await;
+    let once_taken_up = post_decision(http_port, "relay-secret", &requests[3], issue(&requests[3])).await;
+    spent.forget_for_test(&last);
+    let not_remembered = post_decision(http_port, "relay-secret", &requests[3], issue(&requests[3])).await;
     a.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
+    assert!(taken_up);
+    for answer in [&once_taken_up, &not_remembered] {
+        assert_eq!(code(answer), (409, Some("already_revoked".into())), "TAKEN UP: {}", answer.1);
+    }
     assert_eq!(revoked.0, 200, "{}", revoked.1);
     assert_eq!(answers[0].0, 200, "COPIED: another request's checkpoint blocked the issue: {}", answers[0].1);
     assert_eq!(answers[1].0, 200, "FORGED: a checkpoint no key of this node signed blocked the issue: {}", answers[1].1);
@@ -359,18 +371,24 @@ async fn a_grant_refused_after_its_issue_timed_out_stays_refused_across_a_restar
         let node = a.node_id().to_string();
         let signed = |what: &str, ttl: Option<u64>, why: Option<&str>| signed_at(&treasurer, &node, &request, what, ttl, why, mycelium_core::sim_seam::wall_now_ms());
         let wal = Arc::clone(a.task_ctx.wal.get().expect("the node persists"));
-        // The issue's checkpoint is written, and the log stops before the grant itself.
-        let held = tokio::spawn({
-            let (wal, a, cp) = (Arc::clone(&wal), Arc::clone(&a), format!("{}/checkpoint", key_of(&request)));
-            async move {
-                assert!(until(|| mycelium_core::ops::kv_get(&a.task_ctx, &cp).is_some(), Duration::from_secs(10)).await, "the checkpoint");
-                wal.hold_writer_for_test().await
-            }
-        });
+        // The issue's checkpoint is written, and the log stops before the grant itself. On a disk that needs more than the 400 ms for the
+        // checkpoint the issue ends there, `not_durable`, and is asked for again, as it says.
         let hold = crate::agent::http::hold_issue_after_checkpoint(a.node_id());
-        let issue = serde_json::json!({"decision": "issue", "ttl_secs": 600, "signed": signed("issue", Some(600), None)});
-        let answer = tokio::spawn({ let request = request.clone(); async move { post_decision(http_port, "relay-secret", &request, issue).await } });
-        let release = held.await.unwrap();
+        let post = || {
+            let (request, issue) = (request.clone(), serde_json::json!({"decision": "issue", "ttl_secs": 600, "signed": signed("issue", Some(600), None)}));
+            tokio::spawn(async move { post_decision(http_port, "relay-secret", &request, issue).await })
+        };
+        let (mut answer, cp, by) = (post(), format!("{}/checkpoint", key_of(&request)), std::time::Instant::now() + Duration::from_secs(20));
+        while mycelium_core::ops::kv_get(&a.task_ctx, &cp).is_none() {
+            assert!(std::time::Instant::now() < by, "the checkpoint");
+            if answer.is_finished() {
+                let ended = answer.await.unwrap();
+                assert_eq!(code(&ended), (503, Some("not_durable".into())), "{}", ended.1);
+                answer = post();
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let release = wal.hold_writer_for_test().await;
         drop(hold);
         let issued = answer.await.unwrap();
         drop(release);
