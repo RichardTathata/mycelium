@@ -112,7 +112,7 @@ use super::{consensus_handle, migration};
 #[cfg(feature = "compliance")]
 use super::{audit, client_cert, revocation, transparency};
 #[cfg(all(feature = "gateway", feature = "tls"))]
-use super::{action_evaluator, evidence_journal, federation_http, fleet_history, gateway_authority, gateway_member_keys, provider_enforcement};
+use super::{action_evaluator, evidence_journal, federation_http, fleet_history, gateway_authority, gateway_member_keys, provider_enforcement, refusal_rate};
 
 mod authz;
 mod caps;
