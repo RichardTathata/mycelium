@@ -93,6 +93,11 @@ impl Gateway {
         self.ask(self.client.post(format!("{}/gateway/identity/carry", self.base)).body(text)).await
     }
 
+    /// Hand `text`, a file `mycelium authority` wrote, to the gateway's node; what it says.
+    pub async fn carry_standing(&self, text: String) -> Result<Value, String> {
+        self.ask(self.client.post(format!("{}/gateway/authority/carry", self.base)).body(text)).await
+    }
+
     /// Call `key`, an earlier key of the gateway's node, stolen since `since_ms`; the time that holds.
     pub async fn revoke(&self, key: &str, since_ms: u64, reason: Option<&str>) -> Result<u64, String> {
         let body = json!({ "revoked_key": key, "stolen_since_ms": since_ms, "reason": reason });

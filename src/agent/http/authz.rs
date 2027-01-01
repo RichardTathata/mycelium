@@ -474,6 +474,7 @@ pub(super) fn required_scope(method: &axum::http::Method, matched_path: &str) ->
         "/gateway/identity/revoke"     => "identity:write",
         "/gateway/identity/revoked"    => "transparency:read",
         "/gateway/identity/carry"      => "identity:write",
+        "/gateway/authority/carry"     => "identity:write",
         "/gateway/identity/client-cert" => "identity:write",
         // WS-C governance (intent publish + effective-state snapshot)
         "/gateway/govern"              => "govern:read",
@@ -2270,19 +2271,17 @@ pub(crate) struct SlotFamily {
 /// Consensus slot families that are not an application's to propose in — the ONE table both directions of the
 /// routes that take a slot name read: `GET /consensus/{slot}` and `POST /gateway/consensus/cross_group_propose`
 /// (the maintainer's decision of 2026-11-12, the follow-up to the kv:read and log-read decisions; critique plan
-/// row CR1). A slot name is its own namespace, not a KV key: `leader/`, `consistent/`, `electorate/`, `capauthz/`
+/// row CR1). A slot name is its own namespace, not a KV key: `leader/`, `consistent/`, `electorate/`
 /// and `ae-seat/` are no row of [`OWNED_KV_PREFIXES`], and an application may name a slot `agent/…` or `tools/…`,
 /// so that table does not classify slots.
 ///
 /// - **Component-owned** — `cn/` (a commitment's award, `cn/{requirement}/award`: requirement, awardee, declarer),
 ///   `clog/` (a consumer group's claim, `clog/{stream}/{group}/claim`: the holder), `electorate/` (an electorate's
 ///   genesis, retirement and migration records: its members — a governance read, behind `govern:read`), `ae-seat/`
-///   (a fleet counter's seats: the attempt that holds each), `capauthz/` (a capability's authorisation policy:
-///   its roles). Refused on read **and** on proposal: until this table a `consensus:read` token read each, around
+///   (a fleet counter's seats: the attempt that holds each). Refused on read **and** on proposal: until this table a `consensus:read` token read each, around
 ///   `govern:read` for an electorate, and a `consensus:write` token could propose in each but an electorate's (which
 ///   Layer III's electorate door already refused a cross-group proposal) through the cross-group route — an
-///   award's slot taken before the declarer's, a planted claim, a policy's slot taken so that the
-///   `set_capability_authz_via_consensus` call that follows is superseded.
+///   award's slot taken before the declarer's, a planted claim.
 /// - **The exclusive verbs' own** — `lock/`, `leader/`, `consistent/`: read by this route (see
 ///   [`SlotFamily::read_through`]), proposed only through the route that owns the verb, which is where the lease,
 ///   the holder's value, the converged-holder read and the owned-key refusal live.
@@ -2331,13 +2330,6 @@ pub(crate) const SLOT_FAMILIES: &[SlotFamily] = &[
                             no route reads them"),
         proposed_through: "a fleet counter's seat is claimed by the action evaluator when it admits a call; no \
                            route proposes one",
-    },
-    SlotFamily {
-        prefix: "capauthz/",
-        read_through: Some("a capability's authorisation policy is read in process by the resolvers that enforce \
-                            it; no route reads it"),
-        proposed_through: "a capability's authorisation policy is proposed in process through \
-                           `set_capability_authz_via_consensus`; no route proposes it",
     },
     SlotFamily {
         prefix: "lock/",

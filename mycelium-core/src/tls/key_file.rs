@@ -64,6 +64,12 @@ impl PairKey {
         Self::from_seeds(ed25519, seed).ok_or_else(|| "the ML-DSA-65 key could not be made".into())
     }
 
+    /// The pair in the file at `path`. What was read is wiped from memory.
+    pub fn read(path: &std::path::Path) -> Result<Self, String> {
+        let bytes = Zeroizing::new(std::fs::read(path).map_err(|e| e.to_string())?);
+        Self::parse(&bytes).map_err(|e| e.to_string())
+    }
+
     /// The Ed25519 half: what TLS and single-algorithm records are signed with.
     pub fn ed25519(&self) -> &SigningKey {
         &self.ed25519

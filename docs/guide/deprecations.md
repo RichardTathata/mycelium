@@ -235,6 +235,7 @@ the notice.
 | 287 | **code that calls `audit_verify`, `verify_chain`, `verify_chain_keys`, `verify_linked` or `verify_stream_from_genesis`, builds or verifies a `SignedAuditRecord` or a `SignedAuditCheckpoint`, matches `AuditVerifyError`, or uses `prove_denials`**; a reader of `verified` in `GET /gateway/audit`; whoever prunes the audit log; a fleet that will drop an old CA | 3.0.0 | read a record's `standing` with its basis; keep the certificates the sink is given; make a checkpoint before pruning ([§287](#287-an-audit-record-is-shown-with-what-its-standing-rests-on-300)) | **Yes** for Rust; **no** for the route, the pruning and the CA |
 | 288 | an alert or a dashboard on the reading `legacy` of `GET /stats` `grant_use` or `mycelium_grant_use_reads_total`, or on `GET /stats` `grant_markers_without_window` | 3.0.0 | remove it; watch `unverifiable` | **No** — the names are no longer there ([§288](#288-the-reading-legacy-of-a-grants-use-marker-and-the-counter-of-markers-without-a-window-are-gone-300)) |
 | 289 | Rust code that signs, checks or stores knowledge records, stream heads, cohort declarations or rights heads; **an application that publishes stream heads, at each rotation and start**; **an operator that signs cohort declarations, for each fleet**; **a program with a `DurableKnowledgeStore` that 2.x wrote**; a tool that signs or checks these outside Mycelium; a node that publishes a signed rights head without `[tls]` | 3.0.0 | sign with `SignedRecord::sign`, `sign_knowledge_head`, `SignedCohortDeclaration::sign`; pass `GossipAgent::fleet_id()` to each reader; move the old record journal away and have the records signed again; send `own_knowledge_heads()` again after each rotation and start; sign cohorts for the fleet's id (`mycelium tls show`) | **Yes** for Rust; **no** for the journal, which refuses to open and says why, nor for the rights head without `[tls]`, which goes out unsigned with a warning ([§289](#289-knowledge-records-cohort-declarations-and-rights-heads-are-signed-in-the-signing-envelope-300)) |
+| 290 | **a fleet that removes members or sets policies over capabilities**: code that calls `with_membership_authorities`, `offer_member_removal`, `with_capauthz_authorities`, `set_capability_authz`, `set_capability_authz_signed` or `set_capability_authz_via_consensus`, or names `mycelium::membership`; whoever holds such an authority's key | 3.0.0 | make a key with `mycelium authority keygen`, list it on every node, sign the removals and policies again ([§290](#290-an-authority-over-the-fleet-is-a-key-of-its-own-and-never-a-nodes-300)) | **Yes** for the calls; no for a policy that nobody signed: at a node that lists an authority for policies it closes its capability, at any other it is ignored |
 | 291 | an operator of a fleet with `[tls]` and `compliance`: every node writes a few audit records of its own a day; code that matches `AuditBasis` or counts the records of a stream; a token with a list of scopes | 3.0.0 | nothing, or set `audit_witness_secs`; count by `target`; give `audit:write` to whoever may ask for a note ([§291](#291-other-nodes-note-each-audit-stream-and-a-stream-can-be-checked-from-a-file-300)) | **No** |
 | 293 | a capability of your own whose name ends in `.store` | 3.0.0 | rename it, at its provider and its callers ([§293](#293-a-capability-name-that-ends-in-store-is-reserved-300-1176)) | no |
 | 295 | a gateway that issues grants without `[persistence]`; a client that reads the state of its grant (`barred` is new); whoever shows a holder who revoked a grant and why; a program that reads `grant/…/revoked` | 3.0.0 (#1167, #1219) | give it `[persistence]`; treat `barred` as `revoked`; read who and why with `audit:read` at the node that issued the grant |
@@ -13584,6 +13585,43 @@ from a node without `[tls]`.
   test_boundary_h_p1_issuer_binding_on_live_nodes`; `cargo run --example strict_eligibility --features tls`.
 - **Code:** `src/knowledge/issuer.rs` (`Issued`), `src/knowledge/store.rs` (`KnowledgeStore::decide`), `src/knowledge/heads.rs`,
   `src/knowledge/cohort.rs`, `src/knowledge/durable.rs`, `src/agent/knowledge_keys.rs`, `src/control/ledger.rs`.
+
+## 290. An authority over the fleet is a key of its own, and never a node's (3.0.0)
+
+**What changes.**
+
+- **A member's removal and a policy over a capability count when a key on the reader's list signed them**, a pair of Ed25519 and
+  ML-DSA-65, for this fleet. New in the configuration: `membership_authorities` and `capability_authorities`
+  (`GOSSIP_MEMBERSHIP_AUTHORITIES`, `GOSSIP_CAPABILITY_AUTHORITIES`), read at the start.
+- **A node's own key is no authority.** `member:…` in either list refuses the start. A node's key is replaced, retired and certified
+  for a time, and what it signed for good would fall with it.
+- **`mycelium authority`** makes the key and signs, offline; it had no command. The file it writes is text that a person can read, and a
+  node takes it only when the text is what the record says. `mycelium authority carry` (`POST /gateway/authority/carry`,
+  `GossipAgent::carry_standing_record`) hands it to a member.
+- **A policy that no listed authority signed closes the capability**: nobody qualifies. It was applied at `resolve` alone. On a node that
+  lists no authority every policy is ignored; it was applied at `resolve`.
+- **What a node has counted it keeps**, one for each key that signed, in the identity journal and against a deletion in the shared store.
+- **In the store a record lies under its own digest**: `sys/membership/removed/{node}/{digest}`, `sys/capauthz/{ns}/{name}/{digest}`.
+  Nobody can occupy that before it is made.
+- **Removed:** `with_membership_authorities`, `offer_member_removal`, `with_capauthz_authorities`, `set_capability_authz`,
+  `set_capability_authz_signed`, `set_capability_authz_via_consensus`, the module `mycelium::membership`, `CapAuthzAuthorities`, and
+  the slot family `capauthz/`.
+
+`GET /gateway/identity/revoked` also has `standing`: each removal and policy in force at the node, and the key it rests on.
+
+**Why no round of consensus** (#1127). A policy counts by its signature, whoever carries it, so a round could neither add to it nor take from
+it, and a slot is decided once and for all. If several operators have to agree, the policy needs two authorities' signatures: that is
+**not built**.
+
+**What to do.** [Removing a member](../operations/cert-rotation.md#removing-a-member) and
+[who may provide a capability](../operations/rbac.md#who-may-provide-a-capability) have the steps. Sign again what stands: a record that 2.x made is
+refused as that.
+
+**Will the compiler tell me?** For the calls. Not for a policy written without an authority's signature: `cap_authz_unsigned_policies` on
+`/stats` counts it, and the log names it.
+
+- ***Check:*** `cargo test --lib --features compliance -- standing_tests capauthz_door_tests authority::tests`; `cargo test -p mycelium-core --features tls --lib tls::standing`.
+- **Code:** `mycelium-core/src/tls/standing.rs`, `src/agent/standing.rs`, `src/authority.rs`.
 
 ## 291. Other nodes note each audit stream, and a stream can be checked from a file (3.0.0)
 

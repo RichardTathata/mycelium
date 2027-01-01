@@ -139,6 +139,8 @@ enum JournalEntry {
     Anchor { node: String, der: Vec<u8> },
     /// A revocation by the fleet's CA ([`ca_ended`](super::ca_ended)). Never compacted away: only the CA can make one.
     EndedByCa { bytes: Vec<u8> },
+    /// A record of an authority ([`standing`](super::standing)). Never compacted away: only a key on this node's list makes one.
+    Standing { bytes: Vec<u8> },
 }
 
 /// Kept anchor certificates journaled per node before further ones live in memory only.
@@ -549,6 +551,8 @@ pub(crate) struct IdentityLedger {
     /// Test only: how long the identity watcher has worked.
     #[cfg(test)]
     pub(crate) watcher_busy_ns: AtomicU64,
+    /// What the fleet's authorities said that stands ([`super::standing`]).
+    pub(crate) standing: super::standing::Standing,
     /// The keys the fleet's CA ended ([`super::ca_ended`]).
     pub(crate) ca_ended: super::ca_ended::CaEnded,
     /// The highest stamp this node has signed under each of its keys, on disk ([`super::signed_stamps`]).
@@ -655,6 +659,7 @@ impl IdentityLedger {
                         self.ca_ended.add(&r, true);
                     }
                 }
+                Ok(JournalEntry::Standing { bytes }) => self.standing.restore(bytes),
                 Err(_) => tracing::warn!(journal = %path.display(), "revocation journal: an entry did not decode; skipped"),
             }
         }
@@ -1040,12 +1045,21 @@ impl IdentityLedger {
 
     /// Append a revocation by the CA, and set `durable` once it is on disk.
     pub(crate) fn journal_ca_record(&self, bytes: Vec<u8>, durable: Arc<AtomicBool>) {
+        self.journal_until_durable(&JournalEntry::EndedByCa { bytes }, durable);
+    }
+
+    /// The same for a record of an authority.
+    pub(crate) fn journal_standing(&self, bytes: Vec<u8>, durable: Arc<AtomicBool>) {
+        self.journal_until_durable(&JournalEntry::Standing { bytes }, durable);
+    }
+
+    fn journal_until_durable(&self, entry: &JournalEntry, durable: Arc<AtomicBool>) {
         let Some(j) = self.journal.load_full() else { return };
-        let (Ok(bytes), Ok(rt)) = (mycelium_core::serde_fixint::to_vec(&JournalEntry::EndedByCa { bytes }), tokio::runtime::Handle::try_current()) else { return };
+        let (Ok(bytes), Ok(rt)) = (mycelium_core::serde_fixint::to_vec(entry), tokio::runtime::Handle::try_current()) else { return };
         rt.spawn(async move {
             match j.append(bytes).await {
                 Ok(_) => durable.store(true, Ordering::Release),
-                Err(e) => tracing::warn!(error = %e, "revocation journal: a revocation by the fleet's CA was not written; it counts in this process, and a later round tries again"),
+                Err(e) => tracing::warn!(error = %e, "identity journal: a record of the fleet's CA or of an authority was not written; it counts in this process, and a later round tries again"),
             }
         });
     }
@@ -2538,6 +2552,7 @@ mod tests {
             ("Saturated", JournalEntry::Saturated { node: node.clone() }),
             ("Anchor", JournalEntry::Anchor { node: node.clone(), der: vec![4, 5, 6] }),
             ("EndedByCa", JournalEntry::EndedByCa { bytes: vec![7, 8, 9] }),
+            ("Standing", JournalEntry::Standing { bytes: vec![10, 11, 12] }),
         ];
         let golden = fixture("revocations.hex");
         assert_eq!(golden.len(), entries.len(), "one line per variant");
@@ -2547,7 +2562,7 @@ mod tests {
             let back: JournalEntry = mycelium_core::serde_fixint::from_slice(bytes).unwrap();
             assert_eq!(mycelium_core::serde_fixint::to_vec(&back).unwrap(), *bytes, "{name} decodes back");
             let old = mycelium_core::serde_fixint::from_slice::<Before>(bytes);
-            assert_eq!(old.is_ok(), !matches!(*name, "Anchor" | "EndedByCa"), "an older reader reads {name}: {}", old.is_ok());
+            assert_eq!(old.is_ok(), !matches!(*name, "Anchor" | "EndedByCa" | "Standing"), "an older reader reads {name}: {}", old.is_ok());
         }
     }
 
@@ -2994,7 +3009,7 @@ mod tests {
                     assert_eq!(bytes, counted_record.encode());
                     counted += 1;
                 }
-                JournalEntry::Saturated { .. } | JournalEntry::EndedByCa { .. } => panic!("no node saturated, and no word of the CA's"),
+                JournalEntry::Saturated { .. } | JournalEntry::EndedByCa { .. } | JournalEntry::Standing { .. } => panic!("no node saturated, and no word of the CA's or an authority's"),
             }
         }
         let want: HashSet<Vec<u8>> = (5..ANCHOR_JOURNAL_PER_NODE).map(|i| cert_of(i).to_vec()).chain([fresh.to_vec()]).collect();
