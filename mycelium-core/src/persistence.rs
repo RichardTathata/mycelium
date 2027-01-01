@@ -2150,14 +2150,20 @@ const WAL_TRUNCATE: &str = "wal.bin#truncate";
 const WAL_OWNERSHIP: &str = "wal.bin#ownership";
 
 
+/// Sync what a process left in the log that was killed before its sync, for what is written behind it says that it is synced. Whether there was anything.
+fn sync_what_is_there(file: &std::fs::File) -> io::Result<bool> {
+    let any = file.metadata()?.len() > 0;
+    if any {
+        file.sync_data()?;
+    }
+    Ok(any)
+}
+
 async fn open_wal(path: &std::path::Path) -> io::Result<tfs::File> {
     let path = path.to_path_buf();
     let opened = tokio::task::spawn_blocking(move || {
         let file = crate::owner_only::open(std::fs::OpenOptions::new().create(true).append(true), &path)?;
-        // What a process left that was killed before its sync: what is written behind it says that it is synced.
-        if file.metadata()?.len() > 0 {
-            file.sync_data()?;
-        }
+        sync_what_is_there(&file)?;
         Ok::<_, io::Error>(file)
     });
     Ok(tfs::File::from_std(opened.await.map_err(io::Error::other)??))
@@ -4804,12 +4810,43 @@ mod durability_tests {
             let mut keys = Vec::new();
             let end = decode_wal_records(&bytes, None, |e| keys.push(e.key.to_string()));
             assert_eq!(keys, ["synced"], "synced behind the hole: {synced_behind}");
-            let gone = LOG.good_behind(&bytes, starts[1]);
-            assert_eq!(gone, 2, "behind the hole");
+            std::fs::write(dir.join("wal.bin"), &bytes).unwrap();
+            let replayed = replay(&dir, None, |_| {}).await;
+            if synced_behind {
+                replayed.unwrap_err();
+            } else {
+                let tail = TornTail { at: starts[1] as u64, bytes: (bytes.len() - starts[1]) as u64, entries: 1, gone: 2 };
+                assert_eq!(replayed.unwrap().torn, Some(tail), "what is kept, and what goes with the hole");
+            }
             let expected = if synced_behind { WalEnd::Corrupt { offset: starts[1] } } else { WalEnd::Torn { offset: starts[1] } };
             assert_eq!(end, expected, "synced behind the hole: {synced_behind}");
             std::fs::remove_dir_all(&dir).ok();
         }
+    }
+
+    /// **After a snapshot that failed, the log's length is what the file says**: failed behind the cut, the next write begins the file again with its first frame;
+    /// failed before it, the log goes on. And what a log holds when it is taken over is synced. Found by planted faults that no test caught.
+    #[tokio::test]
+    async fn the_log_goes_on_after_a_failed_snapshot_as_the_file_stands() {
+        let dir = unique_dir("after-failed-snapshot");
+        let path = dir.join("wal.bin");
+        let mut file = open_wal(&path).await.unwrap();
+        assert!(!sync_what_is_there(&std::fs::File::open(&path).unwrap()).unwrap(), "nothing is there");
+        wal_append(&mut file, &entry("k1", b"v", 1, false), false, None).await.unwrap();
+        file.flush().await.unwrap();
+        assert!(sync_what_is_there(&std::fs::File::open(&path).unwrap()).unwrap());
+        let held = Tail { len: file.metadata().await.unwrap().len(), unsynced: 7 };
+        let failed: io::Result<()> = Err(io::Error::other("the disk"));
+        let after = after_snapshot(&file, held, &failed).await;
+        assert_eq!((after.len, after.unsynced), (held.len, 7), "nothing was cut");
+        file.set_len(0).await.unwrap();
+        let mut tail = after_snapshot(&file, held, &failed).await;
+        let one = Member { entry: entry("k2", b"v", 2, false), ack: None, force_sync: false, _lead: None };
+        write_batch(&mut file, &mut tail, &[one], true, None, &None, &SyncsRun::default()).await.unwrap();
+        let mut keys = Vec::new();
+        assert_eq!(decode_wal_records(&std::fs::read(&path).unwrap(), None, |e| keys.push(e.key.to_string())), WalEnd::Clean);
+        assert_eq!(keys, ["k2"]);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// **An empty or zero-filled log is a crash's**, before or after the first write's length reached the disk, and the node starts from the snapshot; an empty or zero-filled
