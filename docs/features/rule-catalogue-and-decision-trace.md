@@ -68,7 +68,7 @@ fails when a descriptor moves and the checked-in catalogue does not.
 ## Go deeper
 
 - **Guide:** [19 § Reading what a node decided](../guide/19-replay-and-simulation.md#reading-what-a-node-decided-the-decision-trace).
-- **Runbook:** [diagnostics](../operations/diagnostics.md).
+- **Runbook:** [diagnosing](../operate/diagnosing.md).
 - **Design:** [`plans/guarantees-and-rule-catalogue.md`](../plans/guarantees-and-rule-catalogue.md).
 - **Code:** [`mycelium-core/src/rule.rs`](../../mycelium-core/src/rule.rs) (the descriptor and its check),
   [`src/rules.rs`](../../src/rules.rs) (the substrate's rules), [`mycelium-core/src/decision.rs`](../../mycelium-core/src/decision.rs)

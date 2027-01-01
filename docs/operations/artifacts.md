@@ -477,7 +477,7 @@ default does.
 > deployment — an image with the mesh binary, the wasm host, a provisioner, the runtimes for the
 > kinds its `[hosts]` table names, the publisher keys it trusts and its egress policy. The whole
 > workflow, from the unit files through the offline check to what the fleet reports back, is
-> [capability-lifecycle.md](capability-lifecycle.md); this section is its step 4 and step 5.
+> [capability lifecycle](../operate/capability-lifecycle.md); this section is its step 4 and step 5.
 
 The installing node needs no configuration beyond being in the cluster and its operator's binding of the
 publisher's key (`bindings` below, what a stem reads from `[hosts].publisher_namespaces`):

@@ -29,7 +29,7 @@ nothing to look at. And if only one node was read, its answer may be "I see ever
 ## When to use it, and when not
 
 - **Use this page** to set up monitoring, and to look at a fleet that seems well.
-- **When something is wrong,** go to [diagnosing](../operations/diagnostics.md).
+- **When something is wrong,** go to [diagnosing](diagnosing.md).
 - **When you must prove later what happened,** numbers are not enough. Use [the audit trail](../operations/audit.md).
 
 ## How
@@ -65,20 +65,25 @@ between nodes and the calls. [Every number](../operations/metrics.md) is explain
 | Look at | It is well when | If not |
 |---|---|---|
 | `peers` in `/stats` | about the same on every node, and not 0 | [who is in the fleet](membership-and-topology.md) |
-| `dropped_frames` | it stands still | the queues are short, or a node is gone: [tuning](../operations/tuning.md) |
+| `dropped_frames` | it stands still | the queues are short, or a node is gone: [tuning and scaling](tuning-and-scaling.md) |
 | `store_entries` | it stays about the same size | some program writes new keys for ever |
-| `individual_frames_dropped` | it stands still | this is why calls time out: [each reason](../operations/metrics.md#reading-stats) |
+| `individual_frames_dropped` | it stands still | look here first when calls time out: [each reason](../operations/metrics.md#reading-stats) |
 | `local_write_wait_timeouts` | 0 | the disk does not answer in time |
 | `wire_version_refused`, `wire_unreadable` | 0 | a node of another release is running |
 | `mesh_handshakes_refused` | 0 | a wrong, ended or removed certificate |
-| `sys_namespace_violations`, `commit_conflicts` | 0 | a node wrote a record that is not its own. Find out which |
+| `commit_conflicts` | 0 | one question was decided twice: [what to do](diagnosing.md#two-answers-were-decided) |
+| `sys_namespace_violations` | 0 | a node wrote a record that is not its own. Find out which |
+| `frames_fate_unknown` | it stands still | another node may have stopped reading what this one sends |
+| `task_count` | about the same | if it grows without end, restart the node and report it |
 
 One number that is not 0 after a busy minute is no alarm. One that keeps rising is.
-[Alerts for Prometheus](../operations/diagnostics.md#prometheus-alert-recipes) are ready to copy.
+[Alerts for Prometheus](../operations/metrics.md#prometheus-alert-recipes) are ready to copy.
 
-If your gateway decides who may do what, divide the refusals by all decisions (`mycelium_ae_decisions_total`), or the alarm
-will ring when there is simply more work. Wake somebody for `evidence_not_recorded`: the action was allowed, and was refused
-only because the decision could not be written down. That is a disk, not a policy.
+If your gateway [decides who may do what](../guide/20-authorising-actions.md), it counts its decisions
+(`mycelium_ae_decisions_total`) and its refusals (`mycelium_ae_preflight_refusals_total`). Divide the second by the first, or
+the alarm will ring when there is simply more work. Wake somebody for `evidence_not_recorded`: the action was allowed, and was refused
+only because the decision could not be written down. That is a disk, not a policy. And `permit` together with
+`mapping="unmapped"` must always be 0. If it is not, report it.
 
 ### Look at all nodes at once
 
@@ -101,7 +106,7 @@ for a token, type it into the page. A gateway without one may name only pages on
 
 The programs log at the level INFO. Set `RUST_LOG` to change it, and name the usual level too:
 `RUST_LOG=info,mycelium_core=debug`. What you write replaces the default, so `RUST_LOG=mycelium_core=debug` alone silences
-all the rest.
+all the rest, and a slip such as `RUST_LOG=inf` silences everything.
 
 `Signal handler channel full; signal dropped` means that a listener is too slow. Often it is a Python or TypeScript program on
 a stream. It is not told. Let it read faster, or use [a log or a mailbox](../develop/events-and-scopes.md#when-it-must-not-be-lost).

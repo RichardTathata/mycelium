@@ -34,6 +34,8 @@ there, and another machine takes it up.
   [offer it](service-calls.md#offer-and-serve).
 - **Not** when a service must be there before anybody asks. Then declare [a floor](#keep-some-there-all-the-time).
 
+A stem is a host without a task of its own: it runs what the fleet needs.
+
 | | You start it | A stem installs it |
 |---|---|---|
 | Who decides that it runs | you | the stem, when it sees a need or a floor that is not reached |
@@ -91,7 +93,7 @@ name = "echo"
 `publisher_namespaces` says what each publisher may provide. A publisher that is trusted but has no entry there provides
 nothing. [The unit-file reference](../reference/unit-file.md) has every field.
 
-Every stem sees the same need. Each one throws a dice before it acts, so that they do not all start at once. It can still
+Every stem sees the same need. Each one rolls a die before it acts, so that they do not all start at once. It can still
 happen that two do; the surplus goes away again if you declared a ceiling.
 
 ### Keep some there all the time
@@ -175,4 +177,4 @@ changes.
 - [Demand-driven provisioning](../features/demand-provisioning.md), [the stem](../features/stem.md),
   [presence bands](../features/presence-bands.md), [governed membership](../features/governed-membership.md).
 - [The unit file](../reference/unit-file.md).
-- [Capability lifecycle](../operations/capability-lifecycle.md): the same subject for the person who runs the fleet.
+- [Capability lifecycle](../operate/capability-lifecycle.md): the same subject for the person who runs the fleet.

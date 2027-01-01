@@ -56,6 +56,13 @@ Shared state goes on in that case.
 A node votes only if it listens. Call this once after `start()`, and keep the handle:
 `agent.consensus().start_consensus_listener(ConsensusConfig::default())`. The `mycelium` program does it for you.
 
+### Know who votes
+
+| For | Who votes |
+|---|---|
+| a leader | the members of the group you name |
+| a value or a lock | [the fixed list of voters](#fix-who-may-vote) if the fleet has one; otherwise every node that the caller sees at that moment |
+
 ### Decide a value
 
 <!-- snippet: tests/develop_pages.rs#agree-value -->
@@ -157,7 +164,8 @@ match resource.write_fenced(stale, "dispatch: van-3 → SOUTH depot") {
 
 ### Let two groups both agree
 
-Some decisions need the consent of several groups. Here half of the north depots and half of the south depots must agree:
+Some decisions need the consent of several groups. Here more than half of the north depots and more than half of the south depots must
+agree (`0.5` means more than half):
 
 <!-- snippet: examples/coop/src/bin/consensus.rs#two-groups -->
 ```rust title="examples/coop/src/bin/consensus.rs"
@@ -178,7 +186,7 @@ With `ConsensusConfig::committed_lease_secs` a decision ends by itself after a t
 A group can require that its votes come from several places, such as two zones. Set it in
 [`topology_policies`](../reference/configuration.md#topology_policies) with `enforcement = "Hard"`. If the votes come from
 too few places, the answer is `TopologyUnsatisfied`. An operator can lift this rule for a group
-([what to do](../operations/diagnostics.md#consensus-refused--topology_unsatisfied)).
+([what to do](../operate/diagnosing.md#consensus-refused--topology_unsatisfied)).
 
 ### Fix who may vote
 
@@ -189,8 +197,8 @@ electorate.
 1. Turn on [`persistence`](../reference/configuration.md#persistence) on every member. Without it a node is refused, since
    it would forget its votes at a restart.
 2. Let each member join the group and listen.
-3. On one member, call `declare_electorate("ledger-council", true)`. Every member must accept. `true` makes this the group
-   that decides all locks and all values of the fleet.
+3. On one member, call `declare_electorate("ledger-council", true)`. Every member must accept. `true` makes this
+   list the one that decides every lock and every value in the fleet; only one group can be that.
 4. Set [`consensus_require_electorate`](../reference/configuration.md#consensus_require_electorate)` = true` on every node.
    Then a lock, a leader or a value outside an electorate is refused.
 
@@ -206,7 +214,9 @@ one still has its majority:
 
 The new group decides nothing until step 3 is done. If step 3 is cut off, run it again. If the two groups share a member,
 first set [`consensus_record_acceptance_group`](../reference/configuration.md#consensus_record_acceptance_group)` = true` on
-every member of both. An old group that can no longer join in is given up with `drop_predecessor`.
+every member of both. An old group that has moved into another group instead can be left behind with
+`drop_predecessor`; nothing of it is carried over. With `force` the same call also gives up a group whose majority is gone.
+Then you vouch for that yourself: if the old majority is alive after all, two values can be decided.
 
 **A member whose disk is lost must never come back empty under the same name.** It would have forgotten its votes, and a
 second value could be decided. Bring it back with its latest data, or remove it for good

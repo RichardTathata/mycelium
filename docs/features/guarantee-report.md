@@ -63,7 +63,7 @@ report; every node logs it at `start()`. The refusal is a test in
 
 - **Guide:** [20 § The guarantee report](../guide/20-authorising-actions.md#the-guarantee-report--what-this-node-enforces-and-why-not-the-rest);
   the profiles' meanings in the [concepts glossary](../guide/00-concepts.md#profile-meanings).
-- **Runbook:** [production readiness](../operations/production-readiness.md) and [diagnostics § Before you start](../operations/diagnostics.md#before-you-start-mycelium-doctor).
+- **Runbook:** [production readiness](../operations/production-readiness.md) and [doctor](doctor.md).
 - **Design:** [`plans/guarantees-and-rule-catalogue.md`](../plans/guarantees-and-rule-catalogue.md).
 - **Code:** [`src/agent/guarantee.rs`](../../src/agent/guarantee.rs) (the descriptors, the resolutions, the profiles,
   `check`).

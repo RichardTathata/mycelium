@@ -15,7 +15,7 @@ this page is the index + the gate.
 > the project proves in CI, what it has demonstrated with a bound, and what it has not yet shown —
 > read it first, so a go-live decision rests on the third table and not on the README.
 
-> **First, `mycelium doctor <config.toml>`** ([diagnostics § Before you start](diagnostics.md#before-you-start-mycelium-doctor)):
+> **First, `mycelium doctor <config.toml>`** ([doctor](../features/doctor.md)):
 > it names every guarantee the configured profile would refuse on, in `start()`'s words, without starting a node, and
 > prints each field with its source. The items below that a node can answer for itself are what it reports; the
 > `not_verifiable_here` ones (the network, the clock, a counterparty) stay a human's. **A stem runs
@@ -23,8 +23,7 @@ this page is the index + the gate.
 > reads the capability host's and the activations' guarantees `not_applicable` and can say *would start* for a stem
 > that `mycelium-stem` then refuses.
 >
-> **Then `mycelium test --faults <units-dir> --config <config.toml>`** ([diagnostics § Before the fleet carries
-> anything](diagnostics.md#before-the-fleet-carries-anything-mycelium-test---faults)): a fleet built from your
+> **Then `mycelium test --faults <units-dir> --config <config.toml>`** ([fault classes](../features/test-faults.md)): a fleet built from your
 > declaration and configuration, in process, under the faults the substrate claims to handle — a revoked key, a
 > restart, a node gone dark, a recorded run replayed, a widened policy, a lost acknowledgement, a grant across a
 > restart — each guarantee and rule id reported with its
@@ -242,17 +241,17 @@ this page is the index + the gate.
 - ☐ **Cluster-size knobs set** — pick the sizing row for your node count (`max_forwarding_peers`,
   `epidemic_extra_peers`, `gossip_shards`, `writer_channel_depth`, intervals). The full sizing tables
   by cluster size (≤20 / 20–100 / 100–1 000 / >1 000) live in
-  [tuning.md §Scaling guidelines](tuning.md). Most defaults auto-derive from cluster size (WS-C).
+  [tuning and scaling](../operate/tuning-and-scaling.md). Most defaults auto-derive from cluster size (WS-C).
 - ☐ **SWIM on** (default) — the UDP failure detector is required past ~100 nodes; legacy TCP-ping
-  saturates the connection table well below that. → [tuning.md §Gossip transport modes](tuning.md)
+  saturates the connection table well below that. → [tuning and scaling](../operate/tuning-and-scaling.md)
 - ☐ **Connection cap** — set `GOSSIP_MAX_ACTIVE_CONNECTIONS` (partial mesh) for large clusters to avoid
   the O(N²) ceiling. **Known ceiling:** the 100-node `make test-scale` formation-within-240s target
   shows Docker-bridge iptables variance (8–94/100 across identical runs) — *environmental*, not a code
   regression; identical gossip/anti-entropy code converges cleanly at 20/30/50 nodes. On real
   hosts/overlay networks this ceiling does not apply, but **rehearse formation at your target scale on
-  your real network** before go-live. → [tuning.md](tuning.md)
+  your real network** before go-live. → [tuning and scaling](../operate/tuning-and-scaling.md)
 - ☐ **Ingress rate limit** (`max_inbound_frames_per_sec`) and **channel depths** sized for your burst
-  fan-in. → [tuning.md §Hard invariants](tuning.md)
+  fan-in. → [tuning and scaling](../operate/tuning-and-scaling.md)
 - ☐ **Back-pressure understood** — the `sys/load/` opacity mechanism sheds admission under load; you
   have decided what "overloaded" means for your kinds.
 
@@ -267,25 +266,25 @@ this page is the index + the gate.
   peers connect), not just `/health`.
 - ☐ **Fleet diagnosis reachable** — `/gateway/explain` + `/gateway/diagnose` (Legible Emergence) are
   enabled and access-gated; an operator can answer "why is the *fleet* in this state" without a central
-  collector. → [diagnostics.md](diagnostics.md)
-- ☐ **Alerts** — the per-pathology Prometheus alert recipes are loaded. → [diagnostics.md](diagnostics.md)
+  collector. → [diagnosing](../operate/diagnosing.md)
+- ☐ **Alerts** — the per-pathology Prometheus alert recipes are loaded. → [diagnosing](../operate/diagnosing.md)
 - ☐ **Role concentration watched (P10)** — `role_concentration_pct` is scraped and alerting at
   `for: 30m`, `warning`. A fleet where one node holds every single-writer role reads as **healthy on
   every other detector** (P2 watches churn, P6 watches gaps, and concentration produces neither), so
-  this is the only thing looking down that axis. → [diagnostics.md](diagnostics.md),
+  this is the only thing looking down that axis. → [diagnosing](../operate/diagnosing.md),
   `cargo run --example coordination_viz --features metrics`
 
 ## 5a · Coordination integrity
 
 - ☐ **Control profile chosen** — the governors default to `Legacy` (they act as before the contracts
   axis); step up `Observe` → `EnforceLocal` → `EnforceAllocated` on evidence, per
-  [control-profiles.md](control-profiles.md). This is not the guarantee profile of § 2 — that table
+  [stability and control](../operate/stability-and-control.md). This is not the guarantee profile of § 2 — that table
   names the four things called *profile*.
 
 - ☐ **Groups are joined before they are elected in** — an election over a roster this node cannot see
   is **refused** (`electorate_unavailable`), not decided alone. Join via `mesh().join_group(..)` or
   `POST /gateway/mesh/group` (`/gateway/govern/group` under `govern:write` for a governed group), and check the roster is complete on *every* node before relying on a
-  result. → [diagnostics.md §electorate_unavailable](diagnostics.md)
+  result. → [diagnosing](../operate/diagnosing.md)
 - ☐ **Exclusivity is fenced at the resource, not assumed from the election** — carry
   `Leadership::epoch` (the commit's HLC, monotonic across holders) to whatever the leader writes, and
   refuse a lower token there. A successful election is a decision about a value at a ballot; it is

@@ -46,7 +46,7 @@ together. Nobody had to choose a new server at night.
 |---|---|
 | start and stop processes, and restart a dead one | notice that a node is gone, and stop using it |
 | give each node an address and a certificate | tell every node about every other node |
-| say what should exist, in [unit files](../reference/unit-file.md) | install and keep what you declared, if you run [stems](../features/stem.md) |
+| say what should exist, in files that the nodes read ([unit files](../reference/unit-file.md)) | install and keep what you declared, if you run hosts made for that ([stems](../features/stem.md)) |
 | collect numbers and logs | give numbers and logs, one set for each node |
 | choose when to upgrade | |
 
@@ -59,16 +59,18 @@ More is on [membership and topology](membership-and-topology.md).
 ### What a restart does
 
 A node that comes back contacts its first contacts again and takes over the state from them. It offers its services again.
-There is nothing to clean up. Two things must be on a disk that stays:
+Two things must be on a disk that stays:
 
 - its certificate and key. Without them it is another node, or none;
 - its data, if [`persistence`](../operations/deployment.md#persistence-modes) is on.
 
-While it was away its offers ran out, so nobody has waited for it.
+While it was away its offers ran out. Until then, callers could still choose it and wait in vain. It also stays counted as a
+member of its groups while it is away.
 
 ### What you lose when everything stops
 
-The state is in the memory of the nodes. As long as one of them runs, it is safe. If all of them stop and none has
+The state is in the memory of the nodes. As long as one of them runs, all that has reached it is safe. What a node
+wrote just before it crashed may not have reached another. If all of them stop and none has
 persistence on, it is gone.
 
 ### Give the fleet a name
@@ -80,12 +82,12 @@ other are one fleet.
 ### Change a setting
 
 Most settings need a restart; [the reference](../reference/configuration.md) says which. Some that matter under load can be
-changed while the node runs: see [tuning](../operations/tuning.md).
+changed while the node runs: see [tuning and scaling](tuning-and-scaling.md).
 
 ## Limitations
 
 - **Limitation:** there is no one place that knows the state of the fleet. Each node tells you what it sees, and two nodes can
-  differ for a moment ([diagnostics](../operations/diagnostics.md)).
+  differ for a moment ([diagnosing](diagnosing.md)).
 - **Limitation:** there is no command that upgrades or restarts a fleet. Your platform does it, node by node, or all at once
   if the two releases do not speak to each other ([upgrades](../operations/deployment.md#rolling-upgrades)).
 - **Limitation:** every node holds all state, so the smallest machine sets the limit

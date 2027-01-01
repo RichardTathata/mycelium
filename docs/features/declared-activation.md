@@ -67,9 +67,50 @@ run. The run CI does is `a_declared_activation_runs_after_placement_and_its_prob
 - **Evidence:** the ledger row
   [every artifact-shaped co-op demo reaches the same outcome as stem nodes](../operations/what-is-proven.md#coop-demos-same-outcome-as-stems).
 
+### From a placed file to a service
+
+A model or data pack is *placed* by a hosting unit, but a
+placed file serves nothing until the node-local runtime has it. A unit says how, per capability
+(every field and placeholder: [`[[activation]]`](../reference/unit-file.md#activation)):
+
+```toml
+[[activation]]
+ns   = "llm"
+name = "storyteller"
+command = ["ollama", "create", "storyteller", "-f", "{rendered}"]
+probe   = ["ollama", "show", "storyteller"]
+resolve_artifact_refs = true      # the profile's `FROM artifact:<hex>` becomes the placed weights' path
+```
+
+A model that should answer routed inference also needs a **routable skill**, which a placed and
+activated file is not. `[[serve]]` registers one while the install is live and retracts it when the
+install goes, so a router fails over instead of calling a node whose model was withdrawn (every
+field: [`[[serve]]`](../reference/unit-file.md#serve)):
+
+```toml
+[[serve]]
+name     = "storyteller"                       # the routable skill llm/storyteller
+endpoint = "http://localhost:11434/v1"         # this host's OpenAI-compatible runtime
+model    = "coop-storyteller"
+[serve.while_live]
+ns   = "llm"
+name = "storyteller-deploy"                    # the install it waits for (a different name)
+```
+
+The stem runs `command` after placement and before the capability is advertised, re-runs `probe`
+in the background, and withdraws the install when the probe fails — the next round reinstalls and
+re-activates. A profile that references weights not yet placed fails its activation and is retried,
+which is how the profile waits for its weights without a dependency resolver. The commands are the
+operator's, from a reviewed file, and by default run with the stem's privileges. A unit that names an
+`[activation.confine]` profile runs them under OS confinement — Seatbelt on macOS, Landlock and seccomp on
+Linux: the placement directory and declared paths, declared TCP ports or no network — and a stem that cannot
+apply the profile refuses the activation by name rather than run it unconfined
+([unit-file reference](../reference/unit-file.md#activationconfine)). The guarantee report's
+`stem.activation_confined` says which applies on the node.
+
 ## Go deeper
 
 - **Guide:** [09, security](../guide/09-security.md) on what an activation command may reach.
-- **Runbook:** [capability lifecycle](../operations/capability-lifecycle.md) and [artifacts](../operations/artifacts.md).
+- **Runbook:** [capability lifecycle](../operate/capability-lifecycle.md) and [artifacts](../operations/artifacts.md).
 - **Design:** decision D21 in [`plans/design-time-tooling.md`](../plans/design-time-tooling.md).
 - **Code:** [`mycelium-wasm-host/src/activation.rs`](../../mycelium-wasm-host/src/activation.rs) (`hook`, `spawn_reprobe`).

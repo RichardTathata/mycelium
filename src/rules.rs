@@ -79,7 +79,7 @@ pub static RULES: &[RuleDescriptor] = &[
         outcomes: &[Outcome { kind: Action, reasons: &["join", "leave"] }, Outcome { kind: Deferral, reasons: &["view_not_confident", "settling", "spacing"] }, Outcome { kind: NoAction, reasons: &["hold"] }],
         effects: &["this node joins or leaves the group (`grp/`); the control ledger"],
         guards: &[Guard::Settling, Guard::Cooldown], may_trigger: &["prov.presence_floor"], may_inhibit: &[], depends_on: &["kv.propagation"],
-        symbol: "agent::membership_governor", docs: "docs/guide/22-stability-and-control.md",
+        symbol: "agent::membership_governor", docs: "docs/operate/stability-and-control.md",
         tests: &["a_membership_decision_classifies_by_cost_not_by_verb", "a_stale_membership_intent_stops_declaring_a_floor", "healthy_membership_in_bounds_does_not_trip", "a_node_whose_advertisement_has_gone_stale_is_not_eligible", "a_node_whose_own_stamp_runs_ahead_is_still_eligible", "an_inverted_membership_band_is_refused_and_read_as_absent"], trace: Instrumented,
         summary: "This node rolls to join or leave a governed group against the intent's band — after spacing and settling, and (under an enforcing profile) only on a confident view. An intent whose band is inverted (`min > max`) governs nothing: it is read as absent and counted (revision 4).",
     },

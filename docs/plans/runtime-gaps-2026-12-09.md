@@ -126,7 +126,7 @@ only on its signature:
    caught only when a peer's copy of the member's own record arrives above its memory before it answers a higher
    ballot, which withholds the slot until the next start. Otherwise it is not detected, and nothing refuses the start
    (`src/agent/acceptor_guard.rs`; rule [`cons.acceptor_memory`](../reference/rule-catalogue.md#consacceptor_memory);
-   [diagnostics](../operations/diagnostics.md), *The acceptor's memory guard*;
+   [diagnostics](../operate/diagnosing.md), *The acceptor's memory guard*;
    `a_member_restarted_over_an_empty_store_is_warned_once_its_genesis_is_learned`,
    `a_forgotten_promise_withholds_the_slot_so_a_second_value_is_not_decided`). It is warned rather than refused because
    the committed record it reads is unverified and a new member legitimately holds nothing; restoring with the latest
@@ -167,7 +167,7 @@ it needs a machine, as V1 does.
 
 **What exists today.** Micro-benchmarks only: `benches/throughput.rs` (KV, scan, signal fan-out, capability resolution)
 and `benches/gateway_overhead.rs` on criterion 0.5 (`Cargo.toml`), measured once on a development machine with no
-network I/O (2026-07-10; [`tuning.md`](../operations/tuning.md) § Performance baselines). CI compiles the benches
+network I/O (2026-07-10; [`tuning.md`](../operate/tuning-and-scaling.md) § Performance baselines). CI compiles the benches
 (`cargo clippy --benches --features gateway,test-util`, `.github/workflows/ci.yml`) and never runs them. Resident memory
 is read in two places, both in-process tests: the call soak's `rss_kib` (`src/agent/call_soak_tests.rs`,
 `the_memory_a_held_call_window_takes_is_measured_on_each_node`, both nodes in one process) and the wasm host's
@@ -200,7 +200,7 @@ a machine — hosted-runner load figures are too noisy to state.
 baseline kept in the repository, failing on a regression beyond a stated tolerance; the hosted runner's noise is
 measured and stated, and a figure is always the platform's it ran on.
 
-**Results** in [`tuning.md`](../operations/tuning.md) — dated, with the platform, the configuration and the commit — and
+**Results** in [`tuning.md`](../operate/tuning-and-scaling.md) — dated, with the platform, the configuration and the commit — and
 the proof page's [performance under load](../operations/what-is-proven.md#performance-under-load) row moved for what
 was shown.
 

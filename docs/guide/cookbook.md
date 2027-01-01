@@ -143,7 +143,7 @@ one), with `node ∈ group(s) ⊆ cluster`. See [send an event to the nodes it c
   `MembershipGovernor`) reports `GroupStatus { group, min, max, observed, conflict }` via
   `agent.fleet_snapshot().governed_groups`, on `GET /gateway/fleet`, and as the
   `mycelium_emergent_governed_group_conflicts` metric. Runbook:
-  [diagnostics.md](../operations/diagnostics.md#governed-group-conflict--thrash-the-56-pattern).
+  [diagnosing](../operate/diagnosing.md#a-group-has-the-wrong-size).
 - *This node's own groups* — `agent.groups()`.
 
 - *How big is every group* — governed or not: `agent.fleet_snapshot().group_sizes` and
@@ -297,7 +297,7 @@ and re-apply forever. Chapter: [21 · Mandates](21-mandates.md).
 ### How do I scale the cluster up/down dynamically?
 
 Publish a membership or tuning intent over `/gateway/govern`; nodes self-elect.
-Operator guide: [operations/dynamic-scaling.md](../operations/dynamic-scaling.md).
+Operator guide: [tuning and scaling](../operate/tuning-and-scaling.md).
 Demo: [`elastic_intent`](../../examples/coop/src/bin/elastic_intent.rs).
 
 ### How do I stop governors thrashing on a stale view?
@@ -309,8 +309,8 @@ that holding is not always the safe choice: a rescue from zero and a deficit fil
 deliberately **do not** hold on uncertainty, because a wrong hold there leaves a
 group with nobody in it. Demo:
 [`control_envelope_viz`](../../examples/control_envelope_viz.rs). Chapter:
-[22 · Stability & control](22-stability-and-control.md). Rollout:
-[operations/control-profiles.md](../operations/control-profiles.md).
+[keep the fleet from overreacting](../operate/stability-and-control.md). Rollout:
+[stability and control](../operate/stability-and-control.md).
 
 ### How do I let agents disagree without one erasing the other?
 

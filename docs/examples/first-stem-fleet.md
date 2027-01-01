@@ -345,7 +345,7 @@ assert!(rehealed, "the standby re-provisions: {} live", live(&seed));
 - [Developer](../develop/README.md): asking for a capability by name and letting the fleet provide it.
 - [Operations](../operate/README.md): presence bands, and recovery from a lost provider with no operator.
 - [Security](../secure/README.md): installing only what a trusted publisher signed, for the names it is bound to.
-- Next in chapter 1: the tutorial's [code to declarations](../guide/tutorials/02-code-to-declarations.md).
+- Next in chapter 1: the tutorial's [code to declarations](../operate/declaring-a-fleet.md).
 
 ## Tested by
 

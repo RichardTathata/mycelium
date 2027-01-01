@@ -220,7 +220,7 @@ This node rolls to join or leave a governed group against the intent's band — 
 - **Guards:** Settling, Cooldown
 - **May trigger:** [`prov.presence_floor`](#provpresence_floor)
 - **Depends on:** [`kv.propagation`](#kvpropagation)
-- **Code:** `agent::membership_governor` · **Docs:** docs/guide/22-stability-and-control.md · **Tests:** `a_membership_decision_classifies_by_cost_not_by_verb`, `a_stale_membership_intent_stops_declaring_a_floor`, `healthy_membership_in_bounds_does_not_trip`, `a_node_whose_advertisement_has_gone_stale_is_not_eligible`, `a_node_whose_own_stamp_runs_ahead_is_still_eligible`, `an_inverted_membership_band_is_refused_and_read_as_absent`
+- **Code:** `agent::membership_governor` · **Docs:** docs/operate/stability-and-control.md · **Tests:** `a_membership_decision_classifies_by_cost_not_by_verb`, `a_stale_membership_intent_stops_declaring_a_floor`, `healthy_membership_in_bounds_does_not_trip`, `a_node_whose_advertisement_has_gone_stale_is_not_eligible`, `a_node_whose_own_stamp_runs_ahead_is_still_eligible`, `an_inverted_membership_band_is_refused_and_read_as_absent`
 
 ## `prov.activation`
 
@@ -298,7 +298,7 @@ A requirement this line satisfies, attributes included, with no provider that sa
 - **Guards:** Provenance, ResourceBudget, Authority
 - **May trigger:** [`prov.install`](#provinstall)
 - **Depends on:** [`prov.provenance`](#provprovenance), [`prov.loadable`](#provloadable), [`prov.eligible`](#proveligible), [`prov.self_election`](#provself_election), [`prov.rights_admission`](#provrights_admission)
-- **Code:** `provisioner::Provisioner::provision_round` · **Docs:** docs/operations/capability-lifecycle.md · **Tests:** `a_hosting_stem_re_serves_its_verified_cache_to_a_late_joiner`, `a_proposed_entry_loads_only_into_the_shadow_lane_until_a_listed_reviewer_accepts_it`, `a_sibling_build_does_not_start_on_the_next_round_while_the_first_installs`, `the_trace_names_the_holder_when_a_name_is_held`, `the_demand_pass_names_an_artifact_hosted_as_another_capability`, `the_demand_pass_installs_the_edition_that_was_asked_for`, `a_catalogue_line_named_for_the_shadow_lane_is_refused_by_name`, `a_catalogue_line_in_a_shadow_namespace_is_refused`, `a_publisher_not_bound_to_a_namespace_is_refused_at_both_passes_and_the_route`, `two_bound_publishers_for_one_name_install_the_first_in_trusted_order_and_count_the_other`, `an_unbound_trusted_publisher_is_refused_at_every_door`
+- **Code:** `provisioner::Provisioner::provision_round` · **Docs:** docs/operate/capability-lifecycle.md · **Tests:** `a_hosting_stem_re_serves_its_verified_cache_to_a_late_joiner`, `a_proposed_entry_loads_only_into_the_shadow_lane_until_a_listed_reviewer_accepts_it`, `a_sibling_build_does_not_start_on_the_next_round_while_the_first_installs`, `the_trace_names_the_holder_when_a_name_is_held`, `the_demand_pass_names_an_artifact_hosted_as_another_capability`, `the_demand_pass_installs_the_edition_that_was_asked_for`, `a_catalogue_line_named_for_the_shadow_lane_is_refused_by_name`, `a_catalogue_line_in_a_shadow_namespace_is_refused`, `a_publisher_not_bound_to_a_namespace_is_refused_at_both_passes_and_the_route`, `two_bound_publishers_for_one_name_install_the_first_in_trusted_order_and_count_the_other`, `an_unbound_trusted_publisher_is_refused_at_every_door`
 
 ## `prov.eligible`
 
@@ -319,7 +319,7 @@ An entry providing a capability in a namespace the substrate gives a meaning —
 - **Guards:** ResourceBudget
 - **May inhibit:** [`prov.demand_response`](#provdemand_response), [`prov.presence_floor`](#provpresence_floor)
 - **Depends on:** [`prov.provenance`](#provprovenance)
-- **Code:** `provisioner::Provisioner::eligible` · **Docs:** docs/operations/capability-lifecycle.md · **Tests:** `the_stem_fleet_fills_a_presence_floor_and_reheals`, `an_entry_providing_a_model_metadata_ad_is_never_installed`, `a_substrate_namespace_is_refused_at_eligibility`, `a_line_claiming_a_plumbing_mark_is_refused_at_eligibility`, `a_blob_only_stem_never_installs_a_wasm_component`, `declared_kinds_hold_against_a_fuel_policy_and_a_registration`, `the_operator_memory_cap_bounds_an_instance_and_a_signed_request_only_lowers_it`, `a_provisioner_looser_than_the_attached_policy_installs_nothing`
+- **Code:** `provisioner::Provisioner::eligible` · **Docs:** docs/operate/capability-lifecycle.md · **Tests:** `the_stem_fleet_fills_a_presence_floor_and_reheals`, `an_entry_providing_a_model_metadata_ad_is_never_installed`, `a_substrate_namespace_is_refused_at_eligibility`, `a_line_claiming_a_plumbing_mark_is_refused_at_eligibility`, `a_blob_only_stem_never_installs_a_wasm_component`, `declared_kinds_hold_against_a_fuel_policy_and_a_registration`, `the_operator_memory_cap_bounds_an_instance_and_a_signed_request_only_lowers_it`, `a_provisioner_looser_than_the_attached_policy_installs_nothing`
 
 ## `prov.health_pass`
 
@@ -338,7 +338,7 @@ A live install whose probe fails this round is withdrawn; restart ≡ provisioni
 - **Guards:** Health
 - **May trigger:** [`prov.presence_floor`](#provpresence_floor), [`prov.demand_response`](#provdemand_response)
 - **Depends on:** [`prov.probe`](#provprobe)
-- **Code:** `provisioner::Provisioner::provision_round` · **Docs:** docs/operations/capability-lifecycle.md · **Tests:** `a_declared_activation_runs_after_placement_and_its_probe_gates_the_capability`, `the_stem_fleet_fills_a_presence_floor_and_reheals`
+- **Code:** `provisioner::Provisioner::provision_round` · **Docs:** docs/operate/capability-lifecycle.md · **Tests:** `a_declared_activation_runs_after_placement_and_its_probe_gates_the_capability`, `the_stem_fleet_fills_a_presence_floor_and_reheals`
 
 ## `prov.install`
 
@@ -360,7 +360,7 @@ Fetch, verify, place and host the artifact under an install token; a superseded 
 - **Guards:** Provenance
 - **May trigger:** [`prov.activation`](#provactivation), [`prov.advertise`](#provadvertise)
 - **Depends on:** [`prov.rights_admission`](#provrights_admission)
-- **Code:** `provisioner::Provisioner::start_install_as` · **Docs:** docs/operations/capability-lifecycle.md · **Tests:** `the_stem_fleet_fills_a_presence_floor_and_reheals`, `an_installed_tool_component_is_bridged_as_an_mcp_tool`, `an_install_past_its_deadline_fails_and_frees_its_name`, `an_install_task_that_panics_releases_its_reservation_and_name`
+- **Code:** `provisioner::Provisioner::start_install_as` · **Docs:** docs/operate/capability-lifecycle.md · **Tests:** `the_stem_fleet_fills_a_presence_floor_and_reheals`, `an_installed_tool_component_is_bridged_as_an_mcp_tool`, `an_install_past_its_deadline_fails_and_frees_its_name`, `an_install_task_that_panics_releases_its_reservation_and_name`
 
 ## `prov.loadable`
 
@@ -478,7 +478,7 @@ An install takes a right from this node's allocation first; under `EnforceAlloca
 - **Effects:** the ledger's rejection record and published head · `mycelium_artifact_installs_refused_by_rights_total`
 - **Guards:** Authority, ResourceBudget
 - **May inhibit:** [`prov.install`](#provinstall)
-- **Code:** `provisioner::Provisioner::admit_install` · **Docs:** docs/guide/22-stability-and-control.md · **Tests:** `an_install_is_refused_and_recorded_when_the_node_holds_no_rights`
+- **Code:** `provisioner::Provisioner::admit_install` · **Docs:** docs/operate/stability-and-control.md · **Tests:** `an_install_is_refused_and_recorded_when_the_node_holds_no_rights`
 
 ## `prov.self_election`
 
@@ -494,7 +494,7 @@ Herd damping: a candidate acts this round with probability p, drawn after the gu
   - Deferral: `declined`
 - **Guards:** Cooldown
 - **May inhibit:** [`prov.demand_response`](#provdemand_response), [`prov.presence_floor`](#provpresence_floor)
-- **Code:** `provisioner::Provisioner::self_elects` · **Docs:** docs/operations/capability-lifecycle.md · **Tests:** `the_stem_fleet_fills_a_presence_floor_and_reheals`
+- **Code:** `provisioner::Provisioner::self_elects` · **Docs:** docs/operate/capability-lifecycle.md · **Tests:** `the_stem_fleet_fills_a_presence_floor_and_reheals`
 
 ## `prov.shed`
 
@@ -529,7 +529,7 @@ Withdrawal removes the install and tombstones its advertisement; restart ≡ pro
   - NoAction: `not_hosted`
 - **Effects:** the install removed under row 21, then uninstalled outside it; the advertisement tombstoned
 - **May trigger:** [`prov.presence_floor`](#provpresence_floor)
-- **Code:** `provisioner::Provisioner::withdraw` · **Docs:** docs/operations/capability-lifecycle.md · **Tests:** `a_declared_activation_runs_after_placement_and_its_probe_gates_the_capability`
+- **Code:** `provisioner::Provisioner::withdraw` · **Docs:** docs/operate/capability-lifecycle.md · **Tests:** `a_declared_activation_runs_after_placement_and_its_probe_gates_the_capability`
 
 ## `provider.enforcement`
 

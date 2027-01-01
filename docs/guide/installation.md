@@ -8,7 +8,7 @@ choices over the same substrate, not different architecture layers.
 | Rust embed | Your application containing `GossipAgent` | [Integrator contract](building-on-mycelium.md), then `cargo run --example hello_mesh` from a source checkout | [Deployment](../operations/deployment.md) |
 | Python or TypeScript | Your application plus a Rust node exposing the HTTP gateway | [Language bridges](10-language-bridges.md), [Python SDK](../../mycelium-py/README.md), [TypeScript SDK](../../mycelium-ts/README.md) | [Gateway TLS](../operations/gateway-tls.md) (the SDKs reach it with `scheme="https"` / `{ scheme: "https" }` — [bridges § TLS](10-language-bridges.md#reaching-a-gateway-over-tls)), [readiness](../operations/production-readiness.md) |
 | Published binary or image | The released `mycelium` node (and `mycelium-stem`), downloaded or pulled — no Rust toolchain | [The download block below](#the-published-node), then an SDK README | [Deployment](../operations/deployment.md#get-the-node) |
-| Generic stem host | `mycelium-stem`, unit declarations and configured artifact/runtime dependencies | [Wasm host](../../mycelium-wasm-host/README.md), [co-op examples](../../examples/coop/README.md) | [Capability lifecycle](../operations/capability-lifecycle.md) |
+| Generic stem host | `mycelium-stem`, unit declarations and configured artifact/runtime dependencies | [Wasm host](../../mycelium-wasm-host/README.md), [co-op examples](../../examples/coop/README.md) | [Capability lifecycle](../operate/capability-lifecycle.md) |
 
 ## Pin the source
 
@@ -78,7 +78,7 @@ what it shows and what it does not
 
 Before starting a node from a configuration, `mycelium doctor node.toml` says whether `start()` would refuse and why,
 and prints the effective configuration with each field's source
-([diagnostics § Before you start](../operations/diagnostics.md#before-you-start-mycelium-doctor)).
+([doctor](../features/doctor.md)).
 
 The published node is built with `cli,tls,compliance,a2a,llm,metrics`, so a configuration that names `[tls]`, a token
 table, `[oidc]`, `[gateway_tls]` or `[authority]` starts (a build without the feature refuses it by name, v2.18.1). It

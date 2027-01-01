@@ -35,7 +35,7 @@ CI's two-domains job starts, sets `[persistence]` with `sync_mode = "Flush"`.
   (`refuse`, the default, or `quarantine`, which moves unreadable files aside and starts).
 - [`wal_ack_timeout_ms`](../reference/configuration.md#wal_ack_timeout_ms), beside the table: how long a write waits for the
   log to answer, five seconds by default. Raise it for a large store, whose snapshots
-  hold every write behind them ([sizing](../operations/tuning.md#wal-ack-timeout-sizing)), and on a disk known to be slow; raise the
+  hold every write behind them ([sizing](../operate/tuning-and-scaling.md#wal-ack-timeout-sizing)), and on a disk known to be slow; raise the
   clients' own timeouts with it.
 - A directory that cannot be created, or one another process owns, refuses the start by name.
 - **Never start 2.x on a directory that 3.0 has used**: it empties the journals in it. Back the directory up before the upgrade

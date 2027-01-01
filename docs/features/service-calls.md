@@ -170,6 +170,69 @@ reconnect backoff, which drops what it takes) the request goes through a shard a
   bulk under `gateway_tls` is the external review's row R7
   ([`plans/external-review-2026-10-31.md`](../plans/external-review-2026-10-31.md)).
 
+### Two nodes that call each other all the time
+
+The forwarding-target set deliberately de-pins non-active peers (seed scalability), so an
+Individual-scoped **request-response RPC** between two specific nodes can degrade to
+flood-relay latency and time out. The node tells you when this happens:
+
+```
+WARN Individual-scoped frame has no direct route; flooding via relay
+     (topology pressure — consider peering RPC-heavy pairs directly) target_node=…
+```
+
+and `individual_flood_fallbacks` grows on `/stats`. **Remedy:** the side that initiates the
+RPCs pins the route — `agent.connect_peer(peer)` (idempotent; also pre-warms the TCP
+connection so the first RPC doesn't pay setup on its own deadline; `disconnect_peer`
+reverts). One-shot signals never need this — flooding is correct for them; pin only *hot
+request-response pairs* (the tuple-space does this automatically for secondary↔primary —
+the pattern to copy is its warm-keeper, `mycelium-tuple-space/src/lib.rs`). Background:
+[runtime-invariants](../wiki/dev/architecture/runtime-invariants.md).
+
+**Two other causes of the counter, where pinning is not the remedy** — the counter also rises when a frame has a direct route (a forwarding target or
+a pin) but that peer's writer is **backing off**, because its last dial timed out, was refused in the handshake, or its last write stalled. The frame then floods
+through relays instead of being lost, and the node logs:
+
+```
+WARN Individual-scoped frame's direct route is in its reconnect backoff; flooding via relay target_node=… count=…
+```
+
+The pair is already pinned or peered, so pinning again changes nothing. Ask why this node cannot reach the peer
+directly. The peer may be down: a dead pinned peer costs a bounded flood per frame until the pin is dropped
+(`disconnect_peer`), as a tuple-space primary's heartbeat to a dead secondary does. The peer may refuse this
+node's certificate, or be at `max_connections` or `max_connections_per_source`, which floods only after
+the wait below. Or the path may be
+asymmetric: relays reach the peer and this node does not. Such a frame also makes the writer redial, at gaps that grow to
+about a second, and the counter stops when a dial succeeds. When a relay took the frame, the writer is given a `Ping` to
+redial for rather than the frame (`left_to_relays` in `individual_frames_dropped`). The `Ping` is counted in `dropped_frames`
+and `peer_drop_counts` while the dials fail, so for a pinned peer those counts overstate loss.
+
+A peer whose port *refuses* the dial, or that *closes* each connection, is not flooded to at first: that is what a process
+that has gone looks like, so the frame waits for this node's next dial, and is counted `dial_failed` or `fate_unknown` if that
+fails too. Once the peer would have been declared dead (29 s at the
+defaults, 50 s without SWIM) and is still a member, its frames flood as above. **A peer at `max_connections` or
+`max_connections_per_source` closes this node's connections, and this node's calls to it fail for that long** ([what is
+proven](../operations/what-is-proven.md#requests-and-replies-reach-a-restarted-peer)); the time
+can start again when the writer is replaced. Under TLS a peer at its cap cuts the handshake off and costs one dial, two to three
+seconds; one that refuses the port, or closes after the handshake because it refuses this node's certificate, costs the whole
+time there too. Raise the cap on that peer, or mend the certificate.
+
+Up to `writer_channel_depth` (1024) frames for one peer wait in memory between two dials, about 1.5 s at most. A request that
+waits there can run that long after its caller gave up.
+
+A node with **no forwarding targets at all** (early startup, or one whose only route is a pin) counts every
+Individual frame too. If the target is pinned and its writer is backing off, the frame is handed to that writer
+alone; there is nothing to flood to, and the frame is lost if the writer's next dial fails:
+
+```
+WARN Individual-scoped frame has no forwarding targets: held for a route, or handed to its pin's writer in that
+     writer's reconnect backoff target_node=… held=…
+```
+
+Otherwise a frame of the node's own is held for up to 10 s, a request no longer than its caller waits, and goes out when
+the node learns of a peer; past that it is dropped, counted `no_route` in `individual_frames_dropped`. The remedy there is
+membership, not pinning: check that the node has discovered its peers (`GossipAgent::peers()`, the bootstrap list).
+
 ## Go deeper
 
 - **Guide:** [cookbook § The service layer](../guide/cookbook.md#reference--the-service-layer-rpc-bulk-scatter-gather-mailbox);

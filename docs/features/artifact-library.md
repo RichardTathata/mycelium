@@ -24,7 +24,7 @@ This feature is turned on in code or by the stem's flags. `object_store` (on `my
 
 - `mycelium-stem --library <dir | url>`: read bytes from a directory or an object store; `--librarian <manifest>` with
   `--publisher pair:<hex>` takes the librarian role, and `--manifest-source <url>` reads the manifest from the store
-  ([capability lifecycle § Running a stem](../operations/capability-lifecycle.md#running-a-stem)).
+  ([capability lifecycle § Running a stem](stem.md#building-and-starting-a-stem)).
 - In code, [`FsLibrarySource`](../../mycelium-wasm-host/src/artifact.rs),
   [`ObjectStoreFetcher`](../../mycelium-wasm-host/src/object_store_source.rs) (`object_store`), and
   [`spawn_librarian`](../../mycelium-wasm-host/src/librarian.rs) with a

@@ -1,0 +1,12 @@
+# ANCHOR: hundreds
+# For 100 to 1000 nodes. The same values on every node.
+health_check_interval_secs = 30
+reconnect_backoff_secs     = 10
+propagation_window_secs    = 180
+default_ttl                = 10
+max_active_connections     = 20
+writer_channel_depth       = 4096
+gossip_channel_capacity    = 4096
+max_seen_entries           = 1000000
+health_check_max_jitter_ms = 2000
+# ANCHOR_END: hundreds

@@ -187,7 +187,7 @@ reference (API surface, observability, design notes) — one home per fact.
 | **Deterministic replay** | A recorded run as a file you can re-run — because a seed is only reproducible while the code is unchanged, which is when nobody needs it. A replay tells you *where* a changed build first departed | [ch. 19](docs/guide/19-replay-and-simulation.md) · [`mycelium-sim`](mycelium-sim/) |
 | **Authorisation at gateway and provider** | A preflight before dispatch with your own policy engine: permit / deny / **indeterminate**, an evidence journal, and coverage stated as a field rather than implied by silence | [ch. 20](docs/guide/20-authorising-actions.md) |
 | **Scoped mandates** | Is the caller still the one who was appointed? An installed epoch is terminal for work authorised under an earlier one, checked inside the resource's own atomic boundary | [ch. 21](docs/guide/21-mandates.md) |
-| **Adaptive stability** | Deciding when *not* to act on an uncertain view, and budgets backed by durably accounted rights rather than soft state that evaporates | [ch. 22](docs/guide/22-stability-and-control.md) |
+| **Adaptive stability** | Deciding when *not* to act on an uncertain view, and budgets backed by durably accounted rights rather than soft state that evaporates | [keep the fleet from overreacting](docs/operate/stability-and-control.md) |
 | **Knowledge** | Keeping disagreement instead of resolving it: claims, observations and *judgements with authors* — where a self-assessment does not count as evidence | [ch. 23](docs/guide/23-knowledge.md) |
 | **Federated domains** | Two independently admitted meshes exchanging *explicitly exported services* — and never joining their transports | [ch. 17](docs/guide/17-federation.md) · [runbook](docs/operations/federation.md) |
 | **Companions** | `mycelium-tuple-space` (pull pipeline by lane *position*) · `mycelium-blackboard` (claims by *content* predicate) · `mycelium-commitment` (the contract net — negotiate, then award) · `mycelium-reason` (fleet inference routing with local reservations + failover, an **OpenAI-compatible endpoint on every node**, fleet-reasoning traces, model-following resume) · `mycelium-effects`, `mycelium-sim`, `mycelium-wiki` | crate docs ([tuple-space](mycelium-tuple-space/) · [blackboard](mycelium-blackboard/) · [commitment](mycelium-commitment/) · [reason](mycelium-reason/)) · [ch. 15](docs/guide/15-reasoning-and-langgraph.md) · [ch. 24](docs/guide/24-commitments.md) |
@@ -211,7 +211,7 @@ Prometheus `/metrics`, dashboards, readiness, diagnostics, tuning (including the
 baselines and the `GossipConfig` reference): start at the
 [operations index](docs/operations/README.md) — notably
 [watching the fleet](docs/operate/watching-the-fleet.md), the
-[metrics reference](docs/operations/metrics.md), and [tuning](docs/operations/tuning.md).
+[metrics reference](docs/operations/metrics.md), and [tuning and scaling](docs/operate/tuning-and-scaling.md).
 
 ## Language bridges
 

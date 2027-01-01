@@ -15,7 +15,7 @@ delivered to an opaque node regardless.
 - **Use it when** several providers of one kind share load and callers should choose among them by how busy each is,
   without a load balancer.
 - **Not when** you need a hard admission limit at the provider: opacity informs choices, and a caller that ignores the
-  trail still reaches the node ([admission control](../operations/admission-control.md) bounds the companions' queues).
+  trail still reaches the node ([admission control](../operate/stability-and-control.md) bounds the companions' queues).
 
 ## Turn it on
 
@@ -65,7 +65,7 @@ dispatcher reads the trail and routes around the busy one, and the depot rejoins
 
 - **Guide:** [send an event to the nodes it concerns](../develop/events-and-scopes.md#leave-a-busy-node-alone)
   (opacity versus inhibition, signals versus pheromone trails); [11, semantic coordination](../guide/11-semantic-coordination.md).
-- **Runbook:** [admission control](../operations/admission-control.md).
+- **Runbook:** [admission control](../operate/stability-and-control.md).
 - **Design:** [`adaptive-stability.md`](../design/adaptive-stability.md) for the release spacing.
 - **Code:** [`src/agent/opacity.rs`](../../src/agent/opacity.rs) and `OpacityHint` in
   [`mycelium-core/src/signal.rs`](../../mycelium-core/src/signal.rs).

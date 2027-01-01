@@ -79,8 +79,9 @@ its place, so another member goes on when the first one stops. Entries do not go
 Two rules keep you safe:
 
 - Make the handling bear a repeat. Inside one program the turn is taken without asking the others, so two nodes can be
-  active for a short time. Through [the gateway](../features/log-overlay.md#what-it-guarantees-and-what-it-does-not) the
-  turn is agreed, and after it changes hands an entry may still come again.
+  active for a short time. Through [the HTTP gateway](../features/log-overlay.md#what-it-guarantees-and-what-it-does-not) the
+  turn is agreed, and after it changes hands an entry may still come again. A client that vanishes without closing its
+  connection can keep the turn for about 15 minutes, and what is sent to it in that time is lost to the group.
 - The place moves on when an entry is handed to you, not when you are done. Entries that wait in your channel when you
   drop it are lost to the group.
 
@@ -183,7 +184,7 @@ Steps are joined: with v1 to v2 and v2 to v3 registered, you can ask for v1 to v
 | `Coerce` | turns text, number and true/false into each other | it does not fit: the value stays as it was |
 
 If one rule fails, you get an error and no half-changed data. Each such failure counts up
-[`schema_mismatch`](../operations/diagnostics.md#schema-mismatch) on the node.
+[`schema_mismatch`](../operate/diagnosing.md#schema-mismatch) on the node.
 
 ## Limitations
 

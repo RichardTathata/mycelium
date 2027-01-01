@@ -74,7 +74,7 @@ cent of them. Signals for that one node are never dropped for this reason, and n
 [agreement](agreeing.md). Passing on never stops.
 
 That protects the node, but the sender does not know. With `manage_opacity` a node also says that it is busy, as a mark
-in the shared state. This is called [opacity](../guide/00-concepts.md#opacity). In this example each depot watches its
+in the shared state that other nodes can look at before they send it work. This is called [opacity](../guide/00-concepts.md#opacity). In this example each depot watches its
 own queue:
 
 <!-- snippet: examples/coop/src/bin/stigmergy.rs#govern -->
@@ -137,17 +137,18 @@ mesh.unsuppress("coop/surplus");   // or wait for the time to pass
 A node remembers, for each kind, which signals it was meant to act on.
 
 - `last_signal_age(kind)` says how long ago the last one came.
-- `watch(kind, threshold, on_stale)` calls you again and again while a kind has been silent for longer than that.
+- `watch(kind, threshold, on_stale)` calls you again and again while a kind has been silent for longer than that, also if
+  it has never been heard.
 - `quorum(kind, n, window)` says whether at least `n` different nodes sent it in this time.
 
 The first and the last forget everything at a restart. `last_signal_persistent` on the same handle, and
-`quorum_persistent` on `agent.kv()`, answer from the shared state instead. A node writes that record only for kinds it
+`quorum_persistent` on `agent.kv()`, answer from the shared state instead; the second returns how many nodes. A node writes that record only for kinds it
 listens to or has asked about.
 
 ### When it must not be lost
 
-A mailbox is a queue for one node, kept in the shared state. An event waits there while the node is away, and events
-arrive in order.
+A mailbox is a queue for one node, kept in the shared state. An event waits there while the node is away. Events that
+are there come out in the order in which they were written; one that arrives late comes late.
 
 <!-- snippet: examples/coop/src/bin/mailbox_llm.rs#deliver -->
 ```rust title="examples/coop/src/bin/mailbox_llm.rs"
@@ -180,7 +181,10 @@ let processor = tokio::spawn(async move {
 });
 ```
 
-An event can come twice after a crash, so handle it in a way that bears a repeat. An event for a node that never comes
+An event leaves the mailbox when it enters your channel. So two things can go wrong when your program crashes: events that
+waited in the channel are lost, and an event you had already handled can come again. Keep the channel short, and handle events
+in a way that bears a repeat. If not one may be lost, use [a log](logs-and-schemas.md) or
+[a queue](README.md#which-way-to-share-work). An event for a node that never comes
 back stays in every copy of the state until somebody deletes it. [The mailbox page](../features/mailbox.md) has the rest.
 
 ## Limitations

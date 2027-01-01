@@ -93,6 +93,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     })
     .await;
 
+    // ANCHOR: diagnose
     let diagnosis = b.agent.fleet_diagnosis();
     println!("\n┌─ fleet diagnosis (observer: {}) ─────────────────────────", diagnosis.observer);
     println!("│ {}", diagnosis.summary);
@@ -102,6 +103,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(caveat) = &diagnosis.caveat {
         println!("│ {caveat}");
     }
+    // ANCHOR_END: diagnose
     println!("└──────────────────────────────────────────────────────────");
 
     // ── assertions: the diagnosis names the cause, actionably, from a node that never saw it seeded ─

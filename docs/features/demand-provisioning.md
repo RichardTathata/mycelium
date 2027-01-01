@@ -127,7 +127,7 @@ same way.
 ## Go deeper
 
 - **Guide:** [let the fleet provide what is missing](../develop/a-fleet-that-grows.md); [tutorial 1, your first stem fleet](../guide/tutorials/01-first-stem-fleet.md).
-- **Runbook:** [capability lifecycle § Watch — demand pulls the rest in](../operations/capability-lifecycle.md#5--watch--demand-pulls-the-rest-in)
+- **Runbook:** [capability lifecycle § Watch — demand pulls the rest in](../operate/capability-lifecycle.md#watch-it)
   and [artifacts](../operations/artifacts.md).
 - **Design:** [`design/artifact-library.md`](../design/artifact-library.md).
 - **Code:** [`mycelium-wasm-host/src/provisioner.rs`](../../mycelium-wasm-host/src/provisioner.rs).
