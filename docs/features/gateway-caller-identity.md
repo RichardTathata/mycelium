@@ -35,7 +35,7 @@ It is on by default in a build with `gateway`; it is signed in a build with `tls
 
 ## See it work
 
-In `two_doors` of the [example index](../../examples/README.md#the-capability-matrix), which is
+In [`two_doors`](../../examples/README.md#the-capability-matrix) of the [example index](../../examples/README.md#the-capability-matrix), which is
 [one kitchen, two doors](../examples/two-doors.md), the cook is told who asked, behind the gateway that passed the
 order on. [`auditor_questions`](../../examples/README.md#the-capability-matrix) asks "who actually did this?" as
 one of three questions. Every refusal is tested in

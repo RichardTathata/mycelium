@@ -37,7 +37,8 @@ two-domains job starts, sets the listening address.
 
 ## See it work
 
-`fridge_board`, which is [three fridges, one list](../examples/fridge-board.md): a change spreads, the later of two wins, and a node that was off
+[`fridge_board`](../../examples/README.md#the-capability-matrix), which is
+[three fridges, one list](../examples/fridge-board.md): a change spreads, the later of two wins, and a node that was off
 catches up. CI runs it. In the [example index](../../examples/README.md#the-capability-matrix), [`conway`](../../examples/README.md#the-capability-matrix) is a grid of nodes each reading its neighbours from its
 local replica, in a browser.
 
