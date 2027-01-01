@@ -665,6 +665,11 @@ Every Data (KV) and Signal frame carries a random nonce.  The seen-set records
 each nonce for `propagation_window_secs` and discards frames whose nonce was
 already seen.  This is the primary mechanism preventing message ringing.
 
+Under `[tls]` a write is recorded only once its signature is good, and by that
+signature, not by its nonce alone.  So a frame somebody else sends under the same
+nonce, a good one too, does not take its place, and a write refused before its key was trusted is taken
+when it comes by another path.
+
 **Capacity pressure.**  In a cluster of N nodes each emitting F signals/second,
 the seen-set fills at rate `N × F × propagation_window_secs` entries.  At
 100 nodes × 1 signal/s × 60 s = 6 000 entries — well within the 100 000 default.

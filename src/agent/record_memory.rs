@@ -34,6 +34,11 @@ impl<V: Copy> RecordMemory<V> {
         Pass { memory: self, node: node.clone(), before, now: RefCell::default(), learnt: Cell::new(false), whole: false }
     }
 
+    /// What is known of `node`'s record `digest`, without a pass.
+    pub(crate) fn known(&self, node: &NodeId, digest: &[u8; 32]) -> Option<V> {
+        self.0.pin().get(node)?.get(digest).copied()
+    }
+
     /// Forget every node not in `nodes`: no pass will visit it again.
     pub(crate) fn only(&self, nodes: &[NodeId]) {
         let nodes: HashSet<&NodeId> = nodes.iter().collect();

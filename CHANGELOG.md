@@ -424,6 +424,13 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **The decision trace says when a signal from another node was refused or shed** (#1250, `deprecations.md` §311). It held only refusals of a node's
   own signals. One record stands for each kind and scope a minute, with a count, and a member cannot fill the trace with them.
+- **The end of a key counts at a peer that has not the new key's certificate yet.** A node says under its new key that the old one has ended. A peer without
+  the certificate of the new key dropped that, and trusted the old key until its next state pull: 1 to 10 s in six runs at the default settings, and longer without SWIM. The record
+  proves itself, and is taken for that. [What `propagation` must cover](docs/operations/cert-rotation.md#what-propagation-must-cover) is written down, and after a
+  theft it should be short.
+- **A write counts as seen only once its signature is good, and by that signature.** A frame of somebody else's under the same number, a good one of its own too, made a receiver drop the write itself, and a write that came
+  before its key's certificate was dropped again when it came by another path. Both came back with the next state pull. **Source break:**
+  `NodeTls::set_record_hooks` takes a third argument.
 - **A node remembers each frame's nonce for a minute at the least.** The memory that drops a frame's second copy was stamped with a clock that stands still on a
   quiet node and judged by the wall clock, so a nonce could be forgotten at the next tick, and a late copy of a signal was taken again. A flood, a
   small `default_ttl` or a wall clock set forward could do the same. It has a monotonic clock now, and nothing goes within 60 s. What bounds it instead: past 4,194,304 nonces, or twice
