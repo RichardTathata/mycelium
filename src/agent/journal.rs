@@ -434,16 +434,22 @@ impl Journal {
         let file = std::fs::OpenOptions::new().create(anew.is_none()).append(true).open(&path)?;
         which.set(id_of(&file.metadata()?));
         let recovered = recover(&path)?;
-        fsync_parent(&path, trace.as_ref())?;
-        if recovered.valid_end < recovered.file_len {
-            // A torn tail. Nothing in it was ever acknowledged: an append is acknowledged only after
-            // its whole frame is fsynced, and the scan stops at the first frame the file does not
-            // complete. Removing it is what makes the next append land where every reader will find
+        let torn = recovered.valid_end < recovered.file_len;
+        if torn {
+            // Nothing in it was ever acknowledged: an append is acknowledged only after its whole group is fsynced, and the scan stops at the
+            // first frame that is not complete. Removing it is what makes the next append land where every reader will find
             // it; leaving it was F02 (an acknowledged record behind a torn frame that no reader
             // returned, then every folding consumer refusing to open).
             file.set_len(recovered.valid_end)?;
-            file.sync_all()?;
-            fsync_parent(&path, trace.as_ref())?;
+        }
+        // **At every open, and before the writer starts: what was just read may not be on the disk.** A process killed between a write and its
+        // sync leaves a whole group in the system's memory, where this open finds it good. Without this sync the next group would be written,
+        // synced and acknowledged behind it, and a power loss then could leave a hole in the older one with a later one behind: damage, by
+        // the rule that a later group begins only once the one before it is synced, though nobody was ever answered on it.
+        file.sync_all()?;
+        note(trace.as_ref(), "file.sync", &path);
+        fsync_parent(&path, trace.as_ref())?;
+        if torn {
             tracing::warn!(
                 journal = %path.display(),
                 at = recovered.valid_end,
@@ -1319,10 +1325,6 @@ fn next_head(f: &mut (impl std::io::Read + std::io::Seek), path: &Path, seq: u64
 /// this, to the next one.
 const SECTOR: u64 = 512;
 
-/// How far behind a frame that is not good the search for a later group goes ([`torn_tail_or_damage`]): well past the end of any group. If the
-/// file goes on beyond it, there is no answer, and that is damage.
-const SEARCH: u64 = 16 * 1024 * 1024;
-
 /// **What a frame that is not good means**, for the open and for a reader alike: `Ok` where it was never acknowledged, `Err` for damage. The frame begins
 /// at `offset`, and `end` is where it ends, or its header where that is not good.
 ///
@@ -1336,7 +1338,7 @@ const SEARCH: u64 = 16 * 1024 * 1024;
 /// disappear, which would have acknowledged records cut away.
 ///
 /// **The price:** an acknowledged record of the last group, or the one last record, whose end the disk turned into zeros later looks the same, and is
-/// cut. So each cut is told, with its place and length, in the log and in the audit.
+/// cut. So is one with a changed byte that holds a whole sector of zeros of its own. So each cut is told, with its place and length, in the log and in the audit.
 fn torn_tail_or_damage(f: &mut (impl std::io::Read + std::io::Seek), path: &Path, seq: u64, offset: u64, end: u64) -> std::io::Result<()> {
     if hole(f, offset, end)? && !a_later_group_follows(f, offset)? {
         return Ok(());
@@ -1382,28 +1384,36 @@ fn hole(f: &mut (impl std::io::Read + std::io::Seek), offset: u64, end: u64) -> 
     Ok(false)
 }
 
-/// Whether a good frame behind `offset` belongs to a group that began behind it. `true` too where the file goes on past [`SEARCH`] without
-/// one: then nothing is known, and nothing is cut.
+/// Whether a good frame behind `offset` belongs to a group that began behind it. It is looked for to the end of the file, a piece at a time: a hole
+/// can be as long as the largest record.
 fn a_later_group_follows(f: &mut (impl std::io::Read + std::io::Seek), offset: u64) -> std::io::Result<bool> {
     use std::io::Read as _;
-    f.seek(std::io::SeekFrom::Start(offset + 1))?;
-    let mut behind = Vec::new();
-    std::io::Read::take(&mut *f, SEARCH).read_to_end(&mut behind)?;
-    if behind.len() as u64 == SEARCH {
-        return Ok(true);
-    }
-    let mut from = 0;
-    while let Some(found) = behind[from..].windows(MARKER.len()).position(|w| w == MARKER) {
-        let at = from + found;
-        if let Some(header) = behind[at..].first_chunk::<HEADER>()
-            && let Some(head) = Head::read(header, offset + 1 + at as u64)
-            && offset + 1 + at as u64 - u64::from(head.before) > offset
-        {
-            return Ok(true);
+    const PIECE: u64 = 1024 * 1024;
+    // What is read and not yet searched, from byte `at` of the file.
+    let (mut at, mut piece) = (offset + 1, Vec::new());
+    loop {
+        f.seek(std::io::SeekFrom::Start(at + piece.len() as u64))?;
+        let read = std::io::Read::take(&mut *f, PIECE).read_to_end(&mut piece)?;
+        let mut from = 0;
+        while let Some(found) = piece[from..].windows(MARKER.len()).position(|w| w == MARKER) {
+            let here = from + found;
+            let frame = at + here as u64;
+            if let Some(header) = piece[here..].first_chunk::<HEADER>()
+                && let Some(head) = Head::read(header, frame)
+                && frame - u64::from(head.before) > offset
+            {
+                return Ok(true);
+            }
+            from = here + 1;
         }
-        from = at + 1;
+        if read == 0 {
+            return Ok(false);
+        }
+        // A header can lie across two pieces.
+        let searched = piece.len().saturating_sub(HEADER - 1);
+        piece.drain(..searched);
+        at += searched as u64;
     }
-    Ok(false)
 }
 
 fn damaged(path: &Path, seq: u64, offset: u64) -> std::io::Error {

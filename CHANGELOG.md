@@ -262,9 +262,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   its name is still the one it writes. Where the file was moved away or replaced while the node ran, the append is refused as after a
   failed write, and so is every later one until a restart; the audit head journal goes on by itself once its own file is back. Before, a grant's use
   was recorded in the moved file, and no start knew of it. ***Check:*** nothing that rotates logs may move the files under
-  `<base_path>/<node>/` or the evidence journal while the node runs.
+  `<base_path>/<node>/` or the evidence journal while the node runs, nor shorten them in place (`copytruncate`), which no node notices.
 - **What a start cuts off the end of a journal is in the audit log**: a record with the target `journal/cut/{journal}`, the place and the length,
-  once for each cut. A part of the last write that never reached the disk is cut like a torn end; any other damage refuses the start.
+  once for each cut. A part of the last write that never reached the disk is cut like a torn end; any other damage refuses the start. Two things pass for such a part: acknowledged records at the very end that the disk turned into
+  zeros later, and a changed bit in a last group whose record holds 512 zeros of its own.
 - **A node's journals sync together what waits together** (2026-12-27): the evidence, grant-use, grant-decision, identity and rights
   journals, each its own. An append that finds others waiting shares their sync; one that is alone costs what it did. An
   acknowledgement means what it meant. One failed write or sync now fails every append of its group, at most 256, where it failed one

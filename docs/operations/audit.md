@@ -146,10 +146,16 @@ count, since clocks differ. So **the last ten minutes before a theft, or as long
 **The link record.** At a rotation, and at a start whose newest record is under another key, the node seals a record of its own, target
 `audit/key`, principal `mycelium`: it names the record below it, and puts the history under the new key. It is one record more a rotation.
 
-A start that cuts an unfinished write off the end of one of the node's journals says so in a record with the target
+A start that cuts an unfinished write off the end of the evidence journal, of a journal of grant uses, of grant answers or of the node's and clients' keys, or of the audit's
+own two, says so in a record with the target
 `journal/cut/{journal}`, principal `mycelium` and outcome `Error`: how many records were kept, from which byte it cut, and how many bytes. After a
 crash that is expected, and nothing acknowledged was in it. Without a crash the disk has lost records: look at it
-([the case](what-is-proven.md#journal-last-group-zeroed)).
+([the case](what-is-proven.md#journal-last-group-zeroed)). The journals of mandate epochs, rights, effects and knowledge have only the line in the log
+(`journal: cut away a torn tail`), and so has a start that died before it sealed the record.
+
+**Never rotate a journal under a running node.** A file moved away is noticed at the next append, which is refused. One that is copied and
+shortened in place, as `logrotate` does with `copytruncate`, is **not** noticed, and its records are gone at the next start. Read the evidence journal with
+its reader, and move files only while the node is stopped.
 
 **What a start takes on.** A node goes on from its own log, and not from whatever stands in the store under its name: a record under an older key is its own only
 where something under the current key is linked on top of it, or up to the last record it wrote down that it sealed. It writes that down at every look, at a

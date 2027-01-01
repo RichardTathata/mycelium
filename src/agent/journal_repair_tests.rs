@@ -236,7 +236,7 @@ async fn a_journal_started_anew_holds_what_it_is_given_and_nothing_of_the_old_fi
     let j = anew(&[b"one"], Hooks { trace: Some(tx), ..Hooks::default() }).unwrap();
     // The directories above it are synced too, as at every open.
     let steps: Vec<_> = rx.try_iter().map(|(op, _)| op).filter(|op| *op != "dir.sync").collect();
-    assert_eq!(steps, ["compact.sync", "anew.rename", "parent.sync"], "synced, renamed, and the name synced, before the first append");
+    assert_eq!(steps, ["compact.sync", "anew.rename", "file.sync", "parent.sync"], "synced, renamed, and the name synced, before the first append");
     assert_eq!(j.append(b"four".to_vec()).await.unwrap().seq, 1);
     drop(j);
     assert_eq!(read_journal(&path).unwrap(), [b"one".to_vec(), b"four".to_vec()], "`two` read back and is gone all the same");
@@ -477,7 +477,7 @@ async fn a_journal_in_new_directories_syncs_each_one_it_created() {
     let trace = steps(&rx);
     let dirs = trace.iter().filter(|o| **o == "dir.sync").count();
     assert!(dirs >= 3, "the temp dir, `a` and `b` at least: {trace:?}");
-    assert_eq!(&trace[dirs..], ["parent.sync", "append.sync"], "every directory first: {trace:?}");
+    assert_eq!(&trace[dirs..], ["file.sync", "parent.sync", "append.sync"], "every directory first: {trace:?}");
     let _ = std::fs::remove_dir_all(&d);
 }
 
@@ -513,7 +513,7 @@ async fn reopening_a_journal_syncs_its_directory_and_creates_none() {
     let _j = Journal::open_traced(&path, "test/journal", tx).expect("reopen");
     let trace = steps(&rx);
     assert_eq!(trace.last(), Some(&"parent.sync"), "{trace:?}");
-    assert!(trace[..trace.len() - 1].iter().all(|o| *o == "dir.sync") && trace.len() > 1, "{trace:?}");
+    assert!(trace[..trace.len() - 2].iter().all(|o| *o == "dir.sync") && trace.len() > 2 && trace[trace.len() - 2] == "file.sync", "{trace:?}");
     let _ = std::fs::remove_dir_all(&d);
 }
 
@@ -1223,10 +1223,10 @@ async fn what_a_crash_leaves_of_one_last_record_is_cut() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
-/// **After the cut the journal goes on where the last acknowledged record ends**, and nothing past the bound of the search is cut: zeros for longer
-/// than any group is are no write that a crash stopped.
+/// **After the cut the journal goes on where the last acknowledged record ends**, however long the hole is; and a later group is found
+/// however far behind it stands, and a header that lies across two pieces of the search.
 #[tokio::test]
-async fn a_journal_goes_on_behind_a_cut_and_the_search_is_bounded() {
+async fn a_journal_goes_on_behind_a_cut_however_long_the_hole() {
     let d = dir("cut");
     std::fs::create_dir_all(&d).unwrap();
     let path = d.join("a.journal");
@@ -1240,8 +1240,14 @@ async fn a_journal_goes_on_behind_a_cut_and_the_search_is_bounded() {
     drop(j);
     assert_eq!(read_journal(&path).unwrap().last().unwrap(), b"next");
     let good = frame(b"one").unwrap();
-    for (zeros, opens) in [(SEARCH as usize - 1, true), (SEARCH as usize + 1, false)] {
-        assert_eq!(opened(&path, &[&good[..], &vec![0; zeros]].concat()).is_ok(), opens, "{zeros} zeros");
+    const MIB: usize = 1024 * 1024;
+    for zeros in [17 * MIB, MIB - 10, 2 * MIB + 3] {
+        let holed = [&good[..], &vec![0; zeros]].concat();
+        assert_eq!(opened(&path, &holed), Ok(1), "{zeros} zeros");
+        assert!(opened(&path, &[&holed[..], &good].concat()).is_err(), "{zeros} zeros, and a later group");
+        // The rest of the same group: behind a record that never arrived, its own frames.
+        let same = frame_in_group(b"two", zeros as u32).unwrap();
+        assert_eq!(opened(&path, &[&holed[..], &same].concat()), Ok(1), "{zeros} zeros, and the rest of the group");
     }
     let _ = std::fs::remove_dir_all(&d);
 }
@@ -1279,4 +1285,22 @@ async fn what_a_start_cut_off_a_journal_is_told_in_the_audit_once() {
     assert_eq!(first.iter().map(|(j, _)| j.as_str()).collect::<Vec<_>>(), ["ae/journal", "grant/uses"]);
     assert!(first.iter().all(|(_, d)| d.contains(r#""bytes_cut":700"#) && d.contains(r#""records_kept":1"#)), "{first:?}");
     assert_eq!(told[1].len(), 2, "not again at the next start");
+}
+
+/// **An open syncs the file it takes over before anything is written behind it**: a process killed between its write and its sync leaves a group
+/// that only the system's memory has. Shown by the order of the steps, since no power is lost here. Seen failing first: no sync.
+#[tokio::test]
+async fn an_open_syncs_what_it_takes_over_before_the_first_append() {
+    let d = dir("open-sync");
+    std::fs::create_dir_all(&d).unwrap();
+    let path = d.join("a.journal");
+    for left in [group_of(&[b"written".to_vec(), b"never answered".to_vec()]), [frame(b"good").unwrap(), vec![0; 600]].concat()] {
+        std::fs::write(&path, &left).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let j = Journal::open_traced(&path, "test/journal", tx).unwrap();
+        j.append(b"next".to_vec()).await.unwrap();
+        let steps: Vec<_> = rx.try_iter().map(|(op, _)| op).filter(|op| *op != "dir.sync").collect();
+        assert_eq!(steps, ["file.sync", "parent.sync", "append.sync"]);
+    }
+    let _ = std::fs::remove_dir_all(&d);
 }
