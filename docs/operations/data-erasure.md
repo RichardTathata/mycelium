@@ -1,6 +1,6 @@
 # Data erasure (GDPR right-to-erasure)
 
-↑ [operations](README.md)
+↑ [operations](../operate/README.md)
 
 Mycelium cannot *physically* delete a data subject's bytes from every node, WAL, snapshot, and
 backup within a request SLA — a gossip+WAL mesh has tombstone windows, anti-entropy resurrection,

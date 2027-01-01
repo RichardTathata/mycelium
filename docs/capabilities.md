@@ -27,7 +27,7 @@ protection against a hostile participant. The [guarantees and rule-catalogue rec
 
 [Prospect: scope a pilot](operations/customer-pilot.md) ·
 [Developer: build an integration](guide/building-on-mycelium.md) ·
-[User/operator: run the fleet](operations/README.md) ·
+[User/operator: run the fleet](operate/README.md) ·
 [Researcher: reproduce and challenge](publications/research-guide.md)
 
 Maintainers: update this map when a capability changes. Keep API facts in the linked guide/code,

@@ -20,7 +20,7 @@ flowchart LR
 ## What it is
 
 Two fleets can use each other's services without becoming one. One side opens an **edge** and says which partner may call what. The
-other side has a **client** for that partner. No node joins the other fleet, no data is copied, and neither side votes with the other.
+other side has a **client** for that partner. Both are parts of your own nodes. No node joins the other fleet, no data is copied, and neither side votes with the other.
 
 If the partner has a bad day, calls to it fail. Your own fleet does not get slower, larger or differently governed.
 
@@ -113,6 +113,9 @@ programs `/gateway/federation/call`, and the SDKs `agent.federation()`. Three th
 | `DeliveryUnknown` | no answer came | **it may have run.** Ask the partner before you repeat it |
 | `OutcomeUnknown` | an answer came, but the partner does not know either | the same |
 
+A program that uses an SDK sees two fields, `sent` and `delivery`, and a separate error for `unknown`. When `sent` is `false`, nothing
+left your side. A wrong TLS pin is such a case: as long as only one gateway was tried, the partner received nothing.
+
 The two refusals that are most often confused: `BadSignature` says that the key does not fit, and `NotPermitted` that the service was
 not granted.
 
@@ -121,18 +124,20 @@ not granted.
 The order matters. Doing step 3 before step 2 stops the link.
 
 1. The side that changes makes the new key and sends the public half. It still signs with the old one.
-2. The partner takes the new key beside the old one, and restarts its gateways.
-3. When **every** partner has said that it is done, the first side changes over.
-4. The partners remove the old key.
+2. The partner takes the new key beside the old one, and restarts its gateways. For a signing key it also sets a **deadline**, after
+   which the old one no longer counts. Put it well after step 3.
+3. When **every** partner has said that it is done, the first side changes over, one gateway at a time.
+4. The partners remove the old key. A TLS pin has no deadline, so until this is done the old key still opens a connection.
 
-It is the same for [signing keys](../features/federation.md#rotation-signing-keys) and for
+The details are there for [signing keys](../features/federation.md#rotation-signing-keys) and for
 [TLS pins](../features/federation.md#rotating-a-tls-key-without-a-flag-day). For a key that was stolen, skip the time with both: every
 partner replaces it at once.
 
 ### End it
 
 Revoke the partner in **three** places: in the list of partners, at the edge, and at the client. Each stops something else
-([revocation](../features/federation.md#revocation)).
+([revocation](../features/federation.md#revocation)). This works in memory. **Also take the partner out of your program or its
+configuration,** or it is back after the next restart.
 
 ### Upgrade it
 

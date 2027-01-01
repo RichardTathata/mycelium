@@ -165,7 +165,7 @@
 "docs/guide/22-stability-and-control.md" = { state = "refreshed", fate = "replaced", into = ["docs/operate/stability-and-control.md"] }
 "docs/guide/23-knowledge.md" = { state = "refreshed", fate = "merged", into = ["docs/develop/meaning-and-knowledge.md"] }
 "docs/guide/24-commitments.md" = { state = "old", fate = "merged", into = ["docs/develop/coordinating-work.md"] }
-"docs/guide/README.md" = { state = "old", fate = "merged", into = ["docs/develop/README.md", "docs/journey/README.md"] }
+"docs/guide/README.md" = { state = "refreshed", fate = "merged", into = ["docs/develop/README.md", "docs/journey/README.md"] }
 "docs/guide/agentic-control-plane.md" = { state = "refreshed", fate = "merged", into = ["docs/develop/one-picture.md"] }
 "docs/guide/building-on-mycelium.md" = { state = "old", fate = "kept" }
 "docs/guide/cookbook.md" = { state = "refreshed", fate = "merged", into = ["docs/develop/building-on-it.md"] }
@@ -179,7 +179,7 @@
 "docs/guide/tutorials/05-replay-a-decision.md" = { state = "old", fate = "merged", into = ["docs/audit/replaying-a-decision.md"] }
 "docs/guide/tutorials/06-declared-versus-observed.md" = { state = "old", fate = "merged", into = ["docs/audit/declared-versus-observed.md"] }
 "docs/guide/tutorials/07-the-first-hour.md" = { state = "refreshed", fate = "replaced", into = ["docs/develop/first-hour.md"] }
-"docs/guide/tutorials/README.md" = { state = "old", fate = "merged", into = ["docs/journey/README.md"] }
+"docs/guide/tutorials/README.md" = { state = "refreshed", fate = "merged", into = ["docs/develop/README.md"] }
 "docs/index.md" = { state = "refreshed", fate = "new" }
 "docs/journey/README.md" = { state = "refreshed", fate = "new" }
 "docs/operate/README.md" = { state = "refreshed", fate = "new" }
@@ -191,10 +191,11 @@
 "docs/operate/get-and-start-a-node.md" = { state = "refreshed", fate = "new" }
 "docs/operate/how-a-fleet-runs.md" = { state = "refreshed", fate = "new" }
 "docs/operate/membership-and-topology.md" = { state = "refreshed", fate = "new" }
+"docs/operate/persistence-and-recovery.md" = { state = "refreshed", fate = "new" }
 "docs/operate/stability-and-control.md" = { state = "refreshed", fate = "new" }
 "docs/operate/tuning-and-scaling.md" = { state = "refreshed", fate = "new" }
 "docs/operate/watching-the-fleet.md" = { state = "refreshed", fate = "new" }
-"docs/operations/README.md" = { state = "old", fate = "merged", into = ["docs/operate/README.md"] }
+"docs/operations/README.md" = { state = "refreshed", fate = "merged", into = ["docs/operate/README.md"] }
 "docs/operations/admission-control.md" = { state = "refreshed", fate = "merged", into = ["docs/operate/stability-and-control.md"] }
 "docs/operations/artifacts.md" = { state = "old", fate = "split", into = ["docs/secure/installing-code-safely.md", "docs/operate/capability-lifecycle.md"] }
 "docs/operations/audit.md" = { state = "old", fate = "split", into = ["docs/audit/the-audit-trail.md", "docs/audit/export-retention-erasure.md", "docs/audit/decisions-and-evidence.md", "docs/audit/endings-on-the-record.md"] }
@@ -297,7 +298,6 @@
 "docs/audit/what-an-ack-proves.md" = "the rungs of a receipt, for an auditor"
 "docs/develop/coordinating-work.md" = "queues, boards, offers, and which to use"
 "docs/develop/what-an-answer-means.md" = "receipts, and what an answer proves"
-"docs/operate/persistence-and-recovery.md" = "disk, backup, restore"
 "docs/operate/upgrading.md" = "from one release to the next"
 "docs/secure/confinement-and-egress.md" = "what work can reach"
 "docs/secure/enforcing-where-work-runs.md" = "the check at the provider"

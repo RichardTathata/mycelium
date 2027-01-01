@@ -1,6 +1,6 @@
 # First Customer Pilot — readiness & de-risking checklist
 
-↑ [Operations](README.md) · pairs with [before go-live](../operate/before-go-live.md)
+↑ [Operations](../operate/README.md) · pairs with [before go-live](../operate/before-go-live.md)
 
 > **A fleet that grows the capabilities it lacks, under rules it can show it kept.**
 >

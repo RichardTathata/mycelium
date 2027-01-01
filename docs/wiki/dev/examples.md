@@ -35,7 +35,7 @@ first run's lesson: a CI ✓ in the example index says the example ran, not that
 examples (`knowledge_layer`, `federated_domains`) assert nothing — and a scope named on a page holds only in a `compliance` build, which the published stem is not.
 
 
-**Teaching the current surfaces.** [The developer tutorial sequence](../../guide/tutorials/README.md)
+**Teaching the current surfaces.** [The developer tutorial sequence](../../develop/README.md#lessons-in-order)
 connects stem differentiation, declarations, acceptance, authority, replay and observation.
 `mycelium-wasm-host/examples/first_stem_fleet.rs` is the model-free starting point;
 `examples/compare_stem_observations.rs` validates its exported declaration and joins

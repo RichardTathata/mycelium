@@ -85,7 +85,8 @@ A program can also hand its node [a unit file](../features/declare.md#declaring-
 ### Know what a broken connection costs
 
 Streams (`on_signal`, `rpc_serve`, `mailbox`, `subscribe_log`) end when the connection ends. The SDK does not open them again, since
-the node cannot say what you missed. Open them in a loop:
+the node cannot say what you missed. Open them in a loop. A log read as a group needs the loop in any case: the stream also ends, without an
+error, when your turn in the group is over.
 
 | Stream | After the break |
 |---|---|
@@ -93,15 +94,17 @@ the node cannot say what you missed. Open them in a loop:
 | serving calls | callers got `Timeout` |
 | mailbox | events that still waited come now; one that was already on its way may be lost |
 | log | begin at the highest stamp you handled; you see its entries again. Read the gap with `scan_log` |
-| log, as a group | you go on where the group is |
+| log, as a group | you go on where the group is. **An entry that was on its way is not sent again** |
 
 ### Keep the memory of a LangGraph agent in the fleet
 
-[`langgraph-checkpoint-mycelium`](../../langgraph-checkpoint-mycelium/README.md) is a checkpointer for LangGraph. The list of
+[`langgraph-checkpoint-mycelium`](../../langgraph-checkpoint-mycelium/README.md) is a checkpointer for LangGraph: the part that saves the state
+of an agent after each step, so that it can go on later. The list of
 checkpoints goes into the shared state, and the contents into a store that the nodes read from each other. So another node can take
 up the thread. It needs a node with `mycelium-reason` mounted, which is a program of your own.
 
-**A checkpoint that was saved is on one node.** The answer does not say that it is on a disk or on a second node. Before you rely on
+**A checkpoint that was saved is on one node.** `saver.last_receipt` says whether it is on that node's disk, and
+`require_on_disk=True` raises `WriteNotOnDisk` if it is not. Neither speaks of a second node. Before you rely on
 another node to go on, read the checkpoint there. Reading too early raises `IncompleteCheckpoint`; try again while `e.retriable` is
 true. [The examples](../../examples/langgraph/README.md) go from one call to an agent that goes on after its node has been killed.
 
@@ -120,6 +123,8 @@ What an adapter carries of a caller's identity and mandates, and what not, is in
 
 ## Limitations
 
+- **Limitation:** the checkpoints are not signed. Any member of the fleet can replace the saved state of an agent, and so steer what it
+  does next ([the checkpointer](../../langgraph-checkpoint-mycelium/README.md)).
 - **Limitation:** the SDKs cannot write to the parts of the state that the library uses for itself. They raise `ProtectedKeyError`,
   and the message names the right call
   ([what the routes answer](../features/http-gateway.md#what-the-routes-answer-and-what-they-do-not)).

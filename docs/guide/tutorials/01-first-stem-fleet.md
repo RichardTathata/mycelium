@@ -1,6 +1,6 @@
 # 1 · Your first stem fleet
 
-↑ [Tutorials](README.md) · Next: [Code to declarations](../../operate/declaring-a-fleet.md)
+↑ [Lessons](../../develop/README.md#lessons-in-order) · Next: [Code to declarations](../../operate/declaring-a-fleet.md)
 
 ## Objective
 

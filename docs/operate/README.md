@@ -1,5 +1,9 @@
 # Run a fleet
 
+**A fleet that grows the capabilities it lacks, under rules it can show it kept.**
+
+Mycelium is an embedded library for agent fleets with no coordinator. Generic nodes install signed capabilities when demand goes unmet and re-heal what they declared when a provider dies. Where you configure an enforcement point, it checks authority before work runs and records what it decided; a recorded run replays.
+
 There is no server to look after. You run your own nodes, and each node can tell you what it sees, what it enforces
 and what it is missing.
 
@@ -10,6 +14,15 @@ flowchart TB
   A["check: doctor"] --> B["bring up"] --> C["watch"]
   C --> D["find out why"] --> E["change"] --> C
 ```
+
+## Operator journey
+
+1. [Get a node and start it](get-and-start-a-node.md), on your own machines or [in the cloud](../operations/deployment.md).
+2. Go through [the checklist before go-live](before-go-live.md).
+3. [Watch the fleet](watching-the-fleet.md), and learn what is normal before you change anything.
+4. [Find out why](diagnosing.md) something is wrong, and [get the state back](persistence-and-recovery.md).
+5. Compare what you see with [what is proven](../operations/what-is-proven.md). For a customer's project, hand over with
+   [the engagement kit](../operations/engagement-kit.md).
 
 ## Where to go
 
@@ -24,10 +37,25 @@ flowchart TB
 | Find out why something is missing | [Diagnosing](diagnosing.md) | [Ask any node what is wrong](../examples/diagnostics.md) |
 | Write down what should exist, and check it | [Declaring a fleet](declaring-a-fleet.md) | [The units of the examples](../../examples/units/README.md) |
 | Bring in a new version, and take out an old one | [Capability lifecycle](capability-lifecycle.md) | [Food-Rescue Co-op, `provisioning`](../../examples/coop/README.md) |
-| Back up and restore | [Backup and restore](../operations/deployment.md#backup--restore) | |
+| Keep state on disk, back it up, restore it | [Persistence and recovery](persistence-and-recovery.md) | [`receipt_ladder`](../../examples/receipt_ladder.rs) |
 | Run a link to another organisation | [Federation in operation](federation-in-operation.md) | [`two-domains`](../../templates/two-domains/README.md) |
 | Tune and scale | [Tuning and scaling](tuning-and-scaling.md) | [Food-Rescue Co-op, `elastic_intent`](../../examples/coop/README.md) |
 | Keep it from overreacting | [Stability and control](stability-and-control.md) | [`control_envelope_viz`](../../examples/control_envelope_viz.rs) |
 | Upgrade | [Releases](../releases.md) | |
 
-All runbooks are on [the operations page](../operations/README.md).
+## Look something up
+
+| About | Page |
+|---|---|
+| Every number a node gives, and the alerts | [Metrics](../operations/metrics.md) |
+| Every setting, who reads it, and whether it needs a restart | [Configuration](../reference/configuration.md) |
+| What a node protects | [Ask the node](before-go-live.md#ask-the-node), [every guarantee](../reference/guarantee-catalogue.md), [every rule](../reference/rule-catalogue.md) |
+| Signed components: publish, fetch, install | [Artifacts](../operations/artifacts.md) |
+| Queues, boards, wikis and the other companions | [Companions](../operations/companions.md) |
+| Certificates | [Identity and rotation](../operations/cert-rotation.md) |
+| Tokens, rights, single sign-on | [Roles and rights](../operations/rbac.md), [single sign-on](../operations/sso.md), [HTTPS at the gateway](../operations/gateway-tls.md) |
+| Agents you do not trust | [A confined fleet](../operations/confined-fleet.md) |
+| Encryption on disk, and where nodes may call | [Crown jewels](../operations/crown-jewel.md) |
+| The signed record, and deleting personal data | [Audit](../operations/audit.md), [erasure](../operations/data-erasure.md) |
+| What you do, and what the library does | [Who is responsible for what](../operations/shared-responsibility-matrix.md) |
+| A first project with a customer | [Scope a pilot](../operations/customer-pilot.md), [the pilot kit](../operations/pilot-kit/README.md) |

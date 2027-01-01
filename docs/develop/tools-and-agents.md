@@ -110,7 +110,8 @@ let router = InferenceRouter::new(
 ```
 
 `router.call(&query, question, …)`, with `ModelQuery::new("fable-mini")` as the query, leaves out nodes that are gone or overloaded, prefers the least busy, and goes to the next one
-on a failure. Programs that speak the OpenAI protocol use the same router by changing their base address to
+on a failure. A node that did not answer in time may still have done the work, so a question can be answered, and paid for, twice. The
+router waits eight seconds before it moves on (`failover_timeout`); `call_timeout` is for the last try. Programs that speak the OpenAI protocol use the same router by changing their base address to
 `http://<node>/gateway/reason/v1` ([the router](../features/reason-router.md)). The `mycelium` program does not contain it; a node
 of your own mounts it.
 

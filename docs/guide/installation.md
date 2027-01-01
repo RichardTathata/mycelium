@@ -99,6 +99,6 @@ features, evaluator and configuration. A stem can place, activate and serve decl
 its activation command runs with the host's privileges. Offline unit checks do not turn declarations
 into a sandbox or automatically install runtime mandate enforcement.
 
-Continue to the [capability map](../capabilities.md), [developer guide](README.md), and
+Continue to the [capability map](../capabilities.md), [Developer pages](../develop/README.md), and
 [readiness checklist](../operate/before-go-live.md). For measured coverage and remaining
 limits use [what is proven](../operations/what-is-proven.md).

@@ -201,6 +201,6 @@ real acceptance) and the operator's side is `operations/artifacts.md` § Trust &
 
 ---
 
-**Next:** back to the [guide index](README.md), or [09 · Security](09-security.md) for the mTLS /
+**Next:** back to the [Developer pages](../develop/README.md), or [09 · Security](09-security.md) for the mTLS /
 Ed25519 / RBAC / audit primitives this composes. The full strategy and the code-verified strength-tier
 bindings are in [`docs/plans/mycelium-guardrails.md`](../plans/mycelium-guardrails.md).

@@ -1,6 +1,6 @@
 # Gateway TLS
 
-↑ [operations](README.md)
+↑ [operations](../operate/README.md)
 
 The embedded HTTP gateway (`http_port`) serves the REST/SSE/WS surface — capability advertise,
 KV, signals, RPC, governance, audit query. **By default it is plaintext HTTP.** Bearer tokens and

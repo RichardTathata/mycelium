@@ -1,6 +1,6 @@
 # Metrics reference
 
-↑ [Operations](README.md)
+↑ [Operations](../operate/README.md)
 
 The canonical, complete list of every Prometheus metric a Mycelium node emits.
 [watching the fleet](../operate/watching-the-fleet.md) covers *how* to scrape; this is *what* the
@@ -628,3 +628,7 @@ In `/stats`:
 - `schema_mismatch` — see [diagnosing](../operate/diagnosing.md#schema-mismatch).
 - `inbound_signal_silent_rounds` — health ticks in a row with no signal frame from a peer. Any signal frame resets it, so a
   pinned RPC pair (`connect_peer`) can hide that signals for groups and for the fleet miss this node.
+- `federation_wrong_destination_refused`, `federation_replays_refused`, `federation_replays_undecidable`,
+  `federation_credentials_already_answered` — calls of partners that this node's edge refused, and why; always 0 without an edge.
+  `federation_catalogues_refused` — lists of partners that this node's clients did not accept
+  ([what each means](../operate/federation-in-operation.md#watch-the-link)).
