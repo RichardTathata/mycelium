@@ -136,6 +136,8 @@ pub enum Action {
     /// A node whose log refuses leaves the role to another. Whom it sees that could take it, a view does not keep for each role; to
     /// leave is safe at any time, so it may.
     Lean(u8),
+    /// With `wakes`: a node that serves looks after a long time. It fills, in the same life: passes that have ended count on.
+    Woke(u8),
     /// A primary whose log refuses steps down for a mirror that is gone since, or whose advertisement was of an earlier
     /// moment.
     LateStep(u8),
@@ -193,6 +195,7 @@ pub fn outside(a: &Action) -> bool {
             | Action::Land(..)
             | Action::Rash(_)
             | Action::Lean(_)
+            | Action::Woke(_)
             | Action::LateStep(_)
             | Action::Wait(_)
             | Action::Sick(_)
@@ -302,6 +305,8 @@ pub struct StoreModel {
     pub walk: bool,
     /// A caller's write may land after the doors were shut.
     pub lands: bool,
+    /// A node that serves may have slept: it asks its mirrors before it goes on.
+    pub wakes: bool,
 }
 pub const COVER: [&str; 22] = [
     "a late value raises a node",
@@ -667,6 +672,9 @@ impl Model for StoreModel {
                     }
                 }
                 Serve => {
+                    if self.wakes {
+                        out.push(Action::Woke(i));
+                    }
                     for k in ks.clone() {
                         let x = n.x[k as usize];
                         if self.puts && k > 0 && n.x[k as usize] == 0 && !n.sick {
@@ -1018,6 +1026,7 @@ impl Model for StoreModel {
                 n.walk = Walk::default();
                 s.n[i as usize].view[j as usize] = Self::looks(s, i, j); // the answer is newer than the view, and is used once
             }
+            Action::Woke(i) => s.n[i as usize].role = Fill,
             Action::Lean(i) => {
                 let n = &mut s.n[i as usize];
                 n.role = Follow;
@@ -1338,6 +1347,7 @@ pub fn build(args: &[String]) -> StoreModel {
         puts: on("puts", 0),
         walk: on("walk", 1),
         lands: on("lands", 0),
+        wakes: on("wakes", 0),
     }
 }
 

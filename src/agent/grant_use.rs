@@ -196,6 +196,8 @@ pub(crate) struct OwnUse {
 enum Entry {
     Used { key: String, #[serde(rename = "use")] use_id: String, at_ms: u64, until_ms: u64 },
     Released { key: String, #[serde(rename = "use")] use_id: String, at_ms: u64 },
+    /// A deletion was seen at each of these grants' revocation keys (#1167).
+    Ended { keys: Vec<String>, until_ms: u64 },
 }
 
 /// Why a read at a marker key found the grant used, or odd. Each is a counter on `GET /stats` (`grant_use`) and a
@@ -238,6 +240,9 @@ impl Odd {
     }
 }
 
+/// How many endings are remembered at once: any member can delete at a key.
+const ENDED_AT_MOST: usize = 65_536;
+
 /// This node's record of the grant uses its doors made: the journal, and its fold in memory.
 #[derive(Default)]
 pub(crate) struct GrantUseLedger {
@@ -248,6 +253,11 @@ pub(crate) struct GrantUseLedger {
     /// The map's size after its last prune, doubled: the next size at which it is pruned.
     prune_at: AtomicU64,
     odd: [AtomicU64; 7],
+    /// The revocation keys at which this node saw a deletion, each with the end of what it says ([`remember_ended`](Self::remember_ended)).
+    /// Lock-free, no lock row. Its one writer is the task that remembers.
+    ended: papaya::HashMap<String, u64>,
+    /// Endings that found no room.
+    pub(crate) ended_refused: AtomicU64,
     /// Journal entries that did not decode at open; skipped.
     pub(crate) undecoded: AtomicU64,
     /// Test seam: run once between a use's journal append and its marker write — where another member's write to
@@ -279,6 +289,12 @@ impl GrantUseLedger {
                             u.released = true;
                         }
                     }
+                    Some(Entry::Ended { keys, until_ms }) => {
+                        if until_ms > now_ms {
+                            let ended = self.ended.pin();
+                            keys.into_iter().for_each(|k| { ended.insert(k, until_ms); });
+                        }
+                    }
                     None => {
                         self.undecoded.fetch_add(1, Ordering::Relaxed);
                         tracing::warn!(journal = %path.display(), "grant-use journal: an entry did not decode; skipped");
@@ -289,6 +305,12 @@ impl GrantUseLedger {
         }
         self.journal.store(Some(Journal::open(path, STREAM)?));
         Ok(())
+    }
+
+    /// The journal, while it is open.
+    #[cfg(feature = "compliance")]
+    pub(crate) fn journal(&self) -> Option<Arc<Journal>> {
+        self.journal.load_full()
     }
 
     /// Release the journal (shutdown, or a refused start): its ownership lock goes with the last handle — returned, so
@@ -321,6 +343,37 @@ impl GrantUseLedger {
         }
         uses.insert(key.to_string(), OwnUse { use_id: use_id.to_string(), released: false, at_ms, until_ms });
         Ok(())
+    }
+
+    /// **Remember that the grants whose revocation keys are `keys` have ended** (#1167): a deletion was seen at each, which the store drops
+    /// after a while. Until `until_ms`, by when any of them has ended by itself. In memory at once, then in the journal, as one entry.
+    ///
+    /// At most [`ENDED_AT_MOST`] at a time, those past their end making room first; what finds none is counted (`ended_refused`), and for it
+    /// the store's own entry is all there is.
+    pub(crate) async fn remember_ended(&self, mut keys: Vec<String>, now_ms: u64, until_ms: u64) -> Result<(), String> {
+        {
+            let ended = self.ended.pin();
+            keys.retain(|k| !ended.contains_key(k));
+            if ended.len() + keys.len() > ENDED_AT_MOST {
+                // Not `retain`, which on papaya 0.1 hands its closure bytes beside the entry after a resize (`call_issuer::collect`).
+                let over: Vec<String> = ended.iter().filter(|(_, until)| **until <= now_ms).map(|(k, _)| k.clone()).collect();
+                over.iter().for_each(|k| { ended.remove(k); });
+            }
+            let refused = keys.split_off(ENDED_AT_MOST.saturating_sub(ended.len()).min(keys.len())).len();
+            self.ended_refused.fetch_add(refused as u64, Ordering::Relaxed);
+            keys.iter().for_each(|k| { ended.insert(k.clone(), until_ms); });
+        }
+        if keys.is_empty() { Ok(()) } else { self.append(&Entry::Ended { keys, until_ms }).await }
+    }
+
+    /// Whether [`remember_ended`](Self::remember_ended) was told of `key`.
+    pub(crate) fn remembers_ended(&self, key: &str) -> bool {
+        self.ended.pin().contains_key(key)
+    }
+
+    /// How many endings are remembered (`/stats`).
+    pub(crate) fn ended_len(&self) -> usize {
+        self.ended.len()
     }
 
     /// Record that the use `use_id` at `key` ran nothing: on disk first, then in memory. `Err` (the journal did not
@@ -501,6 +554,29 @@ pub(crate) async fn release_use(ctx: &Arc<TaskCtx>, marker_key: &str, use_id: &s
 #[cfg(test)]
 mod format_tests {
     use super::{Entry, UseRecord};
+
+    /// **The memory of endings makes room before it refuses, and says what it refused** (#1167): full of endings that are over, it takes the
+    /// next; full of ones that are not, it counts what found no room. A restart reads them back, and not those that are over.
+    #[tokio::test]
+    async fn the_memory_of_endings_makes_room_and_counts_what_found_none() {
+        let dir = std::env::temp_dir().join(format!("grant-endings-{}", crate::test_util::alloc_port()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("uses.journal");
+        let ledger = super::GrantUseLedger::default();
+        ledger.open_journal(&path, 1).unwrap();
+        let refused = || ledger.ended_refused.load(super::Ordering::Relaxed);
+        ledger.remember_ended((0..super::ENDED_AT_MOST).map(|i| format!("x{i}")).collect(), 1, 1_000).await.unwrap();
+        ledger.remember_ended(vec!["early".into(), "x1".into()], 999, 2_000).await.unwrap();
+        assert_eq!((ledger.remembers_ended("early"), refused()), (false, 1), "one is new, and there is no room");
+        ledger.remember_ended(vec!["real".into()], 1_000, 2_000).await.unwrap();
+        assert_eq!((ledger.remembers_ended("real"), ledger.ended_len(), refused()), (true, 1, 1));
+        drop(ledger.close_journal());
+        let again = super::GrantUseLedger::default();
+        again.open_journal(&path, 1_500).unwrap();
+        assert_eq!((again.remembers_ended("real"), again.ended_len(), again.undecoded.load(super::Ordering::Relaxed)), (true, 1, 0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// **What a use and a release sign is what the vectors state**, made without this code. The states are the record's own
     /// JSON without its signature, so its fields' names are pinned with it.

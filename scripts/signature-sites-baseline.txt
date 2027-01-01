@@ -58,8 +58,6 @@
 1 mycelium-ts/tests/sig_v3.test.ts import crypto  # the envelope's vectors, checked without the SDK
 1 mycelium-ts/tests/sig_v3.test.ts sign()  # the envelope's vectors, checked without the SDK
 3 mycelium-ts/tests/sig_v3.test.ts verify()  # the envelope's vectors, checked without the SDK
-2 src/agent/audit.rs mycelium_core::tls::sign_bytes
-2 src/agent/audit.rs mycelium_core::tls::verify_bytes
 1 src/agent/bulk.rs rustls::crypto::verify_tls12_signature  # the TLS handshake's signature, in rustls's format
 1 src/agent/bulk.rs rustls::crypto::verify_tls13_signature  # the TLS handshake's signature, in rustls's format
 1 src/agent/call_mint_tests.rs mycelium_core::tls::sign_bytes

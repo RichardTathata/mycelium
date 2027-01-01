@@ -284,6 +284,7 @@ async fn the_revoke_routes_refusals_before_the_preflight_are_recorded() {
     let mut grant: serde_json::Value = serde_json::from_slice(&mycelium_core::ops::kv_get(&a.task_ctx, &issued_at).unwrap()).unwrap();
     grant["mandate"]["established_by"] = "node:127.0.0.1:1".into();
     assert!(a.kv().set(issued_at.clone(), bytes::Bytes::from(serde_json::to_vec(&grant).unwrap())));
+    a.task_ctx.grant_decisions_spent.forget_for_test(&key(FORECASTER, &requests[2]));
     let elsewhere = revoke(http_port, &requests[2]).await;
     let unsigned = post_revoke(http_port, "relay-secret", &requests[2], serde_json::json!({"reason": "r"})).await;
     let never = revoke(http_port, &requests[3]).await;
@@ -303,16 +304,17 @@ async fn the_revoke_routes_refusals_before_the_preflight_are_recorded() {
     };
     let older = crate::mandate::test_sign::grant(&a.task_ctx.tls.get().unwrap().signing_key(), mandate, a.fleet_id().unwrap());
     assert!(a.kv().set(format!("grant/{me}/old1/issued"), bytes::Bytes::from(serde_json::to_vec(&older).unwrap())));
-    assert!(a.kv().set(format!("grant/{me}/old1/revoked"), bytes::Bytes::from_static(b"{}")));
-    let older_twice = http(http_port, "treasurer-secret", reqwest::Method::POST, &format!("/gateway/grants/{}/old1/revoke", segment(&me)), Some(serde_json::json!({"reason": "r"}))).await;
+    let older = || async { http(http_port, "treasurer-secret", reqwest::Method::POST, &format!("/gateway/grants/{}/old1/revoke", segment(&me)), Some(serde_json::json!({"reason": "r"}))).await };
+    let (older_once, older_twice) = (older().await, older().await);
     let (_, stats) = http(http_port, "treasurer-secret", reqwest::Method::GET, "/stats", None).await;
     a.shutdown().await;
     let journal = journal_of(&dir);
     let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(older_once.0, 200, "{}", older_once.1);
 
     let case = |name, answer, status, code, verdict, subject: &str, r: &str| Case { name, answer, status, code, verdict, operation: "grant.revoke", subject: subject.into(), resource: key(FORECASTER, r), signed: Some(true), count: 1, evaluated: None };
-    // L2: what refuses it is unsigned `…/revoked` in the KV; the grant verified, so its resource is named (L4).
-    let mut twice = case("TWICE", twice, 409, "already_revoked", DecisionKind::Indeterminate, DECIDER, &requests[0]);
+    // What refuses it is this node's own signed revocation; the grant verified, so its resource is named (L4).
+    let mut twice = case("TWICE", twice, 409, "already_revoked", DecisionKind::Deny, DECIDER, &requests[0]);
     twice.count = 2; // and the older grant's, below
     twice.evaluated = Some(format!("tool:{TOOL}@{node}"));
     check(
@@ -399,7 +401,7 @@ async fn a_revocation_at_a_node_with_no_identity_is_recorded_indeterminate() {
     let grant = crate::mandate::test_sign::grant(&ed25519_dalek::SigningKey::from_bytes(&[0; 32]), mandate, crate::mandate::test_sign::FLEET);
     assert!(a.kv().set(format!("grant/{me}/r1/issued"), bytes::Bytes::from(serde_json::to_vec(&grant).unwrap())));
     let caller = crate::agent::gateway_caller::ResolvedPrincipal { principal: "token:fleet/auditor".into(), scopes: vec!["grant:issue".into()], subject_token: None };
-    let answered = crate::agent::http::grants::revoke_grant(&a.task_ctx, Some(&caller), None, &me, "r1", None).await;
+    let answered = crate::agent::http::grants::revoke_grant(&a.task_ctx, Some(&caller), None, &me, "r1").await;
     let counted = a.task_ctx.grant_decision_refusals.snapshot();
     a.task_ctx.evidence_journal.get().unwrap().refusals_recorded().await;
     drop(a);

@@ -16,6 +16,12 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `resolve_trusted`, `artifact_router`, `unbound_installs`, `ApprovalTimedOut`, and the unused
   items of §37 but `with_credential_lifetime`, which is kept. **Source breaks**, each named by the compiler; the scope
   string answers HTTP 400.
+- **Breaking: an audit record is shown with what its standing rests on** (2026-12-27, `deprecations.md` §287), never as *verified*: signed by the
+  node's current key, linked by it, seen here while its key was good, or the node's own word after a theft. A thief with an old key can no longer write a
+  past that counts, and what an honest node signed before its key was stolen no longer stops counting. Records and checkpoints are signed in the
+  signing envelope; a node prunes only to a checkpoint it made; a sink is given the certificates that check its records. A start takes on nothing an older
+  key signed for where it stands; a node without `[persistence]` waits for its log before it seals (`audit()` returns `AuditSealed`); a second history can
+  be explained in the log (`POST /gateway/audit/branch`); a node's journals carry checksums.
 - **Breaking: a gateway never makes a client's call as itself.** `GatewayCallerProfile` and
   `GossipConfig::gateway_caller_profile` are removed, with the `legacy` mode (`deprecations.md` §261, §5): a
   client's call through a door that dispatches carries that client's caller context, or is refused. A node whose file or
@@ -99,6 +105,18 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **`mycelium dev consent revoke`** (#1167): a person with a consent key ends a grant at the terminal, in the steps of `approve`; what is
+  revoked is shown before it is signed. New: `GET /gateway/grants/issued/{request}` (`grant:read`), which serves the grant.
+  `dev_consent::serve` takes `Asked::Requests { ttl_secs }` where it took `ttl_secs`.
+  A decision whose answer was lost reads `outcome_unknown`, for `approve` too, where it read `gateway` like one that was never sent;
+  `Gateway::decide` returns `NoAnswer` then.
+- **A gateway cancels the calls it sent before a restart** (#1207): under `[persistence]` and `gateway_mint_call_mandates` it keeps a
+  journal of its own, `<base_path>/<node>/calls/issued.journal`. A2A `tasks/cancel`, MCP `notifications/cancelled` and `cancel_call`
+  find the call again, for the principal that made it, and reach its provider at once. Before, the first two found nothing, and the
+  third relied on two KV records that any member can write over. The file holds no principal and no client's id, only a salted
+  digest of them. One synced write comes before a call is sent, where there were two. A file that cannot be read refuses no start:
+  `GET /stats` `call_journal` counts it and `mycelium doctor` names it. ***Check:*** `curl -s http://GATEWAY:PORT/stats | jq
+  .call_journal`: `open` is `true` and `unreadable` is `0`. ([mandates](docs/features/mandates.md))
 - **A catalogue line expires, and its size is signed** (2026-12-27, `deprecations.md` §282). A line is good for a year, or for
   `publish --expires-in-days`; then no node installs from it (`line_expired`), and what it installed stays. Hosts warn thirty days
   before (`mycelium_artifact_lines_expiring`, `mycelium_artifact_lines_expired`), and publishing again renews it.
@@ -162,7 +180,17 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   network. Two primaries become one without an item being lost or going out of service, an empty store fills from its
   mirrors before it serves, a node that comes back makes one pass over the mirrors in sight before it opens, and beside a store
   whose log was damaged one that lost nothing takes the role and says that the other may have lost its last changes. Checked step
-  by step against a model of the design (`mycelium-model`). Nothing drives it yet.
+  by step against a model of the design (`mycelium-model`).
+
+- **`item_ledger::driver`** (2026-12-27, #1176, #1181): runs a companion's store on a live node: it advertises the store's state
+  under `{name}.{life}.store`, talks to the other nodes, opens and shuts the doors for callers, and keeps the log. A primary
+  that is stopped hands over to its mirror in a few messages; one that dies is replaced after its advertisement has lapsed,
+  in 13 s at the default look of 3 s, up to some 20 s on a busy machine. One whose disk is full gives the role to a mirror that
+  has room. One that was stalled asks its mirrors before it hands out again. A second driver of one store on a node is
+  refused (`StartError::Runs`). Neither companion uses it yet.
+
+- **The detector of a coordinator that nobody declared counts a store that serves** (2026-12-27): `role_concentration_pct`
+  reads the state in a `{name}.store` advertisement, and counts no mirror.
 
 - **`cross_group_propose_receipt`** (2026-12-25): `cross_group_propose`, answering with a `CommitReceipt`.
 - **The documentation site, from `main`.** `scripts/build-docs-site.py` builds it from the repository's own Markdown:
@@ -176,6 +204,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Breaking: a capability name that ends in `.store` is reserved** (`deprecations.md` §293, #1176) for the state of a companion's
+  store: every door that advertises for a client refuses it, and no catalogue line may provide it.
 - **Breaking: knowledge records, stream heads, cohort declarations and rights heads are signed in the signing envelope**
   (`deprecations.md` §289). A member's are for its fleet and count in no other, also under the same name and key; an outside
   issuer's name no fleet and read everywhere. The form follows from the issuer's name. Every reader takes its own fleet's id.
@@ -270,6 +300,26 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   **Source breaks**, named by the compiler: `dispatch_gossip_send`, `GossipTxs::send_counted`,
   `ops::SLOW_WRITE_WAIT`, `SystemStats` literals; in TypeScript, an object typed `KvReceipt` or `CommitResult`. ***Check:*** a
   `_` arm on `LocalDurability` that means *failed*; every client's timeout, which must be above the two bounds together.
+- **A node's journal says a record is on disk only where a start will read it** (2026-12-27): after each sync it asks whether the file of
+  its name is still the one it writes. Where the file was moved away or replaced while the node ran, the append is refused as after a
+  failed write, and so is every later one until a restart; the audit head journal goes on by itself once its own file is back. Before, a grant's use
+  was recorded in the moved file, and no start knew of it. ***Check:*** nothing that rotates logs may move the files under
+  `<base_path>/<node>/` or the evidence journal while the node runs, nor shorten them in place (`copytruncate`), which no node notices.
+- **A cancel of a call stands against what a member writes** (#1225): the gateway writes it at two keys and keeps both, and forwards what it
+  had cancelled again after a restart; a provider begins no call where anything stands at the second key. ***Check:*** `barred` is a new
+  cause beside `revoked`, and `CancelRefusal::NotStanding` a new refusal (`deprecations.md` §299).
+- **What a node keeps on disk is its own user's alone to read**, where the platform has modes: its files are 0600 and its own
+  directory 0700, whatever the umask, and what an earlier release left open under `<base_path>/<node>/` is closed at the start. The KV's log and
+  snapshot, the lock files, the journals, the ledgers, and the logs of the tuple space and the blackboard; the reasoning blobs; a new effects
+  database; a stem's decision trace. ***Check:*** whatever reads these files, a backup or a log shipper, has to run as the node's user
+  (`deprecations.md` §298).
+- **What a start cuts off the end of a journal is in the audit log**: a record with the target `journal/cut/{journal}`, the place and the length,
+  once for each cut. A part of the last write that never reached the disk is cut like a torn end; any other damage refuses the start. Two things pass for such a part: acknowledged records at the very end that the disk turned into
+  zeros later, and a changed bit in a last group whose record holds 512 zeros of its own.
+- **A node's journals sync together what waits together** (2026-12-27): the evidence, grant-use, grant-decision, identity and rights
+  journals, each its own. An append that finds others waiting shares their sync; one that is alone costs what it did. An
+  acknowledgement means what it meant. One failed write or sync now fails every append of its group, at most 256, where it failed one
+  and refused the rest after it.
 - **The evidence journal's disk writes hold no runtime worker** (#1160): the write and its `fdatasync` run on the blocking pool,
   for the evidence journal and the other node-local ones. A permit is still not answered before its record is on disk. An
   append that waits over a second is counted and logged (`evidence_slow_appends`, `evidence_append_timeouts`,
@@ -324,11 +374,39 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A federated call that the partner does not know the end of is no longer recorded as failed** (#1226, `deprecations.md`
+  §296). Every error a partner answered was `ClientError::Refused`: a provider that did not answer in time, or a call
+  stopped while it ran, was recorded `failed` and answered `delivery: "refused"`, and a caller could send it again. It is
+  `ClientError::OutcomeUnknown` now, recorded `unknown` and answered `delivery: "unknown"`; so is a code or an HTTP status
+  this release does not know, and a refusal after an earlier gateway went silent. **Source breaks:** `ClientError::Egress`,
+  `ClientError::Transport` and `TlsRefusal::PinMismatch` carry `attempted_via`.
+- **A skill that is stopped while it runs is answered `cancelled`, not its own text** (`deprecations.md` §296). A
+  `skill.invoke` whose authority lapsed before its reply read as a completed task holding `stopped: authority lapsed`, here
+  and across domains. So for `mcp.invoke` and `llm.invoke` that an application serves itself. The gateway records a stopped
+  call `unknown` at `/a2a`, `/mcp`, the LLM doors and a companion's door, not `failed`.
+- **A proxy's status is no refusal.** The federation edge names its own refusals with a `reason`; a bare 403, 413 or 429 may
+  come from a proxy that has passed the call on.
+- **An egress refusal or a pin mismatch at the first gateway tried says that nothing was sent**, for a repeatable call too
+  (#880), and the answer names the gateways tried. Both SDKs read only a plain `false` as *nothing was sent*, and a
+  `delivery` they do not know as `unknown`.
+- **A federated call gives its slot back however it ends.** An egress refusal, and a caller that stopped waiting, kept it:
+  after `slots_per_partner` of them, 1 say, every call to that partner's gateway was refused `NoCapacity` until a restart.
 - **Rights whose allocation is in doubt are not given out twice** (#1191). When the disk did not answer in time, `RightsLedger` told
   the allocator `DeliveryUnknown` and went on. If the record landed after all, the next open counted it as live, beside the right the
   allocator had given to somebody else instead. The ledger now refuses every further change of rights as `LedgerRefusal::Unsettled`
   until it is opened again and has read what is on the disk. A full queue wrote nothing and stops nothing. `LedgerRefusal` has one
   variant more.
+- **A grant's revocation stands against what a member writes** (#1167, `docs/guide/deprecations.md` §295). A member could prevent one by writing an
+  unsigned `grant/…/revoked`, and undo one by writing the grant's first checkpoint back. The issuing node writes its signed
+  revocation at two keys and keeps it there while the grant stands; a door refuses on anything at the second, a deletion too. New for a holder:
+  the state `barred`. A grant record that another member wrote over is no longer answered as written (`503 superseded`).
+- **A streamed A2A task that waits for a grant says so to the end** (2027-01-01). One whose agent asked within its first 100 ms was reported
+  `input-required` and then `working`, while it still waited; one answered in that time was reported `working` twice.
+- **A refusal of a grant request is signed by the node that answered** (#1222, §295), as `grant/refusal`. Any member could write one, which stopped
+  the waiting agent and made the request unanswerable. An agent now goes only by the nodes it takes grants from. New in `/stats`:
+  `grant_refusals_unverified`; the stream's `grant_answered` names the `node`.
+- **No member prevents a revocation by removing or overwriting the grant's record** (#1219, §295). The issuing node journals the grant it issues and revokes by that;
+  a gateway that issues grants needs `[persistence]` to remember over a restart. Grants issued before a key rotation are collected now.
 - **`mycelium-artifact publish` refuses a name every node refuses** (#1128): one of the shadow lane's or of the substrate's. It signed
   and stored the line, and no node took it. The gateway's publish route refuses a shadow-lane name too.
 - **A silent holder no longer holds up a stem's installs** (2026-12-27). A stem fetched artifacts inside its provisioning round, one after

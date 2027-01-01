@@ -323,21 +323,40 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         tracing::info!("shutting down");
         stem.stop().await;
         if let (Some(dir), Some(sink)) = (&trace_dir, &sink) {
-            let dir = std::path::Path::new(dir);
-            std::fs::create_dir_all(dir)?;
-            std::fs::write(dir.join(mycelium::decision::DECISION_ATTACHMENT), sink.to_jsonl())?;
-            std::fs::write(dir.join("decisions.stats.json"), sink.stats_json())?;
-            // The coverage manifest beside it (G8): which rules this stem could have recorded.
-            if let Ok(cat) = mycelium::rule::Catalogue::gather(&[mycelium::rules::RULES, mycelium_wasm_host::rules::RULES]) {
-                std::fs::write(dir.join("coverage.json"), mycelium::decision::coverage_manifest(&cat.rules))?;
-            }
-            tracing::info!(dir = %dir.display(), held = sink.stats().held, dropped = sink.dropped(), "decision trace written");
+            write_trace(std::path::Path::new(dir), sink)?;
+            tracing::info!(dir, held = sink.stats().held, dropped = sink.dropped(), "decision trace written");
         }
         agent.shutdown().await;
         Ok::<(), Box<dyn std::error::Error>>(())
     })
 }
 
+
+/// The decision trace, its counters and the coverage manifest (G8: which rules this stem could have recorded), this user's alone to read.
+fn write_trace(dir: &std::path::Path, sink: &mycelium::decision::DecisionSink) -> std::io::Result<()> {
+    use mycelium::owner_only;
+    owner_only::create_dir_all(dir)?;
+    owner_only::write(&dir.join(mycelium::decision::DECISION_ATTACHMENT), sink.to_jsonl().as_bytes())?;
+    owner_only::write(&dir.join("decisions.stats.json"), sink.stats_json().as_bytes())?;
+    if let Ok(cat) = mycelium::rule::Catalogue::gather(&[mycelium::rules::RULES, mycelium_wasm_host::rules::RULES]) {
+        owner_only::write(&dir.join("coverage.json"), mycelium::decision::coverage_manifest(&cat.rules).as_bytes())?;
+    }
+    Ok(())
+}
+
+/// A decision trace is its user's alone to read, each file of it. Seen failing first: 0644.
+#[cfg(all(test, unix))]
+#[test]
+fn a_decision_trace_is_its_users_alone_to_read() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = std::env::temp_dir().join(format!("stem-trace-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    write_trace(&dir, &mycelium::decision::DecisionSink::default()).unwrap();
+    let mode = |m: std::fs::Metadata| m.permissions().mode() & 0o777;
+    let files: Vec<u32> = std::fs::read_dir(&dir).unwrap().map(|e| mode(e.unwrap().metadata().unwrap())).collect();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(files, vec![0o600; 3]);
+}
 
 #[cfg(test)]
 mod log_filter_tests {

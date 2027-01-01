@@ -26,7 +26,8 @@ capabilities, or the mesh topology.
 > `-32004`, naming the rule. Task ids are caller-chosen, so they are enumerable; before this any
 > client could read another caller's completed artifact or cancel its task by naming the id. An
 > anonymous caller has no identity to match: its task is answered only on the `tasks/send` response
-> or the `tasks/sendSubscribe` stream that created it (both carry the full result). The id is reserved before the dispatch, so two senders racing
+> or the `tasks/sendSubscribe` stream that created it (both carry the full result). So after the gateway has restarted it cannot be
+> cancelled, and another caller's can, by its creator ([mandates](../features/mandates.md)). The id is reserved before the dispatch, so two senders racing
 > one new id cannot both run, and only after a federation credential is authorised.
 
 ```mermaid
@@ -137,7 +138,7 @@ capability KV entries at request time. Since 2.27.0 it leaves out what `tasks/se
 
 - the fleet's own plumbing — a provisioning tier (`{ns}/loading`, `{ns}/installable`), a stem's shed mark
   (`prov-shed/*`), model metadata (`llm-meta/*`), the artifact librarian, the reason blob cache, and a
-  companion's election and role marks (`{ns}/{x}.primary`, `.secondary`, `.candidate`, `.curator`);
+  companion's election and role marks (`{ns}/{x}.primary`, `.secondary`, `.candidate`, `.curator`, `.store`);
 - **prompt skills** (`register_prompt_skill` — `mycelium-reason`'s `llm/{model}`, a stem's `[[serve]]`):
   they answer `llm.invoke`, not the `skill.invoke` `/a2a` sends, and are called through
   `POST /gateway/llm/call` under `llm:invoke`. The refusal names that route.

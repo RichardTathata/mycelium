@@ -61,6 +61,8 @@ pub struct Behind {
 pub struct Counters {
     pub fills: u64,
     pub fill_limit_reached: u64,
+    /// It served, and had not looked for so long that its mirror may serve: it asked before it went on.
+    pub woke_late: u64,
     pub promoted: u64,
     pub gave_way: u64,
     /// Of those, to another configured primary: a fault of the configuration.

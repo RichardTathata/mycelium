@@ -1199,8 +1199,18 @@ its first append** — both rustdocs say so. The pin is
 `a_torn_wal_tail_is_repaired_at_start_before_the_first_acknowledged_append` (seen failing with the
 trigger toggled off); the refusal and the ownership each have their own witness. The node-local
 `Journal` (`src/agent/journal.rs`) is a different file with the same two invariants since R1, enforced
-in its `open` rather than by a snapshot. Its writes and syncs run on the blocking pool, one message at a time (#1160,
-`Writer::take`), and **each message carries a share of the ownership lock**, let go before its answer: a write still at the
+in its `open` rather than by a snapshot. Its writes and syncs run on the blocking pool (#1160), **one group at a time**: the appends
+already waiting behind one, at most `GROUP_RECORDS` or `GROUP_BYTES` of them, share its write and its sync (`gather`,
+`Writer::append_all`). What a change there must keep: every answer after the sync that holds its record
+(`no_append_of_a_group_is_answered_before_the_groups_sync`); one failed write fails the whole group and poisons the writer
+(`a_failed_write_fails_its_whole_group_and_poisons_the_journal`); numbers in the order of the queue, so the evidence chain is
+unaffected; a rewrite ends a group; nothing waits for a group to fill. **After its sync a group asks once whether the file of the journal's name is still its own**
+(`there`, a `stat`), and is refused as after a failed write if not: a record in a file that was moved away is on a disk and in no
+start's memory (`no_memory_keeps_a_record_in_a_file_moved_away`). **A group says where each of its frames stands
+in it**, so that a start can tell the last group, which a power loss can leave with a hole of zeros in it, from one that was synced before a later one began
+(`torn_tail_or_damage`): the first is cut, the second refused. The search for a later group takes for a frame only what begins with the marker, which
+`frame_in_group` lets stand nowhere else, whoever chose the record. How large a group was is not recorded for a replay, because it
+decides neither a number nor an answer. And **each message carries a share of the ownership lock**, let go before its answer: a write still at the
 disk when the handle goes keeps the file owned, and a caller that has its answer and drops the handle finds it free. **One journal is compacted** (2026-11-17, I2's PR 2b-1): the identity
 journal, whose consumer folds it as a set. `Journal::rewrite` writes the records its caller keeps to
 `<journal>.compact`, syncs that file, renames it over the journal and syncs the directory — bytes durable before
@@ -1268,8 +1278,8 @@ drain is a recorded choice** (`chan wal/drain`, recorded only when it took somet
 whose refusal records no file effect to separate it from the next drain (#824's review, M1) — so a lone append's trace is
 what it was; `a_poisoned_batch_that_drained_nothing_replays_without_a_later_batchs_drain`; `a_drain_is_a_recorded_choice_and_a_lone_append_records_none`, `a_replay_that_drains_a_different_batch_diverges`;
 the replay inventory §2.3). The tests' faults (`WalFaults`: a tear inside a batch, a failed or held sync, the sync and
-batch counts) are `#[cfg(test)]` and absent from a shipped writer. **Not changed by it:** the evidence and identity
-journals still sync a record at a time (§9 O12), and `PEER_WRITE_STALL_DEFAULT_MS` is still derived from the
+batch counts) are `#[cfg(test)]` and absent from a shipped writer. **Not changed by it:** the node-local
+journals, which got groups of their own later (above), and `PEER_WRITE_STALL_DEFAULT_MS` is still derived from the
 per-record figure. The connection reader under `flush`, which still awaited each record's ack after PR 1, queues
 without waiting since PR 2 (the apply-then-append paragraph above).
 

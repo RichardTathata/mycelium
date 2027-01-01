@@ -224,6 +224,8 @@ struct CallWindow {
     /// the SHA-256 of its bytes. `None` until one is read. What a later read is compared with: the same bytes are
     /// not verified again; an older sequence, or nothing at all, where this was read is counted.
     kv: Option<(u64, [u8; 32])>,
+    /// What tells the key of the scope's revocation; `None` until a call under it is presented here.
+    tag: Option<CallTag>,
     /// A call was admitted and registered under the scope here (`assess_call` found its mandate established): what
     /// lets a cancel-forward answer `not_running` — this node saw the call — rather than `not_registered`.
     registered: bool,
@@ -268,7 +270,7 @@ impl AuthorityState {
                 }
                 self.call_windows_by_gateway.insert(authority.clone(), by_gateway + 1);
                 self.call_expiry.insert((until, k.0.clone(), k.1.clone()));
-                self.call_windows.insert(k, CallWindow { until, kv: None, registered: false, stops_at_registration: 0, hold: false });
+                self.call_windows.insert(k, CallWindow { until, kv: None, tag: None, registered: false, stops_at_registration: 0, hold: false });
             }
         }
         true
@@ -284,7 +286,7 @@ impl AuthorityState {
         self.call_holds += 1;
         self.call_holds_by_gateway.insert(authority.clone(), by_sender + 1);
         self.call_expiry.insert((until, authority.clone(), scope.to_string()));
-        self.call_windows.insert((authority.clone(), scope.to_string()), CallWindow { until, kv: None, registered: false, stops_at_registration: 0, hold: true });
+        self.call_windows.insert((authority.clone(), scope.to_string()), CallWindow { until, kv: None, tag: None, registered: false, stops_at_registration: 0, hold: true });
         true
     }
 
@@ -383,6 +385,36 @@ impl AuthorityState {
             && w.kv.is_none_or(|(seq, _)| c.seq >= seq)
         {
             w.kv = Some((c.seq, digest));
+        }
+    }
+
+    /// **Take what this node's KV holds at a held `call:` scope's revocation key** (#1225): offered if it is the gateway's own checkpoint
+    /// for the scope, else counted `refused`, as [`take_kv_copy`](Self::take_kv_copy) does. That something stands there at all is for a new
+    /// call's admission to act on ([`ExecutionAuthority::assess_call`]); a deletion says nothing about a call that runs.
+    #[allow(clippy::too_many_arguments)]
+    fn take_kv_revocation(
+        &mut self,
+        by: &crate::mandate::PrincipalId,
+        scope: &str,
+        bytes: Option<&[u8]>,
+        now_ms: u64,
+        fleet: sig::FleetId,
+        members: &impl MemberKeySource,
+        external: &crate::knowledge::issuer::TrustedExternalIssuers,
+        tally: &mut CallTally,
+    ) {
+        let Some(bytes) = bytes else { return };
+        let Some(signed) = serde_json::from_slice::<SignedRevocationCheckpoint>(bytes).ok().filter(|s| s.checkpoint.authority == *by && s.checkpoint.scope == scope) else {
+            tally.refused += 1;
+            return;
+        };
+        // Held already: not verified again with each write at the key.
+        if self.revocations.holds(by, scope, signed.checkpoint.seq) {
+            return;
+        }
+        let (policy, clock) = (self.gate.freshness(), self.gate.clock());
+        if matches!(self.revocations.offer(&signed, &policy, clock, now_ms, fleet, members, external), CheckpointOffer::Unverifiable(_)) {
+            tally.refused += 1;
         }
     }
 }
@@ -503,6 +535,12 @@ pub struct ExecutionAuthority {
 /// The words `assess` gives a revoked grant's standing — read by the agent's wait, which treats this one unknown
 /// standing as final (adopter-surface X3, second PR).
 pub(crate) const GRANT_REVOKED: &str = "the grant is revoked";
+/// The same for a grant with something else at its revocation key: a deletion, or what is not its issuer's revocation. It hides one, or
+/// a member ended the grant; either way no call runs under it.
+pub(crate) const GRANT_BARRED: &str = "something was written where only the grant's revocation is";
+
+/// The same for a call: something other than its gateway's revocation stands at its revocation key ([`call_revocation_key`]).
+pub(crate) const CALL_BARRED: &str = "something was written where only the call's revocation is";
 
 /// The key a grant's checkpoints are written under by the issuing gateway: `grant/{holder segment}/{request}/checkpoint`.
 pub(crate) fn grant_checkpoint_key(grant: &crate::mandate::Mandate) -> String {
@@ -594,25 +632,38 @@ pub(crate) fn feed_grant_checkpoint(ctx: &super::TaskCtx, authority: &ExecutionA
     if !grant.is_grant() {
         return;
     }
-    if let Some(bytes) = mycelium_core::ops::kv_get(ctx, &grant_checkpoint_key(grant))
-        && let Ok(signed) = serde_json::from_slice::<crate::mandate::authority::SignedRevocationCheckpoint>(&bytes)
-    {
-        let _ = authority.offer_checkpoint(&signed, now_ms, super::fleet_of(ctx), &super::gateway_member_keys(ctx));
+    for key in [grant_checkpoint_key(grant), super::grant_revocations::revocation_key(&grant_base(grant))] {
+        if let Some(bytes) = mycelium_core::ops::kv_get(ctx, &key)
+            && let Ok(signed) = serde_json::from_slice::<crate::mandate::authority::SignedRevocationCheckpoint>(&bytes)
+        {
+            let _ = authority.offer_checkpoint(&signed, now_ms, super::fleet_of(ctx), &super::gateway_member_keys(ctx));
+        }
     }
 }
 
-/// Every grant checkpoint under `grant/` offered to `authority` — run when the prefix changes, so a grant issued or
-/// revoked at another node is known to this node's verifier and to its sweep without a call to prompt it.
-pub(crate) fn feed_grant_checkpoints(ctx: &super::TaskCtx, authority: &ExecutionAuthority) {
-    let now_ms = ctx.hlc.decision_now_ms();
-    let members = super::gateway_member_keys(ctx);
-    for (key, bytes) in crate::store::scan_kv_prefix(&ctx.kv_state, "grant/") {
-        if key.ends_with("/checkpoint")
-            && let Ok(signed) = serde_json::from_slice::<crate::mandate::authority::SignedRevocationCheckpoint>(&bytes)
-            // A checkpoint the view holds already is not verified again (#678's review, finding 4).
-            && !authority.holds_checkpoint(&signed.checkpoint.authority, &signed.checkpoint.scope, signed.checkpoint.seq)
-        {
-            let _ = authority.offer_checkpoint(&signed, now_ms, super::fleet_of(ctx), &members);
+/// `assessment` of a presented grant, unless **something stands at the grant's revocation key** (#1167): then it is not established, whoever
+/// wrote that. For a new call only: work under way is stopped by the issuer's signature, in [`ExecutionAuthority::sweep`].
+pub(crate) fn unless_barred(ctx: &super::TaskCtx, grant: &crate::mandate::Mandate, mut assessment: Assessment) -> Assessment {
+    if grant.is_grant()
+        && let Some(binding) = assessment.binding.as_mut().filter(|b| b.state == super::action_evaluator::MandateState::Established)
+        && super::grant_revocations::is_barred(ctx, &grant_base(grant))
+    {
+        binding.state = super::action_evaluator::MandateState::Unknown(GRANT_BARRED.into());
+    }
+    assessment
+}
+
+/// The key of a grant's request, under which its other records are: `grant/{holder segment}/{request}`.
+fn grant_base(grant: &crate::mandate::Mandate) -> String {
+    format!("grant/{}/{}", grant_holder_segment(grant.holder.as_str()), grant.term.as_str())
+}
+
+/// The checkpoint and the revocation of every grant with work running here, offered to `authority` where it does not hold them.
+pub(crate) fn feed_running_grants(ctx: &super::TaskCtx, authority: &ExecutionAuthority) {
+    for grant in authority.running_grants() {
+        // Its revocation is sequence 2, and there is no third.
+        if !authority.holds_checkpoint(&grant.established_by, &grant.scope, 2) {
+            feed_grant_checkpoint(ctx, authority, &grant, ctx.hlc.decision_now_ms());
         }
     }
 }
@@ -628,9 +679,58 @@ pub(crate) fn call_checkpoint_key(gateway: &str, term: &str) -> String {
     format!("{CALL_KEY_PREFIX}{}/{term}/checkpoint", grant_holder_segment(gateway))
 }
 
-/// The `(issuing gateway, scope)` a `call/{gateway segment}/{term}/checkpoint` key names; `None` for any other key.
+/// **What tells a call's revocation key**: a hash of the signature on the call's mandate. Nobody can work it out before the gateway has signed,
+/// and the KV does not say it, where the term stands for everybody to read and the next one can be guessed. The provider works it out from
+/// the mandate it is handed. So the key is known to the gateway, to the provider, and to a node that relays the call to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CallTag([u8; 16]);
+
+impl CallTag {
+    pub(crate) fn of(grant: &SignedMandateGrant) -> Self {
+        use sha2::Digest as _;
+        let hash = sha2::Sha256::new().chain_update(b"mycelium call/revoked ").chain_update(grant.signature.to_base64()).finalize();
+        let mut tag = [0; 16];
+        tag.copy_from_slice(&hash[..16]);
+        Self(tag)
+    }
+
+    pub(crate) fn to_hex(self) -> String {
+        self.0.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    pub(crate) fn from_hex(hex: &str) -> Option<Self> {
+        if hex.len() != 32 || !hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+            return None;
+        }
+        let mut tag = [0; 16];
+        for (i, b) in tag.iter_mut().enumerate() {
+            *b = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok()?;
+        }
+        Some(Self(tag))
+    }
+}
+
+/// The key of a `call:` mandate's revocation (#1225): `call/{gateway segment}/{term}/revoked-{tag}`. The gateway writes the revoking checkpoint
+/// here as well as over the first one. **Whatever stands here ends the call for a provider it has not reached yet**, a deletion too, so a
+/// member that hides the revocation here refuses the call itself. Only the gateway's signature stops a call that runs.
+pub(crate) fn call_revocation_key(gateway: &str, term: &str, tag: &CallTag) -> String {
+    format!("{CALL_KEY_PREFIX}{}/{term}/revoked-{}", grant_holder_segment(gateway), tag.to_hex())
+}
+
+/// Is `key` a call's revocation key, of whatever tag?
+pub(crate) fn is_call_revocation(key: &str) -> bool {
+    key.rsplit_once('/').is_some_and(|(_, leaf)| leaf.strip_prefix("revoked-").is_some_and(|tag| CallTag::from_hex(tag).is_some()))
+}
+
+/// Is `key` one of the two a call's checkpoints are written at?
+pub(crate) fn holds_call_checkpoints(key: &str) -> bool {
+    key.ends_with("/checkpoint") || is_call_revocation(key)
+}
+
+/// The `(issuing gateway, scope)` that a call's checkpoint or revocation key names; `None` for any other key.
 pub(crate) fn call_key_scope(key: &str) -> Option<(crate::mandate::PrincipalId, String)> {
-    let (segment, term) = key.strip_prefix(CALL_KEY_PREFIX)?.strip_suffix("/checkpoint")?.rsplit_once('/')?;
+    let rest = key.strip_prefix(CALL_KEY_PREFIX).filter(|_| holds_call_checkpoints(key))?;
+    let (segment, term) = rest.rsplit_once('/')?.0.rsplit_once('/')?;
     let by = crate::mandate::PrincipalId::new(grant_holder_from_segment(segment)?)?;
     (!term.is_empty()).then(|| (by, format!("{}{term}", crate::mandate::grant::CALL_SCOPE_PREFIX)))
 }
@@ -641,7 +741,7 @@ const CALL_FEED_QUEUE: usize = 4_096;
 const CALL_RESCAN_PER_HOLD: usize = 256;
 
 /// The `call:` feeder's subscription (identity-and-lifecycle I4, exit 16): the keys written under `call/…/checkpoint`
-/// on this node, in a bounded queue, and a wake. The KV's prefix watch coalesces and carries no key, so the keys are
+/// and `call/…/revoked-…` on this node, in a bounded queue, and a wake. The KV's prefix watch coalesces and carries no key, so the keys are
 /// taken where the watch's predicate sees them; when the queue is full a flag is raised and the feeder re-reads the
 /// windows it holds instead.
 pub(crate) struct CallFeed {
@@ -659,7 +759,7 @@ impl CallFeed {
         let wake = mycelium_core::kv_handle::KvHandle::from_core(std::sync::Arc::clone(&ctx.core)).subscribe_prefix_with_predicate(
             CALL_KEY_PREFIX,
             move |k: &str| {
-                if !k.ends_with("/checkpoint") {
+                if !holds_call_checkpoints(k) {
                     return false;
                 }
                 // Never blocks: the store calls this as it applies a write. Through the channel seam, so a replay drops
@@ -687,13 +787,13 @@ impl CallFeed {
 /// row 43, yielding between holds and taking the keys written meanwhile.
 pub(crate) async fn feed_call_checkpoints(ctx: &std::sync::Arc<super::TaskCtx>, authority: &ExecutionAuthority, feed: &mut CallFeed) {
     let mut members: Option<std::collections::HashMap<crate::node_id::NodeId, crate::knowledge::issuer::MemberKeys>> = None;
-    let mut read = |by: &crate::mandate::PrincipalId, scope: &str| {
+    let mut read = |by: &crate::mandate::PrincipalId, scope: &str, key: &str| {
         if !authority.holds_call_window(by, scope) {
             return;
         }
         // The member keys are built once per wake, and only when a written key is one this node holds.
         let members = members.get_or_insert_with(|| super::gateway_member_keys(ctx));
-        authority.read_call_checkpoint(by, scope, ctx.hlc.decision_now_ms(), super::fleet_of(ctx), members, |key| mycelium_core::ops::kv_get(ctx, key));
+        authority.read_call_checkpoint(by, scope, ctx.hlc.decision_now_ms(), super::fleet_of(ctx), members, key, || mycelium_core::ops::kv_get(ctx, key));
     };
     // The written keys queued so far, each read if this node holds its window; a yield every 64.
     macro_rules! drain {
@@ -701,7 +801,7 @@ pub(crate) async fn feed_call_checkpoints(ctx: &std::sync::Arc<super::TaskCtx>, 
             let mut n = 0usize;
             while let Ok(key) = feed.keys.try_recv() {
                 if let Some((by, scope)) = call_key_scope(&key) {
-                    read(&by, &scope);
+                    read(&by, &scope, &key);
                 }
                 // Counted once the key has been dealt with, so a test that waits on it waits for the read too.
                 #[cfg(test)]
@@ -726,7 +826,11 @@ pub(crate) async fn feed_call_checkpoints(ctx: &std::sync::Arc<super::TaskCtx>, 
             let chunk = authority.held_call_scopes_after(after.as_ref(), CALL_RESCAN_PER_HOLD);
             let Some(last) = chunk.last().cloned() else { break };
             for (_, by, scope) in &chunk {
-                read(by, scope);
+                let Some(term) = scope.strip_prefix(crate::mandate::grant::CALL_SCOPE_PREFIX) else { continue };
+                read(by, scope, &call_checkpoint_key(by.as_str(), term));
+                if let Some(tag) = authority.call_tag(by, scope) {
+                    read(by, scope, &call_revocation_key(by.as_str(), term, &tag));
+                }
             }
             after = Some(last);
             tokio::task::yield_now().await;
@@ -986,6 +1090,12 @@ impl ExecutionAuthority {
         used.remove(&(holder.to_string(), scope.to_string(), term.to_string(), door.to_string()));
     }
 
+    /// Does this node take grants for `request` from `authority`, by configuration?
+    #[cfg(all(feature = "gateway", feature = "tls"))]
+    pub(crate) fn takes_grants_from(&self, request: &str, authority: &crate::mandate::PrincipalId) -> bool {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).verifier.is_entitled(&format!("{}{request}", crate::mandate::grant::GRANT_SCOPE_PREFIX), authority)
+    }
+
     /// Does this authority already hold a checkpoint of `authority` for `scope` at or past `seq`?
     pub fn holds_checkpoint(&self, authority: &crate::mandate::PrincipalId, scope: &str, seq: u64) -> bool {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).revocations.holds(authority, scope, seq)
@@ -1096,6 +1206,14 @@ impl ExecutionAuthority {
     /// registered under (identity-and-lifecycle I4): which mandate's lapse stopped it.
     pub fn named_stop_records(&self) -> Vec<NamedStop> {
         self.stops.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned().collect()
+    }
+
+    /// The grants under which work is running, each once.
+    #[cfg(all(feature = "gateway", feature = "tls"))]
+    fn running_grants(&self) -> Vec<crate::mandate::Mandate> {
+        let running = self.running.lock().unwrap_or_else(|e| e.into_inner());
+        let of: std::collections::BTreeMap<_, _> = running.values().filter_map(|r| r.work.mandate.as_ref()).filter(|m| m.is_grant()).map(|m| ((&m.established_by, &m.term), m)).collect();
+        of.into_values().cloned().collect()
     }
 
     /// Work currently running under this authority.
@@ -1353,10 +1471,16 @@ impl ExecutionAuthority {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).call_windows.contains_key(&(by.clone(), scope.to_string()))
     }
 
-    /// **Read this node's KV copy of a held `call:` scope's checkpoint and take it** — the feeder's step. `read` is
-    /// given the key and returns its bytes; it is called under row 43, as `assess_call`'s read is, so a read and
+    /// What tells the revocation key of `by`'s `scope`, where a call under it was presented here.
+    fn call_tag(&self, by: &crate::mandate::PrincipalId, scope: &str) -> Option<CallTag> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).call_windows.get(&(by.clone(), scope.to_string()))?.tag
+    }
+
+    /// **Read what this node's KV holds at `key`, one of the two of a held `call:` scope, and take it** — the feeder's step. `read`
+    /// returns its bytes; it is called under row 43, as `assess_call`'s read is, so a read and
     /// what is done with it cannot interleave with another reader's, and it must take no lock. Nothing is read for a
     /// scope with no window.
+    #[allow(clippy::too_many_arguments)] // one record's facts
     pub(crate) fn read_call_checkpoint(
         &self,
         by: &crate::mandate::PrincipalId,
@@ -1364,10 +1488,9 @@ impl ExecutionAuthority {
         now_ms: u64,
         fleet: Option<sig::FleetId>,
         members: &impl MemberKeySource,
-        read: impl FnOnce(&str) -> Option<bytes::Bytes>,
+        key: &str,
+        read: impl FnOnce() -> Option<bytes::Bytes>,
     ) {
-        let Some(term) = scope.strip_prefix(crate::mandate::grant::CALL_SCOPE_PREFIX) else { return };
-        let key = call_checkpoint_key(by.as_str(), term);
         let Some(fleet) = fleet else { return };
         let external = self.external.read().clone();
         let mut tally = CallTally::default();
@@ -1378,8 +1501,12 @@ impl ExecutionAuthority {
             }
             #[cfg(test)]
             self.call_kv_reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let bytes = read(&key);
-            st.take_kv_copy(by, scope, bytes.as_deref(), now_ms, fleet, members, &external, &mut tally);
+            let bytes = read();
+            if is_call_revocation(key) {
+                st.take_kv_revocation(by, scope, bytes.as_deref(), now_ms, fleet, members, &external, &mut tally);
+            } else {
+                st.take_kv_copy(by, scope, bytes.as_deref(), now_ms, fleet, members, &external, &mut tally);
+            }
         }
         self.note_calls(&tally);
     }
@@ -1408,7 +1535,8 @@ impl ExecutionAuthority {
     /// **Assess a call's `call:` mandate** (identity-and-lifecycle I4) — the envelope's second slot, `cm`. `gateway`
     /// is the principal of the gateway whose envelope carried it, `node:{via}`, which the caller established from
     /// the frame's verified sender. `read_local` is given the key of the scope's checkpoint
-    /// (`call/{gateway}/{term}/checkpoint`) and returns this node's own KV value for it, as stored (`ops::kv_get`); it
+    /// (`call/{gateway}/{term}/checkpoint`) and of its revocation (`…/revoked-{tag}`, `CallTag`), and returns what this node's own KV holds there:
+    /// `None` where nothing was ever written, `Some(None)` for a deletion. It
     /// is called **inside** the hold, see below, so it must take no lock. The bytes are not trusted: they are used
     /// only if they parse, name the gateway and scope of their key, and are signed by that gateway.
     ///
@@ -1421,13 +1549,14 @@ impl ExecutionAuthority {
     ///    operation and no other;
     /// 2. the scope's **window is inserted** — or, at [`MAX_CALL_WINDOWS`] or [`MAX_CALL_WINDOWS_PER_GATEWAY`], the
     ///    mandate is not established and the refusal counted;
-    /// 3. `read_local` is called;
+    /// 3. `read_local` is called, for both keys;
     /// 4. the carried checkpoint is offered, and the KV's copy taken: verified, and counted if it is forged,
     ///    misplaced, older than what this node holds, or gone where one was read
     ///    ([`call_checkpoints_refused`](Self::call_checkpoints_refused),
     ///    [`call_checkpoints_stale`](Self::call_checkpoints_stale),
     ///    [`call_checkpoints_missing`](Self::call_checkpoints_missing));
-    /// 5. the term is judged: `Established`, [`MandateRefusal::Revoked`], or `Unknown`.
+    /// 5. the term is judged: `Established`, [`MandateRefusal::Revoked`], or `Unknown` — so too where anything stands at the revocation
+    ///    key that is not the gateway's revocation (`CALL_BARRED`).
     ///
     /// The order closes a race (N2): a revoking checkpoint applied to the KV before step 3 is read there; one
     /// applied after it reaches the feeder, which reads the key only for a held window and takes row 43 to ask — so
@@ -1450,7 +1579,7 @@ impl ExecutionAuthority {
         now_ms: u64,
         fleet: Option<sig::FleetId>,
         members: &impl MemberKeySource,
-        read_local: impl FnOnce(&str) -> Option<bytes::Bytes>,
+        read_local: impl Fn(&str) -> Option<Option<bytes::Bytes>>,
     ) -> Assessment {
         let m = &presented.grant.mandate;
         let digest_hex = hex32(&m.digest());
@@ -1484,6 +1613,8 @@ impl ExecutionAuthority {
         }
         let request = possession_request(operation, resource, &arguments_digest(arguments));
         let key = call_checkpoint_key(m.established_by.as_str(), m.term.as_str());
+        let tag = CallTag::of(&presented.grant);
+        let revocation_key = call_revocation_key(m.established_by.as_str(), m.term.as_str(), &tag);
         // A snapshot, taken before the state lock: the shared set's lock is never held with another (lock-order row 77).
         let external = self.external.read().clone();
         let mut tally = CallTally::default();
@@ -1514,12 +1645,15 @@ impl ExecutionAuthority {
                     "this node holds as many call: windows as it keeps ({MAX_CALL_WINDOWS} in all, {MAX_CALL_WINDOWS_PER_GATEWAY} for one gateway)"
                 ));
             }
+            if let Some(w) = st.call_windows.get_mut(&(m.established_by.clone(), m.scope.clone())) {
+                w.tag = Some(tag);
+            }
             #[cfg(test)]
             call_hooks::fire(self, call_hooks::Stage::BeforeLocalRead);
             // 3. This node's own copy, read under the hold.
             #[cfg(test)]
             self.call_kv_reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let local = read_local(&key);
+            let (local, at_revocation) = (read_local(&key).flatten(), read_local(&revocation_key));
             #[cfg(test)]
             call_hooks::fire(self, call_hooks::Stage::AfterLocalRead);
             // 4. The carried checkpoint is offered — it was checked above to be for this mandate's own authority and
@@ -1529,8 +1663,10 @@ impl ExecutionAuthority {
                 let _ = st.revocations.offer(carried, &policy, clock, now_ms, fleet, members, &external);
             }
             st.take_kv_copy(&m.established_by, &m.scope, local.as_deref(), now_ms, fleet, members, &external, &mut tally);
+            st.take_kv_revocation(&m.established_by, &m.scope, at_revocation.iter().flatten().next().map(|b| &**b), now_ms, fleet, members, &external, &mut tally);
             // 5. Judged as a grant's term is: no freshness, the window bounds its life. A revoked term is refused by name.
             match st.revocations.grant_standing(&m.established_by, &m.scope, &m.term) {
+                RevocationStanding::NotRevoked if at_revocation.is_some() => unknown(CALL_BARRED.into()),
                 RevocationStanding::NotRevoked => {
                     // The caller registers the work at once (`assess_call_slot`'s `begin`): this node saw the call.
                     if let Some(w) = st.call_windows.get_mut(&(m.established_by.clone(), m.scope.clone()))
@@ -2302,12 +2438,12 @@ mod call_tests {
     fn state(a: &Assessment) -> Option<MandateState> {
         a.binding.as_ref().map(|b| b.state.clone())
     }
-    fn no_local(_: &str) -> Option<bytes::Bytes> {
+    fn no_local(_: &str) -> Option<Option<bytes::Bytes>> {
         None
     }
     /// A checkpoint as the KV holds it.
-    fn stored(c: &SignedRevocationCheckpoint) -> Option<bytes::Bytes> {
-        Some(bytes::Bytes::from(serde_json::to_vec(c).unwrap()))
+    fn stored(c: &SignedRevocationCheckpoint) -> Option<Option<bytes::Bytes>> {
+        Some(Some(bytes::Bytes::from(serde_json::to_vec(c).unwrap())))
     }
     fn assess(p: &ExecutionAuthority, gateway: &str, c: &PresentedCallMandate, now: u64) -> Assessment {
         p.assess_call(gateway, OP, RES, &args(), c, now, Some(FLEET), &members(), no_local)
@@ -2447,8 +2583,9 @@ mod call_tests {
         let c = mint((&gw_key(), FLEET), GW, "c20", OP, RES, &args(), 1_000, 60_000);
         let revoking = checkpoint((&gw_key(), FLEET), GW, "call:c20", 2, 1_500, &["c20"]);
         let a = p.assess_call(GW, OP, RES, &args(), &c, 2_000, Some(FLEET), &members(), |key| {
-            assert_eq!(key, "call/node:127.0.0.1:7601/c20/checkpoint");
-            stored(&revoking)
+            let own = call_revocation_key(GW, "c20", &CallTag::of(&c.grant));
+            assert!(key == "call/node:127.0.0.1:7601/c20/checkpoint" || key == own, "{key}");
+            if key.ends_with("/checkpoint") { stored(&revoking) } else { None }
         });
         assert!(matches!(state(&a), Some(MandateState::Refused(MandateRefusal::Revoked { ref term })) if term == "c20"), "{a:?}");
         // The race: framed with sequence 1, admitted before the revocation reaches this node.
@@ -2731,7 +2868,7 @@ mod call_tests {
         let q = provider(false);
         q.mark_started(50_000);
         let revoking = checkpoint((&gw_key(), FLEET), GW, "call:c50", 2, 2_000, &["c50"]);
-        let a = q.assess_call(GW, OP, RES, &args(), &c, 51_000, Some(FLEET), &members(), |_| stored(&revoking));
+        let a = q.assess_call(GW, OP, RES, &args(), &c, 51_000, Some(FLEET), &members(), |key| if key.ends_with("/checkpoint") { stored(&revoking) } else { None });
         assert!(matches!(state(&a), Some(MandateState::Refused(MandateRefusal::Revoked { .. }))), "{a:?}");
         // A standing scope is still under the rule.
         let (ak, _) = keys();
@@ -2805,7 +2942,7 @@ mod call_tests {
             .map(|c| {
                 let kv = stored(&checkpoint((&gw_key(), FLEET), GW, &c.grant.mandate.scope, 2, 1_500, &[]));
                 let t = Instant::now();
-                let a = p.assess_call(GW, OP, RES, &args(), c, 2_000, Some(FLEET), &members(), |_| kv);
+                let a = p.assess_call(GW, OP, RES, &args(), c, 2_000, Some(FLEET), &members(), |key| if key.ends_with("/checkpoint") { kv.clone() } else { None });
                 let took = t.elapsed().as_secs_f64() * 1e6;
                 assert_eq!(state(&a), Some(MandateState::Established));
                 took

@@ -400,6 +400,64 @@ async fn a_grant_held_by_a_client_principal_is_requested_issued_presented_and_re
     assert!(after_revoke.get("error").is_some() && after_revoke.to_string().contains("revoked"), "the revoked grant, never used, is refused as revoked: {after_revoke}");
 }
 
+/// **The holder is told what is so** (the owner-signed rule), whatever a member writes. `issued` on the issuer's signature under a key that
+/// counts today: not for a changed grant, nor one signed with a key the issuer has replaced. `revoked` where the issuer signed a revocation,
+/// also with the first checkpoint back, or nothing, in its place, and after a new key: the issuing node remembers it. `barred` where something
+/// else stands at the revocation key, for no door takes the grant then. Seen failing first: `revoked` for the member's record, `issued` for
+/// the others.
+#[tokio::test]
+async fn the_holder_is_told_what_is_so_whatever_a_member_writes() {
+    let dir = scratch("status-forged");
+    let http_port = alloc_port();
+    let (a, _ran) = started(&dir, http_port).await;
+    let _ = forecaster_key(&a, &dir);
+    let mut asked = Vec::new();
+    for city in ["Lyon", "Brest", "Nantes"] {
+        let (r, _) = ask_and_issue(http_port, &serde_json::json!({"city": city})).await;
+        asked.push([r["key"].as_str().unwrap().to_string(), r["request"].as_str().unwrap().to_string()]);
+    }
+    let read = |k: String| mycelium_core::ops::kv_get(&a.task_ctx, &k).unwrap();
+    let write = |k: String, v: bytes::Bytes| assert!(a.kv().set(k, v));
+    let state = |r: String| async move { http(http_port, "fc-secret", reqwest::Method::GET, &format!("/gateway/grants/request/{}", segment(&r)), None).await.1 };
+    let [[key, request], [barred, barred_request], [lost, lost_request]] = <[[String; 2]; 3]>::try_from(asked).unwrap();
+    let first = read(format!("{key}/checkpoint"));
+    // Somebody's own checkpoint in the issuer's place says nothing.
+    let mut forged: crate::mandate::authority::SignedRevocationCheckpoint = serde_json::from_slice(&first).unwrap();
+    forged.checkpoint.seq = 2;
+    forged.checkpoint.revoked = std::iter::once(crate::mandate::TermId::new(&request).unwrap()).collect();
+    let forged = crate::mandate::test_sign::checkpoint(&ed25519_dalek::SigningKey::from_bytes(&[5u8; 32]), forged.checkpoint, a.fleet_id().unwrap());
+    write(format!("{key}/checkpoint"), bytes::Bytes::from(serde_json::to_vec(&forged).unwrap()));
+    let forged = state(request.clone()).await;
+    let genuine = read(format!("{key}/issued"));
+    let mut changed: serde_json::Value = serde_json::from_slice(&genuine).unwrap();
+    changed["mandate"]["valid_until_ms"] = serde_json::json!(u64::MAX);
+    write(format!("{key}/issued"), bytes::Bytes::from(serde_json::to_vec(&changed).unwrap()));
+    let changed = state(request.clone()).await;
+    write(format!("{key}/issued"), genuine);
+    write(format!("{barred}/revoked"), bytes::Bytes::from_static(b"{\"issuer\":\"token:fleet/treasurer\"}"));
+    let barred = state(barred_request).await;
+    assert_eq!(revoke(http_port, &request).await.0, 200);
+    let mut revoked = vec![state(request.clone()).await];
+    write(format!("{key}/checkpoint"), first);
+    assert!(a.kv().delete(format!("{key}/revoked")));
+    revoked.push(state(request.clone()).await);
+    let old = (*a.task_ctx.tls.get().unwrap().signing_key()).clone();
+    a.rotate_identity(Duration::from_millis(50)).await.unwrap();
+    revoked.push(state(request.clone()).await);
+    let mut dated_back: crate::mandate::grant::SignedMandateGrant = serde_json::from_slice(&read(format!("{lost}/issued"))).unwrap();
+    dated_back = crate::mandate::test_sign::grant(&old, { dated_back.mandate.purpose = "somebody else's".into(); dated_back.mandate }, a.fleet_id().unwrap());
+    write(format!("{lost}/issued"), bytes::Bytes::from(serde_json::to_vec(&dated_back).unwrap()));
+    let dated_back = state(lost_request).await;
+    a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(forged["state"], "issued", "{forged}");
+    for not_issued in [&changed, &dated_back] {
+        assert!(not_issued["state"] != "issued" && not_issued.get("grant").is_none(), "{not_issued}");
+    }
+    assert_eq!(barred["state"], "barred", "{barred}");
+    assert!(revoked.iter().all(|r| r["state"] == "revoked"), "{revoked:?}");
+}
+
 /// **A revocation evaluates the resource the issue evaluated, and needs no provider** (#743's review, item 1). The
 /// gateway A carries the authority; the tool is served by another node, B, so the request's resource is
 /// `tool:{tool}@{B}` — not A. The treasurer issues at A; B leaves, and its `tools/` record with it; the revocation at
@@ -486,6 +544,8 @@ async fn a_grant_issued_before_a_rotation_is_revoked_by_its_issuer() {
     forged = crate::mandate::test_sign::grant(&ed25519_dalek::SigningKey::from_bytes(&[5u8; 32]), forged.mandate, a.fleet_id().unwrap());
     let forged_key = format!("{}/issued", asked2["key"].as_str().unwrap());
     assert!(a.kv().set(forged_key, bytes::Bytes::from(serde_json::to_vec(&forged).unwrap())));
+    // As a node goes by that does not remember issuing them.
+    [&asked, &asked2].iter().for_each(|r| a.task_ctx.grant_decisions_spent.forget_for_test(r["key"].as_str().unwrap()));
     let rotated = a.rotate_identity(Duration::from_millis(50)).await;
     let (status, revoked) = revoke(http_port, asked["request"].as_str().unwrap()).await;
     let (fstatus, frevoked) = revoke(http_port, asked2["request"].as_str().unwrap()).await;
@@ -519,6 +579,7 @@ async fn a_replaced_key_counts_for_a_revocation_up_to_its_end_and_a_stolen_one_f
         let (_, r) = http(http_port, "fc-secret", reqwest::Method::POST, "/gateway/grants/request", Some(serde_json::json!({"tool": TOOL, "arguments": {"city": city}}))).await;
         open.push(r);
     }
+    asked.iter().for_each(|(r, _)| a.task_ctx.grant_decisions_spent.forget_for_test(r["key"].as_str().unwrap()));
     a.rotate_identity(Duration::from_millis(50)).await.expect("rotated");
     let retired = || crate::agent::gateway_caller::own_retired_keys(&a.task_ctx).into_iter().find(|(k, _)| k == old.verifying_key().as_bytes()).map(|(_, until)| until);
     assert!(until(|| retired().is_some(), Duration::from_secs(20)).await);
@@ -1304,8 +1365,6 @@ async fn a_signed_decision_relayed_under_grant_relay_is_the_signers() {
     let _ = decide("relay-secret", req2.clone(), issue_signed(sign(&treasurer_key, TREASURER, &node, &req2, "issue", Some(600), None))).await;
     let revoked = http(http_port, "relay-secret", reqwest::Method::POST, &format!("/gateway/grants/{}/{}/revoke", segment(FORECASTER), segment(&req2)),
         Some(serde_json::json!({"reason": "season over", "signed": sign(&treasurer_key, TREASURER, &node, &req2, "revoke", None, Some("season over"))}))).await;
-    let revocation: serde_json::Value = mycelium_core::ops::kv_get(&a.task_ctx, &format!("grant/{}/{req2}/revoked", crate::agent::gateway_authority::grant_holder_segment(FORECASTER)))
-        .and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     // The treasurer's own bearer, unsigned: refused at every decision (§9 O6). Sent raw: `http` would sign it.
     let raw = |path: String, body: serde_json::Value| async move { http_raw(http_port, "treasurer-secret", reqwest::Method::POST, &path, Some(body)).await };
     let at = |r: &str| format!("/gateway/grants/{}/{}", segment(FORECASTER), segment(r));
@@ -1314,9 +1373,10 @@ async fn a_signed_decision_relayed_under_grant_relay_is_the_signers() {
         ("refuse", raw(at(&req3), serde_json::json!({"decision": "refuse", "reason": "no", "shown": asked_block(&req3)})).await),
         ("revoke", raw(format!("{}/revoke", at(&req1)), serde_json::json!({"reason": "season over"})).await),
     ];
-    let changed: Vec<&str> = [("issued", &req3), ("refused", &req3), ("revoked", &req1)].into_iter()
+    let changed: Vec<&str> = [("issued", &req3), ("refused", &req3)].into_iter()
         .filter(|(m, r)| mycelium_core::ops::kv_get(&a.task_ctx, &format!("grant/{}/{r}/{m}", crate::agent::gateway_authority::grant_holder_segment(FORECASTER))).is_some())
         .map(|(m, _)| m).collect();
+    let (_, still) = http(http_port, "fc-secret", reqwest::Method::GET, &format!("/gateway/grants/request/{}", segment(&req1)), None).await;
     let own = decide("treasurer-secret", req3.clone(), serde_json::json!({"decision": "issue", "ttl_secs": 60})).await;
     let (_, stats) = http(http_port, "treasurer-secret", reqwest::Method::GET, "/stats", None).await;
     a.shutdown().await;
@@ -1340,7 +1400,9 @@ async fn a_signed_decision_relayed_under_grant_relay_is_the_signers() {
     assert!(issue_record.is_some(), "JOURNAL: the decision's actor is the signer: {:?}", journal.iter().filter(|r| r.operation == "grant.issue").map(|r| &r.subject).collect::<Vec<_>>());
     assert!(!journal.iter().any(|r| evaluated(r) && r.operation == "grant.issue" && r.subject == "token:fleet/relay"), "the relay is never the actor of a decision the evaluator made");
     assert_eq!(revoked.0, 200, "REVOKE: {}", revoked.1);
-    assert_eq!((revocation["issuer"].as_str(), revocation["relayed_by"].as_str()), (Some(TREASURER), Some("token:fleet/relay")), "{revocation}");
+    assert_eq!(still["state"], "issued", "the unsigned revocation revoked nothing: {still}");
+    let revocation = journal.iter().find(|r| r.kind == RecordKind::Decided && evaluated(r) && r.operation == "grant.revoke").expect("the revocation is on the record");
+    assert_eq!((revocation.subject.as_str(), revocation.signed_decision.clone().unwrap_or_default()["relayed_by"].as_str()), (TREASURER, Some("token:fleet/relay")));
     for (what, answer) in &own_unsigned {
         assert_eq!(code(answer), (403, Some("decision_unsigned".into())), "OWN BEARER, {what}: {}", answer.1);
     }
@@ -1515,7 +1577,6 @@ async fn a_signed_refusal_and_replays_one_at_a_time_are_answered_once_and_the_ev
     let segment_hex = crate::agent::gateway_authority::grant_holder_segment(FORECASTER);
     let record = |key: String| -> serde_json::Value { mycelium_core::ops::kv_get(&a.task_ctx, &key).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default() };
     let refusal = record(format!("grant/{segment_hex}/{}/refused", requests[0]));
-    let revocation = record(format!("grant/{segment_hex}/{}/revoked", requests[1]));
     a.shutdown().await;
     let journal = journal_of(&dir);
     let _ = std::fs::remove_dir_all(&dir);
@@ -1526,11 +1587,7 @@ async fn a_signed_refusal_and_replays_one_at_a_time_are_answered_once_and_the_ev
     assert_eq!(revoked.0, 200, "{}", revoked.1);
     assert_eq!(code(&revoked_again), (409, Some("already_revoked".into())));
     assert_eq!(code(&issued_after), (409, Some("already_answered".into())));
-    for (name, rec) in [("refusal", &refusal), ("revocation", &revocation)] {
-        assert_eq!(rec["relayed_by"].as_str(), Some("token:fleet/relay"), "{name}: {rec}");
-        let signed: Result<crate::SignedDecision, _> = serde_json::from_value(rec["signed"].clone());
-        assert!(signed.is_ok(), "KEPT: the {name} record keeps the signed body: {rec}");
-    }
+    assert_eq!((refusal["issuer"].as_str(), refusal["node"].as_str(), refusal["reason"].as_str()), (Some(DECIDER), Some(node.as_str()), Some("not this season")), "{refusal}");
     for op in ["grant.refuse", "grant.issue", "grant.revoke"] {
         let r = journal.iter().find(|r| r.kind == RecordKind::Decided && evaluated(r) && r.operation == op && r.subject == DECIDER).unwrap_or_else(|| panic!("no Decided {op}"));
         let kept = r.signed_decision.clone().unwrap_or_default();
@@ -1539,6 +1596,61 @@ async fn a_signed_refusal_and_replays_one_at_a_time_are_answered_once_and_the_ev
         let decision = kept["decision"].as_str().unwrap();
         assert!(signed.verify_signature(a.fleet_id().unwrap(), decision, kept["ttl_secs"].as_u64(), kept["reason"].as_str()), "RE-VERIFY: {op}: {kept}");
     }
+}
+
+/// **A refusal is what the node that answered signed, at every reader of a gateway** (#1222): the holder's status, the open requests, the
+/// supervisor's row, the door that reuses a standing request, and the one that issues. Beside a genuine refusal, a copy of it under
+/// another request, a record nobody signed, and one signed under a key that is not the node's are each no refusal, and counted. The
+/// genuine one, removed by a member, still stands at the node that gave it. Seen failing first: each of the three read as `refused`, was
+/// gone from the list and `409 already_answered`; the removed one read `pending`.
+#[tokio::test]
+async fn a_refusal_counts_only_as_its_node_signed_it_and_a_removed_one_is_remembered() {
+    use crate::agent::grant_refusals::Refusal;
+    let (dir, http_port, a, _ran, treasurer, requests) = decision_fleet("refusals", 4).await;
+    let base = |r: &str| format!("grant/{}/{r}", crate::agent::gateway_authority::grant_holder_segment(FORECASTER));
+    let refuse = |r: String| async move { post_decision(http_port, "treasurer-secret", &r, serde_json::json!({"decision": "refuse", "reason": "not this season"})).await };
+    let refused = refuse(requests[0].clone()).await;
+    let genuine = mycelium_core::ops::kv_get(&a.task_ctx, &format!("{}/refused", base(&requests[0]))).unwrap_or_default();
+    let unsigned = serde_json::json!({"schema": "mycelium.grant-refusal/1", "request": requests[2], "issuer": DECIDER, "reason": "a member's", "at_ms": 1});
+    let mut others = Refusal::signed(&a.task_ctx, &base(&requests[3]), DECIDER, "a member's".into(), 1).unwrap();
+    others.sig = Some(mycelium_core::sig::sign(&mycelium_core::sig::domain::GRANT_REFUSAL, a.fleet_id().unwrap(), &mycelium_core::sig::SecretKey::ed25519(&treasurer), b"x").unwrap().to_base64());
+    for (r, record) in [(&requests[1], genuine.to_vec()), (&requests[2], unsigned.to_string().into_bytes()), (&requests[3], serde_json::to_vec(&others).unwrap())] {
+        assert!(a.kv().set(format!("{}/refused", base(r)), bytes::Bytes::from(record)));
+    }
+    let read = async || {
+        let mut states = Vec::new();
+        for r in &requests {
+            let status = http(http_port, "fc-secret", reqwest::Method::GET, &format!("/gateway/grants/request/{}", segment(r)), None).await.1;
+            let row = http(http_port, "treasurer-secret", reqwest::Method::GET, &format!("/gateway/grants/issued/{}", segment(r)), None).await.1;
+            states.push((status["state"].as_str().unwrap_or("?").to_string(), row["grants"][0]["state"].as_str().unwrap_or("?").to_string(), status["refusal"].clone()));
+        }
+        let pending = http(http_port, "treasurer-secret", reqwest::Method::GET, "/gateway/grants/pending", None).await.1;
+        let listed: Vec<bool> = requests.iter().map(|r| pending["pending"].as_array().unwrap().iter().any(|p| p["request"] == r.as_str())).collect();
+        (states, listed)
+    };
+    let (states, listed) = read().await;
+    let again = async |n: usize| http(http_port, "fc-secret", reqwest::Method::POST, "/gateway/grants/request", Some(serde_json::json!({"tool": TOOL, "arguments": {"city": "Lyon", "n": n}}))).await.1["reused"] == true;
+    let reused = [again(0).await, again(1).await, again(2).await, again(3).await];
+    let counted = http(http_port, "treasurer-secret", reqwest::Method::GET, "/stats", None).await.1["grant_refusals_unverified"].as_u64();
+    let issue = |r: String| async move { code(&post_decision(http_port, "treasurer-secret", &r, serde_json::json!({"decision": "issue", "ttl_secs": 60})).await) };
+    let mut issued = Vec::new();
+    for r in &requests[1..] {
+        issued.push(issue(r.clone()).await);
+    }
+    assert!(a.kv().delete(format!("{}/refused", base(&requests[0]))));
+    let (after, listed_after) = read().await;
+    let twice = refuse(requests[0].clone()).await;
+    a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(refused.0, 200, "{}", refused.1);
+    let state = |s: &[(String, String, serde_json::Value)]| s.iter().map(|(a, b, _)| format!("{a} {b}")).collect::<Vec<_>>();
+    assert_eq!(state(&states), ["refused refused", "pending pending", "pending pending", "pending pending"]);
+    assert_eq!((&states[0].2["issuer"], &states[0].2["reason"], states[0].2["node"].is_string()), (&DECIDER.into(), &"not this season".into(), true), "{}", states[0].2);
+    assert_eq!((listed, reused), (vec![false, true, true, true], [false, true, true, true]));
+    assert!(counted.is_some_and(|n| n >= 3), "{counted:?}");
+    assert_eq!(issued, [(200, None), (200, None), (200, None)]);
+    assert_eq!((after[0].0.as_str(), after[0].1.as_str(), listed_after[0]), ("refused", "refused", false), "{}", after[0].2);
+    assert_eq!(code(&twice), (409, Some("already_answered".into())));
 }
 
 /// **A signed decision needs `gateway_identity_issuer`** (#754's review, finding 5), as I1's doors refuse a signed call
@@ -1569,6 +1681,28 @@ fn a_node_without_an_identity_cannot_verify_a_signed_decision() {
     let signed = crate::sign_grant_decision_naming(&key, grant_test_signer::fleet_of(&key, &node), DECIDER, &node, FORECASTER, "r1", "issue", None, None, 1, &crate::Shown::new(TOOL, format!("tool:{TOOL}@{node}"), "00", 2));
     let got = crate::agent::grant_decision::verify(&a.task_ctx, &signed, FORECASTER, "r1", "issue", None, None, 1);
     assert_eq!(got.map_err(|e| e.code()), Err("decision_unverifiable"));
+}
+
+/// **No grant is issued on a request whose id is not one this library could have made** (#1219): a member wrote the request, and a provider
+/// would not remember the deletion at so long a key. One of 256 bytes is issued. Seen failing first: `200` for each.
+#[tokio::test]
+async fn no_grant_is_issued_on_a_request_id_of_another_form() {
+    let (dir, http_port, a, _ran, _treasurer, requests) = decision_fleet("request-id", 1).await;
+    let segment_hex = crate::agent::gateway_authority::grant_holder_segment(FORECASTER);
+    let record: serde_json::Value = serde_json::from_slice(&mycelium_core::ops::kv_get(&a.task_ctx, &format!("grant/{segment_hex}/{}", requests[0])).unwrap()).unwrap();
+    let shown = asked_block(&requests[0]).unwrap();
+    let mut answers = Vec::new();
+    for id in ["x".repeat(257), "caf\u{e9}".into(), "a b".into(), "x".repeat(256)] {
+        let mut planted = record.clone();
+        planted["request"] = id.as_str().into();
+        ASKED.lock().unwrap().insert(id.clone(), shown.clone());
+        assert!(a.kv().set(format!("grant/{segment_hex}/{id}"), bytes::Bytes::from(planted.to_string())));
+        answers.push(code(&post_decision(http_port, "treasurer-secret", &id, serde_json::json!({"decision": "issue", "ttl_secs": 60})).await));
+    }
+    a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    let malformed = (400, Some("malformed_request_id".to_string()));
+    assert_eq!(answers, [malformed.clone(), malformed.clone(), malformed, (200, None)]);
 }
 
 /// **An issue never lowers a later checkpoint** (#754's review, finding 1's open question). Before the claim, a stale

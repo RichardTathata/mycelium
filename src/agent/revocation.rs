@@ -663,6 +663,12 @@ impl IdentityLedger {
         Ok(())
     }
 
+    /// The journal, while it is open.
+    #[cfg(feature = "compliance")]
+    pub(crate) fn journal(&self) -> Option<Arc<super::journal::Journal>> {
+        self.journal.load_full()
+    }
+
     /// Release the journal (shutdown, or a refused start): its ownership lock goes with the last handle — returned, so
     /// a caller can wait for an append still holding one to finish (#1069).
     pub(crate) fn close_journal(&self) -> Option<Arc<super::journal::Journal>> {
@@ -2095,6 +2101,45 @@ fn refresh_once(ctx: &TaskCtx) -> bool {
     }
     ctx.key_standing.set_judged_under(g0);
     true
+}
+
+/// Every certificate record of `node` this node has, wherever it is, unjudged: in the store, among those it keeps, and carried by the
+/// revocations it counted. For reading history, where a certificate that has ended still says whose key it was.
+#[cfg(feature = "compliance")]
+pub(crate) fn certificates_of(ctx: &TaskCtx, node: &NodeId) -> Vec<Arc<[u8]>> {
+    certificates_in(ctx, node, &NodeRows::of(ctx, node))
+}
+
+/// What the store holds of every node's certificates and revocations, for a reader of many nodes: a read for one node walks the store too.
+#[cfg(feature = "compliance")]
+pub(crate) struct AllRows(HashMap<NodeId, NodeRows>);
+
+#[cfg(feature = "compliance")]
+impl AllRows {
+    pub(crate) fn of(ctx: &TaskCtx) -> Self {
+        Self(rows_by_node(ctx))
+    }
+
+    /// [`certificates_of`] of a node.
+    pub(crate) fn certificates_of(&self, ctx: &TaskCtx, node: &NodeId) -> Vec<Arc<[u8]>> {
+        certificates_in(ctx, node, self.0.get(node).unwrap_or(&NodeRows::default()))
+    }
+}
+
+#[cfg(feature = "compliance")]
+fn certificates_in(ctx: &TaskCtx, node: &NodeId, rows: &NodeRows) -> Vec<Arc<[u8]>> {
+    let ledger = &ctx.identity_ledger;
+    let mut found: Vec<Arc<[u8]>> = rows.certificates.iter().map(|(_, der)| der.to_vec().into()).collect();
+    if let Some(kept) = ledger.anchors_seen.pin().get(node) {
+        found.extend(kept.values().flat_map(|a| a.certs.iter()).map(|c| Arc::clone(&c.der)));
+    }
+    for r in counted_in(ctx, node, rows) {
+        found.extend([r.revoker_record, r.revoked_record].map(Into::into));
+    }
+    if node == &ctx.node_id {
+        found.extend(ledger.signed_stamps.load().iter().flat_map(|s| s.earlier()).map(|(record, _)| record.into()));
+    }
+    found
 }
 
 /// The revocations of `node`'s keys that count at this node, in one order everywhere: the transparency log's leaves, and what

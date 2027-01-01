@@ -145,7 +145,7 @@ wherever the record has arrived. They differ in what they say about the past.
 |---|---|---|
 | Who writes it | the node, by itself (§2.4), or the CA | the node, or the CA, because a person said so |
 | The cut-off | not below anything P signed | the last moment P was certainly safe; **required**, with no default |
-| History signed by P | stays N's (`CoreCtx::history_keys`) | no longer verifies |
+| History signed by P | stays N's (`CoreCtx::history_keys`) | no longer verifies; the audit log is judged by what links a record and who saw it when (`src/agent/audit_history.rs`) |
 | Refused frames | `kv_retired_key_refused` | `kv_revoked_key_refused` |
 
 - **The earliest cut-off holds**, over the records of P this node keeps (§3: of up to four signers), and separately over those that call it stolen
@@ -250,10 +250,10 @@ The following limits are stated in the `rotate_identity_on_compromise` / `revoke
   - The future bound stops "for ever", not "now".
   - CA compromise is the same in any posture.
 - **In the secure posture rotation cannot run.** Recovery is re-issue only.
-- **The cut-off is recorded and not yet applied to dates.** Until the readers that compare are built:
+- **The cut-off is recorded, and the audit log alone applies it** (`src/agent/audit_history.rs`). Until the other readers that compare are built:
   - values a `stolen` key wrote stay in the store, before the cut-off and after it;
-  - a stolen key's whole history stops verifying, what it signed before the theft included;
-  - what a *retired* key signs into history after its cut-off is not told from what it signed before.
+  - other history a stolen key signed stops verifying, what it signed before the theft included;
+  - outside the audit log, what a *retired* key signs into history after its cut-off is not told from what it signed before.
 - **A cut-off set after the theft** leaves what a thief signed before it looking honest. Nothing can show it, so the command
   asks for the time and says to give an early one.
 - **A thief with a node's current key** can end that node's older keys, with any cut-off, and so discredit their history.

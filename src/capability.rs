@@ -511,6 +511,18 @@ pub fn reserved_capability_namespace(namespace: &str) -> Option<&'static str> {
     )
 }
 
+/// Why no door that writes an advertisement for someone else may write `(namespace, name)`: a
+/// [reserved namespace](reserved_capability_namespace), or a store's state (`{name}.store`,
+/// [`item_ledger::role`](crate::item_ledger::role)). A store's driver alone writes that one: it is what the other nodes of
+/// the namespace take as this node's word that it serves, or mirrors, and callers go where it says.
+pub fn reserved_capability(namespace: &str, name: &str) -> Option<&'static str> {
+    reserved_capability_namespace(namespace).or_else(|| {
+        name.ends_with(crate::item_ledger::role::advert::SUFFIX).then_some(
+            "a name that ends in `.store` is reserved: it holds the state of a companion's store, written only by the store itself",
+        )
+    })
+}
+
 /// The capability namespaces the substrate gives a meaning (security review SR9): a catalogue line providing a
 /// capability in any of them is never installed, whoever signed it — the provisioner refuses it at eligibility
 /// (`prov.eligible`, reason `reserved_namespace`, `mycelium_wasm_host::Provisioner`). Each holds the substrate's own
@@ -524,7 +536,7 @@ pub fn reserved_capability_namespace(namespace: &str) -> Option<&'static str> {
 /// - `locality` — the node's own locality entry, `cap/{node}/locality/self`.
 ///
 /// A later reserved namespace is added here, in one place. The advertise doors keep their own, narrower check
-/// ([`reserved_capability_namespace`]): the substrate itself advertises in most of these namespaces.
+/// ([`reserved_capability`]): the substrate itself advertises in most of these namespaces.
 pub const SUBSTRATE_NAMESPACES: &[&str] = &["llm-meta", "schedule", "prov-shed", "artifact", "locality"];
 
 /// Whether `namespace` is one of [`SUBSTRATE_NAMESPACES`], in which no catalogue line may provide a capability.
@@ -536,7 +548,7 @@ pub fn is_substrate_namespace(namespace: &str) -> bool {
 /// (`{ns}/loading`, `{ns}/installable`), a stem's shed mark (`prov-shed/*`), model metadata (`llm-meta/*`), the
 /// artifact librarian (`artifact/librarian`), the reason blob cache (`reason/blob-cache`), and a companion's
 /// election and role marks (`{ns}/{x}.primary`, `.secondary`, `.candidate`, `.curator` — tuple space, blackboard,
-/// wiki). Each is a node's promise about its own role, written by its own loop, and serves its own RPC or none.
+/// wiki — and `{ns}/{x}.store`, the state of a store of the item ledger). Each is a node's promise about its own role, written by its own loop, and serves its own RPC or none.
 /// The one list: the A2A agent card leaves these out (`is_infrastructure_capability`), and the wasm host's
 /// provisioner refuses a catalogue line providing one ([`is_reserved_for_the_substrate`], SR9 review round 1, M1).
 /// A new kind of plumbing capability is added here.
@@ -545,7 +557,7 @@ pub fn is_plumbing_capability(namespace: &str, name: &str) -> bool {
         || matches!(name, "loading" | "installable")
         || (namespace, name) == ("artifact", "librarian")
         || (namespace, name) == ("reason", "blob-cache")
-        || [".primary", ".secondary", ".candidate", ".curator"].iter().any(|s| name.ends_with(s))
+        || [".primary", ".secondary", ".candidate", ".curator", crate::item_ledger::role::advert::SUFFIX].iter().any(|s| name.ends_with(s))
 }
 
 /// Whether no catalogue line may provide `(namespace, name)`: its namespace is one the substrate gives a meaning
@@ -823,10 +835,12 @@ mod tests {
         assert!(is_substrate_namespace("locality"), "cap/{{node}}/locality/self");
         assert!(!is_substrate_namespace("llm") && !is_substrate_namespace("text"));
         // Review round 1, M1: the plumbing marks, and the union the provisioner reads.
-        for (ns, name) in [("tuple", "orders.primary"), ("blackboard", "x.secondary"), ("wiki", "w.curator"), ("x", "y.candidate"),
+        for (ns, name) in [("tuple", "orders.primary"), ("blackboard", "x.secondary"), ("wiki", "w.curator"), ("x", "y.candidate"), ("tuple", "orders.store"),
                            ("text", "loading"), ("data", "installable"), ("artifact", "librarian"), ("reason", "blob-cache")] {
             assert!(is_plumbing_capability(ns, name) && is_reserved_for_the_substrate(ns, name), "{ns}/{name}");
         }
+        assert!(reserved_capability("tuple", "orders.store").is_some() && reserved_capability("schedule", "x").is_some());
+        assert!(reserved_capability("tuple", "store").is_none() && reserved_capability("tuple", "orders.primary").is_none());
         assert!(is_reserved_for_the_substrate("schedule", "nightly") && !is_plumbing_capability("schedule", "nightly"));
         assert!(!is_reserved_for_the_substrate("text", "echo") && !is_reserved_for_the_substrate("reason", "plan"));
     }

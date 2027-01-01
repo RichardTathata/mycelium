@@ -186,3 +186,43 @@ async fn opened(file: &Path) -> OwnHeads {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
 }
+
+/// **A changed bit loses no head quietly.** In each part of the second of three entries' frame, above all its length, and in the last one's
+/// length: the node signs nothing, and says which file. Read as a torn tail, it would have signed another head 2.
+#[tokio::test]
+async fn a_changed_byte_in_the_journal_refuses_to_sign() {
+    let port = crate::test_util::alloc_port();
+    let dir = fresh("damage", port);
+    let me = NodeId::new("127.0.0.1", port).unwrap();
+    let file = path(&dir, &me);
+    let first = head(&me, "s", 1, None);
+    let second = head(&me, "s", 2, Some(&first));
+    let heads = OwnHeads::default();
+    heads.take(Some(file.clone()), &first).await.unwrap();
+    let one = std::fs::read(&file).unwrap().len();
+    heads.take(Some(file.clone()), &second).await.unwrap();
+    let two = std::fs::read(&file).unwrap().len();
+    heads.take(Some(file.clone()), &head(&me, "s", 3, Some(&second))).await.unwrap();
+    drop(heads);
+    drop(reopen(&file).await);
+    let whole = std::fs::read(&file).unwrap();
+    let mut other = head(&me, "s", 2, Some(&first));
+    other.record.digest = [66; 32];
+    // The marker, the length (each end of it), the record's place in its group, the two checksums, the record; and the last entry's length.
+    for at in [one + 2, one + 8, one + 11, one + 12, one + 17, one + 22, one + 40, two + 8, two + 11] {
+        let mut hurt = whole.clone();
+        hurt[at] ^= 0x40;
+        std::fs::write(&file, &hurt).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let refused = loop {
+            match OwnHeads::default().take(Some(file.clone()), &other).await {
+                Err(SignAsMemberError::NotKept(e)) if e.contains("own-heads.journal") && !e.contains("lock") => break e,
+                Err(e) => assert!(std::time::Instant::now() < deadline, "byte {at}: {e}"),
+                Ok(()) => panic!("byte {at}: another head 2 was taken"),
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        };
+        assert_eq!(std::fs::read(&file).unwrap(), hurt, "byte {at}: the file is left as it is ({refused})");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

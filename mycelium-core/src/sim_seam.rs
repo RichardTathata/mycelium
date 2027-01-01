@@ -1909,6 +1909,12 @@ pub async fn fs_write_all(
     settle(res, verdict)
 }
 
+/// As `tokio::fs::write`, the file its owner's alone.
+async fn write_for_the_owner(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    let (path, bytes) = (path.to_path_buf(), bytes.to_vec());
+    tokio::task::spawn_blocking(move || crate::owner_only::write(&path, &bytes)).await.map_err(std::io::Error::other)?
+}
+
 /// A whole-file write.
 #[cfg(not(feature = "sim"))]
 #[inline]
@@ -1917,7 +1923,7 @@ pub async fn fs_write(
     _name: &str,
     bytes: &[u8],
 ) -> std::io::Result<()> {
-    tokio::fs::write(path, bytes).await
+    write_for_the_owner(path, bytes).await
 }
 
 /// A whole-file write, through the kernel.
@@ -1933,7 +1939,7 @@ pub async fn fs_write(
     if let Some(decided) = installed::planned_fs(name, "write", bytes, false) {
         return match decided {
             Ok(()) => {
-                let res = tokio::fs::write(path, bytes).await;
+                let res = write_for_the_owner(path, bytes).await;
                 assert!(
                     res.is_ok(),
                     "replay diverged at {name}/write: the recording succeeded, the replay got {res:?}"
@@ -1943,7 +1949,7 @@ pub async fn fs_write(
             Err(e) => Err(std::io::Error::other(e)),
         };
     }
-    let res = tokio::fs::write(path, bytes).await;
+    let res = write_for_the_owner(path, bytes).await;
     let verdict = installed::kernel_fs(
         name,
         "write",

@@ -29,10 +29,10 @@ async fn stopped(a: Arc<GossipAgent>) {
 /// (#813's review, F1, the replay half; I7-S, PR 2). Two members: A, the gateway the decisions are addressed to, and B.
 /// The treasurer signs an issue of one request, a refusal of a second, an issue and then a revocation of a third; a
 /// bearer issues a fourth. Each is answered `200`. Then **B** tombstones each answer over gossip — `issued`, `refused`,
-/// `revoked`, `issued` — and the same bodies are sent again, inside their window: the issues and the refusal are
+/// `checkpoint`, `issued` — and the same bodies are sent again, inside their window: the issues and the refusal are
 /// refused `409 already_answered`, nothing is written again, the evaluator is not asked a second time, and `/stats`
-/// counts three `answered_off_record`. The revocation is on the denial side and the memory never blocks one (#886's
-/// review, D-b): it is **re-stated** — `…/revoked` written again, counted `revocations_restated`. Seen failing first:
+/// counts three `answered_off_record`. The revocation A writes back by itself (#1167), while nobody asks; revoked again after that, it is
+/// `already_revoked`. (Where it does not stand whole it is re-stated: `an_issuing_node_whose_store_is_full_revokes_all_the_same`.) Seen failing first:
 /// before the change every issue and refusal replay was answered `200` — two `grant.issue` records from one
 /// signature, a second refusal.
 #[tokio::test]
@@ -67,19 +67,23 @@ async fn a_decision_replayed_after_a_member_tombstones_its_answer_is_refused_and
     ];
 
     // B tombstones each answer, over gossip.
-    let answers = [format!("{}/issued", key_of(&requests[0])), format!("{}/refused", key_of(&requests[1])), format!("{}/revoked", key_of(&requests[2])), format!("{}/issued", key_of(&requests[3]))];
+    let answers = [format!("{}/issued", key_of(&requests[0])), format!("{}/refused", key_of(&requests[1])), format!("{}/checkpoint", key_of(&requests[2])), format!("{}/issued", key_of(&requests[3]))];
     let reached_b = until(|| answers.iter().all(|k| b.kv().get(k.as_str()).is_some()), Duration::from_secs(15)).await;
     for k in &answers {
         assert!(b.kv().delete(k.as_str()), "B tombstones {k}");
     }
-    let gone = until(|| answers.iter().all(|k| mycelium_core::ops::kv_get(&a.task_ctx, k).is_none()), Duration::from_secs(15)).await;
+    // Each by itself: the revocation does not stay deleted. That B's deletion of it reached A is what A counts when it writes it back.
+    let at_a = |k: &String| mycelium_core::ops::kv_get(&a.task_ctx, k);
+    let gone = until(|| [0, 1, 3].iter().all(|i| at_a(&answers[*i]).is_none()), Duration::from_secs(15)).await;
+    let whole = || crate::agent::grant_revocations::stands_whole(&a.task_ctx, &key_of(&requests[2]));
+    let written_back = until(|| a.task_ctx.grant_decisions_spent.reasserted.load(std::sync::atomic::Ordering::Relaxed) >= 1 && whole(), Duration::from_secs(15)).await;
 
     let replays = [
         ("ISSUE", post_decision(http_a, "relay-secret", &requests[0], issue).await, "already_answered"),
         ("REFUSAL", post_decision(http_a, "relay-secret", &requests[1], refuse).await, "already_answered"),
         ("BEARER", post_decision(http_a, "treasurer-secret", &requests[3], bearer).await, "already_answered"),
     ];
-    let restated = post_revoke(http_a, "relay-secret", &requests[2], revoke).await;
+    let revoked_again = post_revoke(http_a, "relay-secret", &requests[2], revoke).await;
     let rewritten: Vec<bool> = answers.iter().map(|k| mycelium_core::ops::kv_get(&a.task_ctx, k).is_some()).collect();
     let (_, stats) = http(http_a, "treasurer-secret", reqwest::Method::GET, "/stats", None).await;
     b.shutdown().await;
@@ -92,16 +96,16 @@ async fn a_decision_replayed_after_a_member_tombstones_its_answer_is_refused_and
     for answer in &first {
         assert_eq!(answer.0, 200, "the first answer: {}", answer.1);
     }
-    assert!(reached_b && gone, "the answers reached B and B's tombstones reached A");
+    assert!(reached_b && gone && written_back, "the answers reached B {reached_b}, B's tombstones A {gone}, and A wrote its revocation back {written_back}");
     for (what, answer, done) in &replays {
         assert_eq!(code(answer), (409, Some((*done).into())), "REPLAYED: the {what} was admitted again: {}", answer.1);
         assert!(answer.1["detail"].as_str().unwrap_or_default().contains("its own record of the answer holds it"), "{what}: {}", answer.1);
     }
-    assert_eq!(restated.0, 200, "RESTATED: a revocation is never blocked by the memory: {}", restated.1);
+    assert_eq!(code(&revoked_again), (409, Some("already_revoked".into())), "it stands: {}", revoked_again.1);
     assert_eq!(rewritten, [false, false, true, false], "nothing written again but the revocation");
-    assert_eq!((memory(&stats, "answered_off_record"), memory(&stats, "revocations_restated")), (Some(3), Some(1)), "COUNTED: {stats}");
+    assert_eq!((memory(&stats, "answered_off_record"), memory(&stats, "revocations_restated")), (Some(3), Some(0)), "COUNTED: {stats}");
     let decided = |op: &str| journal.iter().filter(|r| r.kind == RecordKind::Decided && evaluated(r) && r.operation == op).count();
-    assert_eq!((decided("grant.issue"), decided("grant.refuse"), decided("grant.revoke")), (3, 1, 2), "EVALUATOR: asked once per answer, and for the re-stated revocation");
+    assert_eq!((decided("grant.issue"), decided("grant.refuse"), decided("grant.revoke")), (3, 1, 1), "EVALUATOR: asked once per answer");
 }
 
 /// **The memory survives a restart over its journal; where it cannot remember, the start fence holds** (I7-S, PR 2).
@@ -221,8 +225,20 @@ async fn an_issue_reads_a_checkpoint_only_as_this_nodes_for_this_request() {
     let answers: Vec<_> = futures_util::future::join_all(requests[1..].iter().map(|r| post_decision(http_port, "relay-secret", r, issue(r)))).await;
     let held: serde_json::Value = mycelium_core::ops::kv_get(&a.task_ctx, &format!("{}/checkpoint", key_of(&requests[3]))).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let (_, stats) = http(http_port, "treasurer-secret", reqwest::Method::GET, "/stats", None).await;
+    // The node takes its own up and writes it at the revocation key too (#1167), at some moment near the issue: the answer is the same once it
+    // has, and where it stands at that key and is not remembered.
+    let (spent, last) = (&a.task_ctx.grant_decisions_spent, key_of(&requests[3]));
+    let now_held = || spent.held(&last, a.task_ctx.hlc.decision_now_ms());
+    let taken_up = until(|| now_held() == Some(crate::agent::grant_spent::Answer::Revoked) && crate::agent::grant_revocations::stands_whole(&a.task_ctx, &last), Duration::from_secs(15)).await;
+    let once_taken_up = post_decision(http_port, "relay-secret", &requests[3], issue(&requests[3])).await;
+    spent.forget_for_test(&last);
+    let not_remembered = post_decision(http_port, "relay-secret", &requests[3], issue(&requests[3])).await;
     a.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
+    assert!(taken_up);
+    for answer in [&once_taken_up, &not_remembered] {
+        assert_eq!(code(answer), (409, Some("already_revoked".into())), "TAKEN UP: {}", answer.1);
+    }
     assert_eq!(revoked.0, 200, "{}", revoked.1);
     assert_eq!(answers[0].0, 200, "COPIED: another request's checkpoint blocked the issue: {}", answers[0].1);
     assert_eq!(answers[1].0, 200, "FORGED: a checkpoint no key of this node signed blocked the issue: {}", answers[1].1);
@@ -355,18 +371,24 @@ async fn a_grant_refused_after_its_issue_timed_out_stays_refused_across_a_restar
         let node = a.node_id().to_string();
         let signed = |what: &str, ttl: Option<u64>, why: Option<&str>| signed_at(&treasurer, &node, &request, what, ttl, why, mycelium_core::sim_seam::wall_now_ms());
         let wal = Arc::clone(a.task_ctx.wal.get().expect("the node persists"));
-        // The issue's checkpoint is written, and the log stops before the grant itself.
-        let held = tokio::spawn({
-            let (wal, a, cp) = (Arc::clone(&wal), Arc::clone(&a), format!("{}/checkpoint", key_of(&request)));
-            async move {
-                assert!(until(|| mycelium_core::ops::kv_get(&a.task_ctx, &cp).is_some(), Duration::from_secs(10)).await, "the checkpoint");
-                wal.hold_writer_for_test().await
-            }
-        });
+        // The issue's checkpoint is written, and the log stops before the grant itself. On a disk that needs more than the 400 ms for the
+        // checkpoint the issue ends there, `not_durable`, and is asked for again, as it says.
         let hold = crate::agent::http::hold_issue_after_checkpoint(a.node_id());
-        let issue = serde_json::json!({"decision": "issue", "ttl_secs": 600, "signed": signed("issue", Some(600), None)});
-        let answer = tokio::spawn({ let request = request.clone(); async move { post_decision(http_port, "relay-secret", &request, issue).await } });
-        let release = held.await.unwrap();
+        let post = || {
+            let (request, issue) = (request.clone(), serde_json::json!({"decision": "issue", "ttl_secs": 600, "signed": signed("issue", Some(600), None)}));
+            tokio::spawn(async move { post_decision(http_port, "relay-secret", &request, issue).await })
+        };
+        let (mut answer, cp, by) = (post(), format!("{}/checkpoint", key_of(&request)), std::time::Instant::now() + Duration::from_secs(20));
+        while mycelium_core::ops::kv_get(&a.task_ctx, &cp).is_none() {
+            assert!(std::time::Instant::now() < by, "the checkpoint");
+            if answer.is_finished() {
+                let ended = answer.await.unwrap();
+                assert_eq!(code(&ended), (503, Some("not_durable".into())), "{}", ended.1);
+                answer = post();
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let release = wal.hold_writer_for_test().await;
         drop(hold);
         let issued = answer.await.unwrap();
         drop(release);
@@ -416,10 +438,10 @@ fn wal_file_under(dir: &Path) -> Option<std::path::PathBuf> {
 }
 
 /// **A revocation the journal will not take is written all the same** (#886's confirm round, item 2). A revocation's
-/// promise is to reach the agent's node and the provider through `…/checkpoint` and `…/revoked`; the memory adds almost
+/// promise is to reach the agent's node and the provider through `…/checkpoint`; the memory adds almost
 /// nothing to it, so it is journaled best-effort. The gateway's decision journal is stalled (every append ends
-/// `DeliveryUnknown`), and the treasurer's signed revocation of an issued grant is answered `200`: `…/revoked` and the
-/// sequence-2 checkpoint are in the KV, a call presenting the grant is refused as revoked, and `/stats` counts one
+/// `DeliveryUnknown`), and the treasurer's signed revocation of an issued grant is answered `200`: the
+/// sequence-2 checkpoint is in the KV, a call presenting the grant is refused as revoked, and `/stats` counts one
 /// `revocation_journal_failures`. Seen failing first against the round-1 behaviour (`503 not_durable` before the KV
 /// records, nothing written).
 #[tokio::test]
@@ -439,7 +461,6 @@ async fn a_revocation_the_journal_will_not_take_is_written_all_the_same() {
     let grant: crate::mandate::grant::SignedMandateGrant = serde_json::from_slice(&mycelium_core::ops::kv_get(&a.task_ctx, &format!("{}/issued", key_of(&request))).unwrap()).unwrap();
     a.task_ctx.grant_decisions_spent.stall_journal_for_test();
     let revoked = post_revoke(http_port, "relay-secret", &request, serde_json::json!({"reason": "r", "signed": signed_at(&treasurer, &node, &request, "revoke", None, Some("r"), now)})).await;
-    let record = mycelium_core::ops::kv_get(&a.task_ctx, &format!("{}/revoked", key_of(&request))).is_some();
     let checkpoint: serde_json::Value = mycelium_core::ops::kv_get(&a.task_ctx, &format!("{}/checkpoint", key_of(&request))).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let called = mcp_call(http_port, &args, Some(presented(&grant, asked["resource"].as_str().unwrap(), &args, &key))).await;
     let (_, stats) = http(http_port, "treasurer-secret", reqwest::Method::GET, "/stats", None).await;
@@ -448,7 +469,6 @@ async fn a_revocation_the_journal_will_not_take_is_written_all_the_same() {
 
     assert_eq!(issued.0, 200, "{}", issued.1);
     assert_eq!(revoked.0, 200, "BLOCKED: a journal that will not take a revocation stopped it: {}", revoked.1);
-    assert!(record, "…/revoked written");
     assert_eq!(checkpoint["checkpoint"]["seq"].as_u64(), Some(2), "the revoking checkpoint written: {checkpoint}");
     assert!(called.get("error").is_some() && called.to_string().contains("revoked"), "work under the grant is refused here: {called}");
     assert_eq!(memory(&stats, "revocation_journal_failures"), Some(1), "COUNTED: {stats}");

@@ -43,7 +43,7 @@ Prints `WEDGE OK` on success.
 **What it demonstrates.** One node *provides* a governed tool (`agent.tool.invoke`) behind a
 Tier-C gate. Two peers invoke it: the unauthorized one is refused (not merely failed) and its
 denial is **sealed** into the provider's tamper-evident audit chain; the authorized one is
-admitted. The observer then calls `prove_denials` → a `DenialProof` with `chain_verified`,
+admitted. The observer then calls `prove_denials` → a `DenialProof` with `chain`,
 reconstructed from the `SealedDenial` chain (content hashes · HLC · seq) — verifiable by a
 party holding no role. Those seals are compliance audit records: they surface at the
 provider's `/gateway/audit` and in the Ops Console **Audit** tab.
