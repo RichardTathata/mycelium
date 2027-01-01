@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # fleet.sh — make and run the fleet that `nodes.conf` lists. `MYCELIUM` is the `mycelium` binary (default: the one on PATH).
 #
-#   bash fleet.sh setup         the CA, and for each node that has none a directory fleet/<name>/ to copy to its machine
+#   bash fleet.sh setup         the CA, for each node that has none a directory fleet/<name>/ to copy to its machine, and the list of
+#                               all nodes in each node's file
 #   bash fleet.sh start <name>  run that node here in the background (its log: fleet/<name>/node.log)
 #   bash fleet.sh stop <name>   stop it
 #   bash fleet.sh doctor <name> what start() would say about that node
@@ -17,16 +18,24 @@ case "${1:-}" in
   setup)
     [ -e ca ] || "$M" tls ca --out ca
     all=$(nodes)
+    list=$(echo "$all" | awk '{printf "%s\"%s\"", sep, $2; sep = ", "}')
     gateway=8361
     while read -r name at; do
       dir="fleet/$name"; http=$gateway; gateway=$((gateway + 1))
-      [ ! -e "$dir" ] || { echo "$name: $dir/ is there, left as it is"; continue; }
+      if [ -e "$dir" ] && [ ! -f "$dir/node.toml" ]; then
+        echo "$name: $dir/ has no node.toml: take the directory away and run setup again"; continue
+      elif [ -e "$dir" ]; then
+        sed "s/^gateways = .*/gateways = [$list]/" "$dir/node.toml" > "$dir/node.toml.new"
+        if cmp -s "$dir/node.toml" "$dir/node.toml.new"; then rm "$dir/node.toml.new"; echo "$name: $dir/ is there, left as it is"
+        else mv "$dir/node.toml.new" "$dir/node.toml"; echo "$name: the list of nodes in $dir/node.toml is new: copy that file to ${at%:*}, and start the node again"; fi
+        continue
+      fi
       mkdir -p "$dir"
       "$M" tls issue --ca-dir ca --node "$at" --out "$dir/tls"
       cp ca/ca-cert.pem "$dir/tls/"          # the CA's certificate, never its key
       peers=$(echo "$all" | awk -v me="$at" '$2 != me {printf "%s\"%s\"", sep, $2; sep = ", "}')
       token=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
-      sed -e "s/@ADDRESS@/${at%:*}/" -e "s/@PORT@/${at##*:}/" -e "s/@PEERS@/$peers/" \
+      sed -e "s/@ADDRESS@/${at%:*}/" -e "s/@PORT@/${at##*:}/" -e "s/@PEERS@/$peers/" -e "s/@NODES@/$list/" \
         -e "s/@CERT@/$(echo "$at" | tr ':.' '__')/g" -e "s/@HTTP_PORT@/$http/" -e "s/@TOKEN@/$token/" node.toml > "$dir/node.toml"
       echo "$name: copy $dir/ to the machine at ${at%:*}, and run there: mycelium -c node.toml"
     done <<< "$all"
@@ -58,6 +67,6 @@ case "${1:-}" in
     echo "$stats" | sed 's/.*"peers":\([0-9]*\).*/\1/'
     ;;
   *)
-    sed -n '2,8p' "$0"; exit 2
+    sed -n '2,9p' "$0"; exit 2
     ;;
 esac

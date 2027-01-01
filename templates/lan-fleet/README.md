@@ -28,8 +28,9 @@ machine's address, and first give the directory to the image's user, since `setu
 | `ca/` | the CA. Whoever holds `ca/ca-key.pem` can make a member: keep it on the machine where you run `setup`, and back it up |
 | `fleet/<name>/` | one node's all: its configuration with its gateway's token, its certificate and key, the CA's certificate |
 
-**Another node.** Add its line to `nodes.conf` and run `setup` again: nodes that have a directory keep it, and the new
-one finds the others. **A node that is lost or stolen:** [revoke its key](https://github.com/RichardTathata/mycelium/blob/{{MYCELIUM_TAG}}/docs/operations/cert-rotation.md).
+**Another node.** Add its line to `nodes.conf` and run `setup` again. The new one gets a directory and finds the others. Every other node keeps its
+own, with one line of its `node.toml` written again: `gateways`, the nodes whose word it takes for the name of a client. Copy that file to each
+machine and start the node again; until then it refuses what a program on the new machine asks of it. **A node that is lost or stolen:** [revoke its key](https://github.com/RichardTathata/mycelium/blob/{{MYCELIUM_TAG}}/docs/operations/cert-rotation.md).
 
 **Without the certificates it does not start.** A node whose address is not loopback refuses to run without `[tls]`; take
 the table out of a `node.toml` with your machine's address in it and `bash fleet.sh doctor <name>` says so.

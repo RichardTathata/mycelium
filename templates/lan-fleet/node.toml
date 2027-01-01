@@ -3,6 +3,9 @@
 bind_address = "@ADDRESS@"
 bind_port = @PORT@
 bootstrap_peers = [@PEERS@]
+# Whose word this node takes for the name of a client: every node of the fleet, since a program uses the gateway of its own machine.
+# `setup` writes the list again when a node is added; it is read at the start.
+gateways = [@NODES@]
 # The HTTP gateway, for programs on the node's own machine: it stays on loopback, and a request shows the token.
 http_port = @HTTP_PORT@
 gateway_auth_token = "@TOKEN@"

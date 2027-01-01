@@ -1224,6 +1224,22 @@ jobs:
           echo 'four 127.0.0.1:7964' >> nodes.conf
           bash fleet.sh setup; bash fleet.sh start four
           peers four 3; peers one 3
+          # A program's call through its own node's gateway, to a program on another machine: taken once the other node has the new list.
+          tok() { sed -n 's/^gateway_auth_token = "\(.*\)"/\1/p' "fleet/$1/node.toml"; }
+          ask() { curl -sS -H "Authorization: Bearer $(tok four)" -H 'content-type: application/json' -d '{"target":"127.0.0.1:7961","method":"lan.hello","payload_b64":"aGk=","timeout_secs":8}' http://127.0.0.1:8364/gateway/rpc/call; }
+          listen() { curl -sSN -H "Authorization: Bearer $(tok one)" http://127.0.0.1:8361/gateway/rpc/serve/lan.hello > serve.log & }
+          listen; L=$!
+          said() { python3 -c 'import base64,json; print(base64.b64decode(json.load(open("asked.json")).get("result_b64", "")).decode())'; }
+          for _ in $(seq 1 40); do ask > asked.json; said | grep -q not_a_named_gateway && break; sleep 0.5; done
+          said | grep not_a_named_gateway || { cat asked.json; exit 1; }
+          if grep -q nonce_hex serve.log; then cat serve.log; exit 1; fi   # the program on `one` was asked nothing
+          kill $L || true
+          bash fleet.sh stop one; grep -q 7964 fleet/one/node.toml; bash fleet.sh start one; peers one 3
+          listen; L=$!
+          (for _ in $(seq 1 40); do ask > asked.json; sleep 0.5; done) & A=$!
+          for _ in $(seq 1 200); do grep -q nonce_hex serve.log && break; sleep 0.1; done
+          grep -q nonce_hex serve.log || { cat asked.json serve.log; exit 1; }
+          kill $L $A || true
           # A node with every address and another CA's certificate is nobody here.
           mv ca ca-ours; echo 'stranger 127.0.0.1:7965' >> nodes.conf; bash fleet.sh setup; bash fleet.sh start stranger
           sleep 8; peers stranger 0; peers one 3
