@@ -1,0 +1,7 @@
+# panels: the solar panels on the school's roof.
+principal = "panels"
+
+[[capability]]
+ns       = "grid"
+name     = "generate"
+ttl_secs = 5

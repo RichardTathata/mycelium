@@ -144,6 +144,7 @@ node, or take one snapshot of the file system. A copy of a directory that is bei
 
 ## Examples that show this
 
+- [Look after a fleet with what it says about itself](../examples/operators-morning.md): the first two checks of this page, in one run.
 - [The index](../../examples/README.md#the-capability-matrix): `a2a_skill_authority` refuses a call without a name,
   `authority_drain` stops running work, and `coordination_integrity` shows why the token must be checked.
 
