@@ -36,7 +36,9 @@ In this example you will:
 
 ## Run it
 
-<!-- What you need, one command, and "**You should see**" with the real output: take it from the CI job's log. -->
+<!-- What you need, one command, and "**You should see**" with the real output: take it from the CI job's log, and write before the
+fence `<!-- output: <case> -->`, with the case as the log prints it after @@case@@. CI compares the block with its own run;
+`…` stands for what varies. -->
 
 ## What this run shows, and what it does not
 

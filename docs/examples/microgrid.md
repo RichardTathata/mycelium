@@ -76,14 +76,15 @@ reads, claims and acks. The fact ids differ from run to run: the board makes eac
 random part, so the ids in the snapshots and in the step notes change. The [trace format](traces/FORMAT.md)
 describes what it writes.
 
-From the first command you should see (the split between the two executors varies from run to run):
+From the first command you should see (`…` stands for what varies from run to run: which executor ends first, and how they split the facts):
 
+<!-- output: mycelium-blackboard/ci_smoke.sh::microgrid -->
 ```text
 inverter: posted 12 surplus facts on feeder 4
 forecaster: sees 12 surplus facts (shared, non-destructive)
 tariff agent: sees 12 surplus facts (same facts, concurrently)
-executor ev-charger: charged from 5 surplus facts
-executor community-battery: charged from 7 surplus facts
+executor …: charged from … surplus facts
+executor …: charged from … surplus facts
 microgrid: all 12 surplus facts consumed exactly once (rd shared, in competitive)
 ```
 
