@@ -13535,7 +13535,8 @@ the name of the process it is for, and any other refuses it ([service calls](../
 - Handle `CalleeRestarted` where you handle a timeout. Send the call again only if it may run twice; the library never does by itself.
 - Whoever acts on a signal to a **group** or to **all** must be able to take it twice: such a signal names nobody, and a member that restarts can get it again.
 - `mesh().emit` to one node that has no direct link, and of which this node has heard nothing yet, holds the signal until it knows the name of the
-  target's process, a few milliseconds in a healthy fleet and ten seconds at most; it is lost after that, and counted `unnamed`.
+  target's process, a few milliseconds in a healthy fleet and ten seconds at most; it is lost after that, and counted `unnamed`. Sixteen are held for one target: the
+  seventeenth of a burst is lost if the name has not come by then.
 - Code that answers a request with `mesh().emit(kind, Individual(sig.sender), …)` still works. `rpc_respond` names the process that asked, and
   its next process never sees the answer.
 

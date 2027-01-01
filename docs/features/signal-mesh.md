@@ -102,7 +102,8 @@ does not depend on membership).
   from any signal of the target's. The signals of one kind to one target leave in the order they were sent; by two relays they can arrive in another, as any signal can. One whose target is not heard from in
   ten seconds is lost, and counted `unnamed` in `individual_frames_dropped`. Of the 64 places of a shard
   such signals take 48 at most, and those for one target 16; when the 48 are taken, the oldest gives way to a newcomer. A target with a direct link
-  is sent to at once.
+  is sent to at once. **So a burst of more than 16 signals to one node not yet heard from can lose the rest**, if the name has not come by then. It takes
+  milliseconds in a healthy fleet, where the record is usually there already. Make a call first, or spread the burst, where each signal counts.
 - **A copy of a request, reply or vote this node drops is counted by name**: `individual_frames_dropped` on `GET /stats`,
   by door ([observability](../operations/observability.md)). What a peer had not read when it closed a connection is not
   known here, and is not among them.
