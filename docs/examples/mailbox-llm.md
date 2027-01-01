@@ -81,9 +81,10 @@ their time stamps.
 **What is a stand-in.** The model is an echo: it gives back the text it was sent, after `echo:`. No kitchen is chosen.
 The three depots run in one process, each with its own port.
 
-**What was in force.** The nodes talk over TLS, with certificates made for this run. Nothing is written to disk. Before
-the first question, the program waits until the nodes know each other, and makes one call to the skill that it throws
-away.
+**What was in force.** The nodes talk over TLS, with certificates made for this run. The co-op's programs are built with
+the library's `tls` feature, which is not in its default build. The question to a model needs the `llm` feature as well.
+Nothing is written to disk. Before the first question, the program waits until the nodes know each other, and makes one
+call to the skill that it throws away.
 
 **What it does not exercise.**
 

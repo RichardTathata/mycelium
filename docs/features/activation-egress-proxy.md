@@ -37,8 +37,10 @@ the command.
 
 ## See it work
 
-No runnable example exists: the [example index's capability matrix](../../examples/README.md#the-capability-matrix)
-has no row for this feature. Two tests run it end to end.
+[Install a file, and keep its set-up on a short lead](../examples/repair-manuals.md) shows it as a moving diagram and
+walks through the code of [`repair_manuals`](../../examples/README.md#the-capability-matrix), which CI runs on Linux on every change.
+
+Two tests run it end to end.
 [`mycelium-wasm-host/tests/stem_sighup.rs`](../../mycelium-wasm-host/tests/stem_sighup.rs) starts the real
 `mycelium-stem` binary, has a confined activation report its proxy, sends requests through it, and rewrites the
 unit file under `SIGHUP`; it sends no credential. The credential path is

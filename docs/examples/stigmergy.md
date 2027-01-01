@@ -84,9 +84,10 @@ left with the other two. After the queue is emptied, it reads the depot as free 
 the busy depot sends to itself, and no food is routed: the dispatcher works out which depots it could choose, and stops
 there.
 
-**What was in force.** The nodes talk over TLS, with certificates made for this run. The depot's queue holds eight
-messages. The watcher uses the library's own settings: it marks the depot when the queue is about three quarters full,
-or earlier when it fills quickly, and takes the mark away when it is well below that.
+**What was in force.** The nodes talk over TLS, with certificates made for this run. The co-op's programs are built with
+the library's `tls` feature, which is not in its default build. The depot's queue holds eight messages. The watcher uses
+the library's own settings: it marks the depot when the queue is about three quarters full, or earlier when it fills
+quickly, and takes the mark away when it is well below that.
 
 **What it does not exercise.**
 

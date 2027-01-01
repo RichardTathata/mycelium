@@ -45,6 +45,9 @@ reads, declares one for an Ollama model.
 
 ## See it work
 
+[Install a file, and keep its set-up on a short lead](../examples/repair-manuals.md) shows it as a moving diagram and
+walks through the code of [`repair_manuals`](../../examples/README.md#the-capability-matrix), which CI runs on Linux on every change.
+
 The [example index](../../examples/README.md#the-capability-matrix) lists
 [`model_deploy`](../../examples/README.md#the-capability-matrix): real weights and a profile placed and activated into
 Ollama, the profile's `artifact:` reference rendered to the weights' placed path; it needs Ollama, so it is a manual

@@ -45,11 +45,11 @@ flowchart LR
   c_mcp -->|"① permitted: call"| c_cook
   c_cook -->|"① permitted: answer"| c_mcp
   c_dana -->|"② denied"| c_mcp
-  c_mcp --x|"② denied (refused: denied)"| c_cook
+  c_mcp --x|"② denied (refused: deny)"| c_cook
   c_dana -->|"③ not decided"| c_mcp
   c_mcp --x|"③ not decided (refused: indeterminate)"| c_cook
   c_anon -->|"④ the other door"| c_a2a
-  c_a2a --x|"④ the other door (refused: denied)"| c_cook
+  c_a2a --x|"④ the other door (refused: deny)"| c_cook
   c_dana -->|"⑤ told who asked: call"| c_a2a
   c_a2a -->|"⑤ told who asked: call"| c_cook
   c_cook -->|"⑤ told who asked: answer"| c_a2a

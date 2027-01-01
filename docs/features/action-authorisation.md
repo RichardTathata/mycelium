@@ -40,7 +40,8 @@ before.
 
 ## See it work
 
-[One kitchen, two doors](../examples/two-doors.md): one evaluator decides the calls of a tool over MCP and of a skill over
+`two_doors` in the [example index](../../examples/README.md#the-capability-matrix), which is
+[one kitchen, two doors](../examples/two-doors.md): one evaluator decides the calls of a tool over MCP and of a skill over
 A2A, and CI runs it. [Let an agent buy for the kitchen, up to a limit](../examples/procurement-authority.md)
 shows the three answers of an evaluator as a moving diagram, without a gateway.
 

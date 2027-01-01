@@ -26,9 +26,9 @@ example shows it on its own.
 | <a id="kv4"></a>State that survives a restart | [Persistence](../features/persistence.md) | [`receipt_ladder`](../../examples/README.md#the-capability-matrix), [`fridge_board`](../examples/fridge-board.md) |
 | <a id="kv5"></a>State encrypted on disk | [Data-at-rest encryption](../features/data-at-rest-encryption.md) | — |
 | <a id="kv6"></a>Receipts that say how far a write got | [Durability receipts](../features/durability-receipts.md) | [`receipt_ladder`](../../examples/README.md#the-capability-matrix) |
-| <a id="kv7"></a>Logs that nodes append to and follow | [Log overlay](../features/log-overlay.md) | [`three_node_demo`](../../examples/README.md#the-capability-matrix) |
-| <a id="kv8"></a>Schemas, and changing them | — | — |
-| <a id="kv9"></a>A manifest of the mesh | — | — |
+| <a id="kv7"></a>Logs that nodes append to and follow | [Log overlay](../features/log-overlay.md) | [`three_node_demo`](../../examples/README.md#the-capability-matrix), [`harvest_log`](../examples/harvest-log.md) |
+| <a id="kv8"></a>Schemas, and changing them | — | [`harvest_log`](../examples/harvest-log.md) |
+| <a id="kv9"></a>A manifest of the mesh | — | [`harvest_log`](../examples/harvest-log.md) |
 | <a id="kv10"></a>Who owns which keys, and how a stray write is noticed | — | — |
 | <a id="kv11"></a>How nodes find each other | — | [`three_node_demo`](../../examples/README.md#the-capability-matrix), [`hello_mesh`](../../examples/README.md#the-capability-matrix), [`fridge_board`](../examples/fridge-board.md) |
 | <a id="kv12"></a>Noticing that a node has failed | [Failure detection (SWIM, local-health aware)](../features/failure-detector.md) | [`fridge_board`](../examples/fridge-board.md) |
@@ -70,20 +70,20 @@ example shows it on its own.
 | <a id="gc3"></a>The stem: a generic host | [The stem node](../features/stem.md) | [`first_stem_fleet`](../examples/first-stem-fleet.md), [`provisioning`](../../examples/README.md#the-capability-matrix) |
 | <a id="gc4"></a>Installing what is asked for and missing | [Demand-driven provisioning](../features/demand-provisioning.md) | [`provisioning`](../../examples/README.md#the-capability-matrix), [`first_stem_fleet`](../examples/first-stem-fleet.md) |
 | <a id="gc5"></a>The signed catalogue, and the peer cache | [Signed catalogue](../features/signed-catalogue.md) | [`catalog`](../examples/catalog.md), [`first_stem_fleet`](../examples/first-stem-fleet.md) |
-| <a id="gc6"></a>Publishing a component | [Artifact library and publishing](../features/artifact-library.md) | [`model_deploy`](../../examples/README.md#the-capability-matrix) |
+| <a id="gc6"></a>Publishing a component | [Artifact library and publishing](../features/artifact-library.md) | [`model_deploy`](../../examples/README.md#the-capability-matrix), [`repair_manuals`](../examples/repair-manuals.md) |
 | <a id="gc7"></a>Presence bands: floors and ceilings | [Presence bands (floors and ceilings)](../features/presence-bands.md) | [`first_stem_fleet`](../examples/first-stem-fleet.md) |
 | <a id="gc8"></a>Trying a new version in its shadow before accepting it | [Shadow acceptance (proposed, shadow, accept)](../features/shadow-acceptance.md) | [`provisioning`](../../examples/README.md#the-capability-matrix) |
-| <a id="gc9"></a>Programs started from a declaration | [Declared activation](../features/declared-activation.md) | [`model_deploy`](../../examples/README.md#the-capability-matrix) |
-| <a id="gc10"></a>Programs confined to what they need | [Confined activations](../features/confined-activations.md) | — |
-| <a id="gc11"></a>A proxy that holds a program to the hosts it may reach | [Activation egress proxy](../features/activation-egress-proxy.md) | — |
+| <a id="gc9"></a>Programs started from a declaration | [Declared activation](../features/declared-activation.md) | [`model_deploy`](../../examples/README.md#the-capability-matrix), [`repair_manuals`](../examples/repair-manuals.md) |
+| <a id="gc10"></a>Programs confined to what they need | [Confined activations](../features/confined-activations.md) | [`repair_manuals`](../examples/repair-manuals.md) |
+| <a id="gc11"></a>A proxy that holds a program to the hosts it may reach | [Activation egress proxy](../features/activation-egress-proxy.md) | [`repair_manuals`](../examples/repair-manuals.md) |
 | <a id="gc12"></a>Serving a model as a skill | [Serving a model as a skill](../features/model-serving.md) | [`reheal_deploy`](../../examples/README.md#the-capability-matrix), [`reheal_node`](../examples/fleet-reasoning.md), [`fleet_reasoning`](../examples/fleet-reasoning.md) |
 | <a id="gc13"></a>WASM components | [Hosted WASM components](../features/hosted-components.md) | [`mcp_toolgrowth`](../../examples/README.md#the-capability-matrix) |
-| <a id="gc14"></a>What a host agrees to install, and from whom | — | [`provisioning`](../../examples/README.md#the-capability-matrix), [`catalog`](../examples/catalog.md) |
+| <a id="gc14"></a>What a host agrees to install, and from whom | — | [`provisioning`](../../examples/README.md#the-capability-matrix), [`catalog`](../examples/catalog.md), [`repair_manuals`](../examples/repair-manuals.md) |
 | <a id="gc15"></a>Replacing a provider that stopped | — | [`rotation`](../../examples/README.md#the-capability-matrix), [`reheal_node`](../examples/fleet-reasoning.md), [`provisioning`](../../examples/README.md#the-capability-matrix) |
-| <a id="gc16"></a>Unit files, and checking that they fit | [Unit files and wire-check](../features/unit-files-and-wire-check.md) | [`compare_stem_observations`](../../examples/README.md#the-capability-matrix) |
-| <a id="gc17"></a>`mycelium declare`: units kept current at a gateway | [Declare](../features/declare.md) | — |
-| <a id="gc18"></a>Comparing what was declared with what is there | — | [`compare_stem_observations`](../../examples/README.md#the-capability-matrix) |
-| <a id="gc19"></a>Work that recurs | [Recurring work](../features/recurring-work.md) | — |
+| <a id="gc16"></a>Unit files, and checking that they fit | [Unit files and wire-check](../features/unit-files-and-wire-check.md) | [`compare_stem_observations`](../../examples/README.md#the-capability-matrix), [`bike_depots`](../examples/bike-depots.md) |
+| <a id="gc17"></a>`mycelium declare`: units kept current at a gateway | [Declare](../features/declare.md) | [`bike_depots`](../examples/bike-depots.md) |
+| <a id="gc18"></a>Comparing what was declared with what is there | — | [`compare_stem_observations`](../../examples/README.md#the-capability-matrix), [`bike_depots`](../examples/bike-depots.md) |
+| <a id="gc19"></a>Work that recurs | [Recurring work](../features/recurring-work.md) | [`bike_depots`](../examples/bike-depots.md) |
 | <a id="gc20"></a>Skill files and `skillrunner` | [Skills](../features/skills.md) | [`community`](../examples/community.md), [`invoke_skill`](../examples/community.md) |
 | <a id="gc21"></a>MCP tools | [MCP tools](../features/mcp-tools.md) | [`three_node_demo`](../../examples/README.md#the-capability-matrix), [`mcp_toolgrowth`](../../examples/README.md#the-capability-matrix), [`two_doors`](../examples/two-doors.md) |
 | <a id="gc22"></a>An MCP tool served from Python or TypeScript | — | [`mcp_toolgrowth`](../../examples/README.md#the-capability-matrix) |
@@ -158,7 +158,7 @@ example shows it on its own.
 | Capability | Feature page | Example |
 |---|---|---|
 | <a id="au1"></a>The audit trail, and exporting it | [Audit trail and audit export](../features/audit-trail.md) | [`auditor_questions`](../../examples/README.md#the-capability-matrix) |
-| <a id="au2"></a>Every rule, and the trace of what each decided | [Rule catalogue and decision trace](../features/rule-catalogue-and-decision-trace.md) | — |
+| <a id="au2"></a>Every rule, and the trace of what each decided | [Rule catalogue and decision trace](../features/rule-catalogue-and-decision-trace.md) | [`why_not_installed`](../examples/why-not-installed.md) |
 | <a id="au3"></a>Replaying a recorded run | [Replay bundles](../features/replay.md) | [`replay_a_bundle`](../../examples/README.md#the-capability-matrix) |
 | <a id="au4"></a>Looking up one decision and its evidence | — | — |
 | <a id="au5"></a>What is proven, and the model of the consensus | — | [`replay_a_bundle`](../../examples/README.md#the-capability-matrix) |

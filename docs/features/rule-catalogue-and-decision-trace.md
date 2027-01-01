@@ -42,8 +42,10 @@ This feature is turned on in code; the catalogue needs nothing.
 
 ## See it work
 
-No runnable example exists: the [example index](../../examples/README.md#the-capability-matrix) has no row for the
-trace. The end-to-end run is a test in
+[Ask a host why it did not install something](../examples/why-not-installed.md) shows it as a moving diagram and
+walks through the code of [`why_not_installed`](../../examples/README.md#the-capability-matrix), which CI runs on every change.
+
+The end-to-end run is a test in
 [`mycelium-wasm-host/src/provisioner.rs`](../../mycelium-wasm-host/src/provisioner.rs):
 `the_trace_changes_no_decision_and_says_what_the_round_decided` — a provisioner with a sink and one without decide and
 host identically, and the traced one says what it decided, in order. The catalogue itself is gated by its generator's

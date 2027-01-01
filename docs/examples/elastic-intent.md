@@ -86,8 +86,9 @@ Members are then stopped until one is left, and the pool reaches at least two ag
 **What is a stand-in.** The six nodes run in one process, each with its own port. The depots do no work: the run is
 only about who is in the pool.
 
-**What was in force.** The nodes talk over TLS, with certificates made for this run. They look at the pool about every
-four seconds, which is faster than the library's own setting. The wish counts for five minutes after it was published.
+**What was in force.** The nodes talk over TLS, with certificates made for this run. The co-op's programs are built with
+the library's `tls` feature, which is not in its default build. They look at the pool about every four seconds, which is
+faster than the library's own setting. The wish counts for five minutes after it was published.
 
 **What it does not exercise.**
 

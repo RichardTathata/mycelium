@@ -38,8 +38,7 @@
 [[feature]]
 name = "Activation egress proxy"
 page = "activation-egress-proxy.md"
-example = "none"
-example_watch = ["activation_egress", "egress_proxy"]
+example = "repair_manuals"
 ids = ["unit:[activation.confine.egress]", "rule:prov.activation_egress", "guarantee:stem.activation_egress"]
 links = ["concept:activation", "concept:stem", "concept:credential-binding", "unit:[activation.confine]",
          "rule:prov.activation", "guarantee:egress.credentials", "guarantee:egress.allow_list",
@@ -119,8 +118,7 @@ plans = ["docs/plans/adopter-surface.md X4"]
 [[feature]]
 name = "Declare"
 page = "declare.md"
-example = "none"
-example_watch = ["declare_watch", "declaration_watch"]
+example = "bike_depots"
 ids = ["concept:declaration-watch"]
 plans = ["docs/plans/adopter-surface.md X10"]
 
@@ -156,8 +154,7 @@ plans = ["docs/plans/adopter-surface.md X6"]
 [[feature]]
 name = "Recurring work"
 page = "recurring-work.md"
-example = "none"
-example_watch = ["recurring_work", "schedule"]
+example = "bike_depots"
 ids = ["concept:recurring-work", "unit:[[schedule]]", "rule:sched.run", "rule:sched.missed"]
 links = ["concept:unit-file", "concept:side-effect-contract", "concept:decision-trace"]
 plans = ["docs/plans/adopter-surface.md D15", "docs/plans/adopter-surface.md Y2"]
@@ -183,7 +180,7 @@ plans = ["docs/plans/adopter-surface.md Y4"]
 [[feature]]
 name = "Log overlay"
 page = "log-overlay.md"
-example = "three_node_demo"
+example = "harvest_log"
 ids = []
 links = []
 
@@ -293,8 +290,7 @@ plans = ["docs/plans/post-quantum.md PQ1", "docs/plans/post-quantum.md PQ3", "do
 [[feature]]
 name = "Gateway caller identity"
 page = "gateway-caller-identity.md"
-example = "none"
-example_watch = ["caller_identity", "gateway_caller"]
+example = "two_doors"
 ids = ["concept:gateway-caller", "guarantee:gw.caller_profile"]
 plans = ["docs/plans/v3-contracts-axis.md D27"]
 
@@ -510,8 +506,7 @@ plans = ["docs/plans/design-time-tooling.md D21"]
 [[feature]]
 name = "Confined activations"
 page = "confined-activations.md"
-example = "none"
-example_watch = ["confined_activation", "activation_confine"]
+example = "repair_manuals"
 ids = ["unit:[activation.confine]", "guarantee:stem.activation_confined"]
 plans = ["docs/plans/post-360-hardening.md M"]
 
@@ -702,8 +697,7 @@ plans = ["docs/plans/guarantees-and-rule-catalogue.md"]
 [[feature]]
 name = "Rule catalogue and decision trace"
 page = "rule-catalogue-and-decision-trace.md"
-example = "none"
-example_watch = ["decision_trace", "rule_catalogue"]
+example = "why_not_installed"
 ids = ["concept:rule-catalogue", "concept:decision-trace"]
 plans = ["docs/plans/guarantees-and-rule-catalogue.md"]
 

@@ -295,6 +295,10 @@ jobs:
       # fence, as one narrative. Each act asserts, so a regression fails the job rather than
       # printing a nice story about a substrate that no longer behaves that way.
       - run: scripts/example-case.sh cargo run --example coordination_integrity
+      # One log that several nodes write: one order, a group's place, a changed form, a missing plot.
+      - run: scripts/example-case.sh cargo run --example harvest_log
+      # Three depots from their unit files: the check, the round that moves on, declared against seen, a changed file.
+      - run: scripts/example-case.sh cargo run --example bike_depots
       - run: scripts/example-case.sh cargo run --example coordinator_by_accretion
       # Identity travels as one record; two proof-requiring nodes still authenticate. The race it
       # prevents needs two processes, so that half stays in the Docker suites — the example says so
@@ -723,6 +727,10 @@ jobs:
           # --record: the docs page's flow trace, and the recorder's outcome checks (docs-examples prototype B).
           scripts/example-case.sh cargo run -p mycelium-wasm-host --example first_stem_fleet -- --record "$RUNNER_TEMP/first-stem-fleet.flow.jsonl" "$export_dir"
           python3 scripts/check-stem-observations.py "$export_dir"
+      # A signed file installed, a publisher kept to its names, and a set-up command confined (Landlock on this runner).
+      - run: scripts/example-case.sh cargo run -p mycelium-wasm-host --example repair_manuals
+      # Two hosts that do not install, each reason read from its decision trace; then one unit file mended.
+      - run: scripts/example-case.sh cargo run -p mycelium-wasm-host --example why_not_installed
       # S1's resident-memory gate owns the process (it measures RSS), so it runs alone.
       - run: cargo test -p mycelium-wasm-host --lib a_large_blob_stages_to_disk_within_a_memory_bound -- --ignored
       # The stem node binary (design-time-tooling.md §13): opt-in feature, so check it explicitly.

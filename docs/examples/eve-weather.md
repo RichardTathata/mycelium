@@ -97,8 +97,9 @@ refused, and an approval still counts after a restart.
 **What is a stand-in.** The tool always says that it is sunny. No model runs: the script calls the tool itself, as an
 agent's model would.
 
-**What was in force.** The nodes talk over TLS, and each caller has a password of its own. The loader reads one version
-of Eve, 0.80.0, and refuses others.
+**What was in force.** The nodes talk over TLS, and each caller has a password of its own. The nodes are built with the
+`compliance` feature. Without it a gateway does not check what a password is good for. The loader reads one version of
+Eve, 0.80.0, and refuses others.
 
 **What it does not exercise.**
 

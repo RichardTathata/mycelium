@@ -53,7 +53,8 @@ node has an `http_port` — its default features exclude `a2a`, and it is not pu
 
 ## See it work
 
-[One kitchen, two doors](../examples/two-doors.md): one rule decides who may use a skill at this door, where no token is
+[`two_doors`](../../examples/README.md#the-capability-matrix) in the [example index](../../examples/README.md#the-capability-matrix), which is
+[one kitchen, two doors](../examples/two-doors.md): one rule decides who may use a skill at this door, where no token is
 asked for, and a tool at the MCP door. CI runs it, and CI's `a2a-sdk` job
 drives the published client library against an example node built with `a2a` that mounts `/a2a` and names its
 default skill from configuration ([`a2a_sdk_node.rs`](../../examples/a2a_sdk_node.rs)). [`a2a_langchain`](../../examples/README.md#the-capability-matrix)
@@ -133,7 +134,7 @@ three things refuses it:
 Then try it. Send a `tasks/send` without a credential, and name a real skill from `/.well-known/agent-card.json`. It must be refused,
 and the skill must not have run. Naming a prompt skill proves nothing, since that is refused with `-32001` in any case, and neither
 does an unknown method, which gets `-32601`. The node warns at start when `/a2a` is mounted without an evaluator.
-[Two doors](../examples/two-doors.md#step-4) shows the refusal.
+[Two doors](../examples/two-doors.md) shows the refusal.
 
 ### What a message becomes
 
