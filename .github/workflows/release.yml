@@ -5,11 +5,11 @@
 # builds `mycelium`, `mycelium-stem` and `mycelium-artifact` for Linux x86_64, Linux aarch64 and macOS aarch64, each
 # natively on its own runner; smokes every Linux tarball in a clean bookworm container with no Rust toolchain
 # (`mycelium --version` must print the tag's version, and `wire-check` must run over the repository's unit fixtures);
-# attests the three tarballs and `SHA256SUMS`, the image index and both per-architecture images (GitHub artifact
+# attests the three tarballs, the first example's sample component and `SHA256SUMS`, the image index and both per-architecture images (GitHub artifact
 # attestations: Sigstore keyless, SLSA v1 build provenance, logged in the public Rekor log; the image attestations
 # pushed to ghcr.io beside the image); and **verifies every attestation before a file is attached, before the image
 # is tagged by version and before `latest` moves**. The index is first pushed under `sha-<commit>`, a staging tag,
-# since an attestation can only be pushed beside an image the registry holds. It then attaches the tarballs,
+# since an attestation can only be pushed beside an image the registry holds. It then attaches the tarballs, the component,
 # `SHA256SUMS` and the Sigstore bundles to the GitHub Release of that tag, creating the Release from the annotated
 # tag's message when § 8 has not yet (so the Releases page cannot silently fall behind the tags again, as it did after
 # v2.4.4), and tags the verified image `:VERSION`, then `:latest`, each by digest. `latest` — the Release's label and
@@ -372,7 +372,10 @@ jobs:
         run: |
           set -euo pipefail
           cd bundle
-          sha256sum mycelium-*.tar.gz > SHA256SUMS
+          # The component the first example installs (docs/examples/first-fleet.md), as the repository holds it: unsigned,
+          # since the reader signs it with a key of their own. Its sum is what they check first.
+          cp ../mycelium-wasm-host/tests/fixtures/seeds_lookup_component.wasm seeds-lookup.wasm
+          sha256sum mycelium-*.tar.gz seeds-lookup.wasm > SHA256SUMS
           cat SHA256SUMS
           # Each tarball unpacks to one directory named after itself, with the three binaries and nothing else.
           for t in mycelium-*.tar.gz; do
@@ -382,7 +385,7 @@ jobs:
             fi
           done
 
-      # One attestation whose subjects are the three tarballs and SHA256SUMS (actions/attest: with no predicate
+      # One attestation whose subjects are the three tarballs, the sample component and SHA256SUMS (actions/attest: with no predicate
       # input it generates SLSA v1 build provenance; https://github.com/actions/attest#attestation-modes).
       - if: env.ATTEST == 'true'
         id: attest-files
@@ -390,6 +393,7 @@ jobs:
         with:
           subject-path: |
             bundle/mycelium-*.tar.gz
+            bundle/seeds-lookup.wasm
             bundle/SHA256SUMS
       - if: env.ATTEST == 'true'
         name: Verify each file's attestation
@@ -548,7 +552,7 @@ jobs:
             gh release create "$tag" --title "$title" --notes-file notes.md --verify-tag --latest="$LATEST"
             echo "created the Release for $tag from the annotated tag"
           fi
-          gh release upload "$tag" bundle/mycelium-*.tar.gz bundle/SHA256SUMS bundle/*.sigstore.json --clobber
+          gh release upload "$tag" bundle/mycelium-*.tar.gz bundle/seeds-lookup.wasm bundle/SHA256SUMS bundle/*.sigstore.json --clobber
           gh release view "$tag" --json assets --jq '.assets[].name'
 
       # `latest` moves to the verified index digest, by digest, when this is the highest release; a single-index source
