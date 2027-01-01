@@ -222,7 +222,7 @@
 "docs/operations/crown-jewel.md" = { state = "old", fate = "merged", into = ["docs/secure/confinement-and-egress.md"] }
 "docs/operations/customer-pilot.md" = { state = "old", fate = "kept" }
 "docs/operations/data-erasure.md" = { state = "old", fate = "merged", into = ["docs/audit/export-retention-erasure.md"] }
-"docs/operations/deployment.md" = { state = "old", fate = "split", into = ["docs/operate/get-and-start-a-node.md", "docs/operate/how-a-fleet-runs.md", "docs/operate/persistence-and-recovery.md", "docs/operate/upgrading.md"] }
+"docs/operations/deployment.md" = { state = "old", fate = "split", into = ["docs/operate/get-and-start-a-node.md", "docs/operate/how-a-fleet-runs.md", "docs/operate/persistence-and-recovery.md", "docs/operate/a-secured-fleet.md", "docs/operate/upgrading.md"] }
 "docs/operations/diagnostics.md" = { state = "refreshed", fate = "replaced", into = ["docs/operate/diagnosing.md"] }
 "docs/operations/dynamic-scaling.md" = { state = "refreshed", fate = "merged", into = ["docs/operate/tuning-and-scaling.md"] }
 "docs/operations/engagement-kit.md" = { state = "old", fate = "kept" }
