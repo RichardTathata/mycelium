@@ -208,6 +208,9 @@ pub enum TupleError {
     NotFound,
     Io(std::io::Error),
     Rpc(String),
+    /// The primary restarted while the call was under way: **unknown**, its last process may have carried it out
+    /// ([`RpcError::CalleeRestarted`](mycelium::RpcError::CalleeRestarted)). `504 callee_restarted` over HTTP.
+    CalleeRestarted,
     /// Refused at the take door (adopter-surface Y11): an exposure rule selected the take, and the action evaluator or
     /// the exposure gate refused it. Nothing was taken. Only [`take_in`](TupleSpace::take_in) and
     /// [`take_by_key_in`](TupleSpace::take_by_key_in) return it.
@@ -229,7 +232,7 @@ pub(crate) fn take_outcome<T>(taken: &Result<T, TupleError>) -> mycelium::door::
     use mycelium::door::DoorOutcome;
     match taken {
         Ok(_) => DoorOutcome::Completed,
-        Err(TupleError::Rpc(_)) => DoorOutcome::Unknown,
+        Err(TupleError::Rpc(_) | TupleError::CalleeRestarted) => DoorOutcome::Unknown,
         Err(_) => DoorOutcome::Nothing,
     }
 }
@@ -245,6 +248,7 @@ impl std::fmt::Display for TupleError {
             TupleError::NotFound => write!(f, "unknown item id"),
             TupleError::Io(e) => write!(f, "wal io error: {e}"),
             TupleError::Rpc(s) => write!(f, "rpc error: {s}"),
+            TupleError::CalleeRestarted => write!(f, "the primary restarted; its last process may have carried the call out"),
             TupleError::Refused(r) => r.fmt(f),
             TupleError::IdSpaceExhausted => write!(f, "id space exhausted: no next id below 2^53"),
             TupleError::ItemTooLarge { size, limit } => {
@@ -1975,6 +1979,7 @@ fn spawn_wal_maintenance(store: Arc<TupleStore>) -> tokio::task::JoinHandle<()> 
 fn rpc_err(e: RpcError) -> TupleError {
     match e {
         RpcError::Timeout => TupleError::Timeout,
+        RpcError::CalleeRestarted => TupleError::CalleeRestarted,
         other => TupleError::Rpc(other.to_string()),
     }
 }
