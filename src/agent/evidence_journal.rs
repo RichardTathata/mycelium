@@ -256,7 +256,7 @@ impl EvidenceJournal {
 
     /// Give the file back ([`Journal::close`]): the node that opened it for its `[authority]` table shuts down.
     #[cfg(feature = "compliance")]
-    pub(crate) fn close(&self) -> std::sync::Weak<mycelium_core::persistence::OwnershipLock> {
+    pub(crate) fn close(&self) -> Option<super::journal::Owned> {
         self.inner.close()
     }
 }

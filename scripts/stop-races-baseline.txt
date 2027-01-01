@@ -15,6 +15,7 @@ src/agent/http/mcp_provide.rs::call_handler | 1 | an answer already on its way, 
 src/agent/http/overlay.rs::log_group_task | 1 | a claim or a renewal under way, given a second once the node leaves
 src/agent/http/served_call.rs::run | 1 | one parked call: its answer, its age, or its own cancellation
 src/agent/lifecycle.rs::released_within | 1 | the release of a stopped node's files, at a bound
+src/agent/lifecycle.rs::shutdown_with_timeout | 1 | the shutdown itself, at most 5 s for a knowledge head's append under way
 src/agent/lifecycle.rs::start_identity_maintenance | 1 | nothing: the first tick, immediate, before the loop
 src/agent/lock_service.rs::renewed | 1 | one renewal of a lock just taken, at its bound; the caller owns the wait
 src/agent/state_machine.rs::await_grant | 1 | the write of a grant, at the grant's expiry; the caller owns the wait

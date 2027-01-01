@@ -179,7 +179,7 @@ struct Released {
 pub(super) async fn released_within(
     wal:      Option<Arc<crate::persistence::WalHandle>>,
     journals: Vec<Arc<super::journal::Journal>>,
-    closed:   Vec<std::sync::Weak<mycelium_core::persistence::OwnershipLock>>,
+    closed:   Vec<super::journal::Owned>,
     stream:   &'static str,
     bound:    Duration,
 ) -> bool {
@@ -193,7 +193,7 @@ pub(super) async fn released_within(
             }
         }
         for lock in closed {
-            while lock.strong_count() > 0 {
+            while Arc::strong_count(&lock) > 1 {
                 mycelium_core::sim_seam::sleep_ms(stream, 1).await;
             }
         }
@@ -667,7 +667,7 @@ impl GossipAgent {
     ///   agent, so a retry starts no second one);
     /// - with `compliance`, `[authority]`'s attachment (its evidence journal, durable epochs, evaluator and execution
     ///   authority, set once in `OnceLock`s): a retry finds it attached and skips it, and neither of its files is read
-    ///   as memory of an earlier run the way the grant-decision journal is;
+    ///   as memory of an earlier run the way the grant-decision journal is. `shutdown()` gives both files back;
     /// - the replayed store, in memory (its subscribers notified, the clock advanced past it): a retry replays the same
     ///   files over it, and its startup snapshot persists the result;
     /// - a key and certificate (and, in the development posture, a CA) that `load_or_generate` generated: it runs before
@@ -2260,8 +2260,8 @@ impl GossipAgent {
     /// the wait until its claim is given back, 1.5 s at most and never more than half of `timeout`, is part of it.
     /// Passing `Duration::MAX` replicates the old unbounded-wait behaviour.
     ///
-    /// The node's files are free when this returns, unless a write at the disk outlasts the wait for it (5 s, or `timeout` if that is
-    /// less; logged): every journal it opened itself is closed, those of an `[authority]` table too, and an agent may start over the same
+    /// The node's files are free when this returns, unless a write at the disk outlasts the wait for it (5 s for the
+    /// knowledge heads and 5 s for the other journals, or `timeout` each if that is less; logged): every journal it opened itself is closed, those of an `[authority]` table too, and an agent may start over the same
     /// directory in this process while this one is still held. A journal you opened and attached is yours: it stays open until you drop it.
     pub async fn shutdown_with_timeout(&self, timeout: Duration) {
         // A test's loaded-runner plant (`test_util::hold_before_shutdown`), never in a build without `test-util`.
@@ -2431,16 +2431,18 @@ impl GossipAgent {
         // Last writes: a refusal's record, which nobody waits for, is in the queue with a share in the lock, so the wait below is for
         // it too. A door whose request outlived the drain gets `Closed` from here on, and a strict profile refuses its call.
         #[cfg_attr(not(feature = "compliance"), allow(unused_mut))]
-        let mut closed: Vec<std::sync::Weak<mycelium_core::persistence::OwnershipLock>> = Vec::new();
+        let mut closed: Vec<super::journal::Owned> = Vec::new();
         #[cfg(feature = "compliance")]
         {
             if self.task_ctx.declared_attached.load(Ordering::Acquire) {
-                closed.extend(self.task_ctx.evidence_journal.get().map(|j| j.close()));
+                closed.extend(self.task_ctx.evidence_journal.get().and_then(|j| j.close()));
                 closed.extend(self.task_ctx.execution_authority.get().and_then(|a| a.close_durable_epochs()));
             }
-            match time::timeout(timeout.min(Duration::from_secs(5)), self.own_heads.close()).await {
-                Ok(lock) => closed.extend(lock),
-                Err(_) => warn!("shutdown: a knowledge head is still being written; its journal stays owned until this agent is dropped"),
+            tokio::select! {
+                biased; // free at once but for an append under way, and then nothing waits
+                lock = self.own_heads.close() => closed.extend(lock),
+                () = mycelium_core::sim_seam::sleep_ms("shutdown/knowledge-heads", timeout.min(Duration::from_secs(5)).as_millis() as u64) =>
+                    warn!("shutdown: a knowledge head is still being written; its journal stays owned until this agent is dropped"),
             }
         }
         // #1069: an append still in flight (the revocation fold's anchor appends, a client certificate's publish) holds

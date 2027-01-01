@@ -93,9 +93,9 @@ impl OwnHeads {
 
     /// Give the journal's file back, for a node that starts again over the same directory in this process. A head signed from here on is
     /// refused under `[persistence]`; the ones held are still known. Waits for an append under way.
-    pub(super) async fn close(&self) -> Option<std::sync::Weak<mycelium_core::persistence::OwnershipLock>> {
+    pub(super) async fn close(&self) -> Option<super::journal::Owned> {
         self.closed.store(true, std::sync::atomic::Ordering::SeqCst);
-        self.held.lock().await.as_ref().and_then(|h| h.journal.as_ref()).map(|j| j.close())
+        self.held.lock().await.as_ref().and_then(|h| h.journal.as_ref()).and_then(|j| j.close())
     }
 
     /// Every stream's newest head.

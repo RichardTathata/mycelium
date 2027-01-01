@@ -141,7 +141,7 @@ impl std::fmt::Display for JournalError {
             JournalError::DeliveryUnknown => {
                 write!(f, "the journal did not acknowledge in time; the record's fate is unknown")
             }
-            JournalError::Closed => write!(f, "the journal's writer is gone"),
+            JournalError::Closed => write!(f, "the journal is closed: its writer is gone, or its node was shut down"),
         }
     }
 }
@@ -226,7 +226,7 @@ impl HeldBy {
 }
 
 /// A share in a journal's ownership ([`Journal::lock`]).
-type Owned = Arc<OwnershipLock>;
+pub(crate) type Owned = Arc<OwnershipLock>;
 
 /// The writer's answer to one append: its sequence number, or why it is not on disk.
 type Appending = Result<(u64, LocalDurability), String>;
@@ -670,11 +670,11 @@ impl Journal {
     }
 
     /// **Give the file back, whoever still has this handle:** every later append is refused as [`Closed`](JournalError::Closed), and
-    /// what was handed over before is still written and answered. The file is free once nobody holds what this returns, which is
-    /// when the last of those is on the disk.
+    /// what was handed over before is still written and answered. The file is free once the share that this returns is the last one and
+    /// is dropped. Wait for that with the share in hand: a count that has come to nothing says so before the lock is let go.
     #[cfg(feature = "compliance")]
-    pub(crate) fn close(&self) -> std::sync::Weak<OwnershipLock> {
-        self.lock.as_ref().and_then(|l| l.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()).map_or_else(std::sync::Weak::new, |l| Arc::downgrade(&l))
+    pub(crate) fn close(&self) -> Option<Owned> {
+        self.lock.as_ref().and_then(|l| l.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take())
     }
 }
 

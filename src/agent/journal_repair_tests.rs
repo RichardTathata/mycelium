@@ -1475,16 +1475,21 @@ async fn a_closed_journal_finishes_its_last_write_before_the_file_is_free() {
         assert!(std::time::Instant::now() < deadline, "the append never reached its sync");
         tokio::time::sleep(std::time::Duration::from_millis(1)).await;
     }
-    let lock = j.close();
+    let lock = j.close().expect("open until now");
     assert_eq!(j.append(b"late".to_vec()).await, Err(JournalError::Closed));
-    let released = |ms| crate::agent::lifecycle::released_within(None, Vec::new(), vec![std::sync::Weak::clone(&lock)], "test/closed", std::time::Duration::from_millis(ms));
-    assert!(!released(50).await, "released with a write at the disk");
+    assert!(j.close().is_none(), "closed twice");
+    let released = |lock, ms| crate::agent::lifecycle::released_within(None, Vec::new(), vec![lock], "test/closed", std::time::Duration::from_millis(ms));
+    assert!(!released(lock, 50).await, "released with a write at the disk");
     assert!(Journal::open(&path, "test/closed").is_err(), "a second owner under a write");
     hold.store(0, SeqCst);
-    assert!(released(5_000).await, "the write is done");
     assert!(last.await.unwrap().is_ok(), "the last record is answered");
-    drop(Journal::open(&path, "test/closed").expect("free while the old handle is kept"));
+    let next = Journal::open(&path, "test/closed").expect("free while the old handle is kept");
     assert_eq!(read_journal(&path).unwrap(), vec![b"last".to_vec()]);
-    assert_eq!(j.close().strong_count(), 0, "closed twice");
+    // A write under way when the wait begins: at its end the file is free at once, without another try.
+    let more = next.append_later(b"more".to_vec(), true).unwrap();
+    assert!(released(next.close().unwrap(), 5_000).await, "the write is done");
+    drop(Journal::open(&path, "test/closed").expect("free as soon as the wait has ended"));
+    assert_eq!(read_journal(&path).unwrap(), vec![b"last".to_vec(), b"more".to_vec()]);
+    drop(more);
     let _ = std::fs::remove_dir_all(&d);
 }
