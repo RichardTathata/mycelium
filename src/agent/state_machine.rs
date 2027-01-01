@@ -674,7 +674,7 @@ impl AgentStateMachine {
                         "{tool}: the grant request was not written: store_full — this node's store is at its live-entry cap (max_store_entries)"
                     )));
                 }
-                count_grant_requested(&self.ctx, now.wall_ms);
+                count_grant_requested(&self.ctx, now_ms);
                 (request, expires_at_ms, record)
             }
         };
@@ -746,7 +746,7 @@ impl AgentStateMachine {
                     if kept.times > 0 { format!("; the request was no longer there as this node asked it, and it was written again {} times", kept.times) } else { String::new() }
                 )));
             }
-            kept.look(&self.ctx, now);
+            kept.look(&self.ctx);
             // Wake on a write under the request, or on the timer seam at the expiry — whichever first.
             let remaining = expires_at_ms - now;
             tokio::select! {

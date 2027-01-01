@@ -108,8 +108,10 @@ impl Kept {
         Self { base, record, pace: Default::default(), times: 0 }
     }
 
-    /// Write it again where it does not stand: at once, then at the pace a revocation is ([`super::grant_revocations::Pace`]).
-    pub(crate) fn look(&mut self, ctx: &TaskCtx, now_ms: u64) {
+    /// Write it again where it does not stand: at once, then at the pace a revocation is ([`super::grant_revocations::Pace`]), by the
+    /// clock that is never set.
+    pub(crate) fn look(&mut self, ctx: &TaskCtx) {
+        let now_ms = mycelium_core::sim_seam::mono_now_ns() / 1_000_000;
         if at(ctx, &self.base).as_ref() == Some(&self.record) {
             self.pace.found_right(now_ms);
         } else if self.pace.wait(now_ms) == 0
