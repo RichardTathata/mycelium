@@ -1535,7 +1535,7 @@ impl ExecutionAuthority {
     /// **Assess a call's `call:` mandate** (identity-and-lifecycle I4) — the envelope's second slot, `cm`. `gateway`
     /// is the principal of the gateway whose envelope carried it, `node:{via}`, which the caller established from
     /// the frame's verified sender. `read_local` is given the key of the scope's checkpoint
-    /// (`call/{gateway}/{term}/checkpoint`) and of its revocation (`…/revoked-{tag}`, [`CallTag`]), and returns what this node's own KV holds there:
+    /// (`call/{gateway}/{term}/checkpoint`) and of its revocation (`…/revoked-{tag}`, `CallTag`), and returns what this node's own KV holds there:
     /// `None` where nothing was ever written, `Some(None)` for a deletion. It
     /// is called **inside** the hold, see below, so it must take no lock. The bytes are not trusted: they are used
     /// only if they parse, name the gateway and scope of their key, and are signed by that gateway.
