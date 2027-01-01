@@ -708,6 +708,32 @@ setting or constant with a counter (`SystemStats`, `docs/operations/metrics.md`)
   - *What waits for a name has its own share of the room* (`parked::NAMELESS_MAX`, `NAMELESS_PER_TARGET`), for anything can name a node that is not there; and an
     answer to a sender that names no process is not held at all, or one socket takes the room of a node's own signals.
   - *A frame draws no question*: a sender that names no process is answered without one, or made-up senders would flood the fleet.
+- **A node keeps an eighth of `max_connections` for its members** (`InboundLinks`, `mycelium-core/src/bounds.rs`). An inbound
+  connection is classed by what it has carried (`framing::carried`): nothing, calls to this node only, or a member's frames.
+  When the last eighth is taken the idlest of the second class is asked to leave, and a caller accepted into it leaves after its first
+  call: this side shuts its sending half and reads on
+  for a second at most, so a call under way is served; the caller's writer sees a close and dials again. The certificate
+  record that opens every connection under TLS, and the `Ping` a writer dials with, say nothing of the class: counted as a
+  member's, they would leave no caller to choose. A close after `LIVED` (250 ms) is never a *quick* one, or a caller asked
+  twice in a backoff's time would take a node that is there for gone.
+- **A node's own call goes straight to its target, in the forwarding set or not** (#1194; `ForwardHint::{Own, Reply}`,
+  `src/agent/tasks.rs`). Past about nine nodes a newcomer is in nobody's set until a health tick, and a call left to relays ended with
+  them as duplicates, counted by no door. One road: the link, or the flood when none may be opened, never both.
+  - **One door decides whom a link may be opened to** (`Calls::may_open`, `outbound::Known`): a gateway client names targets, and a
+    request's `sender` is unauthenticated. Every call passes it, whichever route brought the target.
+  - **Three doors send replies and must all say so** (`ops::emit_reply`): `rpc::respond`, `bulk_serve`, the gateway's `rpc/respond`.
+    Sent as any signal, a reply to a newcomer is lost.
+  - **For a member outside the set, what the writer has not written goes to the relays** (`Calls::is_outside`), whether this process
+    reached it before or not: a call that finds no link floods, so nothing is concluded from a dial that fails, and `found_gone`
+    is never set. Having met it is no reason to wait: one ping-back at the join is a meeting, and then a peer that refused this node
+    alone lost it every call for half a minute and more. What is given up was never written, and one task does both. **It names
+    its process** (`Calls::may_be_relayed`), or stays for the next dial: the shard names a call on the straight road too where its writer may
+    have to give it up (`Calls::may_need_relays`).
+  - **In the set the call waits**, as #746 has it: a peer that restarts is there again at the next dial, and no relay reaches it sooner. Except to a host that answers no dial and that
+    this process has never reached (`Calls::is_silent_stranger`); a slow TLS handshake is a peer that is there.
+  - **A refusal is also what a fleet's start looks like**: a configured node nobody has heard from is out of the set after a health
+    tick, and no relay reaches it. Its calls wait (the first call after its start was lost in 13 runs of 13).
+  - Test a join at twelve nodes and more: below nine every node is in every set.
 - **Whether a frame for a backing-off peer floods depends on how the writer's last try ended** (`PeerLink::found_gone`,
   `direct_route_usable!` in `src/agent/tasks.rs`). **One copy either way, never a copy beside the flood.**
   - *The process was gone* — its port refused or reset the dial, it closed the connection, or it cut **one** TLS handshake off

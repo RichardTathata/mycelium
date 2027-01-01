@@ -582,7 +582,7 @@ where
         let mut buf = BytesMut::with_capacity(8 + result.len());
         buf.put_u64_le(nonce);
         buf.put(result);
-        mycelium_core::ops::emit_answer(&ctx_clone, Arc::from(signal_kind::BULK_RESULT), sender, process, buf.freeze());
+        mycelium_core::ops::emit_reply(&ctx_clone, Arc::from(signal_kind::BULK_RESULT), sender, process, buf.freeze());
     });
 }
 

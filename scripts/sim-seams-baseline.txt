@@ -6,7 +6,7 @@
 # Admitting a site means editing docs/design/replay-nondeterminism-inventory.md §2 as well
 # — the record is the decision, this file is only its machine-readable shadow.
 2 mycelium-core/src/config.rs
-3 mycelium-core/src/connection.rs
+5 mycelium-core/src/connection.rs
 16 mycelium-core/src/consent_key.rs
 1 mycelium-core/src/decision.rs
 3 mycelium-core/src/framing.rs
@@ -23,7 +23,7 @@
 48 mycelium-core/src/tls.rs
 8 mycelium-core/src/tls/issue_list.rs
 2 mycelium-core/src/tls/key_file.rs
-5 mycelium-core/src/writer.rs
+6 mycelium-core/src/writer.rs
 1 mycelium-wasm-host/src/activation_egress.rs
 16 mycelium-wasm-host/src/activation_sandbox.rs
 6 mycelium-wasm-host/src/activation.rs

@@ -493,9 +493,10 @@ node keeps about `2k` persistent TCP connections.  Beyond that:
 
 ## RPC-heavy pairs & the topology-pressure warn
 
-The forwarding-target set deliberately de-pins non-active peers (seed scalability), so an
-Individual-scoped **request-response RPC** between two specific nodes can degrade to
-flood-relay latency and time out. The node tells you when this happens:
+A call to a peer outside the forwarding set opens a link, which closes after 2 s without a frame. **A pair that calls less often than that pays
+for a new connection each time**, there and back: under TLS the call takes 1.5 ms instead of 0.26 ms, and up to 2.4 ms, in
+plaintext 0.5 ms (medians of 40, release build, loopback, Apple silicon; add two or three round trips of your network). Pin it. Any other `Individual` signal between two such nodes, and a call no link could be
+opened for, goes by relay, and the node tells you:
 
 ```
 WARN Individual-scoped frame has no direct route; flooding via relay
@@ -531,13 +532,18 @@ and `peer_drop_counts` while the dials fail, so for a pinned peer those counts o
 
 A peer whose port *refuses* the dial, or that *closes* each connection, is not flooded to at first: that is what a process
 that has gone looks like, so the frame waits for this node's next dial, and is counted `dial_failed` or `fate_unknown` if that
-fails too. Once the peer would have been declared dead (29 s at the
+fails too. Once the peer would have been declared dead (half a minute and more; 29 to 37 s measured at the
 defaults, 50 s without SWIM) and is still a member, its frames flood as above. **A peer at `max_connections` or
 `max_connections_per_source` closes this node's connections, and this node's calls to it fail for that long** ([what is
 proven](what-is-proven.md#requests-and-replies-reach-a-restarted-peer)); the time
 can start again when the writer is replaced. Under TLS a peer at its cap cuts the handshake off and costs one dial, two to three
 seconds; one that refuses the port, or closes after the handshake because it refuses this node's certificate, costs the whole
 time there too. Raise the cap on that peer, or mend the certificate.
+
+**A node that many others call** holds one inbound connection for each caller. When the last eighth of its `max_connections` is
+taken, it closes the one idle longest among those that carried nothing but calls to it, so its members keep their place. The
+caller loses nothing: what it had written is served, and its next call dials again. `inbound_call_links_closed` counts them; a
+steady rise says to raise `max_connections`.
 
 Up to `writer_channel_depth` (1024) frames for one peer wait in memory between two dials, about 1.5 s at most. A request that
 waits there can run that long after its caller gave up.

@@ -1644,6 +1644,7 @@ impl GossipAgent {
             shutdown_tx:    Arc::clone(&self.shutdown_tx),
             hot:            Arc::clone(&self.task_ctx.hot),
             tls:            self.task_ctx.tls.get().cloned(),
+            calls:          self.task_ctx.transport_bounds.calls.get().cloned(),
         };
 
         let rxs = self.gossip_rxs
@@ -1694,6 +1695,7 @@ impl GossipAgent {
     /// refreshes its liveness in the `peers` map, so the health monitor's staleness eviction works off
     /// UDP probing.
     fn start_swim_listener(&self, socket: Arc<tokio::net::UdpSocket>, udp_addr: SocketAddr) {
+        let _ = self.swim_socket.set(Arc::downgrade(&socket));
         use std::sync::atomic::AtomicBool;
         use std::time::Duration;
         let state = mycelium_core::swim::SwimState::with_health(
@@ -1737,6 +1739,7 @@ impl GossipAgent {
 
     fn start_health_monitor(&self) {
         self.spawn_task(run_health_monitor(super::tasks::HealthMonitorContext {
+            health:          Arc::clone(&self.task_ctx.swim_health),
             node_id:         self.node_id.clone(),
             bootstrap_peers: Arc::clone(&self.bootstrap_peers),
             peers:           Arc::clone(&self.peers),
@@ -2188,6 +2191,8 @@ impl GossipAgent {
         // routed RPCs to a dead provider until its capability's TTL). Bounded; a node with nothing
         // queued pays one yield.
         self.flush_outbound_before_shutdown(Duration::from_millis(250)).await;
+        // Before the signal, which closes the port: a node that is stopping answers no probe (`SwimHealth::stop`).
+        self.task_ctx.swim_health.stop();
         // Before the signal: a shard the signal stops is then not counted as a loss by whoever finds it closed (#953's
         // review) — a clean shutdown raises none of #953's doors (a peer writer still counts what it holds at its stop, #867).
         mycelium_core::sim_seam::fence(mycelium_core::sim_seam::FENCE_STOP).await;
@@ -2232,6 +2237,14 @@ impl GossipAgent {
             && time::timeout(timeout, wal.shutdown()).await.is_err()
         {
             warn!("shutdown: the WAL writer did not exit within {:?}", timeout);
+        }
+        // The SWIM port is free when this returns, so an application may start the node again in this process: a probe made for
+        // another member runs in a task of its own, told to end above, and holds the socket until it has.
+        if let Some(socket) = self.swim_socket.get() {
+            let since = mycelium_core::sim_seam::mono_now_ns();
+            while socket.strong_count() > 0 && mycelium_core::sim_seam::mono_since(since) < timeout.min(Duration::from_secs(1)) {
+                mycelium_core::sim_seam::sleep_ms("shutdown/swim-port", 1).await;
+            }
         }
         // Post-360 plan row Q: release the revocation journal, so an agent restarted over the same
         // directory in this process can own it.
