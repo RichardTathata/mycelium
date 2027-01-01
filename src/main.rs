@@ -77,9 +77,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     // `explain`, `declare` and `tls` with `--format json` (identity-and-lifecycle N3): stdout is the document, so the
     // logs go to stderr there too.
     let json_out = matches!(command.as_deref(), Some("explain" | "declare" | "tls" | "identity" | "authority")) && asks_for_json(&std::env::args().collect::<Vec<_>>());
-    let default = if test { tracing::Level::WARN } else { tracing::Level::INFO };
+    // `tls` prints what it made and what to do next; its log beside that said the same twice.
+    let tls = command.as_deref() == Some("tls");
+    let default = if test || tls { tracing::Level::WARN } else { tracing::Level::INFO };
     let logs = tracing_subscriber::fmt().with_env_filter(log_filter(default, std::env::var("RUST_LOG").ok().as_deref()));
-    if doctor || test || audit || json_out { logs.with_writer(std::io::stderr).init(); } else { logs.init(); }
+    if doctor || test || audit || tls || json_out { logs.with_writer(std::io::stderr).init(); } else { logs.init(); }
 
     // `mycelium wire-check <units-dir> …` — the offline check over a directory of unit files
     // (docs/plans/design-time-tooling.md §4). A pure function over declarations; it starts no

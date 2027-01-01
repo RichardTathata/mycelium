@@ -504,9 +504,9 @@ fn record_at(a: &GossipAgent, key: &str) -> serde_json::Value {
 /// answered a request this one created. Four requests through `/gateway/grants/request`, after the start:
 /// - **(a)** a signed issue naming the block the door answered, signed at once: `200`, counted
 ///   `fence_lifted_minted_here`;
-/// - **(c)** a record a member wrote at a key this process did not mint — request 1's record under another id that
+/// - **(c)** a record under this node's signature at a key this process did not mint — request 1's record under another id that
 ///   carries this start's tag (visible in every id it mints): fenced;
-/// - **(d)** request 2's record rewritten by a member (a later expiry), the decision naming the rewrite: the KV agrees
+/// - **(d)** request 2's record rewritten (a later expiry) under this node's signature, the decision naming the rewrite: the KV agrees
 ///   with the decision, the memory of what was minted does not — fenced;
 /// - **(e)** request 3, signed earlier than its mint less the drift bound ahead: fenced.
 ///
@@ -531,16 +531,16 @@ async fn a_gateways_first_start_lifts_the_fence_only_for_a_request_it_created() 
 
     // (a) This process minted it.
     let lifted = post_decision(http_port, "relay-secret", &requests[0], issue_naming(&treasurer, &node, &requests[0], &block(&requests[0]), now)).await;
-    // (c) A member's record at a key this process did not mint, under an id carrying this start's tag.
+    // (c) A record at a key this process did not mint, under an id carrying this start's tag.
     let forged = format!("{:016x}{}", u64::MAX, &requests[1][16..]);
     let mut rec = record_at(&a, &key_of(&requests[1]));
     rec["request"] = serde_json::json!(forged);
-    assert!(a.kv().set(key_of(&forged), rec.to_string().into_bytes()), "a member's write");
+    assert!(a.kv().set(key_of(&forged), crate::agent::grant_requests::resigned(&a.task_ctx, &rec)));
     let not_minted = post_decision(http_port, "relay-secret", &forged, issue_naming(&treasurer, &node, &forged, &crate::Shown::from_record(&rec).unwrap(), now)).await;
-    // (d) A member's rewrite of a minted request; the decision names the rewrite.
+    // (d) A rewrite of a minted request; the decision names the rewrite.
     let mut rec = record_at(&a, &key_of(&requests[2]));
     rec["expires_at_ms"] = serde_json::json!(rec["expires_at_ms"].as_u64().unwrap() + 1_000);
-    assert!(a.kv().set(key_of(&requests[2]), rec.to_string().into_bytes()), "a member's rewrite");
+    assert!(a.kv().set(key_of(&requests[2]), crate::agent::grant_requests::resigned(&a.task_ctx, &rec)));
     let rewritten = post_decision(http_port, "relay-secret", &requests[2], issue_naming(&treasurer, &node, &requests[2], &crate::Shown::from_record(&rec).unwrap(), now)).await;
     // (e) Signed before the mint less the drift bound ahead (the request's window is the default 60 s).
     let shown_3 = block(&requests[3]);

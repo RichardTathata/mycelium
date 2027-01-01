@@ -270,7 +270,7 @@ name = "Gateway caller identity"
 page = "gateway-caller-identity.md"
 example = "none"
 example_watch = ["caller_identity", "gateway_caller"]
-ids = ["concept:gateway-caller", "guarantee:gw.caller_profile"]
+ids = ["concept:gateway-caller", "guarantee:gw.caller_profile", "guarantee:prov.gateways_named"]
 
 [[feature]]
 name = "A2A interoperability"

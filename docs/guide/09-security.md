@@ -219,7 +219,7 @@ this in automatically from the `[policy] authorized_callers` field of a `.skill.
 `docs/operations/rbac.md` §7 has the refusals.
 
 <a id="whose-call-it-is"></a>**Whose call it is, under `[tls]`.** A provider takes a call for its sender's act in two cases, and refuses every other, counted in `/stats`
-`rpc_requests.refused_sender_not_shown`:
+`calls_refused_by_caller` as `sender_not_shown`, or `missing` for bytes that do not say they are a call:
 
 | The call | What shows the sender |
 |---|---|

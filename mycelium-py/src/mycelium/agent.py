@@ -831,8 +831,8 @@ class LockGuard:
 
 #: The timeout of a request when the caller sets none. Compared by identity, so a caller's own ``30.0`` is a choice.
 _DEFAULT_TIMEOUT = 30.0
-#: The timeout of a call that waits on consensus, when the caller sets none. The gateway answers within 36 s with the
-#: node's defaults, and an election within 38: three ballots of two 5 s phases, and what it waits for other proposers.
+#: The timeout of a call that waits on consensus, when the caller sets none. The gateway answers within 37 s with the
+#: node's defaults, and an election within 39: three ballots of two 5 s phases, the pauses between them, and what it waits for other proposers.
 _CONSENSUS_TIMEOUT = 45.0
 
 
@@ -1015,7 +1015,8 @@ class MyceliumAgent:
 
     def grants_pending(self) -> list:
         """``GET /gateway/grants/pending`` (``grant:read``): the agents' open grant requests on this node, oldest
-        first — each a dict with ``key`` (``grant/{agent}/{request}``), ``agent``, ``request``, ``tool``,
+        first — each a dict with ``key`` (``grant/{agent}/{request}``), ``agent``, ``request``, ``asked_by`` (the node
+        that asked, ``node:{id}``: the gateway lists a request only if this node signed it), ``tool``,
         ``arguments_digest`` and the rendering a human approves, ``policy_revision``, ``requested_at_ms`` and
         ``expires_at_ms``. A request answered or expired is not listed.
         """

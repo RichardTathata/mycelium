@@ -33,6 +33,9 @@ pub(super) struct Opts {
     /// A certificate directory shared with the other node, and the peers to bootstrap to.
     pub(super) cert_dir: Option<std::path::PathBuf>,
     pub(super) bootstrap: Vec<NodeId>,
+    /// Gateways beside those it bootstraps to, and the gossip port of a new node that another was told of before.
+    pub(super) gateways: Vec<NodeId>,
+    pub(super) port: Option<u16>,
     /// Fixed ports and directory: a restart over the same identity.
     pub(super) gossip_port: Option<u16>,
     pub(super) http_port: Option<u16>,
@@ -103,7 +106,7 @@ impl Drop for OwnRuntime {
 /// One node: a gateway (named token `alice`, `mcp:invoke`), an enforcing provider, an execution authority with
 /// *F* = 2 s, and a policy under which **every tool call is cancellable**.
 pub(super) async fn node(opts: Opts) -> N {
-    let port = opts.gossip_port.unwrap_or_else(crate::test_util::alloc_port);
+    let port = opts.gossip_port.or(opts.port).unwrap_or_else(crate::test_util::alloc_port);
     let http_port = opts.http_port.unwrap_or_else(crate::test_util::alloc_port);
     let id = NodeId::new("127.0.0.1", port).unwrap();
     let dir = test_dir(&port.to_string());
@@ -146,6 +149,8 @@ pub(super) async fn node(opts: Opts) -> N {
         cfg.call_mandate_ttl_secs = t;
     }
     cfg.gateway_identity_issuer = Some("gw".into());
+    // A provider here bootstraps to its gateway.
+    cfg.gateways = Some([&opts.bootstrap[..], &opts.gateways[..]].concat());
     cfg.gateway_named_tokens = vec![
         crate::config::GatewayNamedToken::new("alice", "alice-secret", vec!["mcp:invoke".into()]),
         crate::config::GatewayNamedToken::new("bob", "bob-secret", vec!["mcp:invoke".into()]),
@@ -358,8 +363,10 @@ async fn pair_with(gopts: Opts, provider_runtime: bool) -> (N, N, std::path::Pat
     let (persist, no_lane, handshake_ms) = (gopts.provider_persist, gopts.provider_no_lane, gopts.provider_handshake_ms);
     let cert_dir = test_dir(&format!("ca-{}", crate::test_util::alloc_port()));
     let _ = std::fs::remove_dir_all(&cert_dir);
-    let g = node(Opts { cert_dir: Some(cert_dir.clone()), ..gopts }).await;
-    let popts = Opts { cert_dir: Some(cert_dir.clone()), bootstrap: vec![g.a.node_id().clone()], tools: true, plain, no_promise, more_doors, no_enforce, no_journal, persist, no_lane, handshake_ms, ..Opts::default() };
+    // Each has a gateway with clients of its own, and names the other's.
+    let port = crate::test_util::alloc_port();
+    let g = node(Opts { cert_dir: Some(cert_dir.clone()), gateways: vec![NodeId::new("127.0.0.1", port).unwrap()], ..gopts }).await;
+    let popts = Opts { port: Some(port), cert_dir: Some(cert_dir.clone()), bootstrap: vec![g.a.node_id().clone()], tools: true, plain, no_promise, more_doors, no_enforce, no_journal, persist, no_lane, handshake_ms, ..Opts::default() };
     let p = if provider_runtime {
         // Every task the provider spawns — its agent's, its tools', its SWIM's — is spawned from inside this runtime.
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().thread_name("provider").build().expect("the provider's runtime");
@@ -1161,7 +1168,7 @@ async fn each_owner_collects_only_its_own_grant_records_and_the_holder_reads_exp
         let base = format!("grant/{}/{request}", grant_holder_segment(holder));
         let request_record = serde_json::json!({"schema": "mycelium.grant-request/1", "request": request, "agent": holder, "tool": "deploy", "requested_at_ms": now, "expires_at_ms": now.saturating_sub(1)});
         for (k, v) in [
-            (base.clone(), request_record.to_string().into_bytes()),
+            (base.clone(), super::grant_requests::signed(ctx, request_record).unwrap()),
             (format!("{base}/issued"), serde_json::to_vec(&g).unwrap()),
             (format!("{base}/checkpoint"), sign_checkpoint(signer, request)),
             (format!("{base}/consumed"), b"{}".to_vec()),
@@ -1170,7 +1177,8 @@ async fn each_owner_collects_only_its_own_grant_records_and_the_holder_reads_exp
         }
         base
     };
-    let genuine = write_grant("r1", &key);
+    let r1 = super::grant_requests::id(1, n.a.node_id(), "r1");
+    let genuine = write_grant(&r1, &key);
     let forged = write_grant("r2", &other);
     // The doors: this node's own marker; another door's, signed by its node; a forged one that names this node.
     let marker = |base: &str, point: &str| format!("{base}/used/{point}");
@@ -1210,7 +1218,7 @@ async fn each_owner_collects_only_its_own_grant_records_and_the_holder_reads_exp
     }
     assert_eq!(call_issuer::collect(ctx, u64::MAX / 2).await.grant_records, 0, "and never collected here");
     // The holder's status route answers the request it kept: expired, not unknown.
-    let resp = reqwest::Client::new().get(format!("http://127.0.0.1:{}/gateway/grants/request/r1", n.http_port)).bearer_auth("alice-secret").send().await.unwrap();
+    let resp = reqwest::Client::new().get(format!("http://127.0.0.1:{}/gateway/grants/request/{r1}", n.http_port)).bearer_auth("alice-secret").send().await.unwrap();
     let status = resp.status().as_u16();
     let v: serde_json::Value = resp.json().await.unwrap();
     assert_eq!((status, v["state"].as_str()), (200, Some("expired")), "{v}");

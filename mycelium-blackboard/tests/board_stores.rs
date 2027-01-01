@@ -454,6 +454,13 @@ async fn a_mirror_of_two_primaries_has_the_work_of_both() {
 
 // ── A rolling restart under work ─────────────────────────────────────────────
 
+/// Ten more are finished from now on, and not in the time that a machine takes: how many a second is no matter here.
+async fn goes_on(finished: &std::sync::atomic::AtomicU64, when: String) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let so_far = finished.load(Relaxed);
+    assert!(eventually(Duration::from_secs(30), || finished.load(Relaxed) >= so_far + 10).await, "{when}: {} finished, and no ten more in 30 s", so_far);
+}
+
 /// Three nodes with logs, each stopped and started again in turn, as an upgrade of the node does it, while a client goes on posting and acking.
 /// Every fact that was accepted is acked, none twice, and nobody waits long.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -476,7 +483,8 @@ async fn a_rolling_restart_under_work_loses_nothing_and_repeats_nothing() {
         client.agent.connect_peer(NodeId::new("127.0.0.1", *p).unwrap());
     }
     let (bb, over) = (Arc::clone(&client.bb), Arc::new(std::sync::atomic::AtomicBool::new(false)));
-    let stop = Arc::clone(&over);
+    let finished = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let (stop, acked) = (Arc::clone(&over), Arc::clone(&finished));
     let work = client.rt.spawn(async move {
         let (mut put, mut done, mut longest) = (BTreeSet::new(), Vec::new(), Duration::ZERO);
         for n in 0u32.. {
@@ -486,6 +494,7 @@ async fn a_rolling_restart_under_work_loses_nothing_and_repeats_nothing() {
             }
             let Some(Claimed { claim, fact }) = bb.claim(&Predicate::new()).await.unwrap() else { break };
             bb.ack(claim).await.unwrap();
+            acked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             done.push(fact.id);
             longest = longest.max(begun.elapsed());
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -496,15 +505,17 @@ async fn a_rolling_restart_under_work_loses_nothing_and_repeats_nothing() {
         tokio::time::sleep(Duration::from_secs(1)).await;
         nodes[i].take().unwrap().stop().await;
         tokio::time::sleep(Duration::from_millis(500)).await;
+        goes_on(&finished, format!("while node {i} is away")).await;
         nodes[i] = Some(Node::start_with(ports[i], ports[(i + 1) % 3], cfg(ns, BoardRole::Auto, Some(&dirs[i])), false).await);
         assert!(eventually(Duration::from_secs(60), || settled(&nodes)).await, "after node {i}: {:?}", nodes.iter().flatten().map(Node::role).collect::<Vec<_>>());
+        goes_on(&finished, format!("with node {i} back")).await;
     }
     over.store(true, std::sync::atomic::Ordering::Relaxed);
     let (put, done, longest) = work.await.unwrap();
     let once: BTreeSet<_> = done.iter().copied().collect();
     assert_eq!(done.len(), once.len(), "something was finished twice");
     assert_eq!(once, put);
-    assert!(put.len() > 200 && longest < Duration::from_secs(8), "{} facts, the longest wait {longest:?}", put.len());
+    assert!(longest < Duration::from_secs(8), "{} facts, the longest wait {longest:?}", put.len());
     for dir in dirs {
         let _ = std::fs::remove_dir_all(dir);
     }

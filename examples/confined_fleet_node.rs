@@ -77,6 +77,20 @@ fn env(name: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| panic!("{name} must be set"))
 }
 
+/// The gateways the provider is given, `host:port` with commas between: a pod learns their addresses only once they run, so it waits for
+/// the file that whoever starts the fleet writes (`GATEWAYS_FILE`).
+async fn gateways() -> Vec<NodeId> {
+    let path = std::env::var("GATEWAYS_FILE").unwrap_or_else(|_| "/tmp/gateways".into());
+    loop {
+        match std::fs::read_to_string(&path) {
+            Ok(list) if !list.trim().is_empty() => {
+                return list.split(',').map(|n| n.trim().parse().expect("GATEWAYS_FILE: host:port,host:port")).collect();
+            }
+            _ => tokio::time::sleep(Duration::from_millis(200)).await,
+        }
+    }
+}
+
 fn key_from_hex(hex: &str) -> [u8; 32] {
     let hex = hex.trim();
     assert_eq!(hex.len(), 64, "a key is 32 bytes of hex");
@@ -273,6 +287,11 @@ async fn member(role: Role) {
         let mut tls = TlsConfig::default();
         tls.auto_cert_dir = cert_dir;
         tls
+    });
+    // The provider takes a client's name from the gateways alone; no other node speaks for a client at a gateway.
+    cfg.gateways = Some(match role {
+        Role::Gateway => vec![],
+        Role::Provider => gateways().await,
     });
     if role == Role::Gateway {
         cfg.bootstrap_peers = vec![provider.clone()];

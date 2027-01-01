@@ -13020,7 +13020,7 @@ nobody else wants, and a lock that is held, answer as fast as before.
 | your own proposal, committed by another proposer | `Timeout` | `Committed`; with `consistent_set`, `Ok(())` |
 | your value, decided by another proposal | `Timeout` | `AlreadyDecided` |
 | another value was decided, after your proposal had carried it | `AlreadyDecided`, which reads "decided for your value" | `Superseded` |
-| a single try for a lock (`try_lock`, `distributed_lock`, the gateway's lock route), contended | `Timeout` in about 0.2 s | waits for other acquirers at most 1 s in all |
+| a single try for a lock (`try_lock`, `distributed_lock`, the gateway's lock route), contended | `Timeout` in about 0.2 s | waits for other acquirers at most 1 s in all, 1.5 s with the pauses between its ballots |
 | `LockService::lock`, contended | `Timeout`, with time left | tries again until its `wait` ends, and only then `Timeout` |
 | a lock won after contention | a guard with the whole TTL left | `LockGuard::deadline` is the end of the lease that was decided, which can be sooner; `lock` renews it when under half is left |
 | `elect_leader`, your election carried through by another proposer | `Timeout` | `Ok`, with yourself as leader and the basis `Observed`: `Decided` is only for votes this node counted |
@@ -14397,7 +14397,8 @@ write over. Now the connection or a signature shows it, or the call is refused: 
 
 **Will the compiler tell me?** For a `Signal` literal only.
 
-- ***Check:*** `curl -s http://NODE:HTTP_PORT/stats | jq .rpc_requests.refused_sender_not_shown` stays as it is while your fleet works.
+- ***Check:*** `curl -s http://NODE:HTTP_PORT/stats | jq .calls_refused_by_caller`: `missing` and `sender_not_shown` stay as they are while your fleet works. After a node
+  has changed its key a few `sender_not_shown` can come, each of a call that is sent again and runs.
 - **Code:** `src/agent/gateway_caller.rs` (`OwnCall`, `verify_at`), `mycelium-core/src/connection.rs` (`straight`).
 
 ## 315. An evidence record says what could not be established (3.0.0)

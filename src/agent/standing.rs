@@ -212,7 +212,12 @@ pub(super) fn remove_member(ctx: &TaskCtx, node: &NodeId, named: &[[u8; 32]], re
     }
     // And its control lane, an mTLS connection to the removed member.
     ctx.control_lane.evict(node);
-    tracing::warn!(%node, %reason, "membership: member removed");
+    if *node == ctx.node_id {
+        tracing::error!(%node, %reason, "THIS NODE has been removed from its fleet, for good: no member takes a connection, a write or a call of it any more. \
+            Stop it. This machine can join again only as a node of another name, with a certificate for that");
+    } else {
+        tracing::warn!(%node, %reason, "membership: member removed");
+    }
 }
 
 /// Whether `path` is where the good record of `digest` may lie: its own path, or a copy beside it.

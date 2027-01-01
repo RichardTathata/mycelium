@@ -68,22 +68,28 @@ async fn a_send_that_ends_after_its_cancel_is_answered_canceled() {
 
 /// **A stream says `working` once, and not over an `input-required`**, whichever comes first: the grant request of the serving node's agent, its
 /// answer, or the moment `working` is due. Each order is made, not waited for, the two arriving together included; and after each step
-/// the record reads what the stream said last. Seen failing first, through the door and with this rule taken out: a request in the first
+/// the record reads what the stream said last. A request that another member wrote over and the agent wrote again is told again. Seen failing first, through the door and with this rule taken out: a request in the first
 /// 100 ms was reported, and then `working` was, with the agent still waiting; one answered in that time had `working` twice.
+#[cfg(feature = "tls")]
 #[tokio::test]
 async fn a_stream_says_working_once_and_never_while_a_grant_is_waited_for() {
     #[derive(Clone, Copy, PartialEq)]
-    enum Now { Asked, Answered, Due }
+    enum Now { Asked, Overwritten, Answered, Due }
     use Now::*;
-    let agent = GossipAgent::new(NodeId::new("127.0.0.1", 0).unwrap(), GossipConfig::default());
     for (n, (steps, want)) in [
         (vec![vec![Due]], vec!["working"]),
         (vec![vec![Asked], vec![Due], vec![Answered]], vec!["input-required", "input-required", "working"]),
         (vec![vec![Asked], vec![Answered], vec![Due]], vec!["input-required", "working", "working"]),
         (vec![vec![Due], vec![Asked], vec![Answered]], vec!["working", "input-required", "working"]),
+        (vec![vec![Due], vec![Asked], vec![Overwritten], vec![Asked], vec![Answered]], vec!["working", "input-required", "working", "input-required", "working"]),
         (vec![vec![Due, Asked], vec![Answered]], vec!["input-required", "working"]),
         (vec![vec![Asked, Answered], vec![Due]], vec!["submitted", "working"]),
     ].into_iter().enumerate() {
+        let node = NodeId::new("127.0.0.1", n as u16 + 1).unwrap();
+        let (tls, dir) = crate::lib_tests::test_tls_identity("er26", &node);
+        let _ = std::fs::remove_dir_all(dir);
+        let agent = GossipAgent::new(node, GossipConfig::default());
+        assert!(agent.task_ctx.tls.set(tls).is_ok());
         let state = A2aState { task_ctx: Arc::clone(&agent.task_ctx), tasks: Arc::new(papaya::HashMap::new()) };
         let reservation = reserve_task(&state, "t-1", "t-1", Generation::Legacy, &None).expect("claimed");
         let req = SendRequest { task_id: "t-1".into(), context_id: "t-1".into(), skill_id: "depot/dispatch".into(), text: String::new(), meta: Value::Null, generation: Generation::Legacy };
@@ -94,12 +100,13 @@ async fn a_stream_says_working_once_and_never_while_a_grant_is_waited_for() {
         let mut fire = Some(fire);
         let (requests, before) = telling.requests();
         let task = tokio::spawn(telling.while_it_runs(requests, before, async move { let _ = due.await; }));
-        let mut recorded = Vec::new();
+        let (mut recorded, mut asked) = (Vec::new(), String::new());
         for step in steps {
             for now in step {
                 match now {
-                    Asked => assert!(agent.kv().set(format!("{prefix}r1"), json!({ "expires_at_ms": u64::MAX }).to_string().into_bytes())),
-                    Answered => assert!(agent.kv().set(format!("{prefix}r1/consumed"), b"1".to_vec())),
+                    Asked => asked = crate::agent::grant_requests::write_for_test(&agent.task_ctx, 1, json!({ "expires_at_ms": 4_000_000_000_000u64 })).unwrap(),
+                    Overwritten => assert!(agent.kv().set(asked.clone(), b"{}".to_vec())),
+                    Answered => assert!(agent.kv().set(format!("{asked}/consumed"), b"1".to_vec())),
                     Due => fire.take().unwrap().send(()).unwrap(),
                 }
             }

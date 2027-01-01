@@ -35,6 +35,16 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   environment (`GOSSIP_GATEWAY_CALLER_PROFILE`) still names `legacy` does not start, and says what replaced it;
   `secure` starts and is logged as having no effect. A provider allow-list that named the gateway node to admit those
   clients must list their principals; a companion's peer still sees the gateway node (§261, *Not covered*).
+- **Breaking: only a named gateway speaks for a client.** `gateways` (`GOSSIP_GATEWAYS`) lists the nodes from which a provider takes a client's name; from
+  any other it refuses the call (`not_a_named_gateway`). A name `node:{id}` counts from that node alone, everywhere. Without the list, a provider with provider enforcement on refuses them all, and any other takes the
+  call, counts it by node (`calls_from_unnamed_gateways` on `GET /stats`) and warns. The production profiles require the list
+  (`prov.gateways_named`; `secure-single-domain` rev 9, `secure-multi-domain` rev 5).
+- **Breaking: a token's name counts only from the gateway that checked the token.** A provider refuses a caller context that names
+  another node's token, `token_of_another_gateway`. A gateway whose `gateway_identity_issuer` is another
+  node's id is told so at its start and by `mycelium doctor`. ***Check:*** `gateway_identity_issuer` on your gateways: a name, and no node's address.
+- **A provider counts each call it refuses for who calls, by the reason** (`mycelium_provider_caller_refusals_total`, `calls_refused_by_caller` on
+  `GET /stats`), a forged or unsigned statement among them. These stood in its log alone; `mycelium_gateway_caller_refusals_total` counts what a gateway
+  did not send.
 - **`consensus_votes_to_proposer` and the unbound second vote** (2026-12-25, #874, `deprecations.md` §262). A
   phase-2 vote always goes where the default since 2.44.0 sent it: to the proposer for a `Cluster` or `Groups` proposal
   and for a verified electorate a route can carry, at the group's scope otherwise. **A configuration file or an
@@ -249,6 +259,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **A removed node says so of itself**, as an error in its own log, with what to do; it ran on in silence.
+- **`mycelium doctor` lists nothing about single sign-on on a node without `[oidc]`**, and judges the node's certificate by its file, before the start
+  (`id.revocation_authority`).
 - **Breaking: the tuple space stands on the item ledger** (`deprecations.md` §301, #1176, #1181). **Finish the work of every space with 2.x before the
   upgrade.** An item keeps one id for life, a string with its hop; two primaries become one; a primary that is back empty or with an old log does
   not hide what its mirror has; a mirror takes over in about 13 s after a death and at once after a stop, and calls wait for it. A 2.x log is
@@ -451,6 +464,14 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Many who want one lock or one leadership at the same moment no longer block each other.** A node with `[persistence]` writes each promise and vote to disk before it answers, so a ballot outlasted the random
+  pause between two tries, at most 50 ms, and all could run out of tries. The pause is up to 250 ms now (`ConsensusConfig::ballot_retry_jitter_ms`). Rushes of 3 to 12 callers that ended with no winner, measured on disk: for a leadership 5 of 72 before and 0 of 168 now; for a lock by a single try
+  (`try_lock`) 14 of 96 before and 2 of 96 now. `lock` with a wait always had one.
+  Nothing waits after the last ballot, nor a proposal that wins its first.
+- **`shutdown()` gives back every journal the node opened itself.** The evidence journal and the epochs of an `[authority]` table, and a node's own
+  knowledge heads, stayed owned until the last handle on the agent was dropped, so a node started again over the same directory in the same process was
+  refused. They are closed when their last record is written; what is kept of the old node answers `JournalError::Closed`. A journal the application opened
+  and attached is left to it.
 - **The decision trace says when a signal from another node was refused or shed** (#1250, `deprecations.md` §311). It held only refusals of a node's
   own signals. One record stands for each kind and scope a minute, with a count, and a member cannot fill the trace with them.
 - **The end of a key counts at a peer that has not the new key's certificate yet.** A node says under its new key that the old one has ended. A peer without
@@ -495,7 +516,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   next number follows from the ones before. Under `tls` they come from a secret of the process now, as do those of signals, writes, bulk payloads, handles, A2A tasks and scheduled runs.
 - **Breaking: under `[tls]` a call counts only where its sender is shown** (`deprecations.md` §313). A call from a node that serves no HTTP carried no proof of its sender: a member
   could call in that node's name, past role checks and caller lists. Now the connection it came on shows the sender, or a signature does, and a node signs a call only where it goes
-  by other nodes. A request built by hand as a signal is refused. Counted as `/stats` `rpc_requests.refused_sender_not_shown`. A node that changes its key makes its connections anew.
+  by other nodes. A request built by hand as a signal is refused. Counted in `/stats` `calls_refused_by_caller`. A node that changes its key makes its connections anew.
   **Source break:** `Signal` literals (`straight`).
 - **A federated call that the partner does not know the end of is no longer recorded as failed** (#1226, `deprecations.md`
   §296). Every error a partner answered was `ClientError::Refused`: a provider that did not answer in time, or a call
@@ -518,7 +539,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   took the other's ballot, and when none had one left every call was told `Indeterminate` with every seat free. A claim waits for the
   others now, up to 2 s in all: of 90 free seats, twelve calls at once on a loaded machine took 80, where they took 64. All can still be
   refused where the machine stands still; trying again is right then. A seat's lease is longer by the same: one whose holder crashed
-  stays held for the window and about 21 s, where it was 19 s. Never more calls than seats in one window, as before.
+  stays held for the window and about 25 s, where it was 19 s. Between its tries a claim pauses up to a second, where it was 50 ms: with `[persistence]` a ballot lasts longer than that. Never more calls than seats in one window, as before.
 - **A node that nobody forwards to asks for a route** (#922, `deprecations.md` §292): three members, each of which forwards to it for a limited time.
   `inbound_route` on `GET /stats` says so. It happened in two ways:
   - **With SWIM, a seed that every node names** could end up in no node's forwarding set. It received no fleet-wide signal and no consensus proposal.
@@ -551,6 +572,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the state `barred`. A grant record that another member wrote over is no longer answered as written (`503 superseded`).
 - **A streamed A2A task that waits for a grant says so to the end** (2027-01-01). One whose agent asked within its first 100 ms was reported
   `input-required` and then `working`, while it still waited; one answered in that time was reported `working` twice.
+- **A grant request is signed by the node that asked.** Any member could ask in another agent's or a client's name, and change a request
+  that a supervisor was reading. Now only an agent's own node asks for it, and only a node that may speak for a client asks for the client.
+  Supervisors see which node asked, `asked_by`, in the lists, the stream and `mycelium dev`'s prompt, which also says what it did not check itself. An agent
+  writes its request again when another member wrote over it. New in `/stats`: `grant_requests_unverified`. A list of `gateways` has to name the
+  gateways whose clients' requests are answered here. A node without `[tls]` asks for no grant.
 - **A refusal of a grant request is signed by the node that answered** (#1222, §295), as `grant/refusal`. Any member could write one, which stopped
   the waiting agent and made the request unanswerable. An agent now goes only by the nodes it takes grants from. New in `/stats`:
   `grant_refusals_unverified`; the stream's `grant_answered` names the `node`.

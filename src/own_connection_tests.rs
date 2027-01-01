@@ -30,7 +30,8 @@ fn serve(on: &Arc<GossipAgent>) -> Ran {
 }
 
 fn not_shown(a: &GossipAgent) -> u64 {
-    a.task_ctx.request_sends.not_shown.load(std::sync::atomic::Ordering::Relaxed)
+    let refused = a.task_ctx.caller_refusals.to_json();
+    ["missing", "sender_not_shown"].iter().filter_map(|why| refused[*why].as_u64()).sum()
 }
 
 async fn call(from: &GossipAgent, to: &NodeId, body: &'static str) -> Result<Bytes, crate::RpcError> {
@@ -181,6 +182,46 @@ async fn a_call_on_a_connection_of_the_old_key_is_sent_again_signed() {
     assert!(before && turned && stands, "setup: {before} {turned} {stands}");
     assert!(after && counted == 1, "answered {after}, refused {counted}");
     assert_eq!(ran, [(true, false, Bytes::from_static(b"before")), (true, true, Bytes::from_static(b"after"))], "TWICE or LOST");
+}
+
+/// **A call by relays that comes before the caller's key is sent again until it is known, and runs once**: the signed form, at the waits a gateway's call has.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_by_relays_before_the_callers_key_is_sent_again_and_runs_once() {
+    let (nodes, _, keeper) = by_relays(over(tls_dir("no-key-yet"))).await;
+    let (a, b) = (&nodes[0], &nodes[3]);
+    let ran = serve(b);
+    let unknown = format!("{} {}", b.node_id(), a.node_id());
+    crate::agent::gateway_caller::TEST_KEYS_NOT_LEARNED.pin().insert(unknown.clone());
+    let calling = { let (a, to) = (Arc::clone(a), b.node_id().clone()); tokio::spawn(async move { call(&a, &to, "early").await }) };
+    let refused = until(Duration::from_secs(20), || b.task_ctx.caller_refusals.to_json()["unknown_signer"].as_u64().is_some()).await;
+    crate::agent::gateway_caller::TEST_KEYS_NOT_LEARNED.pin().remove(&unknown);
+    let answer = calling.await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let ran = ran.lock().unwrap().clone();
+    keeper.abort();
+    for n in &nodes { n.shutdown().await; }
+    assert!(refused, "setup: the first copy was refused for want of the key");
+    assert_eq!((answer, ran), (Ok(Bytes::from_static(b"early")), vec![(a.node_id().to_string(), true, Bytes::from_static(b"early"))]), "LOST or TWICE");
+}
+
+/// **An answer that comes after a refusal of the same copy is the call's**: a relay can make a refusal up and be quicker than the callee.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_answer_behind_a_refusal_of_the_same_copy_still_counts() {
+    let (nodes, _) = fleet(2, over(tls_dir("behind-refusal"))).await;
+    let (a, b) = (&nodes[0], &nodes[1]);
+    let (on, mut rx) = (Arc::clone(b), b.service().rpc_rx(WHO));
+    let answering = tokio::spawn(async move {
+        let req = rx.recv().await.unwrap();
+        on.service().rpc_respond(&req, crate::agent::rpc::caller_refusal_body(&crate::CallerError::UnknownSigner));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        on.service().rpc_respond(&req, Bytes::from_static(b"the answer"));
+        // Further copies are heard, and answered by nobody.
+        while rx.recv().await.is_some() {}
+    });
+    let answer = a.service().rpc_call(b.node_id().clone(), WHO, Bytes::from_static(b"x"), Duration::from_secs(8)).await;
+    answering.abort();
+    for n in &nodes { n.shutdown().await; }
+    assert_eq!(answer, Ok(Bytes::from_static(b"the answer")), "LOST: the answer behind a made-up refusal");
 }
 
 /// **A removed member's calls end with its removal**, while its connection still stands.

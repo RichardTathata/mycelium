@@ -678,6 +678,13 @@ impl DurableEpochs {
         *f = (*f).max(epoch);
         Ok(())
     }
+
+    /// Give the file back (`Journal::close`): the node that opened it for its `[authority]` table shuts down. An epoch above the
+    /// floor is refused from here on, and the floors are still known.
+    #[cfg(feature = "compliance")]
+    pub(crate) fn close(&self) -> Option<crate::agent::journal::Owned> {
+        self.journal.close()
+    }
 }
 
 // ── measuring the stop ──────────────────────────────────────────────────────────────────────

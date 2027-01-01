@@ -47,6 +47,7 @@
 1 src/agent/egress_credentials.rs
 1 src/agent/emergent.rs
 1 src/agent/grant_spent.rs
+1 src/agent/guarantee.rs
 1 src/agent/helpers.rs
 2 src/agent/http/authz.rs
 1 src/agent/http/caps.rs

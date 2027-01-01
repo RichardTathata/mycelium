@@ -397,6 +397,8 @@ export interface PendingGrant {
   key: string;
   agent: string;
   request: string;
+  /** The node that asked, `node:{id}`: the gateway lists a request only if this node signed it. */
+  asked_by?: string;
   tool: string;
   arguments_digest: string;
   policy_revision?: string | null;
@@ -508,8 +510,8 @@ export interface GrantAnswer {
 /** The timeout of a request when the caller sets none, in ms. */
 const DEFAULT_TIMEOUT_MS = 30_000;
 /**
- * The timeout of a call that waits on consensus, when the caller sets none, in ms. The gateway answers within 36 s with the
- * node's defaults, and an election within 38: three ballots of two 5 s phases, and what it waits for other proposers.
+ * The timeout of a call that waits on consensus, when the caller sets none, in ms. The gateway answers within 37 s with the
+ * node's defaults, and an election within 39: three ballots of two 5 s phases, the pauses between them, and what it waits for other proposers.
  */
 const CONSENSUS_TIMEOUT_MS = 45_000;
 

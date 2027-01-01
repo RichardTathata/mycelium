@@ -441,7 +441,7 @@ let policy = ReferenceEvaluator::new("rev-posts")
 
 | | `FleetConsensus` — exact | `FleetTally` — approximate |
 |---|---|---|
-| What is counted | three *seats*, each a consensus slot held a window from its permit's admission, then released by its holder; leased for the window plus a margin of about 21 s (the longest a claim is allowed to take) in case the holder crashes | the permit times every enforcement point publishes for this actor and counter |
+| What is counted | three *seats*, each a consensus slot held a window from its permit's admission, then released by its holder; leased for the window plus a margin of about 25 s (the longest a claim is allowed to take) in case the holder crashes | the permit times every enforcement point publishes for this actor and counter |
 | When a call is admitted | after its permit **claims a seat** by a consensus write whose lease still covers a whole window from admission; every seat held → `Deny` | when the fleet's sum, as this node has heard it, is below the limit |
 | Without a quorum | the claim cannot be decided → `Indeterminate` (closed) | available — no quorum is needed |
 | Guarantee | the fleet admits at most three in any window, whichever gateways the calls reach — to within the nodes' wall-clock skew | **detection, not prevention**: two gateways can each admit before either's tally reaches the other |
@@ -461,7 +461,7 @@ the history view, and without a journal every view is unavailable.
 *Claiming without holding anyone up.* The gateway decides one actor's history-limited calls one after another under a
 striped per-actor gate — but it releases the gate **before** claiming a seat, counting the permit locally first and
 taking it back if the claim fails; consensus is what orders the seat's contenders. So a claim waiting out a lost
-quorum (up to 2 s per phase × 4 ballots per seat tried, plus a second's convergence poll) holds up no other call — not
+quorum (about 11 s for a seat: 4 ballots, each up to 2 s without an answer, and up to a second's pause between them) holds up no other call — not
 another actor on the same stripe, and not a call no fleet-consensus rule covers. At a provider, the check decides
 from the envelope it builds — the verified caller's scopes, the derived arguments, the presented mandate — and, when
 its permit must claim a seat, hands the claim to run beside the serve loop (the MCP tool loop and `rpc_rx`); every
@@ -491,7 +491,7 @@ reopen, and admit again, within one window.
 *A seat is released a window after its permit is admitted.* The holder writes the decision's release marker one window
 after admission, timed on its own monotonic clock. A node reads the seat free either when that marker reaches it or
 when the lease lapses on its own wall clock. The release path needs no clock agreement. The lease path absorbs skew of
-up to about the margin (21 s). So the bound holds, as before, to within the nodes' wall-clock skew. A saturating actor
+up to about the margin (25 s). So the bound holds, as before, to within the nodes' wall-clock skew. A saturating actor
 gets close to its limit every window: at a one-second window, about one admission a second per seat, plus the claim's
 own round. The lease ends the seat only if the holder crashes or shuts down first; a used seat then stays held for the
 window plus the margin. A seat is held for its whole window even when its dispatch fails. A permit whose evidence is
@@ -1035,8 +1035,8 @@ cfg.profile = Some("secure-single-domain".into());   // or GOSSIP_PROFILE=secure
 `start()` then returns `Err(InvalidField { field: "profile", .. })` naming each guarantee the profile
 requires that is not `enforced` (or `not_applicable` to this node's role), what is missing and where to
 read; `dev` (the default) requires nothing and the startup log says so. The required set is
-`mycelium::SECURE_SINGLE_DOMAIN_PROFILE` (rev 8: twenty-seven ids — rev 3 added `gw.exposed_closed`, rev 4
-`cons.safety_profile`; rev 5 `mesh.signed_writes`, which resolves on what `mesh.tls` does; rev 6 `gw.extra_routes_auth`; rev 7 the capability host's three `host.*` ids and the stem's two `stem.activation_*` ids, `not_applicable` on a node that hosts nothing; rev 8 `host.install_namespaced`, which resolves on what `host.install_signed` does), `mycelium::check_profile` runs it against any report, and
+`mycelium::SECURE_SINGLE_DOMAIN_PROFILE` (rev 9: twenty-eight ids — rev 3 added `gw.exposed_closed`, rev 4
+`cons.safety_profile`; rev 5 `mesh.signed_writes`, which resolves on what `mesh.tls` does; rev 6 `gw.extra_routes_auth`; rev 7 the capability host's three `host.*` ids and the stem's two `stem.activation_*` ids, `not_applicable` on a node that hosts nothing; rev 8 `host.install_namespaced`, which resolves on what `host.install_signed` does; rev 9 `prov.gateways_named`), `mycelium::check_profile` runs it against any report, and
 `profile_named` resolves a name. Rev 4's `cons.safety_profile` is `consensus_require_electorate = true`, so a lock
 or an election is decided only by an electorate group. The profile needs a `compliance` + `tls` build and — since
 rev 2 — a node certificate **issued off-node**, so the fleet CA's key is on no node:

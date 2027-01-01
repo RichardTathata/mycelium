@@ -387,8 +387,6 @@ pub(crate) struct RequestSends {
     pub(crate) via_shard_unconnected: AtomicU64,
     /// Not handed to any queue within the call's timeout: answered `RpcError::NotSent`.
     pub(crate) not_sent:              AtomicU64,
-    /// Requests **to** this node that it refused because nothing shows whose they are.
-    pub(crate) not_shown:             AtomicU64,
 }
 
 impl RequestSends {
@@ -419,7 +417,6 @@ impl RequestSends {
             "via_shard": n(&self.via_shard),
             "via_shard_unconnected": n(&self.via_shard_unconnected),
             "not_sent": n(&self.not_sent),
-            "refused_sender_not_shown": n(&self.not_shown),
         })
     }
 }
@@ -826,9 +823,7 @@ pub(crate) async fn send_request(ctx: &TaskCtx, target: &NodeId, kind: Arc<str>,
 }
 
 /// When a wait for a reply that begins now is over.
-pub(crate) fn ends_in(timeout: Duration) -> tokio::time::Instant {
-    tokio::time::Instant::now() + timeout
-}
+pub(crate) fn ends_in(timeout: Duration) -> tokio::time::Instant { tokio::time::Instant::now() + timeout }
 
 async fn call_framed(
     ctx:     &TaskCtx,

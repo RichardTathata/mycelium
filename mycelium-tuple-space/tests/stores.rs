@@ -567,6 +567,13 @@ async fn a_folder_that_holds_something_else_is_refused_untouched() {
 
 const WORKERS: u8 = 8;
 
+/// Ten more are finished from now on, and not in the time that a machine takes: how many a second is no matter here.
+async fn goes_on(finished: &std::sync::atomic::AtomicU64, when: String) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let so_far = finished.load(Relaxed);
+    assert!(eventually(Duration::from_secs(30), || finished.load(Relaxed) >= so_far + 10).await, "{when}: {} finished, and no ten more in 30 s", so_far);
+}
+
 /// Three nodes with logs, each stopped and started again in turn, as an upgrade of the node does it, while a client goes on putting and finishing.
 /// Every item that was accepted is finished, none twice, and nobody waits long.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -590,8 +597,9 @@ async fn a_rolling_restart_under_work_loses_nothing_and_repeats_nothing() {
     }
     let over = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let left = Arc::new(std::sync::atomic::AtomicI64::new(0));
+    let finished = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let workers: Vec<_> = (0..WORKERS).map(|w| {
-        let (ts, over, left) = (Arc::clone(&client.ts), Arc::clone(&over), Arc::clone(&left));
+        let (ts, over, left, finished) = (Arc::clone(&client.ts), Arc::clone(&over), Arc::clone(&left), Arc::clone(&finished));
         client.rt.spawn(async move {
             use std::sync::atomic::Ordering::Relaxed;
             let (mut put, mut done, mut longest) = (BTreeSet::new(), Vec::new(), Duration::ZERO);
@@ -612,6 +620,7 @@ async fn a_rolling_restart_under_work_loses_nothing_and_repeats_nothing() {
                         ts.ack(id).await.unwrap_or_else(|e| panic!("an ack, after {:?}: {e}", begun.elapsed()));
                         longest = longest.max(begun.elapsed());
                         left.fetch_sub(1, Relaxed);
+                        finished.fetch_add(1, Relaxed);
                         done.push(id);
                         since = Instant::now();
                     }
@@ -626,8 +635,10 @@ async fn a_rolling_restart_under_work_loses_nothing_and_repeats_nothing() {
         tokio::time::sleep(Duration::from_secs(1)).await;
         nodes[i].take().unwrap().stop().await;
         tokio::time::sleep(Duration::from_millis(500)).await;
+        goes_on(&finished, format!("while node {i} is away")).await;
         nodes[i] = Some(Node::start_with(ports[i], ports[(i + 1) % 3], cfg(ns, TupleRole::Auto, Some(&dirs[i])), false).await);
         assert!(eventually(Duration::from_secs(60), || settled(&nodes)).await, "after node {i}: {:?}", nodes.iter().flatten().map(Node::role).collect::<Vec<_>>());
+        goes_on(&finished, format!("with node {i} back")).await;
     }
     over.store(true, std::sync::atomic::Ordering::Relaxed);
     let (mut put, mut done, mut longest) = (BTreeSet::new(), Vec::new(), Duration::ZERO);
@@ -640,7 +651,7 @@ async fn a_rolling_restart_under_work_loses_nothing_and_repeats_nothing() {
     let once: BTreeSet<_> = done.iter().copied().collect();
     assert_eq!(done.len(), once.len(), "something was finished twice");
     assert_eq!(once, put);
-    assert!(put.len() > 200 && longest < Duration::from_secs(8), "{} items, the longest wait {longest:?}", put.len());
+    assert!(longest < Duration::from_secs(8), "{} items, the longest wait {longest:?}", put.len());
     for dir in dirs {
         let _ = std::fs::remove_dir_all(dir);
     }

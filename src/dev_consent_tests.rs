@@ -77,7 +77,7 @@ fn row(request: &str) -> serde_json::Value {
     let arguments = serde_json::json!({"city": "Lyon"});
     let digest: String = crate::arguments_digest(&arguments).iter().map(|b| format!("{b:02x}")).collect();
     serde_json::json!({
-        "schema": "mycelium.grant-request/1", "request": request, "agent": "token:fleet/forecaster", "node": "127.0.0.1:7946",
+        "schema": "mycelium.grant-request/1", "request": request, "agent": "token:fleet/forecaster", "asked_by": "node:127.0.0.1:7950", "node": "127.0.0.1:7946",
         "tool": "weather.forecast", "operation": "tools/call", "resource": "tool:weather.forecast@127.0.0.1:7946",
         "arguments_digest": digest, "arguments": arguments, "requested_at_ms": 1_000, "expires_at_ms": 61_000,
         "key": format!("grant/746f6b656e/{request}"),
@@ -109,9 +109,13 @@ fn a_prompt_is_rendered_from_the_record_alone() {
     let record = PromptRecord::find(&pending, "r1").expect("the record");
     assert_eq!((record.holder.as_str(), record.tool.as_str(), record.holder_segment()), ("token:fleet/forecaster", "weather.forecast", "746f6b656e"));
     let prompt = Prompt::render(&record, "consent:fleet/alex", ConsentGrade::Tty, "http://127.0.0.1:8300", "127.0.0.1:7946", 300, 1_000);
-    for said in ["r1", "token:fleet/forecaster", "weather.forecast", "tool:weather.forecast@127.0.0.1:7946", record.arguments_digest.as_str(), r#"{"city":"Lyon"}"#, "consent:fleet/alex", "grade tty", "in 60 s", "for 300 s", "a software key in a file"] {
+    for said in ["r1", "token:fleet/forecaster", "asked by   node:127.0.0.1:7950", "the gateway checked that this node signed it; this device did not", "weather.forecast", "tool:weather.forecast@127.0.0.1:7946", record.arguments_digest.as_str(), r#"{"city":"Lyon"}"#, "consent:fleet/alex", "grade tty", "in 60 s", "for 300 s", "a software key in a file"] {
         assert!(prompt.text.contains(said), "the prompt names {said:?}:\n{}", prompt.text);
     }
+    let mut silent = row("r1");
+    silent.as_object_mut().unwrap().remove("asked_by");
+    let silent = PromptRecord::find(&serde_json::json!([silent]), "r1").expect("the record");
+    assert!(!silent.says_the_same_as(&record) && Prompt::render(&silent, "consent:fleet/alex", ConsentGrade::Tty, "g", "n", 300, 1_000).text.contains("asked by   not said by the gateway"));
     assert!(!prompt.text.contains("os_presence"), "a software key's prompt claims no presence grade");
 }
 
