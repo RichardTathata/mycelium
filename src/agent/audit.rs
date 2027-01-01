@@ -1802,15 +1802,25 @@ pub(crate) fn restore_chain_head(ctx: &TaskCtx) {
 /// The target of the record by which a node says at its start what it cut off the end of one of its journals: followed by the journal's name.
 pub const JOURNAL_CUT_TARGET: &str = "journal/cut/";
 
+/// The target of the record by which a node says that it set the KV's files aside at its start (`persistence.on_unreadable = "quarantine"`), and went on with what it
+/// could read and what its peers have.
+pub const KV_SET_ASIDE_TARGET: &str = "kv/set-aside";
+
 /// **Say in the audit what this start cut off the end of the node's journals**: a write that a crash left unfinished. None of it was acknowledged,
 /// unless the disk has since lost acknowledged records at the very end of a file, which looks the same; so it is told, one
-/// [`Admin`](AuditAction::Admin) record for each journal, and not only logged. `others`: the journals of the audit itself.
-pub(crate) fn tell_what_was_cut(ctx: &TaskCtx, others: Vec<std::sync::Arc<super::journal::Journal>>) {
+/// [`Admin`](AuditAction::Admin) record for each journal, and not only logged. `others`: the journals of the audit itself. `kv`: what was done to the KV's files, as a target and its
+/// detail.
+pub(crate) fn tell_what_was_cut(ctx: &TaskCtx, others: Vec<std::sync::Arc<super::journal::Journal>>, kv: Option<(String, serde_json::Value)>) {
     let mut journals = others;
     journals.extend([ctx.identity_ledger.journal(), ctx.client_certs.journal()].into_iter().flatten());
     #[cfg(all(feature = "gateway", feature = "tls"))]
     journals.extend([ctx.grant_uses.journal(), ctx.grant_decisions_spent.journal(), ctx.call_issuer.journal.journal()].into_iter().flatten());
     let evidence = ctx.evidence_journal.get().and_then(|j| j.untold_cut());
+    if let Some((target, detail)) = kv
+        && let Err(e) = seal_and_write(ctx, AuditAction::Admin, "mycelium", target.clone(), AuditOutcome::Error, Some(detail.to_string()))
+    {
+        tracing::warn!(target, %detail, error = %e, "what this start did to the KV's files is not in the audit log");
+    }
     for (journal, cut) in journals.iter().filter_map(|j| j.untold_cut()).chain(evidence) {
         let detail = serde_json::json!({ "records_kept": cut.records, "at_byte": cut.at, "bytes_cut": cut.bytes }).to_string();
         if let Err(e) = seal_and_write(ctx, AuditAction::Admin, "mycelium", format!("{JOURNAL_CUT_TARGET}{journal}"), AuditOutcome::Error, Some(detail)) {

@@ -381,6 +381,9 @@ async fn pair_with(gopts: Opts, provider_runtime: bool) -> (N, N, std::path::Pat
     // either order: this wait, missing, is what the -32021 sightings of this file were (before #802 the gateway sent
     // and was refused `provider_without_caller_context`).
     assert!(until(|| super::gateway_caller::gateway_sends_to(g.ctx(), p.a.node_id()), Duration::from_secs(20)).await, "the gateway holds the provider's marker");
+    // And the name of the provider's process: until then a call or a cancel goes straight only, and a cancel in one copy.
+    let names = |x: &N, n: &NodeId| mycelium_core::ops::known_process(x.ctx(), n).is_some();
+    assert!(until(|| names(&g, p.a.node_id()) && names(&p, g.a.node_id()), Duration::from_secs(20)).await, "the nodes learned the names of each other's process");
     (g, p, cert_dir)
 }
 
@@ -948,6 +951,8 @@ async fn a_forged_or_missing_record_at_a_calls_keys_moves_neither_the_gateway_no
     // The checkpoint key: forged, then tombstoned — each re-asserted.
     super::state_machine::write_owned_kv(n.ctx(), &cp, forged_checkpoint((&other, n.fleet()), &n.gateway(), &term, 9, n.now()));
     assert!(until(|| n.kv(&cp).as_ref() == Some(&ours), Duration::from_secs(5)).await, "the forged checkpoint was written over");
+    // Counted only when it still stands at the read after the write: a deletion in between takes the count with it.
+    assert!(until(|| n.ctx().call_issuer.reasserted.load(Ordering::Relaxed) == 1, Duration::from_secs(5)).await, "the first re-assertion counted");
     mycelium_core::ops::kv_delete(n.ctx(), Arc::from(cp.as_str()));
     assert!(until(|| n.kv(&cp).as_ref() == Some(&ours), Duration::from_secs(5)).await, "the tombstone was written over");
     // The count follows the write (`reassert` writes, then counts): wait on it, not on the value.

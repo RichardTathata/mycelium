@@ -231,6 +231,22 @@ pub async fn linked_pair(tune: impl Fn(&mut crate::GossipConfig)) -> (crate::Gos
 
 // ── A restart that keeps only the WAL (external review 2026-10-31, R2) ──────────────────────────
 
+/// A log that a crash left inside its first frame.
+#[cfg(all(test, unix))]
+pub(crate) fn torn_log() -> Vec<u8> {
+    let mut file = mycelium_core::frames::LOG.frame(&[1; 50]).unwrap();
+    file.truncate(mycelium_core::frames::HEADER + 3);
+    file
+}
+
+/// A snapshot of this release's whose bytes were changed.
+#[cfg(test)]
+pub(crate) fn damaged_snapshot() -> Vec<u8> {
+    let mut file = mycelium_core::frames::SNAPSHOT.frame(b"a snapshot's beginning").unwrap();
+    *file.last_mut().unwrap() ^= 1;
+    file
+}
+
 /// Where a node's `kv/wal.bin` lives under a persistence base: `<base>/<node>/kv/`. Walked rather than spelt out so
 /// the test does not pin the directory layout.
 pub fn kv_dir_under(base: &std::path::Path) -> std::path::PathBuf {

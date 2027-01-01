@@ -113,6 +113,8 @@ impl InboundObserver {
 pub struct CoreCtx {
     // ── Identity + config ────────────────────────────────────────────────────────
     pub node_id:          NodeId,
+    /// This process's name and the ones it knows of its peers' ([`process`](crate::process)).
+    pub names:            Arc<crate::process::Names>,
     /// Shared copy of the agent configuration. Available to typed handles so they
     /// can access `signal_window_secs`, `health_check_interval_secs`, `locality_path`,
     /// and `topology_policies` without borrowing `GossipAgent`.

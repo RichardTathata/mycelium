@@ -390,11 +390,12 @@ It goes red later, somewhere unrelated, and looks like a flake.
 ## Golden on-disk fixtures replay in CI (V2, contracts axis)
 
 `tests/fixtures/persistence/<format>/{wal.bin,snapshot.bin,expected.json}` are real files written by
-the persistence writer of a released format; `golden_fixture_replays_every_released_on_disk_format`
-(`mycelium-core/src/persistence.rs`, `durability_tests`) walks every directory, replays it through the
-production `replay` + LWW apply path and checks `expected.json`. **A format change adds a directory;
-it never edits one** — every released file must keep replaying. Regenerate a family only with its own
-writer, by hand: `cargo test -p mycelium-core regenerate_golden_fixture_fixint_v1 -- --ignored`. The
+the persistence writer of their format; `golden_fixture_replays_every_on_disk_format_of_this_major`
+(`mycelium-core/src/persistence.rs`, `durability_tests`) walks the directories of this major, replays each through the
+production `replay` + LWW apply path and checks `expected.json`. `fixint-v1` is the form of 1.0 to 2.x, which 3.0 refuses
+by name (`deprecations.md` §303); its files are what the refusal is shown on. **A format change within a major adds a
+directory; it never edits one** — every released file of that major must keep replaying. Regenerate a family only with its own
+writer, by hand: `cargo test -p mycelium-core regenerate_golden_fixture_kv_frames_1 -- --ignored`. The
 fixture deliberately holds a WAL-only record *older* than the snapshot watermark (durability
 invariant 2) and a tombstone. Record: `docs/design/contracts-receipts.md` §9.
 
@@ -743,7 +744,7 @@ to 60 s in client-side TIME_WAIT after it closes normally, a restarted node's bi
 the port can stay blocked after every process is dead. Found by the AFN smoke's push-mode restart
 (`examples/fluid_pipeline/ci_smoke.sh`, #893; the writer's own self-connect variant is #895).
 
-**The same holds for an example's default port.** Six examples CI's Test job runs took a fixed default between
+**The same holds for an example's default port.** Six examples CI's `test-rest` job runs took a fixed default between
 57310 and 57901 when `PORT` was unset; `identity_one_record` failed its start with `AddrInUse` on 57500 after the lib
 suites had run (#1092). Unset, an example's port now comes from `tests/support/ports.rs`, one call per port (never
 `base + 1`); `PORT` still pins it. A demo whose port is a documented address (a peer list, a container's
@@ -1073,6 +1074,26 @@ about 31 jobs, while only about 5 jobs ran at once; the PRs whose heads mattered
 unassigned. The coverage jobs (`test-coverage`, `case-coverage`) run `if: ${{ !cancelled() }}`, not `always()`: still after a
 failed or skipped need, but not in a cancelled run, where `always()` started them on the old commit to fail and to
 take a runner slot. So a superseded run ends cancelled, not red, and the merge gate reads only the head's checks.
+
+## How CI's jobs are cut, and what a change of pages runs (2027-01-01)
+
+**Tests run in five jobs beside each other:** `test-default`, `test-full`, `test-strict` (library suites by feature set), `test-single` (the library
+lines of one feature) and `test-rest` (core, binaries, integration, examples). Each is about as long as the longest suite. A new step goes to the
+job whose features it shares, or to the shortest. `test` answers for all five under the old name (`scripts/ci-gate.py`): GitHub counts a skipped
+job as passed, so it runs whatever became of them and fails unless each succeeded. `clippy` compiles; `checks` holds the scripts that
+compile nothing. The two long self-tests (`test-check-test-inventory.py`, `test-check-feature-pages.py`) run their cases on every core.
+
+**A pull request of pages alone runs `documentation`, `checks` and `changes`, and no compile or test job.** `scripts/ci-changes.py` says what a page is:
+Markdown under `docs/` or in the root, or `mkdocs.yml`, added or changed in place, that no code names as a path. It reads the tree for such names each time
+(`--readers` lists them), so a page that is compiled in, or read by a test, runs everything. So does `docs/reference/`, a page deleted or renamed, any other
+file, and a diff that cannot be read. A push to main and the weekly run always run everything. `test-coverage` is left out with the tests, and only
+then: with no answer from `changes` it runs and fails.
+
+**Build caches are written on main only**, and a pull request reads main's. Jobs that build the same dependencies share one (`shared-key`: `test`, `node`,
+`companions`), which the job with the most of them writes: a cache for each job came to about 14 GB, and GitHub keeps 10 for a repository.
+
+**What it does not see:** a path that code builds from pieces (`"guide/" + name`). A directory whose files are read that way belongs in
+`READ_DIRS`. Main's run is the net behind it.
 
 ## The CI flake tier (structural, Run-38 floor fix)
 

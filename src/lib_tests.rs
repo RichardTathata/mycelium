@@ -179,6 +179,7 @@ fn spawn_handler_on(
     });
     let (shutdown_tx_inner, _) = tokio::sync::watch::channel(false);
     let core_ctx = Arc::new(CoreCtx {
+            names: Arc::default(),
         #[cfg(feature = "tls")]
         sig_keys: Default::default(),
         node_id: node_id.clone(),
@@ -1614,7 +1615,7 @@ fn door_handler_stopping(reader: TcpStream, depth: usize, prefill: usize, keep: 
 /// A signal frame of kind `door.probe` with `ttl`, `scope` and `nonce`, from a peer.
 fn door_signal(ttl: u8, scope: SignalScope, nonce: u64) -> WireMessage {
     WireMessage::Signal {
-        ttl, nonce, sender: NodeId::new("127.0.0.1", 7951).unwrap(), scope,
+        ttl, nonce, from: 1, to: 0, sender: NodeId::new("127.0.0.1", 7951).unwrap(), scope,
         kind: Arc::from("door.probe"), payload: Bytes::from_static(b"p"), hlc_seq: None,
     }
 }
@@ -2191,7 +2192,7 @@ async fn a_removed_members_refused_frames_are_counted_by_frame() {
             WireMessage::Ping { sender: from.clone(), known_peers: vec![] },
             WireMessage::StateRequest { sender: from.clone(), store_hash: 0, bucket_hashes: vec![] },
             WireMessage::Signal {
-                ttl: 1, nonce: next(), sender: from.clone(), scope: SignalScope::Cluster,
+                ttl: 1, nonce: next(), from: 1, to: 0, sender: from.clone(), scope: SignalScope::Cluster,
                 kind: Arc::from("c5.count"), payload: Bytes::from_static(b"p"), hlc_seq: None,
             },
             WireMessage::Data(data),
@@ -2242,7 +2243,7 @@ async fn the_removed_member_refusal_counter_is_on_stats_and_in_the_metrics_expor
 
     let mut writer = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     send_wire(&mut writer, &WireMessage::Signal {
-        ttl: 1, nonce: 74_441, sender: gone.clone(), scope: SignalScope::Cluster,
+        ttl: 1, nonce: 74_441, from: 1, to: 0, sender: gone.clone(), scope: SignalScope::Cluster,
         kind: Arc::from("c5.count"), payload: Bytes::from_static(b"p"), hlc_seq: None,
     }).await;
     poll_until(|| a.system_stats().removed_member_frames_refused == 1, 10_000).await;
@@ -5293,7 +5294,7 @@ async fn a_caller_envelope_is_for_one_provider_and_one_fleet() {
         bytes::BufMut::put(&mut buf, f);
         let req = crate::RpcRequest::from(crate::signal::Signal {
             kind: Arc::from("k"), scope: crate::signal::SignalScope::Individual(to.clone()),
-            payload: buf.freeze(), sender: a.node_id().clone(), nonce: 7,
+            payload: buf.freeze(), sender: a.node_id().clone(), nonce: 7, process: 0, named: 0
         });
         x.receive_gateway_caller(&req).map(|_| ()).map_err(|e| e.code())
     };
@@ -5555,8 +5556,10 @@ async fn test_inbound_ttl_above_max_not_forwarded_when_clamped_to_one() {
 
 /// A `Signal` frame of kind `ttl960`, from a peer this test makes up.
 fn ttl960_signal(ttl: u8, nonce: u64, scope: SignalScope) -> WireMessage {
+    // To a node that is not the reader, as a relay passes it on: with a name. The reader itself has drawn none.
+    let to = u64::from(!matches!(&scope, SignalScope::Individual(n) if n.to_socket_addr().port() == 0));
     WireMessage::Signal {
-        ttl, nonce, sender: NodeId::new("127.0.0.1", 9601).unwrap(), scope,
+        ttl, nonce, from: 1, to, sender: NodeId::new("127.0.0.1", 9601).unwrap(), scope,
         kind: Arc::from("ttl960"), payload: Bytes::from_static(b"p"), hlc_seq: None,
     }
 }
@@ -5578,7 +5581,7 @@ fn ttl960_relayed(rx: &mut mpsc::Receiver<(Bytes, u64, crate::framing::ForwardHi
             ForwardHint::All => "all".to_string(),
             ForwardHint::Group(g) => format!("group:{g}"),
             ForwardHint::Individual(n) => format!("individual:{n}"),
-            ForwardHint::Request(n, _) => format!("request:{n}"),
+            ForwardHint::Own(n, ..) => format!("own:{n}"),
         };
         if let Ok(WireMessage::Signal { nonce, ttl, .. }) = decode_wire(&frame) { out.push((nonce, ttl, hint)); }
     }
@@ -5875,6 +5878,7 @@ async fn test_subscribe_notified_via_gossip() {
         });
         let (shutdown_tx_inner2, _) = tokio::sync::watch::channel(false);
         let core_ctx = Arc::new(CoreCtx {
+            names: Arc::default(),
             #[cfg(feature = "tls")]
             sig_keys: Default::default(),
             node_id: node_id.clone(),
@@ -6187,7 +6191,7 @@ async fn under_flush_the_reader_takes_another_origins_frame_while_a_burst_waits_
 
     let signaller = NodeId::new("127.0.0.1", 9101).unwrap();
     send_wire(&mut writer, &WireMessage::Signal {
-        ttl: 3, nonce: 7_000, sender: signaller.clone(), scope: SignalScope::Cluster,
+        ttl: 3, nonce: 7_000, from: 1, to: 0, sender: signaller.clone(), scope: SignalScope::Cluster,
         kind: Arc::from("o11.probe"), payload: Bytes::from_static(b"p"), hlc_seq: None,
     }).await;
     for i in 0..BURST {
@@ -6269,7 +6273,7 @@ async fn a_received_record_under_a_held_evidence_prefix_does_not_hold_the_reader
     // evidence for) still takes the hold, and reaches the writer only once it is released.
     let signaller = NodeId::new("127.0.0.1", 9103).unwrap();
     send_wire(&mut writer, &WireMessage::Signal {
-        ttl: 3, nonce: 7_100, sender: signaller.clone(), scope: SignalScope::Cluster,
+        ttl: 3, nonce: 7_100, from: 1, to: 0, sender: signaller.clone(), scope: SignalScope::Cluster,
         kind: Arc::from("held.probe"), payload: Bytes::from_static(b"p"), hlc_seq: None,
     }).await;
     let h = Arc::clone(&held);
@@ -6309,7 +6313,7 @@ async fn quorum_evidence_the_store_refuses_at_its_cap_is_not_appended_or_gossipe
     send_wire(&mut writer, &WireMessage::Data(data_update("o11/fill", b"v", 8_000, false))).await;
     let signaller = NodeId::new("127.0.0.1", 9103).unwrap();
     send_wire(&mut writer, &WireMessage::Signal {
-        ttl: 3, nonce: 7_100, sender: signaller.clone(), scope: SignalScope::Cluster,
+        ttl: 3, nonce: 7_100, from: 1, to: 0, sender: signaller.clone(), scope: SignalScope::Cluster,
         kind: Arc::from("o11.capped"), payload: Bytes::from_static(b"p"), hlc_seq: None,
     }).await;
     // An overwrite of the live key passes the cap: once it is applied, the reader is past the signal.
@@ -9211,6 +9215,8 @@ async fn forwarding_is_unconditional_through_non_member_relay() {
         send_wire(&mut sock, &WireMessage::Signal {
             ttl:     3,
             nonce:   fastrand::u64(1..),
+            from:    1,
+            to:      0,
             sender:  fake_sender.clone(),
             scope:   SignalScope::Group(Arc::from("relay-grp")),
             kind:    Arc::from("relay.probe"),
@@ -11067,7 +11073,7 @@ async fn a_node_refuses_to_start_over_an_unreadable_snapshot_unless_told_to_quar
     let _ = std::fs::remove_dir_all(&base);
     let dir = base.join(id.to_string()).join("kv");
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("snapshot.bin"), b"this is not a snapshot").unwrap();
+    std::fs::write(dir.join("snapshot.bin"), crate::test_util::damaged_snapshot()).unwrap();
     let mut cfg = GossipConfig::auto();
     cfg.bind_port = port;
     cfg.persistence = Some({
@@ -11087,15 +11093,55 @@ async fn a_node_refuses_to_start_over_an_unreadable_snapshot_unless_told_to_quar
     let b = GossipAgent::new(id, cfg);
     b.start().await.expect("quarantine moves the file aside and starts");
     assert!(dir.join("snapshot.bin.unreadable-1").exists(), "moved aside, never deleted: {:?}", std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect::<Vec<_>>());
-    assert_eq!(std::fs::read(dir.join("snapshot.bin.unreadable-1")).unwrap(), b"this is not a snapshot", "the unreadable bytes are kept as they were");
+    assert_eq!(std::fs::read(dir.join("snapshot.bin.unreadable-1")).unwrap(), crate::test_util::damaged_snapshot(), "the unreadable bytes are kept as they were");
     if let Ok(now) = std::fs::read(dir.join("snapshot.bin")) {
-        assert_ne!(now, b"this is not a snapshot", "a snapshot written since is a fresh one, not the unreadable file");
+        assert_ne!(now, crate::test_util::damaged_snapshot(), "a snapshot written since is a fresh one, not the unreadable file");
     }
     let report = b.guarantee_report();
     let st = report.entries.iter().find(|e| e.id == "persist.unreadable_refused").map(|e| format!("{:?}", e.resolution)).unwrap_or_default();
     assert!(st.contains("NotConfigured"), "quarantine is not the refusing setting: {st}");
     b.shutdown().await;
     let _ = std::fs::remove_dir_all(&base);
+}
+
+/// **No setting starts a node over a file of a 2.x release**: it is refused by name, under `quarantine` too, and neither file is moved or emptied, also where the
+/// other is one of this release, or is a 2.x log that its last snapshot emptied. Seen failing first: under `quarantine` the 2.x file was moved aside, and by default both were read.
+#[tokio::test]
+async fn a_2_x_log_or_snapshot_refuses_the_start_whatever_is_configured() {
+    use crate::config::{OnUnreadable, PersistenceConfig};
+    let of = |release: &str, file: &str| std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/persistence").join(release).join(file)).unwrap();
+    let cases = [
+        ("wal.bin", of("fixint-v1", "wal.bin"), of("kv-frames-1", "snapshot.bin")),
+        ("snapshot.bin", of("kv-frames-1", "wal.bin"), of("fixint-v1", "snapshot.bin")),
+        ("snapshot.bin", Vec::new(), of("fixint-v1", "snapshot.bin")),
+    ];
+    for (named, wal, snapshot) in cases {
+        for on_unreadable in [OnUnreadable::Refuse, OnUnreadable::Quarantine] {
+            let port = alloc_port();
+            let id = NodeId::new("127.0.0.1", port).unwrap();
+            let base = std::env::temp_dir().join(format!("mycelium-2x-{}-{port}", std::process::id()));
+            let dir = base.join(id.to_string()).join("kv");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("wal.bin"), &wal).unwrap();
+            std::fs::write(dir.join("snapshot.bin"), &snapshot).unwrap();
+            let mut cfg = GossipConfig::auto();
+            cfg.bind_port = port;
+            cfg.persistence = Some({
+                let mut persistence = PersistenceConfig::new(base.clone());
+                persistence.on_unreadable = on_unreadable;
+                persistence
+            });
+            let a = GossipAgent::new(id, cfg);
+            let refused = a.start().await.map_err(|e| e.to_string());
+            a.shutdown().await;
+            let same = (std::fs::read(dir.join("wal.bin")).ok() == Some(wal.clone()), std::fs::read(dir.join("snapshot.bin")).ok() == Some(snapshot.clone()));
+            let held = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).filter(|f| !f.ends_with(".lock")).count();
+            let _ = std::fs::remove_dir_all(&base);
+            let e = refused.expect_err("a 2.x file refuses the start");
+            assert!(e.contains(named) && e.contains("before 3.0") && e.contains("empty data directory") && !e.contains("on_unreadable"), "{e}");
+            assert_eq!((same, held), ((true, true), 2), "{named}, {on_unreadable:?}: both stand as they were");
+        }
+    }
 }
 
 /// A persistence config pointing at `base`, Flush mode, with the realignment-repairs R2 witnesses'
@@ -11128,8 +11174,8 @@ async fn a_torn_wal_tail_is_repaired_at_start_before_the_first_acknowledged_appe
     let _ = std::fs::remove_dir_all(&base);
     let dir = base.join(id.to_string()).join("kv");
     std::fs::create_dir_all(&dir).unwrap();
-    // A length prefix claiming 50 bytes, three present: the file a crash mid-append leaves.
-    std::fs::write(dir.join("wal.bin"), [50u8, 0, 0, 0, 1, 2, 3]).unwrap();
+    // A header that says 50 bytes, three present: the file a crash mid-append leaves.
+    std::fs::write(dir.join("wal.bin"), crate::test_util::torn_log()).unwrap();
     let mut cfg = GossipConfig::auto();
     cfg.bind_port = port;
     cfg.persistence = Some(r2_persistence(&base));
@@ -11150,7 +11196,7 @@ async fn a_torn_wal_tail_is_repaired_at_start_before_the_first_acknowledged_appe
         .expect("the crashed files replay");
     assert!(replayed.iter().any(|k| k == "r2/after-torn"), "the acknowledged append is reachable after a crash: {replayed:?}");
     let wal = std::fs::read(crash.join("wal.bin")).unwrap();
-    assert!(!wal.starts_with(&[50, 0, 0, 0]), "the torn frame was removed before the append landed");
+    assert!(!wal.starts_with(&crate::test_util::torn_log()), "the torn frame was removed before the append landed");
     a.shutdown().await;
 
     let b = GossipAgent::new(id, cfg);
@@ -11414,7 +11460,7 @@ async fn a_failing_startup_snapshot_refuses_the_start_instead_of_appending_behin
     let _ = std::fs::remove_dir_all(&base);
     let dir = base.join(id.to_string()).join("kv");
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("wal.bin"), [50u8, 0, 0, 0, 1, 2, 3]).unwrap();
+    std::fs::write(dir.join("wal.bin"), crate::test_util::torn_log()).unwrap();
     // The ownership lock file exists already, so the read-only directory stops only the snapshot.
     std::fs::write(dir.join("wal.bin.lock"), b"").unwrap();
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
@@ -16407,7 +16453,7 @@ mod identity_proof_default {
         let ack = |value: Vec<u8>| ConsensusMsg::PrepareAckTerm {
             slot: Arc::from("leader/g"), ballot: 2, voter: victim.clone(),
             accepted_ballot: 1, accepted_digest: Some([0u8; 32]),
-            accepted: Some(Bytes::from(value)), accepted_is_envelope: true, committed_digest: None,
+            accepted: Some(Bytes::from(value)), accepted_is_envelope: true, committed_digest: None, asked_by: 0,
         };
         // Where the value lands in the encoding, found with a marker rather than assumed.
         let marker = vec![0xABu8; 64];
@@ -21224,15 +21270,15 @@ async fn votes_from_outside_the_electorate_are_not_counted() {
     let value = Bytes::from_static(b"forged-quorum");
     let forger = crate::agent::electorate::engine(&d.task_ctx);
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let (dctx, aid, v, halt) = (Arc::clone(&d.task_ctx), a.node_id().clone(), value.clone(), Arc::clone(&stop));
+    let (dctx, aid, v, halt, asked_by) = (Arc::clone(&d.task_ctx), a.node_id().clone(), value.clone(), Arc::clone(&stop), a.task_ctx.names.mine());
     let forging = tokio::spawn(async move {
         while !halt.load(std::sync::atomic::Ordering::Relaxed) {
             for ballot in 1..=8u64 {
                 for msg in [
                     ConsensusMsg::PrepareAckTerm { slot: Arc::from("work/w"), ballot, voter: dctx.node_id.clone(),
-                        accepted_ballot: 0, accepted_digest: None, accepted: None, accepted_is_envelope: false, committed_digest: None },
+                        accepted_ballot: 0, accepted_digest: None, accepted: None, accepted_is_envelope: false, committed_digest: None, asked_by },
                     ConsensusMsg::VoteForValue { slot: Arc::from("work/w"), ballot, voter: dctx.node_id.clone(),
-                        value_digest: value_digest(&v), locality: None },
+                        value_digest: value_digest(&v), locality: None, asked_by },
                 ] {
                     mycelium_core::ops::emit_signal(&dctx, Arc::from(consensus_kind::VOTE),
                         SignalScope::Individual(aid.clone()), forger.sign_payload(encode_consensus_msg(&msg)));
@@ -21409,7 +21455,7 @@ async fn an_electorate_certificate_verifies_under_tls() {
     let votes: Vec<Bytes> = [a, b].iter().map(|named| {
         let vote = crate::consensus::ConsensusMsg::VoteForValue {
             slot: Arc::from(slot.as_str()), ballot: 1, voter: named.node_id().clone(),
-            value_digest: crate::consensus::value_digest(&envelope), locality: None,
+            value_digest: crate::consensus::value_digest(&envelope), locality: None, asked_by: 1,
         };
         c_engine.sign_payload(crate::consensus::encode_consensus_msg(&vote))
     }).collect();
@@ -21670,7 +21716,7 @@ async fn a_slot_that_names_a_group_is_decided_only_in_that_group() {
     if let Some((ballot, crate::consensus::Accepted::Envelope(env))) = held {
         let vote = crate::consensus::ConsensusMsg::VoteForValue {
             slot: Arc::from(slot.as_str()), ballot, voter: a.node_id().clone(),
-            value_digest: crate::consensus::value_digest(&env), locality: None,
+            value_digest: crate::consensus::value_digest(&env), locality: None, asked_by: 1,
         };
         let signed = engine.sign_payload(crate::consensus::encode_consensus_msg(&vote));
         let cert = mycelium_core::serde_fixint::to_vec(&(env, vec![signed])).unwrap();

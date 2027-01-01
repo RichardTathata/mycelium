@@ -74,7 +74,7 @@
 use crate::node_id::NodeId;
 use crate::signal::signal_kind;
 #[cfg(feature = "gateway")]
-use crate::signal::{Signal, SignalScope};
+use crate::signal::Signal;
 use bytes::{BufMut, Bytes, BytesMut};
 use std::{sync::{Arc, atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering}}, time::Duration};
 use tokio::sync::oneshot;
@@ -82,8 +82,6 @@ use tokio::sync::oneshot;
 use tracing::warn;
 
 use super::TaskCtx;
-#[cfg(feature = "gateway")]
-use super::emit_signal;
 use super::rpc::PendingReply;
 
 // ── Ticket ────────────────────────────────────────────────────────────────────
@@ -383,6 +381,9 @@ impl Drop for StagedGuard<'_> {
 pub enum BulkError {
     /// No reply arrived before the timeout elapsed.
     Timeout,
+    /// The target restarted while the call was under way: unknown, as [`Timeout`](Self::Timeout), since the process the call was for may
+    /// have run it ([`RpcError::CalleeRestarted`](crate::RpcError::CalleeRestarted)).
+    CalleeRestarted,
     /// The caller does not have an HTTP server port configured.
     ///
     /// Set `GossipConfig::http_port` before starting the agent, or call
@@ -402,6 +403,7 @@ impl std::fmt::Display for BulkError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             BulkError::Timeout    => f.write_str("bulk_call timed out — no reply from target"),
+            BulkError::CalleeRestarted => f.write_str("bulk_call unanswered — the target restarted; its last process may have run the call, its new one did not"),
             BulkError::NoHttpPort => f.write_str("bulk_call requires an http_port in GossipConfig"),
             BulkError::PayloadTooLarge { limit, len } =>
                 write!(f, "bulk_call payload of {len} bytes exceeds max_bulk_payload_bytes ({limit}); nothing was sent"),
@@ -443,6 +445,10 @@ pub(crate) async fn bulk_call_ctx(
         return Err(BulkError::PayloadTooLarge { limit, len: payload.len() as u64 });
     }
 
+    let begun = mycelium_core::sim_seam::mono_instant();
+    let name = super::rpc::name_for(ctx, &target, timeout).await;
+    let timeout = timeout.saturating_sub(mycelium_core::sim_seam::mono_instant().saturating_duration_since(begun));
+
     // Registered before the ticket leaves, as `rpc_call_framed` does: a provider on this node can answer first.
     let reply = PendingReply::register(ctx, &target, || fastrand::u64(1..));
     let nonce = reply.nonce();
@@ -453,15 +459,15 @@ pub(crate) async fn bulk_call_ctx(
     let ticket = encode_ticket(nonce, http_port, ctx.bulk_transport.https(), &kind);
 
     let wait_ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
-    mycelium_core::ops::emit_signal_while_awaited(ctx, Arc::from(signal_kind::INVOKE_BULK), target.clone(), ticket, wait_ms);
+    mycelium_core::ops::emit_signal_while_awaited(ctx, Arc::from(signal_kind::INVOKE_BULK), target.clone(), ticket, wait_ms, name);
     #[cfg(test)]
     super::rpc::after_emit::run(&ctx.node_id);
 
     let deadline = tokio::time::Instant::now() + timeout;
-    match reply.wait(deadline).await {
-        Some(b) => Ok(b),
-        None    => Err(BulkError::Timeout),
-    }
+    reply.wait(deadline).await.map_err(|e| match e {
+        super::rpc::RpcError::CalleeRestarted => BulkError::CalleeRestarted,
+        _ => BulkError::Timeout,
+    })
 }
 
 /// The `INVOKE_BULK` receiver a `bulk_serve` reads, registered by the caller before it spawns
@@ -491,9 +497,7 @@ where
     loop {
         tokio::select! { biased;
             _ = &mut cancel_rx => break,
-            result = shutdown_rx.changed() => {
-                if result.is_err() || *shutdown_rx.borrow() { break; }
-            }
+            _ = super::capability_ops::await_shutdown(&mut shutdown_rx) => break,
             msg = rx.recv() => {
                 let Some(sig) = msg else { break };
                 handle_bulk_signal(&ctx, &kind, &handler, sig).await;
@@ -555,6 +559,7 @@ where
 
     let handler_clone   = Arc::clone(handler);
     let sender          = sig.sender.clone();
+    let process         = sig.process;
     let ctx_clone       = Arc::clone(ctx);
 
     tokio::spawn(async move {
@@ -575,12 +580,7 @@ where
         let mut buf = BytesMut::with_capacity(8 + result.len());
         buf.put_u64_le(nonce);
         buf.put(result);
-        emit_signal(
-            &ctx_clone,
-            Arc::from(signal_kind::BULK_RESULT),
-            SignalScope::Individual(sender),
-            buf.freeze(),
-        );
+        mycelium_core::ops::emit_answer(&ctx_clone, Arc::from(signal_kind::BULK_RESULT), sender, process, buf.freeze());
     });
 }
 
@@ -831,6 +831,8 @@ impl rustls::client::danger::ServerCertVerifier for BulkServerVerifier {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::helpers::emit_signal;
+    use crate::signal::SignalScope;
     use crate::{GossipAgent, GossipConfig, NodeId};
     use bytes::Bytes;
     use std::{sync::Arc, time::Duration};

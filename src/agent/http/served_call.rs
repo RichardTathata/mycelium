@@ -363,7 +363,7 @@ async fn run(http: &Arc<HttpCtx>, req: &rpc::RpcRequest, principal: &str, stream
     // stream, if it reads `cancel` events.
     let asked = admission.stop_requested_ms().unwrap_or_else(|| http.agent_ctx.hlc.decision_now_ms()).max(1);
     let _ = entry.stop_asked_ms.compare_exchange(0, asked, Ordering::AcqRel, Ordering::Acquire);
-    if super::mesh::answer_served_rpc(http, req.sender(), req.nonce(), principal) == super::mesh::ServedAnswer::First {
+    if matches!(super::mesh::answer_served_rpc(http, req.sender(), req.nonce(), principal), super::mesh::ServedAnswer::First(_)) {
         rpc::rpc_respond_ctx(&http.agent_ctx, req, cancelled_body("sdk_serve"));
         super::provider_enforcement::count_door_stop(&http.agent_ctx, "sdk_serve");
     }
@@ -482,7 +482,7 @@ mod tests {
             scope: crate::signal::SignalScope::Cluster,
             payload: Bytes::from(payload),
             sender: crate::node_id::NodeId::new("127.0.0.1", 7001).unwrap(),
-            nonce: 5,
+            nonce: 5, process: 0, named: 0
         });
         let kept = slim(&req);
         assert_eq!((kept.nonce(), kept.sender(), kept.kind()), (req.nonce(), req.sender(), req.kind()));

@@ -303,6 +303,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A cancel of a call stands against what a member writes** (#1225): the gateway writes it at two keys and keeps both, and forwards what it
   had cancelled again after a restart; a provider begins no call where anything stands at the second key. ***Check:*** `barred` is a new
   cause beside `revoked`, and `CancelRefusal::NotStanding` a new refusal (`deprecations.md` §299).
+- **The KV's log and snapshot carry checksums, and a 2.x file is refused by name** (`deprecations.md` §303): a byte that was changed is
+  refused by its place, where it was read as it stood. A 2.x `wal.bin` or `snapshot.bin` is never read, moved or emptied, whatever
+  `on_unreadable` says. What a power loss left of writes that were never synced is cut and told, in the log and in the audit. ***Check:*** start 3.0 on an
+  empty data directory; `docs/operations/deployment.md` has what to do where every node refuses its files.
 - **What a node keeps on disk is its own user's alone to read**, where the platform has modes: its files are 0600 and its own
   directory 0700, whatever the umask, and what an earlier release left open under `<base_path>/<node>/` is closed at the start. The KV's log and
   snapshot, the lock files, the journals, the ledgers, and the logs of the tuple space and the blackboard; the reasoning blobs; a new effects
@@ -364,6 +368,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   That is how a message in the signing envelope begins, and raw signing never makes one (`deprecations.md` §267).
 - **Certificates are issued with rcgen 0.14** (0.13.2 → 0.14.12, 2026-12-26). The upgrade moved no byte of a certificate; what
   3.0 changes in one is §268's.
+
+- **Breaking: a call to one node runs in one process of it, also over a restart** (2026-12-27, `deprecations.md` §297). A call that
+  leaves by relays names the process it is for, and another refuses it; the caller hears `CalleeRestarted`, unknown as a timeout is (`504
+  callee_restarted`; `CalleeRestartedError` in both SDKs). Before, about one relayed call in ten around a restart ran twice on `main`. Signals to a
+  group or to all name nobody and can still reach a restarted member twice. **Source breaks:** `Signal` literals, a full match on `BulkError`.
 
 ### Fixed
 
@@ -452,7 +461,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   clock was right again.
 - **A shutdown replays as recorded for every loop** (#1107; builds with `sim` only). It records its place among the loops' waits twice, and a
   replay's shutdown waits for that place; until now only the tally heartbeat's stop was recorded. `sim_seam::fence` replaces `stop_point`,
-  `step_or_stop`, `tick_or_stop` and `Waited`. Twelve background loops now look at the shutdown before their timer, so none does one more
+  `step_or_stop`, `tick_or_stop` and `Waited`. Thirteen background loops now look at the shutdown before their timer, so none does one more
   pass after it. A bundle with a shutdown in it is recorded again.
 - **A replay follows a bounded wait whoever won it, and a named random stream advances** (#833, #891; builds with `sim` only, which no
   release ships). A bound on work was a sleep of a recomputed length, recorded whether it ran out or not; a stream answered every

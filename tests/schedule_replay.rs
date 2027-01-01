@@ -169,6 +169,7 @@ async fn one_node(kernel: Kernel, replaying: bool) -> (Trace, Vec<serde_json::Va
     handle.stop();
     a.shutdown().await;
     let ctx = take().expect("the kernel this thread ran under");
+    if replaying { assert_eq!(mycelium::sim_seam::waits_not_recorded(), NEVER_COMPLETED, "a wait the recording does not have"); }
     let exhausted = ctx.kernel.is_exhausted();
     (ctx.kernel.trace().clone(), schedule_decisions(&sink.drain()), exhausted)
 }
@@ -238,6 +239,9 @@ async fn record_the_schedule_run_into_the_corpus() {
     bundle.write(&dir).expect("write the corpus bundle");
     eprintln!("corpus re-recorded at {}", dir.display());
 }
+
+/// The waits of this node that are longer than its run.
+const NEVER_COMPLETED: [&str; 0] = [];
 
 /// **A recorded schedule run replays decision for decision.** The checked-in recording replayed against a fresh node
 /// on a paused clock: the whole trace consumed, the missed-run decision and the run it caused made again, and every
