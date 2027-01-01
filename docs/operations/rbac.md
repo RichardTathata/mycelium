@@ -589,8 +589,11 @@ mycelium authority capability-policy --authority authority/ --capability grid/fo
 | At a node | What it does |
 |---|---|
 | a listed authority's policy is known | applies the latest one, whatever is written over it in the shared store, and keeps it over a restart (`[persistence]`) |
-| only a record that no listed authority signed is there | **nobody qualifies**: a member can block a capability so, which is counted (`cap_authz_unsigned_policies`) and logged, and cannot open one |
+| only a record that no listed authority signed is there | **nobody qualifies**: a member can block a capability so, which is counted (`cap_authz_unsigned_policies`) and logged, and cannot open one. **A policy of a listed authority ends it, also one with `--open`**: sign one for each capability that must not be blocked |
 | no record | everybody may provide it |
 | the node lists no authority | **ignores every policy**, and counts those it meets. Otherwise any member could close every capability of a fleet that never used policies |
+
+A node applies a policy once it has read it from the shared store: the **first** one for a capability leaves it open there until then, as
+long as gossip takes and a few hundredths of a second more. At the node you carry it to it is in force when the command returns.
 
 The guarantee `cap.provider_policy` says which of the last two a node is: `enforced`, or `not_configured`.

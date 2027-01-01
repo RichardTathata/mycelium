@@ -213,15 +213,20 @@ impl StandingRecord {
         PublicKey::from_bytes(Suite::Pair, &self.key).map_err(|_| StandingRefused::Malformed("the key in it is no key pair"))
     }
 
-    /// Whether it counts for a node of `fleet` that lists `authorities` for this kind of statement.
-    pub fn check(&self, fleet: FleetId, authorities: &[KeyId]) -> Result<(), StandingRefused> {
+    /// Whether it names `fleet`, and as its signer one of `authorities`. **Costs no signature**, and proves nothing: it is there to
+    /// refuse at once what cannot count.
+    pub fn names(&self, fleet: FleetId, authorities: &[KeyId]) -> Result<(), StandingRefused> {
         if let Some(theirs) = FleetId::from_bytes(self.fleet).filter(|f| *f != fleet) {
             return Err(StandingRefused::OtherFleet(theirs));
         }
+        let signer = KeyId::of_bytes(Suite::Pair, &self.key);
+        if authorities.contains(&signer) { Ok(()) } else { Err(StandingRefused::NotListed(signer)) }
+    }
+
+    /// Whether it counts for a node of `fleet` that lists `authorities` for this kind of statement.
+    pub fn check(&self, fleet: FleetId, authorities: &[KeyId]) -> Result<(), StandingRefused> {
+        self.names(fleet, authorities)?;
         let key = self.public()?;
-        if !authorities.contains(key.id()) {
-            return Err(StandingRefused::NotListed(*key.id()));
-        }
         let signature = Signature::from_bytes(&self.signature).map_err(StandingRefused::Signature)?;
         sig::verify(self.statement.domain(), fleet, std::slice::from_ref(&key), &self.statement.payload(), &signature).map(drop).map_err(StandingRefused::Signature)
     }

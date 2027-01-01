@@ -217,6 +217,71 @@ async fn a_removal_reaches_the_others_whatever_was_written_at_its_place() {
     assert_eq!(left, [removal], "one copy is left");
 }
 
+/// **No member keeps a node from a removal by writing other things all the time.** At every pass there are new values before it in the
+/// order of the keys: small ones that are no record, long ones, and more records that name the listed key than one pass checks. The
+/// removal counts after some passes all the same, and so does a policy.
+#[test]
+fn a_stream_of_new_values_holds_up_no_removal_and_no_policy() {
+    let ctx = crate::agent::bare_task_ctx_for_tests();
+    let f = mycelium_core::sig::FleetId::from_bytes([3; 32]).unwrap();
+    let id = *crate::test_util::authority(OPERATOR).secret().public().id();
+    ctx.identity_ledger.standing.lists_for_test(f, &[id], &[id]);
+    let put = |key: &str, value: Vec<u8>| {
+        let _ = mycelium_core::ops::kv_set(&ctx, Arc::from(key), Bytes::from(value));
+    };
+    let gone: NodeId = "99.0.0.9:7000".parse().unwrap();
+    let removal = removal_by(OPERATOR, f, &gone, vec![]);
+    let policy = policy_by(OPERATOR, f, ("zzz", "zzz"), &["a"], 1_000);
+    for r in [&removal, &policy] {
+        put(&r.path(), r.encode());
+    }
+    // In the right form, by the listed key as they say, and with a signature over something else.
+    let forged = |n: u32| {
+        let mut r = removal.clone();
+        if let crate::Statement::Removal(s) = &mut r.statement {
+            (s.node, s.issued_at_ms) = (NodeId::new("10.0.0.1", 1).unwrap(), n as u64);
+        }
+        r
+    };
+    let long = vec![7u8; 200_000];
+    let mut passes = 0;
+    let done = (1..=8u32).any(|pass| {
+        for i in 0..150 {
+            put(&format!("sys/membership/removed/!{i:03}"), (pass * 1_000 + i).to_le_bytes().to_vec());
+            put(&format!("sys/capauthz/!{i:03}/x"), (pass * 1_000 + i).to_le_bytes().to_vec());
+            let r = forged(pass * 1_000 + i);
+            put(&r.path(), r.encode());
+        }
+        put("sys/membership/removed/!long", [&pass.to_le_bytes()[..], &long].concat());
+        passes = pass;
+        standing::ingest(&ctx);
+        ctx.removed.is_node_removed(&gone) && standing::policy(&ctx, "zzz", "zzz") == standing::Policy::Roles(vec!["a".into()])
+    });
+    assert!(done, "HELD UP: after {passes} passes");
+}
+
+/// **Copies that a member wrote at the last stamp there is are cleared once, and stay away.**
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn copies_at_the_last_stamp_are_cleared_once() {
+    let dir = fresh("copies");
+    let gone: NodeId = "10.0.0.9:7000".parse().unwrap();
+    let (_, a) = started(config(alloc_port(), &dir, vec![], &[OPERATOR])).await;
+    let removal = removal_by(OPERATOR, fleet(&a), &gone, vec![]);
+    a.carry_standing_record(&removal.to_text()).unwrap();
+    for i in 0..50 {
+        planted(&[&a], &format!("{}/{i:05}", removal.path()), Some(&removal.encode()), u64::MAX);
+    }
+    let there = stored(&a, &gone).len();
+    standing::republish(&a.task_ctx);
+    let left = stored(&a, &gone).len();
+    // He writes one again.
+    planted(&[&a], &format!("{}/00007", removal.path()), Some(&removal.encode()), u64::MAX);
+    let again = stored(&a, &gone).len();
+    a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!((there, left, again), (51, 1, 1), "(copies planted, left after a round, after he writes one again)");
+}
+
 /// **What one key signed does not hang on another's.** The old key's holder dates a removal far ahead: refused from the store as at the
 /// door, by name. He dates one later than the new key's: each is kept for itself, and when the old key goes off the list the new one's
 /// still stands over a restart.

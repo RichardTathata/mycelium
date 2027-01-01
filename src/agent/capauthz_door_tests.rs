@@ -37,6 +37,15 @@ fn seed(ctx: &TaskCtx) -> (NodeId, NodeId) {
 const PATH: &str = "sys/capauthz/compute/queue";
 const LISTED: u8 = 7;
 
+/// A policy that names the listed authority and that it did not sign: only its signature shows that.
+fn forged((namespace, name): (&str, &str)) -> crate::StandingRecord {
+    let mut r = crate::test_util::policy_by(LISTED, fleet(), ("compute", "other"), &[], now());
+    if let crate::Statement::Policy(p) = &mut r.statement {
+        (p.namespace, p.name) = (namespace.into(), name.into());
+    }
+    r
+}
+
 /// Read the store to the end, as the node's task does.
 fn read_all(ctx: &TaskCtx) {
     assert!((0..20).any(|_| !super::standing::ingest(ctx)), "NEVER DONE: the same values are read again at every pass");
@@ -168,7 +177,8 @@ fn a_policy_not_read_yet_closes_the_capability() {
     seed_requirement(&ctx);
     configure_authority(&ctx, true);
     for i in 0..100 {
-        put(&ctx, &format!("sys/capauthz/a/{i}/x"), bytes::Bytes::from_static(b"junk"));
+        let r = forged(("a", &i.to_string()));
+        put(&ctx, &r.path(), r.encode().into());
     }
     let genuine = policy(LISTED, &[], now());
     put(&ctx, &crate::StandingRecord::decode(&genuine).unwrap().path(), genuine);
@@ -221,7 +231,8 @@ fn a_node_that_lists_no_authority_ignores_every_policy() {
     }
 }
 
-/// **Each signature is checked once**, however often a door asks and whatever else is written.
+/// **Each signature is checked once**, however often a door asks and whatever else is written; and none of a record that names a key this
+/// node does not list.
 #[test]
 fn a_policys_signature_is_checked_once() {
     let ctx = super::bare_task_ctx_for_tests();
@@ -229,12 +240,13 @@ fn a_policys_signature_is_checked_once() {
     seed(&ctx);
     require_role_signed(&ctx);
     let checked = || ctx.identity_ledger.standing.checked.load(Relaxed);
-    let forged = policy(8, &[], now());
     for _ in 0..5 {
         doors(&ctx);
     }
     assert_eq!(checked(), 1);
-    put_policy(&ctx, forged);
+    put_policy(&ctx, policy(8, &[], now()));
+    assert_eq!(checked(), 1, "an unlisted key's");
+    put_policy(&ctx, forged(("compute", "queue")).encode().into());
     for _ in 0..5 {
         doors(&ctx);
     }

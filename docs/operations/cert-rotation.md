@@ -420,8 +420,8 @@ shared store. Nobody can put something in its place beforehand, since its key th
 deletes it in a way that cannot be undone, a node that knows writes a copy beside it. **Two ways back in remain:**
 
 - a node **without `[persistence]`, or whose journal is lost**, knows after a restart only what the store holds;
-- a node that **joins** while no copy is in the store does not know of it until a member writes the next one, at its next start or
-  round, a minute apart. A member that deletes each copy at once can draw that out for as long as it is a member.
+- a node that **joins** while no copy is in the store, or had not read the record yet when a member deleted it, does not know of it until
+  a member that does writes the next copy, at its next start or round, a minute apart. A member that deletes each copy at once can draw that out for as long as it is a member.
 
 A node that **was away** when a member was removed learns of it as it learns everything, from the first member it reaches: until then,
 usually a second or so, it would still speak with the removed one.
@@ -445,6 +445,8 @@ short a time as possible:
 2. On every node, put the new key **in the old one's place** on the lists: one edit.
 3. Restart the nodes. All the old key signed falls with it. This is the one way a removal is undone.
 4. Carry every file to **the first node that is up**, at once, and look at every node as above.
+5. A capability for which **only the thief** made a policy stays closed: the store still holds his. Sign one of your own for it, with
+   `--open` if anybody may provide it. `cap_authz_unsigned_policies` on `GET /stats` rises while one is met, and the log names it.
 
 **A gap is left**: from a node's restart until it has the new records, it takes a member you had removed for one. The member needs a
 certificate that has not ended, and a key that no revocation names, so where you revoked its keys as well
