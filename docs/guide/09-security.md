@@ -5,7 +5,7 @@
 Mycelium's security model has three layers that compose independently:
 
 1. **Transport security** — mTLS on every gossip TCP connection (`--features tls`)
-2. **Node identity** — Ed25519 keypair per node; public key gossiped to the mesh
+2. **Node identity** — a key pair per node, and a certificate from the fleet's CA that names the node; the certificate is gossiped
 3. **Data integrity** — Ed25519-signed KV writes at the wire level (v10+)
 
 Together these properties form something that most distributed systems lack: a
@@ -16,13 +16,13 @@ central log aggregator. The mesh is the audit store.
 ```mermaid
 graph LR
     subgraph "Node A (tls feature)"
-        KP["Ed25519 keypair<br/>generated at startup"]
-        ID["sys/identity/A<br/>verifying key (32 bytes)<br/>gossiped to all peers"]
-        SIGN["WireMessage::SignedData<br/>sign(key, payload + hlc + node_id)"]
+        KP["Ed25519 keypair<br/>kept on disk"]
+        ID["sys/identity-cert/A/…<br/>A's certificate, signed by the CA<br/>gossiped to all peers"]
+        SIGN["WireMessage::SignedData<br/>a write, signed by its writer"]
     end
 
     subgraph "Node B"
-        VK["resolve sys/identity/A<br/>→ verifying key"]
+        VK["check A's certificate<br/>→ verifying key"]
         VER["verify signature<br/>→ accept or reject"]
         HLC["HLC observe(ts_A)<br/>causal order maintained"]
     end
@@ -35,13 +35,11 @@ graph LR
     VER --> HLC
 ```
 
-**Why HLC ordering matters for security.** Wall-clock LWW (last-write-wins)
-is vulnerable to clock-skew attacks: a node with a fast clock can overwrite
-any key by setting its wall clock slightly ahead. Mycelium's HLC prevents
-this: any write after observing a remote value has a strictly greater logical
-timestamp, regardless of wall-clock drift. Tampering with a historical entry
-requires producing a causally-consistent chain from genesis — computationally
-infeasible without the original signing key.
+**What the clock does, and what it does not.** Of two writes to one key the later one counts. A node's clock follows the times it
+receives, so what it writes after seeing a value is later than that value, also where the clocks of two machines differ a little.
+That orders honest writes. **It does not protect against a false time:** an entry that is dated far ahead, by a member or by a machine
+with a wrong clock, holds its key until that date. It is applied, and counted as `kv_future_stamps` on `/stats`
+([what is proven](../operations/what-is-proven.md#far-future-stamp-holds-its-key)).
 
 **Audit trail.** Every SkillRunner invocation writes an audit record. Under the
 `compliance` feature this is a signed, hash-chained record at
@@ -78,7 +76,7 @@ use mycelium::{GossipConfig, TlsConfig};
 
 let mut cfg = GossipConfig::default();
 cfg.tls = Some(TlsConfig::default());
-// TlsConfig::default() generates an ephemeral Ed25519 keypair.
+// TlsConfig::default() makes the node's key at the first start and keeps it in `./mycelium-tls/` (`auto_cert_dir`).
 // To start from a certificate issued off-node (the CA key stays with the issuer —
 // `mycelium tls issue`, `mycelium::issue_node_cert`), set cert_pem + key_pem; auto_cert_dir
 // must then hold ca-cert.pem, and the node never mints. With only auto_cert_dir, the node
@@ -87,9 +85,6 @@ let mut tls = TlsConfig::default(); // `#[non_exhaustive]`: default() plus assig
 tls.key_pem  = Some(PathBuf::from("/etc/mycelium/node.key"));
 tls.cert_pem = Some(PathBuf::from("/etc/mycelium/node.crt"));
 cfg.tls = Some(tls);
-// (The fields are `cert_pem` / `key_pem` / `ca_cert_pem` / `auto_cert_dir` —
-// `mycelium-core/src/config.rs`. An earlier version of this snippet used `key_path` /
-// `cert_path`, which do not exist and did not compile; doc-coverage run 17.)
 ```
 
 **Which fleet a node is of** is its CA's to say. `mycelium tls ca` makes a CA with the fleet's id in its certificate, the
@@ -112,8 +107,10 @@ hybrid group `X25519MLKEM768` (X25519 + ML-KEM-768) offered first — not the pr
 application installs for its own clients does not change what the node offers its peers. Two nodes of this release
 negotiate the hybrid group; a classical-only peer connects on X25519. This is post-quantum *confidentiality in
 transit* for the sessions that negotiate it: a recording of their traffic cannot later be decrypted through the key
-exchange. It is not more than that — the certificates, the node identity and every signature below are Ed25519, and a
-post-quantum signature is a later row ([post-quantum plan](../plans/post-quantum.md); `deprecations.md` §205).
+exchange. Signatures are another matter. What is checked at the moment (the handshake, writes, messages, calls, role claims) is signed with
+Ed25519. What must hold for years is signed with a pair, Ed25519 and ML-DSA-65: the CA's endorsement of a node's keys, the end of a key,
+the removal of a member, a capability policy, an audit checkpoint, and a catalogue entry with its acceptance
+([which record has which](../reference/signatures.md#the-registry-of-domains)). A single audit record is signed with Ed25519 alone.
 
 ---
 
@@ -151,21 +148,21 @@ includes:
 
 ```
 SignedData {
-    hlc:       u64,        // HLC tick at time of write
-    node_id:   String,     // writer's node identity
-    key:       String,
-    value:     Bytes,
-    signature: [u8; 64],   // Ed25519 over (hlc || node_id || key || value)
+    update:    GossipUpdate,           // the key, the value, its time, and the writer
+    signer:    u64,                    // which node signed: it must be the writer
+    signature: ([u8; 32], [u8; 32]),   // Ed25519, over everything in `update` that does not change on the way
 }
 ```
 
-Receiving nodes verify the signature against the writer's public key from
-`sys/identity/`. An invalid signature is rejected silently — the entry is
-never applied to the local KV store.
+A receiving node checks the signature with the writer's key, which it knows from the writer's certificate (above). A write with a bad
+signature, or from a writer whose certificate it does not hold, is not applied, and the log says so.
 
-Without the `tls` feature, `WireMessage::SignedData` is never emitted and
-the verification path compiles away. Behaviour without `tls` is identical to
-pre-v10.
+**What the signature does not say.** It says who sent the write, and not that this node may write this key: any member can write any
+ordinary key. And it covers a write while it travels. Nodes also compare their stores and fill the gaps, and what comes that way carries
+no author and no signature ([the threat model](../threat-model.md#boundary-a--a-single-compromised-node)). So a record that something
+important rests on is signed in itself, and checked when it is read.
+
+Without the `tls` feature no write is signed and none is checked.
 
 ---
 
@@ -194,10 +191,12 @@ match agent.roles_of(&node_a) {
 }
 ```
 
-`roles_of` returns `Some` only when the claim's signature checks out against
-`A`'s identity key as learned from `sys/identity/` — never the raw (forgeable)
-KV bytes. A peer that writes arbitrary bytes to `sys/role/A` cannot mint a role;
-the entry simply reads back as `None`.
+`roles_of` returns `Some` only when the claim is signed with a key that `A`'s certificate names. Another node cannot give `A` a role: what it
+writes to `sys/role/A` reads back as `None`.
+
+<a id="a-role-is-self-declared"></a>**A node gives itself its roles, and nobody else confirms them:** a member in the wrong hands has every role
+it wants. A role sorts honest nodes; it does not keep a bad one out. Where that matters, ask for a [mandate](21-mandates.md), which somebody
+else has to sign.
 
 **2. Provider-side capability authorization.** A capability declares an
 `authorized_callers` allowlist; the provider enforces it when it serves:
@@ -211,8 +210,10 @@ match agent.request_authorized(&req, &authorized_callers) {
 }
 ```
 
-Empty allowlist = open. A direct in-mesh call is admitted if the (signature-verified)
-sender is listed by NodeId or holds a listed role. A call a **gateway** dispatched for an
+Empty allowlist = open. A direct in-mesh call is admitted if its sender is listed by NodeId or holds a listed role. **The sender is
+proven only where the call comes in a signed envelope**
+([when it does](../operations/rbac.md#7-gateway-caller-identity--who-a-provider-sees-behind-a-gateway-call)), and the sender of a signal never
+is. A call a **gateway** dispatched for an
 HTTP/SDK client carries a node-attested `GatewayCaller` (v3 item 7) and is judged by the
 *client's principal* — issuer-qualified: `oidc:{issuer}/{subject}`, `token:{issuer}/#{i}`,
 `token:{issuer}/legacy`, `token:{issuer}/{name}` for a named token, or `anonymous`
@@ -291,8 +292,10 @@ a coordinator, which the substrate's first principle forbids. So each node keeps
 its **own** chain: record `seq` is monotonic per node, and each record's
 `prev_hash` is the SHA-256 `content_hash` of its predecessor in the same
 stream. The cluster-wide trail is the **union of independently verifiable
-streams**. Removing, reordering, or editing any record in a stream breaks
-verification of that stream from the next record on.
+streams**. Removing, reordering, or editing a record breaks verification of that
+stream from the next record on. **The newest records have no next one:** when they are gone, the rest still verifies. Only somebody who
+has seen them knows, which is a node that read the stream before, or the copy that an audit sink keeps outside the fleet
+([audit](../operations/audit.md)).
 
 ```rust
 // Seal an event (compliance feature). Returns the record's content hash —
@@ -402,9 +405,9 @@ of where a node reads secrets are in
 | Audit Controls | HIPAA §164.312(b) | Skill invocations sealed into a signed, hash-chained per-node trail (`compliance`); HLC-ordered and replicated to all nodes |
 | Transmission Security | HIPAA §164.312(e) | mTLS on all gossip TCP connections (`--features tls`) |
 | Integrity | HIPAA §164.312(c)(1) | Hash-chained, Ed25519-signed audit records verifiable via `audit_verify` / `GET /gateway/audit` (`compliance`); gossip-replicated to all nodes |
-| Authentication | HIPAA §164.312(d) | Ed25519 node identity at `sys/identity/{node}` |
+| Authentication | HIPAA §164.312(d) | A certificate from the fleet's CA for each node, with the node's key and name |
 | Anomaly Detection | SOC 2 CC7.2 | Audit trail queryable from any node; no central log aggregator |
-| Change Management | SOC 2 CC6.6 | Capability advertisements version-tagged by HLC; consensus commits signed |
+| Change Management | SOC 2 CC6.6 | Capability advertisements version-tagged by HLC; consensus messages signed |
 
 This is a design-level mapping. Independent audit against HIPAA or SOC 2
 requires an accredited assessor — the table shows which Mycelium properties

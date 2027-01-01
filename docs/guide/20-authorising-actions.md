@@ -78,8 +78,9 @@ pub struct ActionEnvelope {
 }
 ```
 
-Nothing here is taken on the caller's word. `actor` is chapter 09's verified principal, `via` is the
-signature-verified sender, and `scopes` is an intersection rather than a claim.
+None of this is taken on the word of the client. `via` is the node that signed the call's envelope, `actor` is who that node says the
+client is, and `scopes` is an intersection rather than a claim. How far `actor` can be relied on depends on whether the client has a key of
+its own ([what that leaves open](../operations/rbac.md#a-caller-without-a-key)).
 
 **Why the arguments are split in two.** A digest establishes integrity but carries no meaning: no
 policy can decide *"quantity is within the depot's limit"* or *"the destination is an approved
