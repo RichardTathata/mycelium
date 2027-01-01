@@ -12458,9 +12458,9 @@ cannot read as one of those, a 2.x key among them, never.
 
 **A 2.x data directory is not kept.** 3.0 reads no 2.x data: move `{base_path}/{node}` and
 `{base_path}/identity` of every node away (`[persistence]`; `{node}` is the node's id), and put your
-application's own data back through your application. **Today nothing refuses an old one.** A node started on it opens it, serves
-the old entries and gossips them to the new fleet. What the old fleet's nodes signed is another matter: no 2.x certificate or key revocation
-counts under the new CA, and the node's audit chain does not verify any more, the old records or the new ones after them.
+application's own data back through your application. **A node started on an old one does not start**: it
+names the file, and leaves it as it was ([§303](#303-the-kvs-log-and-snapshot-carry-checksums-and-2x-files-are-refused-300)). Nor does anything count that the old
+fleet's nodes signed: no 2.x certificate or key revocation under the new CA, and no audit record.
 
 **There is no way back on the same directory.** 2.46 and earlier, started once on a directory that 3.0 has used, cut the node's journals to nothing and run on
 ([why, and how to go back](../operations/deployment.md#rolling-upgrades)). Back up before the first start of 3.0.

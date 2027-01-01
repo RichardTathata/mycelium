@@ -930,12 +930,12 @@ impl GossipAgent {
                 }
                 // Unreadable persisted state (`persist.replay`, plan §8): refuse by default — a
                 // node that starts over state it could not read would snapshot over it. Under
-                // `quarantine` the files are moved aside, never deleted, and the node starts empty.
+                // `quarantine` the files are moved aside, never deleted, and the node starts from what was readable.
                 Err(e) => match pcfg.on_unreadable {
                     crate::config::OnUnreadable::Refuse => {
                         return Err(GossipError::InvalidField {
                             field: "persistence",
-                            reason: format!("{e}; set `persistence.on_unreadable = \"quarantine\"` to move the unreadable files aside and start empty (they are never deleted), on one node at a time and while a peer that has the KV runs: if none does, keep every node's files and see docs/operations/deployment.md, \"Every node refuses its files\""),
+                            reason: format!("{e}; set `persistence.on_unreadable = \"quarantine\"` to move the files aside (they are never deleted) and start from what could be read of them, on one node at a time and while a peer that has the KV runs: if none does, keep every node's files and see docs/operations/deployment.md, \"Every node refuses its files\""),
                         });
                     }
                     crate::config::OnUnreadable::Quarantine => {

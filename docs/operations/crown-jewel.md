@@ -39,8 +39,10 @@ agent.start().await?;
   the node cannot replay its own WAL/snapshot: a record that does not decrypt is
   unreadable state, so under `persistence.on_unreadable = "refuse"` (the default) `start()`
   refuses by name; under `"quarantine"` the node moves the files aside as
-  `<name>.unreadable-N`, keeping them, and starts empty, and replicated state comes back from
+  `<name>.unreadable-N`, keeping them, and starts from what it could read, and replicated state comes back from
   peers by anti-entropy. Source it from a KMS/HSM, not a local file.
+- **What stands in the clear.** The records are encrypted, their frames are not: how many there are and how long each is can be read, and of a snapshot how
+  many entries it holds and its HLC stamp, which is a time.
 - **Use a real AEAD.** The hook hands you opaque bytes; use an authenticated
   cipher (e.g. AES-GCM / ChaCha20-Poly1305) so `decrypt` can return `None` on
   tamper. (The substrate's own test cipher is XOR — illustrative only, never

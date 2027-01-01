@@ -253,7 +253,8 @@ longer leaves the node marked self-opaque.
 
 - **A torn tail**: writes at the end of `wal.bin` that no sync had made durable. A power loss can leave a hole among them, and whole entries behind the hole. The start
   keeps what stands before, cuts the rest before it takes a write, and says so in the log and in the audit (`journal/cut/kv/wal`): how many
-  entries it kept, and how many whole ones went. None of those was answered as on disk, and the peers give back those they hold.
+  entries it kept, and how many whole ones went. If a crash left it, none of those was on disk when it was answered; a disk that damaged the last writes later looks the
+  same. The peers give back those they hold.
 - **Anything else is damage**, and the node refuses to start and names the file and the byte. A wrong at-rest key reads the same. A snapshot that meets
   damage in the log stops, and cuts nothing.
 - `on_unreadable = "quarantine"` is the operator's choice to go on without the files: they are moved aside as `*.unreadable-N`, never deleted, and the
@@ -286,9 +287,9 @@ written, or that every node has the wrong at-rest key. `quarantine` on all nodes
 
 1. Change no setting yet. Copy each node's `<base_path>/<node>/` to somewhere else.
 2. Read which file each node names. A node that names only `wal.bin` has a whole snapshot, and lacks only what was written since.
-3. On one such node, the one with the newest `snapshot.bin`, move `wal.bin` out of the directory by hand, and start it. If no snapshot reads either, there is no good copy left on
+3. On one such node, the one with the newest `snapshot.bin`, set `on_unreadable = "quarantine"` and start it: it has the snapshot and its log up to the damage. If no snapshot reads either, there is no good copy left on
    these disks: restore a backup on that node.
-4. Look at what it holds. Then set `on_unreadable = "quarantine"` on the others and start them one at a time, while that node runs. Take the setting back afterwards.
+4. Look at what it holds. Then set it on the others too and start them one at a time, while that node runs. Take the setting back afterwards.
 
 The node-local journals (`DurableEpochs`, the evidence journal, the rights ledger) follow the same two
 rules in their own `open`: one owner per file — a second opener gets `WouldBlock` naming the path, so give

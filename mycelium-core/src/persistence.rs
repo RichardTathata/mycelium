@@ -1132,8 +1132,8 @@ where
                 let tail = TornTail { at: offset as u64, bytes: (bytes.len() - offset) as u64, entries, gone: LOG.good_behind(&bytes, offset) };
                 warn!(
                     at = tail.at, bytes = tail.bytes, kept = entries, gone = tail.gone,
-                    "persistence: wal.bin ends in writes that a crash left unfinished (a torn tail). The entries before them are kept; the unfinished one and `gone` whole ones behind it are cut. None of \
-                     them was on disk when it was answered, so no acknowledged durability is lost; the peers give back those they hold"
+                    "persistence: wal.bin ends in writes that a crash left unfinished (a torn tail). The entries before them are kept; the unfinished one and `gone` whole ones behind it are cut. If a \
+                     crash left this, none of them was on disk when it was answered; a disk that damaged the last writes later looks the same. The peers give back those they hold"
                 );
                 read.torn = Some(tail);
             }
@@ -1167,6 +1167,7 @@ fn decode_snapshot(bytes: &[u8], cipher: Cipher<'_>, mut f: impl FnMut(SyncEntry
         true
     });
     match end {
+        _ if bytes.is_empty() => Err("the file is empty".into()),
         _ if !decrypts => Err("it does not decrypt with the configured cipher".into()),
         frames::End::Torn(at) | frames::End::Damage(at) => Err(format!("what stands at byte {at} is not what was written, or does not decode")),
         frames::End::Clean if count != Some(read) => Err(format!("it ends after {read} of {} entries", count.unwrap_or_default())),
@@ -1212,7 +1213,7 @@ pub enum WalEnd {
 }
 
 /// Move `snapshot.bin` and `wal.bin` aside as `<name>.unreadable-N` (the first free `N`), never
-/// deleting either: the files stay for a human, and the node that chose `quarantine` starts empty.
+/// deleting either: the files stay for a human, and the node that chose `quarantine` starts from what was readable.
 /// Returns the paths moved. Startup-only filesystem setup.
 pub fn quarantine_unreadable(dir: &std::path::Path) -> Vec<PathBuf> {
     let mut moved = Vec::new();
@@ -4871,6 +4872,7 @@ mod durability_tests {
     /// A snapshot of more than one frame is read whole, with a cipher and without; a frame missing from its middle shows by the count.
     #[test]
     fn a_large_snapshot_is_read_whole_and_a_missing_part_shows() {
+        assert_eq!(decode_snapshot(&[], None, |_| {}).unwrap_err(), "the file is empty");
         struct Flip;
         impl DataAtRestCipher for Flip {
             fn encrypt(&self, p: &[u8]) -> Vec<u8> { p.iter().map(|b| b ^ 0x5a).collect() }
