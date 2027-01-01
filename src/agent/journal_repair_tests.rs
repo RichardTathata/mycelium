@@ -740,6 +740,7 @@ fn a_slow_append_tells_the_disk_from_a_process_with_no_thread_for_it() {
     rt.block_on(async {
         let hold = Arc::new(HeldSync::new(0));
         let j = Journal::open_with_held_sync(d.join("evidence.log"), "test/held-by", Arc::clone(&hold)).unwrap();
+        j.set_ack_timeout_ms(60_000); // until the case that runs out
         j.append(b"prompt".to_vec()).await.expect("acknowledged");
         let before = (j.waits().slow(LocalWait::JournalAppend), j.waits_not_the_disk());
 
