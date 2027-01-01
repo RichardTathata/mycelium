@@ -177,7 +177,7 @@ pub(crate) struct ExactRepeats {
     entries: papaya::HashMap<[u8; 32], Arc<Entry>>,
     /// Entries in `entries`, reserved before each insert: the cap's atomic half.
     count: AtomicUsize,
-    /// When the last sweep of expired entries ran (`hlc.decision_now_ms()`): at most one a second.
+    /// When the last sweep of expired entries ran, by the monotonic clock: at most one a second, whatever the wall clock does.
     last_sweep_ms: AtomicU64,
     /// Exact repeats answered from the provider's own answer, given or joined, with no verify and no new work.
     pub(crate) answered: AtomicU64,
@@ -299,7 +299,7 @@ impl ExactRepeats {
     /// Take one place in the set, sweeping out expired entries — at most once a second — when it is full.
     fn reserve(&self, now: impl Into<crate::mandate::Moment>) -> bool {
         let moment = now.into();
-        let now = moment.ended_ms;
+        let now = mycelium_core::sim_seam::mono_now_ns() / 1_000_000;
         let take = || self.count.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < MAX_EXACT_REPEATS).then_some(n + 1)).is_ok();
         if take() {
             return true;
@@ -334,5 +334,28 @@ impl ExactRepeats {
     #[cfg(test)]
     pub(crate) fn held(&self) -> usize {
         self.count.load(Ordering::Acquire)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// **A full set is swept again after the wall clock went back**: the sweep's own pace is not the wall clock's. Seen failing with the pace kept by the
+    /// time that decides ends: no sweep until that came back to where it had been.
+    #[test]
+    fn a_full_set_is_swept_also_after_the_clock_went_back() {
+        const T: u64 = 1_800_000_000_000;
+        let set = ExactRepeats::default();
+        let full_of_one_that_is_over = |key: u8| {
+            set.entries.pin().insert([key; 32], Entry::new(NodeId::new("127.0.0.1", 1).unwrap(), T - 1, 0));
+            set.count.store(MAX_EXACT_REPEATS, Ordering::Release);
+        };
+        full_of_one_that_is_over(1);
+        assert!(set.reserve(T + 86_400_000), "a day ahead");
+        full_of_one_that_is_over(2);
+        assert!(!set.reserve(T), "at most once a second");
+        std::thread::sleep(std::time::Duration::from_millis(1_050));
+        assert!(set.reserve(T), "and back");
     }
 }

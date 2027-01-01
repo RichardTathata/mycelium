@@ -659,12 +659,12 @@ impl ClientReplayWindows {
     pub(crate) fn admit(&self, principal: &str, signed: &ClientSigned, current: Option<[u8; 32]>, horizon: impl Into<crate::mandate::Moment>) -> Result<(), ClientReplay> {
         let horizon = horizon.into();
         // Issued before the horizon; after a leap of the clock also what was issued since and is (`Moment::may_forget`), for a key's instances are capped.
-        let stale = |t: u64| t < horizon.forget_ms || (t >= horizon.leapt_ms && t < horizon.ended_ms);
+        let stale = |t: u64| t < horizon.forget_ms || horizon.since_leap().iter().any(|(from, to)| (from..to).contains(&&t));
         let window = std::sync::Arc::clone(self.by_principal.pin().get_or_insert_with(principal.to_string(), Default::default));
         let mut keys = window.lock();
         keys.retain(|k, instances| {
             instances.retain(|_, iw| {
-                while let Some(old) = iw.seen.first().filter(|e| stale(e.0)).or_else(|| iw.seen.range((horizon.leapt_ms, 0)..).next().filter(|e| stale(e.0))).copied() {
+                while let Some(old) = iw.seen.first().filter(|e| stale(e.0)).or_else(|| horizon.since_leap().into_iter().find_map(|(from, to)| iw.seen.range((from, 0)..).next().filter(|e| e.0 < to))).copied() {
                     iw.seen.remove(&old);
                 }
                 if iw.floor.is_some_and(|(t, _)| stale(t)) {

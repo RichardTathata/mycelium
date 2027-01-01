@@ -13831,7 +13831,8 @@ ended, by which time that was.
 - A node without `[persistence]`, or one that wrote nothing to those journals since, does not know after a restart that its clock was set back. A grant
   that had run out meanwhile counts again there, as at a slow node.
 
-**What you do.** Run NTP, or its like, on every node. Nothing else for a fleet whose clocks agree to within a second.
+**What you do.** Run NTP, or its like, on every node. Nothing else for a fleet whose clocks agree to within a second. **Two settings have an upper bound
+now, and a start past it is refused by name:** `max_drain_secs`, 3,600 s less twice `[authority].skew_ms`, and `max_clock_drift_ms`, half an hour.
 
 **Will the compiler tell me?** No. The checks of `mycelium::mandate` and `ExecutionAuthority` take `impl Into<Moment>` where they took a `u64`, and
 a `u64` still fits.

@@ -311,6 +311,23 @@ fn the_exchanged_token_window_makes_room_while_a_leap_is_not_believed() {
     }
 }
 
+/// **A used token is refused also where the clock was wrong for a moment after a silent day**, an ordinary restart and then a fault: the start's leap is right, the second one wrong, and what was let in between the two still runs when the
+/// clock is back. A token that was over before the second makes room. Seen failing with what ends after the first leap let go at the second.
+#[test]
+fn a_used_token_is_refused_after_a_silent_day_and_a_moment_of_a_wrong_clock() {
+    const MIN: u64 = 60_000;
+    let [(clock, from), _] = mycelium_core::decision_clock::after_a_silent_day_and_after_a_leap();
+    let w = OtReplayWindows::with_bounds(100, 3, 3);
+    let gw = NodeId::new("127.0.0.1", 9001).unwrap();
+    let t = |jti: &str, exp_ms: u64| ExchangedToken { iss: ISSUER.into(), jti: jti.into(), exp_ms };
+    assert_eq!(w.admit(&gw, "alice", &t("over", from + 5 * MIN), clock.at(from), 0), Ok(()));
+    assert_eq!(w.admit(&gw, "alice", &t("runs", from + 60 * MIN), clock.at(from + 10 * MIN), 0), Ok(()));
+    let wrong = clock.at(from + 3 * 24 * 60 * MIN);
+    assert_eq!(w.admit(&gw, "bob", &t("bobs", wrong.ended_ms + 5 * MIN), wrong, 0), Ok(()));
+    assert_eq!(w.held().0, 2, "the one that was over has made room, and the one that runs has not");
+    assert_eq!(w.admit(&gw, "alice", &t("runs", from + 60 * MIN), clock.at(from + 11 * MIN), 0), Err(OtAdmit::Replayed));
+}
+
 /// **The replay window's bounds** (#757's confirm round, N1). It refuses rather than evicts: past a principal's share
 /// a token of that principal is refused `ot_principal_window_full` while another principal's is admitted; past the
 /// gateway's, every token from it is refused `ot_window_full`; an expired entry frees its place. Seen failing first

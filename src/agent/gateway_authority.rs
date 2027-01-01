@@ -314,11 +314,11 @@ impl AuthorityState {
     /// [`RECLAIM_PER_HOLD`] means more may be expired. After a leap of the clock ([`Moment::may_forget`]) those that came after it go as they end:
     /// the table refuses calls when it is full, and the leap is not believed for two hours.
     fn reclaim_call_windows(&mut self, now: Moment) -> usize {
-        let after_leap = (now.leapt_ms, crate::mandate::PrincipalId::new("\0").expect("not empty"), String::new());
+        let least = crate::mandate::PrincipalId::new("\0").expect("not empty");
         let mut n = 0;
         while n < RECLAIM_PER_HOLD {
             let before = self.call_expiry.first().filter(|e| e.0 < now.forget_ms);
-            let Some(first) = before.or_else(|| self.call_expiry.range(after_leap.clone()..).next().filter(|e| e.0 < now.ended_ms)).cloned() else { break };
+            let Some(first) = before.or_else(|| now.since_leap().into_iter().find_map(|(from, to)| self.call_expiry.range((from, least.clone(), String::new())..).next().filter(|e| e.0 < to))).cloned() else { break };
             self.call_expiry.remove(&first);
             self.forget_call_window(&first.1, &first.2);
             n += 1;

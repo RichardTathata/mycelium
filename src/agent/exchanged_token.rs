@@ -221,7 +221,7 @@ impl OtWindow {
     fn prune(&mut self, now: crate::mandate::Moment) {
         loop {
             let first = self.by_expiry.first().filter(|(until, _)| *until <= now.forget_ms);
-            let Some(ended) = first.or_else(|| self.by_expiry.range((now.leapt_ms, Default::default())..).next().filter(|(until, _)| *until <= now.ended_ms)).cloned() else { break };
+            let Some(ended) = first.or_else(|| now.since_leap().into_iter().find_map(|(from, to)| self.by_expiry.range((from, Default::default())..).next().filter(|(until, _)| *until <= to))).cloned() else { break };
             self.by_expiry.remove(&ended);
             let (_, key) = ended;
             if let Some(h) = self.held.remove(&key) {

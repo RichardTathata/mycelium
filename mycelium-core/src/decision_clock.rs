@@ -34,11 +34,13 @@ pub struct Moment {
     pub forget_ms: u64,
     /// The time the clock leapt to, while that is not believed yet; else `u64::MAX`.
     pub leapt_ms: u64,
+    /// Between two leaps, neither believed yet: from where the first came to, up to the reading before the second. Else nothing.
+    pub between_ms: (u64, u64),
 }
 
 impl From<u64> for Moment {
     fn from(ms: u64) -> Self {
-        Self { ended_ms: ms, wall_ms: ms, forget_ms: ms, leapt_ms: u64::MAX }
+        Self { ended_ms: ms, wall_ms: ms, forget_ms: ms, leapt_ms: u64::MAX, between_ms: (u64::MAX, 0) }
     }
 }
 
@@ -47,9 +49,16 @@ impl Moment {
     /// the time the clock leapt to, and has by now. That came after the leap: what was there before ends before that time, for it lasts no longer than
     /// the leap is wide. So what came before a clock went wrong is kept until the leap is believed, and what comes after goes as it ends.
     ///
-    /// Not for what may last longer, a grant signed for a day: it can have been there before, and end after.
+    /// Not for what may last longer, a grant signed for a day: it can have been there before, and end after. The settings that could make a call's records or
+    /// an exchanged token last longer, `max_drain_secs` and `max_clock_drift_ms`, are bounded for this (`GossipConfig::validate`).
     pub fn may_forget(self, until_ms: u64) -> bool {
-        until_ms <= self.forget_ms || (until_ms >= self.leapt_ms && until_ms <= self.ended_ms)
+        until_ms <= self.forget_ms || self.since_leap().iter().any(|(from, to)| (from..=to).contains(&&until_ms))
+    }
+
+    /// The ends, from and to, of what came after a leap that is not believed and may be forgotten. After a second leap the first goes on for what had ended
+    /// before the second; what ends in the gap between is kept, for that leap may be the wrong one.
+    pub fn since_leap(self) -> [(u64, u64); 2] {
+        [self.between_ms, (self.leapt_ms, self.ended_ms)]
     }
 
     /// Is the time the clock shows believed? For what is not forgotten at a time of its own.
@@ -59,8 +68,8 @@ impl Moment {
 
     /// Each reading `ms` earlier: for what is dated by its beginning, and ends `ms` after it.
     pub fn back(self, ms: u64) -> Self {
-        let back = |at: u64| at.saturating_sub(ms);
-        Self { ended_ms: back(self.ended_ms), wall_ms: back(self.wall_ms), forget_ms: back(self.forget_ms), leapt_ms: if self.is_believed() { u64::MAX } else { back(self.leapt_ms) } }
+        let back = |at: u64| if at == u64::MAX { at } else { at.saturating_sub(ms) };
+        Self { ended_ms: back(self.ended_ms), wall_ms: back(self.wall_ms), forget_ms: back(self.forget_ms), leapt_ms: back(self.leapt_ms), between_ms: (back(self.between_ms.0), back(self.between_ms.1)) }
     }
 
     /// The same moment for a reader that lets things begin `skew_ms` early, as two clocks may differ.
@@ -78,15 +87,16 @@ pub struct DecisionClock {
     /// While a leap forward is not believed yet: the time it came to, else `0`; and the highest reading before it.
     leapt_to: AtomicU64,
     before_leap: AtomicU64,
-    /// Where the first of several leaps, none of them believed yet, came to.
+    /// Of several leaps, none of them believed yet: where the first came to, and the highest reading before the second, `0` while there is one.
     first_leapt_to: AtomicU64,
+    before_second: AtomicU64,
     set_back: AtomicU64,
 }
 
 impl DecisionClock {
     /// A clock that has read `wall_ms`.
     pub fn new(wall_ms: u64) -> Self {
-        Self { highest: AtomicU64::new(wall_ms), leapt_to: AtomicU64::new(0), before_leap: AtomicU64::new(0), first_leapt_to: AtomicU64::new(0), set_back: AtomicU64::new(0) }
+        Self { highest: AtomicU64::new(wall_ms), leapt_to: AtomicU64::new(0), before_leap: AtomicU64::new(0), first_leapt_to: AtomicU64::new(0), before_second: AtomicU64::new(0), set_back: AtomicU64::new(0) }
     }
 
     /// The moment at which the wall clock says `wall_ms`.
@@ -106,7 +116,7 @@ impl DecisionClock {
         let ended_ms = self.highest.fetch_max(wall_ms, Ordering::AcqRel).max(wall_ms);
         match self.unbelieved(ended_ms) {
             None => Moment { ended_ms, wall_ms, ..ended_ms.into() },
-            Some((forget_ms, leapt_ms)) => Moment { ended_ms, wall_ms, forget_ms, leapt_ms },
+            Some((forget_ms, leapt_ms, between_ms)) => Moment { ended_ms, wall_ms, forget_ms, leapt_ms, between_ms },
         }
     }
 
@@ -115,12 +125,15 @@ impl DecisionClock {
         if self.leapt_to.load(Ordering::Acquire) == 0 {
             self.before_leap.store(before, Ordering::Release);
             self.first_leapt_to.store(to, Ordering::Release);
+            self.before_second.store(0, Ordering::Release);
+        } else if to != self.leapt_to.load(Ordering::Acquire) {
+            let _ = self.before_second.compare_exchange(0, before, Ordering::AcqRel, Ordering::Acquire);
         }
         self.leapt_to.store(to, Ordering::Release);
     }
 
-    /// While a leap is not believed: the time before it, and the time it came to.
-    fn unbelieved(&self, ended_ms: u64) -> Option<(u64, u64)> {
+    /// While a leap is not believed: the time before it, the time the last one came to, and what lies between two.
+    fn unbelieved(&self, ended_ms: u64) -> Option<(u64, u64, (u64, u64))> {
         let leapt_to = self.leapt_to.load(Ordering::Acquire);
         if leapt_to == 0 {
             return None;
@@ -129,7 +142,11 @@ impl DecisionClock {
             let _ = self.leapt_to.compare_exchange(leapt_to, 0, Ordering::AcqRel, Ordering::Acquire);
             return None;
         }
-        Some((self.before_leap.load(Ordering::Acquire), self.first_leapt_to.load(Ordering::Acquire)))
+        let between = match self.before_second.load(Ordering::Acquire) {
+            0 => (u64::MAX, 0),
+            before_second => (self.first_leapt_to.load(Ordering::Acquire), before_second),
+        };
+        Some((self.before_leap.load(Ordering::Acquire), leapt_to, between))
     }
 
     /// **At the start: this node had read `readings` before it went down**, as its journals say. Called once, before anything is judged. The newest
@@ -198,7 +215,7 @@ mod tests {
         let c = DecisionClock::new(T);
         assert_eq!(c.at(T + MIN), (T + MIN).into());
         for back in [1, MIN, FOLLOWS_DOWN_MS] {
-            assert_eq!(c.at(T + MIN - back), Moment { ended_ms: T + MIN, wall_ms: T + MIN - back, forget_ms: T + MIN, leapt_ms: u64::MAX }, "{back}");
+            assert_eq!(c.at(T + MIN - back), Moment { ended_ms: T + MIN, wall_ms: T + MIN - back, forget_ms: T + MIN, leapt_ms: u64::MAX, between_ms: (u64::MAX, 0) }, "{back}");
         }
         assert_eq!(c.set_back(), 0);
         assert_eq!(c.at(T + 2 * MIN), (T + 2 * MIN).into(), "time has caught up");
@@ -208,8 +225,8 @@ mod tests {
     #[test]
     fn a_clock_that_is_ahead_for_a_moment_leaves_no_trace_but_a_count() {
         let c = DecisionClock::new(T);
-        assert_eq!(c.at(T + DAY), Moment { ended_ms: T + DAY, wall_ms: T + DAY, forget_ms: T, leapt_ms: T + DAY });
-        assert_eq!(c.at(T + DAY + 1), Moment { ended_ms: T + DAY + 1, wall_ms: T + DAY + 1, forget_ms: T, leapt_ms: T + DAY });
+        assert_eq!(c.at(T + DAY), Moment { ended_ms: T + DAY, wall_ms: T + DAY, forget_ms: T, leapt_ms: T + DAY, between_ms: (u64::MAX, 0) });
+        assert_eq!(c.at(T + DAY + 1), Moment { ended_ms: T + DAY + 1, wall_ms: T + DAY + 1, forget_ms: T, leapt_ms: T + DAY, between_ms: (u64::MAX, 0) });
         assert_eq!(c.at(T + 2), (T + 2).into());
         assert_eq!(c.set_back(), 1);
         assert_eq!(c.at(T + 3), (T + 3).into());
@@ -239,7 +256,8 @@ mod tests {
         assert_eq!(gone([T, T + 1, T + 62 * MIN, T + DAY, T + DAY + 10 * MIN, T + DAY + 10 * MIN + 1]), [true, false, false, true, true, false]);
         let _ = c.at(T + 3 * DAY);
         let now = c.at(T + 3 * DAY + MIN);
-        assert_eq!([T + 62 * MIN, T + DAY + 30 * MIN, T + 3 * DAY + 1].map(|until| now.may_forget(until)), [false, true, true]);
+        // Before the first; after it, and over before the second; running when the second came; after it.
+        assert_eq!([T + 62 * MIN, T + DAY + 9 * MIN, T + DAY + 30 * MIN, T + 3 * DAY + 1].map(|until| now.may_forget(until)), [false, true, false, true]);
         let back = now.back(MIN);
         assert_eq!((back.may_forget(T - MIN), back.may_forget(T), back.may_forget(T + 3 * DAY), back.may_forget(T + 3 * DAY + 1)), (true, false, true, false));
         assert!(Moment::from(T).back(MIN).is_believed() && !now.is_believed());
@@ -255,19 +273,19 @@ mod tests {
             (c.at(T), c.set_back())
         };
         for journals in [[T + MIN, T - MIN], [T - MIN, T + MIN]] {
-            assert_eq!(started(&journals), (Moment { ended_ms: T + MIN, wall_ms: T, forget_ms: T + MIN, leapt_ms: u64::MAX }, 0), "{journals:?}");
+            assert_eq!(started(&journals), (Moment { ended_ms: T + MIN, wall_ms: T, forget_ms: T + MIN, leapt_ms: u64::MAX, between_ms: (u64::MAX, 0) }, 0), "{journals:?}");
         }
         for journals in [[T - DAY, T - 2 * DAY], [T - 2 * DAY, T - DAY]] {
-            assert_eq!(started(&journals), (Moment { ended_ms: T, wall_ms: T, forget_ms: T - DAY, leapt_ms: T }, 0), "{journals:?}");
+            assert_eq!(started(&journals), (Moment { ended_ms: T, wall_ms: T, forget_ms: T - DAY, leapt_ms: T, between_ms: (u64::MAX, 0) }, 0), "{journals:?}");
         }
         assert_eq!(started(&[]), (T.into(), 0));
         // Off for a week: it starts by its own clock and not by the time it went down, and has all it remembered.
-        assert_eq!(started(&[T - 7 * DAY]), (Moment { ended_ms: T, wall_ms: T, forget_ms: T - 7 * DAY, leapt_ms: T }, 0));
+        assert_eq!(started(&[T - 7 * DAY]), (Moment { ended_ms: T, wall_ms: T, forget_ms: T - 7 * DAY, leapt_ms: T, between_ms: (u64::MAX, 0) }, 0));
         // It leapt before this start, and went on for a while; then for long enough.
-        assert_eq!(started(&[T - DAY, T - MIN]), (Moment { ended_ms: T, wall_ms: T, forget_ms: T - DAY, leapt_ms: T - MIN }, 0));
+        assert_eq!(started(&[T - DAY, T - MIN]), (Moment { ended_ms: T, wall_ms: T, forget_ms: T - DAY, leapt_ms: T - MIN, between_ms: (u64::MAX, 0) }, 0));
         assert_eq!(started(&[T - DAY, T - 3 * 60 * MIN, T - MIN]).0.forget_ms, T - 3 * 60 * MIN, "another stretch of silence is as good as a leap");
         assert_eq!(started(&[T - DAY, T - 120 * MIN, T - MIN]), (T.into(), 0));
-        assert_eq!(started(&[T + MIN, T + DAY]), (Moment { ended_ms: T + MIN, wall_ms: T, forget_ms: T + MIN, leapt_ms: u64::MAX }, 1), "one entry by a clock that was wrong");
+        assert_eq!(started(&[T + MIN, T + DAY]), (Moment { ended_ms: T + MIN, wall_ms: T, forget_ms: T + MIN, leapt_ms: u64::MAX, between_ms: (u64::MAX, 0) }, 1), "one entry by a clock that was wrong");
         assert_eq!(started(&[T + DAY, T + 2 * DAY]), (T.into(), 1));
     }
 }
