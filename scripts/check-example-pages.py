@@ -11,7 +11,8 @@ An example page is every docs/examples/*.md but the ones in NOT_EXAMPLES. It fai
   * the walkthrough has no heading, in order, for a step of the scene, or no link that shows it;
   * "Run it" has no "You should see", "Where this matters" does not link each theme's hub, or two pages carry one source.
 A theme page is every .md but README.md in docs/develop, operate, secure and audit. It fails when a section is missing
-or out of order, a limitation has no link, it links no example page, or an example page it links does not name its theme.
+or out of order, a limitation has no link, it links no example (its page, or examples/README.md while it has none), or an
+example page it links does not name its theme.
 
 scripts/example-pages-baseline.txt lists the failures of pages written before this check. It only shrinks: a mended
 line fails until it is taken out, and with --base REF a line that REF does not have fails.
@@ -162,8 +163,8 @@ def check_theme(page, text, examples):
         problems.append(f'the sections are not the template\'s: {", ".join(h for h, _ in secs)}')
     limits(dict(secs).get('Limitations', ''), problems.append)
     linked = re.findall(r'\]\(\.\./examples/([\w-]+\.md)', dict(secs).get('Examples that show this', ''))
-    if not linked:
-        problems.append('it links no example page')
+    if not linked and 'examples/README.md' not in dict(secs).get('Examples that show this', ''):
+        problems.append('it links no example: a page of docs/examples/, or the index where the example has no page yet')
     for e in linked:
         if theme not in examples.get(f'docs/examples/{e}', {}).get('themes', []):
             problems.append(f'it links docs/examples/{e}, which does not name the theme {theme}')
