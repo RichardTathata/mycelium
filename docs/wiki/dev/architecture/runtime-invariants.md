@@ -1044,7 +1044,7 @@ interleaving is built with `hold_proposals` and `TEST_REFUSE_OWN_CLAIMS` (`src/c
 
 **A deadline comes from the envelope that was decided, never from the call that heard of it (#882).** A later proposal of
 one value can commit an earlier one's envelope: phase 1 must carry it, and its window comes with it. A holder that counts
-from its own call outlives the lease every reader judges by. `lease_deadline` (`src/consensus.rs`) is the one rule, for a
+from its own call outlives the lease every reader judges by. `lease_deadline` (`src/consensus.rs`; a group's consumer waits for its two ends as two bounds, so that it replays) is the one rule, for a
 lock's guard (`Acquiring::deadline`), a `Leadership` and the log-group consumer's claim (#1201). It reads the monotonic clock
 before the wall clock. The elect route answers a duration counted from the request's arrival, so a client that adds it to the moment it
 sent the request is early by the network's delay, and never late.
@@ -1200,7 +1200,7 @@ an older HLC than the local clock at snapshot time yet is accepted and WAL-appen
 snapshot — the filter dropped it on restart even for a key the snapshot lacked (anti-entropy
 would repair it from peers eventually; a single node or a cold cluster restart lost it). Every
 record is now replayed through `apply_fn` = `apply_and_notify`, whose LWW lets the snapshot's newer
-entry win on its own. `KvSnapshot::snapshot_hlc` stays on disk, informational only.
+entry win on its own. The snapshot's HLC stays on disk, in its first frame, informational only.
 
 **4. The startup snapshot repairs the WAL's torn tail before the first acknowledged append, and the
 WAL has one owner** (realignment repairs R2, 2026-10-04; the external review's F01). `replay` applies
@@ -1208,7 +1208,7 @@ the good prefix of a torn `wal.bin` and *leaves the tail on disk*; what removes 
 `GossipAgent::start` triggers before the handle is installed (`lifecycle.rs`), whose step 4 truncates
 the WAL. So the node binary never appends behind a torn frame — **unless that snapshot fails**, which
 used to be discarded (`let _ =`) and is now a refusal at `start()` by name (or a warning under
-`on_unreadable = "quarantine"`). A trailing 1–3-byte length prefix is `WalEnd::Torn`, not `Clean`.
+`on_unreadable = "quarantine"`). A part of a header is `WalEnd::Torn`, not `Clean`; so is a hole among writes behind the last sync, which each frame says of itself (`persistence::Tail`, `frames::HEADER`).
 `start()` also takes `OwnershipLock` on `wal.bin.lock` before replay and hands it to the **writer
 task** (`WalHandle::hold_ownership`), which holds it until it exits — at `shutdown()`, which now stops
 the writer last, or when the handle drops — so two agents on one `base_path`/node id cannot share a
@@ -1312,8 +1312,8 @@ acknowledgement proves — and does not — is inventoried site by site in
 (local application · local sync · replica sync · destination commit) it commits PRs 2–4 to return. The
 **regression floor** pins today's meanings (`floor_a_commit_with_no_persistence_reads_not_configured`, which replaced the pin on `persisted: true` in 3.0.0, plus the
 durability tests named here); the **golden on-disk fixtures** (`tests/fixtures/persistence/<format>/`, replayed by
-`golden_fixture_replays_every_released_on_disk_format`) pin that every released `wal.bin` /
-`snapshot.bin` still replays — one family, `fixint-v1`, since v1.0.0. Persist-first on the strong path
+`golden_fixture_replays_every_on_disk_format_of_this_major`) pin that every `wal.bin` /
+`snapshot.bin` of this major still replays: one family, `kv-frames-1`. That of 1.0 to 2.x, `fixint-v1`, is refused by name. Persist-first on the strong path
 (PR 3) is admissible **only** because invariant 2 holds; the two regression tests above are its pin.
 
 **An ack is a durability claim — at the `WalHandle` level.** `append` (Flush), `append_sync`,

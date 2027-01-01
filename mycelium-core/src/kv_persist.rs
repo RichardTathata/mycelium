@@ -36,6 +36,8 @@ pub struct SoftStateGate {
     closing:   tokio::sync::watch::Sender<bool>,
     /// The claims that a shutdown waits for ([`claimed`](Self::claimed)).
     claims:    tokio::sync::watch::Sender<usize>,
+    /// What this start's claims are marked with ([`claim_mark`](Self::claim_mark)).
+    mark:      std::sync::OnceLock<u64>,
 }
 
 impl SoftStateGate {
@@ -77,6 +79,13 @@ impl SoftStateGate {
     /// A task holds, or asks for, something in this node's name that its end gives back: a shutdown waits for that
     /// ([`claims_given_back`](Self::claims_given_back)). Call [`given_back`](Self::given_back) once, after the giving back.
     pub fn claimed(&self) { self.claims.send_modify(|n| *n += 1); }
+
+    /// The mark that this start of the node puts into the names of its claims, drawn at the first: what was claimed under the same node
+    /// id by another process is not this one's to give back.
+    pub fn claim_mark(&self, draw: impl FnOnce() -> u64) -> u64 { *self.mark.get_or_init(draw) }
+
+    /// [`claim_mark`](Self::claim_mark), if anything was ever claimed.
+    pub fn claims_marked(&self) -> Option<u64> { self.mark.get().copied() }
 
     /// The end of one [`claimed`](Self::claimed).
     pub fn given_back(&self) { self.claims.send_modify(|n| *n = n.saturating_sub(1)); }

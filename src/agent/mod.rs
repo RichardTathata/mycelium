@@ -577,7 +577,7 @@ pub use rbac::{role_key, RoleClaim, SignedRoleClaim, ROLE_PREFIX};
 pub use audit::{
     audit_key, audit_stream_prefix, verify_chain, verify_chain_keys, verify_linked, verify_stream_from_genesis,
     AuditAction, AuditOutcome, AuditRecord, AuditSegments, AuditSigners, AuditSink, AuditTally, AuditVerifyError, SignedAuditRecord,
-    AUDIT_PREFIX, KEY_LINK_TARGET, JOURNAL_CUT_TARGET,
+    AUDIT_PREFIX, KEY_LINK_TARGET, JOURNAL_CUT_TARGET, KV_SET_ASIDE_TARGET,
 };
 #[cfg(feature = "compliance")]
 pub use audit_start::{AuditSealed, ExplainedBranch, BRANCH_TARGET};

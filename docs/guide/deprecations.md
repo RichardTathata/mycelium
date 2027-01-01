@@ -241,6 +241,7 @@ the notice.
 | 297 | **every caller that treats a call without an answer**; whoever acts on a signal to a group or to all; Rust code that builds a `Signal`, or matches `BulkError` in full | 3.0.0 | treat `CalleeRestarted`, `504 callee_restarted` and `CalleeRestartedError` as a timeout: the call may have run | the literals and the match only ([§297](#297-a-call-that-leaves-by-relays-names-the-process-it-is-for-and-a-call-can-end-as-calleerestarted-300)) |
 | 298 | **a backup job, a sidecar, a log shipper or a person that reads a node's files as another user**; a node that is not always run as the same user | 3.0.0 | run the reader as the node's user ([§298](#298-what-a-node-keeps-on-disk-is-its-own-users-alone-to-read-300)) | **No** — the reader is refused by the file system |
 | 299 | code that calls `ExecutionAuthority::assess_call`, or matches `CancelRefusal`; whoever matches the cause of a refused `call:` mandate | 3.0.0 (#1225) | return what the store holds, a deletion included; treat `barred` as `revoked`; cancel again on `NotStanding` ([§299](#299-a-cancel-stands-against-what-a-member-writes-300-1225)) | **Yes** for `assess_call`; **no** for the two names |
+| 303 | **a node started on the data directory of a 2.x node**; a `DataAtRestCipher` that counts its calls; Rust code that calls `persistence::replay` or names `KvSnapshot`; a tool that reads `wal.bin` or `snapshot.bin` | 3.0.0 | start on an empty directory ([§303](#303-the-kvs-log-and-snapshot-carry-checksums-and-2x-files-are-refused-300)) | **Yes** for the two Rust names; **no** for the files |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -12458,9 +12459,9 @@ cannot read as one of those, a 2.x key among them, never.
 
 **A 2.x data directory is not kept.** 3.0 reads no 2.x data: move `{base_path}/{node}` and
 `{base_path}/identity` of every node away (`[persistence]`; `{node}` is the node's id), and put your
-application's own data back through your application. **Today nothing refuses an old one.** A node started on it opens it, serves
-the old entries and gossips them to the new fleet. What the old fleet's nodes signed is another matter: no 2.x certificate or key revocation
-counts under the new CA, and the node's audit chain does not verify any more, the old records or the new ones after them.
+application's own data back through your application. **A node started on an old one does not start**: it
+names the file, and leaves it as it was ([§303](#303-the-kvs-log-and-snapshot-carry-checksums-and-2x-files-are-refused-300)). Nor does anything count that the old
+fleet's nodes signed: no 2.x certificate or key revocation under the new CA, and no audit record.
 
 **There is no way back on the same directory.** 2.46 and earlier, started once on a directory that 3.0 has used, cut the node's journals to nothing and run on
 ([why, and how to go back](../operations/deployment.md#rolling-upgrades)). Back up before the first start of 3.0.
@@ -13796,3 +13797,26 @@ count as absent, and the call ran. Only who has seen the mandate knows the key: 
 
 - ***Check:*** `curl -s http://GATEWAY:HTTP_PORT/stats | jq .call_checkpoints_reasserted`: a number that keeps rising means a member writes over this gateway's records.
 - **Code:** `src/agent/call_issuer.rs` (`write_cancel`, `look_at`, `forward_again`), `src/agent/gateway_authority.rs` (`assess_call`).
+
+## 303. The KV's log and snapshot carry checksums, and 2.x files are refused (3.0.0)
+
+`wal.bin` was a length and a record, `snapshot.bin` one blob. A changed value was read as it stood. Both are in frames now, each with a marker and two
+checksums, and the first says in what form the entries are.
+
+| Before | Now |
+|---|---|
+| a byte that was changed in a value was read | refused, by its place |
+| — | a 2.x file, or a later release's, is refused by name. Neither file is read, moved or emptied, under `on_unreadable = "quarantine"` too |
+| a hole that a power loss left in the log refused the start, or cut all behind it without a word | among writes that no sync had made durable it is cut, and told; before a sync it is damage and refuses |
+| a torn tail and a quarantine were in the log alone | in the audit too: `journal/cut/kv/wal`, `kv/set-aside` |
+| `DataAtRestCipher` was called once for a snapshot | once for each frame of it, about a mebibyte of entries |
+| `persistence::replay(…) -> io::Result<u64>` | `-> io::Result<Replayed>`, with `max_ts` |
+| `persistence::KvSnapshot` | gone |
+
+**What you do.** A 3.0 fleet starts with empty data directories ([§268](#268-a-fleet-has-an-id-and-30-takes-only-a-ca-and-keys-made-for-it-300)). Carry over what must survive through the application:
+export it on 2.x, write it on 3.0. Keep the old directories until you have.
+
+**Will the compiler tell me?** For `replay`'s result and `KvSnapshot`, yes. For the files, the start does.
+
+- ***Check:*** a 3.0 node on a 2.x directory ends with `… is of a release before 3.0 …`, and the files are as they were.
+- **Code:** `mycelium-core/src/frames.rs`, `mycelium-core/src/persistence.rs` (`refuse_another_release`, `replay`).

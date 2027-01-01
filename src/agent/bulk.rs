@@ -497,9 +497,7 @@ where
     loop {
         tokio::select! { biased;
             _ = &mut cancel_rx => break,
-            result = shutdown_rx.changed() => {
-                if result.is_err() || *shutdown_rx.borrow() { break; }
-            }
+            _ = super::capability_ops::await_shutdown(&mut shutdown_rx) => break,
             msg = rx.recv() => {
                 let Some(sig) = msg else { break };
                 handle_bulk_signal(&ctx, &kind, &handler, sig).await;
