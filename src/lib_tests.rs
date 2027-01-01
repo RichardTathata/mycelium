@@ -22128,38 +22128,86 @@ async fn a_start_that_cannot_tell_whether_it_may_vote_is_refused() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
-/// **A start that sets files aside goes on from the highest stamp it did read**, so that what the node writes next is newer than what it wrote before, its
-/// clock set back or not. Seen failing first: it went on from the wall clock.
+/// **A start that sets files aside keeps what it could read, of both files**, and goes on from the highest stamp among it, so that what the node writes next is
+/// newer than what it wrote before, its clock set back or not. Seen failing first: with a damaged snapshot the log was not opened, however whole it was, and
+/// with a damaged log the clock went on from the wall's.
 #[tokio::test]
-async fn a_start_over_a_damaged_log_keeps_the_highest_stamp_it_read() {
+async fn a_start_over_damaged_files_keeps_what_it_read_of_both_and_the_highest_stamp() {
     use crate::config::{OnUnreadable, PersistenceConfig, SyncMode};
     use std::io::Write as _;
-    let port = alloc_port();
-    let id = NodeId::new("127.0.0.1", port).unwrap();
-    let base = std::env::temp_dir().join(format!("mycelium-stamp-{port}"));
-    let _ = std::fs::remove_dir_all(&base);
-    let mut cfg = GossipConfig::auto();
-    cfg.bind_port = port;
-    cfg.persistence = Some(PersistenceConfig::new(base.clone()));
-    cfg.persistence.as_mut().unwrap().sync_mode = SyncMode::Flush;
-    let a = GossipAgent::new(id.clone(), cfg.clone());
-    a.start().await.unwrap();
-    // A minute ahead, as a clock that is set back a minute afterwards would leave it.
-    a.task_ctx.hlc.observe(a.task_ctx.hlc.current() + crate::hlc::pack(60_000, 0));
-    let _ = a.kv().set("stamp/x", b"v".to_vec());
-    let written = a.kv_state.store.pin().get("stamp/x").map(|e| e.timestamp).expect("written");
-    a.shutdown().await;
-    let mut wal = std::fs::OpenOptions::new().append(true).create(true).open(base.join(id.to_string()).join("kv").join("wal.bin")).unwrap();
-    wal.write_all(&mycelium_core::frames::LOG.frame(&[0xFF; 8]).unwrap()).unwrap();
-    drop(wal);
-    cfg.persistence.as_mut().unwrap().on_unreadable = OnUnreadable::Quarantine;
-    let b = GossipAgent::new(id, cfg);
-    b.start().await.expect("the damaged log is set aside");
-    let (now, aside) = (b.task_ctx.hlc.current(), b.votes_withheld().is_some());
-    b.shutdown().await;
-    let _ = std::fs::remove_dir_all(&base);
-    assert!(aside, "precondition: files were set aside");
-    assert!(now >= written, "BACK: the clock stands at {now}, before what the node wrote, {written}");
+    for damaged in ["snapshot.bin", "wal.bin"] {
+        let port = alloc_port();
+        let id = NodeId::new("127.0.0.1", port).unwrap();
+        let base = std::env::temp_dir().join(format!("mycelium-stamp-{port}"));
+        let _ = std::fs::remove_dir_all(&base);
+        let mut cfg = GossipConfig::auto();
+        cfg.bind_port = port;
+        cfg.persistence = Some(PersistenceConfig::new(base.clone()));
+        cfg.persistence.as_mut().unwrap().sync_mode = SyncMode::Flush;
+        let a = GossipAgent::new(id.clone(), cfg.clone());
+        a.start().await.unwrap();
+        // A minute ahead, as a clock that is set back a minute afterwards would leave it. In the log alone: taken before the stop writes its snapshot.
+        let written = a.task_ctx.hlc.current() + crate::hlc::pack(60_000, 0);
+        let entry = crate::framing::SyncEntry { key: "stamp/x".into(), value: Bytes::from_static(b"v"), timestamp: written, is_tombstone: false };
+        a.task_ctx.wal.get().unwrap().append_sync(entry).await.unwrap();
+        let kv = base.join(id.to_string()).join("kv");
+        let log = std::fs::read(kv.join("wal.bin")).unwrap();
+        a.shutdown().await;
+        std::fs::write(kv.join("wal.bin"), &log).unwrap();
+        if damaged == "wal.bin" {
+            let mut wal = std::fs::OpenOptions::new().append(true).open(kv.join("wal.bin")).unwrap();
+            wal.write_all(&mycelium_core::frames::LOG.frame(&[0xFF; 8]).unwrap()).unwrap();
+        } else {
+            std::fs::write(kv.join("snapshot.bin"), crate::test_util::damaged_snapshot()).unwrap();
+        }
+        cfg.persistence.as_mut().unwrap().on_unreadable = OnUnreadable::Quarantine;
+        let b = GossipAgent::new(id, cfg);
+        b.start().await.expect("the damaged files are set aside");
+        let (now, why, kept) = (b.task_ctx.hlc.current(), b.votes_withheld().map(str::to_owned), b.kv().get("stamp/x"));
+        b.shutdown().await;
+        let _ = std::fs::remove_dir_all(&base);
+        assert!(why.as_deref().is_some_and(|w| w.contains(damaged)), "precondition, {damaged}: {why:?}");
+        assert_eq!(kept.as_deref(), Some(&b"v"[..]), "LOST: an entry of a log that reads, {damaged} damaged");
+        assert!(now >= written, "BACK: the clock stands at {now}, before what the node wrote, {written}; {damaged} damaged");
+    }
+}
+
+/// **A startup snapshot that fails under `quarantine` leaves a node that votes no more**, whether its log is whole or torn: what it voted now could be lost with
+/// the next start. A folder stands where the snapshot would be written.
+#[cfg(feature = "consensus")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_without_its_snapshot_takes_part_in_no_vote() {
+    use crate::config::{OnUnreadable, PersistenceConfig, SyncMode};
+    for torn in [false, true] {
+        let port = alloc_port();
+        let id = NodeId::new("127.0.0.1", port).unwrap();
+        let base = std::env::temp_dir().join(format!("mycelium-no-snapshot-{port}"));
+        let kv = base.join(id.to_string()).join("kv");
+        let _ = std::fs::remove_dir_all(&base);
+        let mut cfg = GossipConfig::auto();
+        cfg.bind_port = port;
+        cfg.persistence = Some(PersistenceConfig::new(base.clone()));
+        cfg.persistence.as_mut().unwrap().sync_mode = SyncMode::Flush;
+        let a = GossipAgent::new(id.clone(), cfg.clone());
+        a.start().await.unwrap();
+        a.shutdown().await;
+        if torn {
+            let whole = mycelium_core::frames::LOG.frame(&[1; 64]).unwrap();
+            std::fs::write(kv.join("wal.bin"), [std::fs::read(kv.join("wal.bin")).unwrap(), whole[..whole.len() / 2].to_vec()].concat()).unwrap();
+        }
+        let _ = std::fs::remove_file(kv.join("snapshot.tmp"));
+        std::fs::create_dir(kv.join("snapshot.tmp")).unwrap();
+        cfg.persistence.as_mut().unwrap().on_unreadable = OnUnreadable::Quarantine;
+        let b = GossipAgent::new(id, cfg);
+        b.start().await.expect("it starts without the repair");
+        let (said, marked) = (b.votes_withheld().map(str::to_owned), crate::persistence::votes_withheld(&kv).unwrap());
+        let quick = ConsensusConfig { max_ballots: 1, phase1_timeout: Duration::from_millis(300), ..ConsensusConfig::default() };
+        let r = b.consensus().cluster_propose("own/slot", Bytes::from_static(b"x"), quick).await;
+        b.shutdown().await;
+        let _ = std::fs::remove_dir_all(&base);
+        assert!(said.is_some() && marked.is_some(), "VOTES: torn {torn}: {said:?}, in the directory {marked:?}");
+        assert!(matches!(r, ConsensusResult::Timeout { ballots_tried: 0, .. }), "VOTES: torn {torn}: {r:?}");
+    }
 }
 
 /// **Files that cannot be moved aside refuse the start, and nothing is written over them.** The folder takes no change (`0500`), but the mark and the lock

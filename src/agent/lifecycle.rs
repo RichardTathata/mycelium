@@ -956,7 +956,7 @@ impl GossipAgent {
                         self.withhold_votes(e.to_string());
                         let moved = crate::persistence::quarantine_unreadable(&dir).map_err(|e| GossipError::InvalidField {
                             field: "persistence",
-                            reason: format!("the files that cannot be read could not be set aside: {e}; the node does not start, or its next snapshot would be written over them. It is marked as one that takes part in no vote any more"),
+                            reason: format!("the files that cannot be read could not be set aside: {e}; the node does not start, or its next snapshot would be written over them. Those that were moved before are back in their place, unless this says otherwise. It is marked as one that takes part in no vote any more"),
                         })?;
                         warn!("persistence: {e}; quarantined {moved:?} — starting from what was readable; the fleet re-fills the rest by anti-entropy");
                         #[cfg(feature = "compliance")]

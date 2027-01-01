@@ -268,8 +268,9 @@ longer leaves the node marked self-opaque.
   - an event it had consumed may be delivered to it again, and a person may be asked a second time for the same approval;
   - a write it had confirmed as on its disk may be there no more;
   - a declarer that kept no award of its own can give work twice;
-  - its clock goes on from the highest time it could still read. Start it with a right clock, or what it writes next can be older than what it wrote before,
-    and lose.
+  - its clock goes on from the highest time it could still read in either file, `max_clock_drift_ms` ahead of the wall clock at most. Start it with a right
+    clock, or what it writes next can be older than what it wrote before, and lose;
+  - its own count of a fleet-wide limit (`HistoryScope::FleetTally`) is in the KV: until its peers have given that back it can admit more than the limit.
 
   Not lost, since each stands in a file of its own that is not moved: which members were removed and who may provide a capability, as listed keys signed it;
   the uses and answers of grants; revocations; and the log of a tuple space or a blackboard. Those two go on serving: who serves is not decided by a vote.
@@ -294,7 +295,7 @@ the path; the node does not start in a degraded mode for any of them.
 | `the files that cannot be read could not be set aside …` | the directory takes no change, under `quarantine` | fix the directory (permissions, a read-only mount). Nothing was written over; the node votes no more all the same |
 | `cannot read …/votes-withheld`, `cannot write …/votes-withheld` | the file that says whether this node may vote cannot be read, or not be written before files are set aside | fix the directory (space, permissions). Do not delete the file: the node would vote as one that never voted |
 | `… is owned by another handle or process (lock file …/wal.bin.lock); one agent per persistence directory` (2.23.0) | a second agent on the same `{base_path}/{node_id}`, or the previous process still running | stop the other owner; **do not delete the lock file** — the lock is the OS's and is released when its holder exits |
-| `the startup snapshot that repairs the WAL failed …` | the snapshot that truncates a torn WAL tail could not be written | fix the directory (space, permissions); `on_unreadable = "quarantine"` starts without the repair: appends before the next good snapshot may not survive a restart, and so the node takes part in no vote any more |
+| `the startup snapshot that repairs the WAL failed …` | the snapshot that truncates a torn WAL tail could not be written | fix the directory (space, permissions); `on_unreadable = "quarantine"` starts without the repair: appends before the next good snapshot may not survive a restart, and so the node takes part in no vote any more. If the log ends torn, a later start under `refuse` can be refused again |
 | `… is corrupt: …`, `… holds a corrupt record at byte …` | damage, or the wrong at-rest key | try the right key first; then the paragraph above, one node at a time |
 | `… is of a release before 3.0 …`, `… is of a later release …` | the directory of another release | start on an empty data directory, or go back to that release |
 
@@ -459,6 +460,7 @@ node, and what an older copy of each does on its own:
 | State | Where | An older copy alone… |
 |---|---|---|
 | KV WAL + snapshot | persistence dir `kv/` | application keys are re-learned from peers; **this node's own consensus acceptor records are re-learned into the files, not into the running acceptor** (`sys/consensus-accepted/{node}/{slot}` — the memory is loaded once at start by `prewarm_accepted`; a peer's copy arriving later waits for the next restart, and the node's first own answer overwrites it by LWW). For a member of an electorate group an older copy lets it promise below what it promised and forget what it accepted — two decided values. Restore the **latest** copy, or retire the member: [cert-rotation.md § A member that goes down](cert-rotation.md#a-member-that-goes-down-restore-it-with-its-state-or-retire-it--never-reissue-it-empty) |
+| The mark `votes-withheld` | persistence dir `kv/` | a copy from before the files were set aside has no mark, so the node **votes again**, as one that remembers less than it said: do not restore one over such a node. A copy with the mark carries it along: a new member needs an **empty** directory, not a copy of this one |
 | Node identity | `auto_cert_dir` | a *different* node to the mesh if the key changed; if an operator removed the old identity, its removal record still stands |
 | Revocation epochs, mandate floors | the `DurableEpochs` journal (when attached) | **resurrects revoked authority** — never restore this older than the identity |
 | Evidence journal | the `with_evidence_journal` path | records the consumer already has re-send under the same ids (safe); records after the copy are **gone**, and the exporter's cursor must be reset with it |
