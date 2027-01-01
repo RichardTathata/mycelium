@@ -1304,3 +1304,32 @@ async fn an_open_syncs_what_it_takes_over_before_the_first_append() {
     }
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// **A journal is its owner's alone to read**: one that is made, one left readable by an earlier release, what a compaction puts in its place, and
+/// one started anew. Seen failing first: 0644, each.
+#[cfg(all(unix, feature = "compliance"))]
+#[tokio::test]
+async fn a_journal_is_its_owners_alone_to_read() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let d = dir("modes");
+    let path = d.join("a.journal");
+    let mode = || std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+    let mut modes = Vec::new();
+    let j = Journal::open(&path, "test/journal").unwrap();
+    for r in ["one", "two"] {
+        j.append(r.into()).await.unwrap();
+    }
+    modes.push(mode());
+    j.rewrite(Box::new(|r: &[u8]| r != b"one")).await.unwrap();
+    modes.push(mode());
+    drop(j);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let j = Journal::open(&path, "test/journal").unwrap();
+    modes.push(mode());
+    let which = Arc::clone(j.which());
+    drop(j);
+    drop(Journal::open_anew(&path, "test/journal", &[b"kept".to_vec()], Hooks::default(), &true.into(), &which).unwrap());
+    modes.push(mode());
+    let _ = std::fs::remove_dir_all(&d);
+    assert_eq!(modes, [0o600; 4]);
+}

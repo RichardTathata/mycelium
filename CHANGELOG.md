@@ -263,6 +263,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   failed write, and so is every later one until a restart; the audit head journal goes on by itself once its own file is back. Before, a grant's use
   was recorded in the moved file, and no start knew of it. ***Check:*** nothing that rotates logs may move the files under
   `<base_path>/<node>/` or the evidence journal while the node runs, nor shorten them in place (`copytruncate`), which no node notices.
+- **A node's journals are readable by the node's own user alone** (0600, where the platform has modes), also those an earlier start left readable by
+  everyone: the evidence journal, and those of grants, keys, the audit, mandate epochs, rights, effects and knowledge. ***Check:*** whatever reads the evidence
+  journal from disk, an exporter or a log shipper, has to run as the node's user.
 - **What a start cuts off the end of a journal is in the audit log**: a record with the target `journal/cut/{journal}`, the place and the length,
   once for each cut. A part of the last write that never reached the disk is cut like a torn end; any other damage refuses the start. Two things pass for such a part: acknowledged records at the very end that the disk turned into
   zeros later, and a changed bit in a last group whose record holds 512 zeros of its own.
