@@ -715,8 +715,12 @@ pub(super) async fn gw_identity_revoked(State(ctx): State<Arc<HttpCtx>>, Query(q
     // What `mycelium tls renew` needs, whose host sees no fleet: the members removed, and the fleet this list is of.
     let removed: Vec<String> = ctx.agent_ctx.removed.nodes().iter().map(|n| n.to_string()).collect();
     let fleet = ctx.agent_ctx.tls.get().map(|t| t.fleet().to_string());
-    // And by whose word: an authority's key comes off a list when no node rests on it.
-    let standing: Vec<_> = crate::agent::standing::in_force(&ctx.agent_ctx).iter().map(crate::authority::record_json).collect();
+    // And by whose word: an authority's key comes off a list when nothing rests on it alone.
+    let standing: Vec<_> = crate::agent::standing::counted(&ctx.agent_ctx).iter().map(|(record, in_force)| {
+        let mut said = crate::authority::record_json(record);
+        said["in_force"] = json!(in_force);
+        said
+    }).collect();
     // Whose list it is, and of when: a list of one node, or an old one, says nothing of the rest.
     Json(json!({
         "fleet_id": fleet, "node": q.node, "listed_at_ms": mycelium_core::sim_seam::wall_now_ms(), "revocations": out, "removed_members": removed, "standing": standing,
@@ -741,13 +745,16 @@ fn ca_revocation_json(signed: &crate::SignedCaRevocation) -> serde_json::Value {
 /// `POST /gateway/authority/carry` (scope `identity:write`): carry what an authority signed into the fleet, a member's removal or a
 /// policy over a capability. The body is the file `mycelium authority` wrote. It counts by its own signature, whichever node it is
 /// given to: `422` when no key this node lists signed it, when it is for another fleet, when its text is not what it says, and for
-/// a policy when a later one is in force. **A removal cannot be undone.**
+/// a policy when a later one is in force. **A removal cannot be undone.** The answer is what the record says, with `in_force`,
+/// `false` where a later one of the same key stands, and `stored`, `false` where this node's store did not take it and so no other
+/// node learns of it from here.
 #[cfg(feature = "tls")]
 pub(super) async fn gw_authority_carry(State(ctx): State<Arc<HttpCtx>>, body: String) -> Response {
     let tc = Arc::clone(&ctx.agent_ctx);
     match tokio::task::spawn_blocking(move || crate::agent::standing::carry(&tc, &body)).await {
-        Ok(Ok(record)) => {
-            let said = crate::authority::record_json(&record);
+        Ok(Ok(carried)) => {
+            let mut said = crate::authority::record_json(&carried.record);
+            (said["in_force"], said["stored"]) = (json!(carried.in_force), json!(carried.stored));
             #[cfg(feature = "compliance")]
             super::govern::audit_govern(&ctx.agent_ctx, "authority/carry", said.to_string());
             Json(said).into_response()

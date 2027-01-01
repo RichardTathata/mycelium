@@ -37,6 +37,14 @@ fn seed(ctx: &TaskCtx) -> (NodeId, NodeId) {
 const PATH: &str = "sys/capauthz/compute/queue";
 const LISTED: u8 = 7;
 
+/// Put `value` below the place of `compute/queue`, at its own path where it is a record about that, and read the store as the node's
+/// task does.
+fn put_policy(ctx: &TaskCtx, value: bytes::Bytes) {
+    let own = crate::StandingRecord::decode(&value).ok().map(|r| r.path()).filter(|p| p.starts_with(PATH));
+    put(ctx, &own.unwrap_or_else(|| format!("{PATH}/{}", "0".repeat(64))), value);
+    while super::standing::ingest(ctx) {}
+}
+
 fn fleet() -> mycelium_core::sig::FleetId {
     mycelium_core::sig::FleetId::from_bytes([3; 32]).unwrap()
 }
@@ -59,7 +67,7 @@ fn now() -> u64 {
 /// The policy — only an advertiser holding `gpu-provider` may provide `compute/queue`; neither peer holds it — signed by the
 /// listed authority.
 fn require_role_signed(ctx: &TaskCtx) {
-    put(ctx, PATH, policy(LISTED, &["gpu-provider"], now()));
+    put_policy(ctx, policy(LISTED, &["gpu-provider"], now()));
 }
 
 fn violations(ctx: &TaskCtx) -> u64 {
@@ -113,7 +121,7 @@ fn a_policy_signed_by_a_configured_authority_is_applied_at_every_door() {
     assert!(handle(&ctx).resolve(&CapFilter::new("compute", "queue")).is_empty());
     assert!(violations(&ctx) > before, "a caller-facing refusal is counted");
     assert_eq!(unsigned_count(&ctx), 0);
-    put(&ctx, PATH, policy(LISTED, &[], now() + 1));
+    put_policy(&ctx, policy(LISTED, &[], now() + 1));
     assert_eq!(doors(&ctx), OPEN, "lifted");
 }
 
@@ -137,14 +145,32 @@ fn a_policy_that_no_listed_authority_signed_closes_the_capability() {
         seed(&ctx);
         seed_requirement(&ctx);
         configure_authority(&ctx, true);
-        put(&ctx, PATH, value);
+        put_policy(&ctx, value);
         assert_eq!(doors(&ctx), SHUT, "{what}");
         assert!(handle(&ctx).resolve(&CapFilter::new("compute", "queue")).is_empty(), "{what}");
         assert!(unsigned_count(&ctx) > 0, "{what}: counted");
         // The authority's own opens it again, and stands from then on.
-        put(&ctx, PATH, policy(LISTED, &[], now()));
+        put_policy(&ctx, policy(LISTED, &[], now()));
         assert_eq!(doors(&ctx), OPEN, "{what}: then the authority's");
     }
+}
+
+/// **A policy that waits behind a pile is not taken for none**: its capability is closed until it has been read.
+#[test]
+fn a_policy_not_read_yet_closes_the_capability() {
+    let ctx = super::bare_task_ctx_for_tests();
+    seed(&ctx);
+    seed_requirement(&ctx);
+    configure_authority(&ctx, true);
+    for i in 0..100 {
+        put(&ctx, &format!("sys/capauthz/a/{i}/x"), bytes::Bytes::from_static(b"junk"));
+    }
+    let genuine = policy(LISTED, &[], now());
+    put(&ctx, &crate::StandingRecord::decode(&genuine).unwrap().path(), genuine);
+    assert!(super::standing::ingest(&ctx), "setup: it waits");
+    assert_eq!(doors(&ctx), SHUT, "OPENED: by what nobody has read");
+    while super::standing::ingest(&ctx) {}
+    assert_eq!(doors(&ctx), OPEN, "read, and it lets everybody");
 }
 
 /// **What a member writes over a policy, or in place of it, changes nothing at a node that has read it**: junk, an earlier policy
@@ -156,17 +182,20 @@ fn the_last_verified_policy_stands_whatever_is_written_over_it() {
     seed_requirement(&ctx);
     configure_authority(&ctx, true);
     let earlier = policy(LISTED, &[], 1_000);
-    put(&ctx, PATH, earlier.clone());
+    put_policy(&ctx, earlier.clone());
     assert_eq!(doors(&ctx), OPEN);
-    put(&ctx, PATH, policy(LISTED, &["gpu-provider"], 2_000));
+    put_policy(&ctx, policy(LISTED, &["gpu-provider"], 2_000));
     assert_eq!(doors(&ctx), SHUT);
-    put(&ctx, PATH, bytes::Bytes::from_static(b"junk"));
+    put_policy(&ctx, bytes::Bytes::from_static(b"junk"));
     assert_eq!(doors(&ctx), SHUT, "OPENED by junk");
-    put(&ctx, PATH, earlier);
+    put_policy(&ctx, earlier);
     assert_eq!(doors(&ctx), SHUT, "OPENED by an earlier policy");
-    let deleted = crate::framing::make_gossip_update_stamped(&peer(9999), 5, Arc::from(PATH), bytes::Bytes::new(), true, crate::hlc::pack(now() + 1_000, 0));
-    crate::store::apply_and_notify(&ctx.kv_state, &deleted);
-    assert_eq!(mycelium_core::ops::kv_get(&ctx, PATH), None, "setup");
+    for (path, _) in crate::store::scan_kv_prefix(&ctx.kv_state, PATH) {
+        let deleted = crate::framing::make_gossip_update_stamped(&peer(9999), 5, path, bytes::Bytes::new(), true, crate::hlc::pack(now() + 1_000, 0));
+        crate::store::apply_and_notify(&ctx.kv_state, &deleted);
+    }
+    while super::standing::ingest(&ctx) {}
+    assert!(crate::store::scan_kv_prefix(&ctx.kv_state, PATH).is_empty(), "setup");
     assert_eq!(doors(&ctx), SHUT, "OPENED by a delete marker");
 }
 
@@ -179,7 +208,7 @@ fn a_node_that_lists_no_authority_ignores_every_policy() {
         seed(&ctx);
         seed_requirement(&ctx);
         configure_authority(&ctx, false);
-        put(&ctx, PATH, value);
+        put_policy(&ctx, value);
         assert_eq!(doors(&ctx), OPEN);
         assert_eq!(handle(&ctx).resolve(&CapFilter::new("compute", "queue")).len(), 1);
         assert!(unsigned_count(&ctx) > 0);
@@ -200,7 +229,7 @@ fn a_policys_signature_is_checked_once() {
         doors(&ctx);
     }
     assert_eq!(checked(), 1);
-    put(&ctx, PATH, forged);
+    put_policy(&ctx, forged);
     for _ in 0..5 {
         doors(&ctx);
     }
@@ -292,7 +321,7 @@ async fn the_planning_gate_is_a_caller_facing_door() {
     let ctx = super::bare_task_ctx_for_tests();
     seed(&ctx);
     configure_authority(&ctx, false);
-    put(&ctx, PATH, bytes::Bytes::from_static(b"junk"));
+    put_policy(&ctx, bytes::Bytes::from_static(b"junk"));
     let before = unsigned_count(&ctx);
     let sm = AgentStateMachine::new(Arc::clone(&ctx), policy());
     sm.transition(ExecutionState::Planning).await.expect("a policy is ignored at the gate");

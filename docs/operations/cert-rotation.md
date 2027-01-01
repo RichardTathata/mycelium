@@ -410,18 +410,20 @@ lists. For a member of an electorate read the section above first.
    node takes the file; a name shows a letter from outside ASCII as its number. `mycelium authority show` checks that anywhere.
 3. Hand it to **any** running member, from any host: `mycelium authority carry remove-7.txt --gateway <url>`
    (`POST /gateway/authority/carry`, scope `identity:write`). It is in force there at once, and the others follow.
-4. `removed_members` in `mycelium identity revocations --format json` lists it, on any gateway, and `standing` says which key signed it.
+4. **Look at every node**: `removed_members` in `mycelium identity revocations --format json --gateway <that node>` lists it, and
+   `standing` says which key signed it. Carry the file to each that lacks it. A node whose store is full takes nothing in from the
+   others, and `carry` says so (`"stored": false`) where the node you hand it to could not pass it on.
 
-Each node that has counted a removal keeps it: in its journal, so over a restart, and against a member that deletes or overwrites the
-record in the shared store, where it writes it back. **Two ways back in remain**, until the shared store refuses such a deletion:
+Each node that has counted a removal keeps it: in its journal, so over a restart, and against a member that deletes the record from the
+shared store. Nobody can put something in its place beforehand, since its key there holds the record's own digest; and where a member
+deletes it in a way that cannot be undone, a node that knows writes a copy beside it. **Two ways back in remain:**
 
 - a node **without `[persistence]`, or whose journal is lost**, knows after a restart only what the store holds;
-- a node that **joins** while the record is gone from the store does not know of it until a member writes it back, at its next start or
-  round, a minute apart.
+- a node that **joins** while no copy is in the store does not know of it until a member writes the next one, at its next start or
+  round, a minute apart. A member that deletes each copy at once can draw that out for as long as it is a member.
 
 A node that **was away** when a member was removed learns of it as it learns everything, from the first member it reaches: until then,
-usually a second or so, it would still speak with the removed one. What it puts back in the store from its own journal stands under
-whatever was said later: it does not bring an old key's record back over the one signed again.
+usually a second or so, it would still speak with the removed one.
 
 So run with `[persistence]`, and hand the file to a new node's gateway if you doubt it.
 
@@ -431,8 +433,22 @@ So run with `[persistence]`, and hand the file to a new node's gateway if you do
 |---|---|
 | A node was rotated, or its certificate renewed | nothing: a node's key signs no removal |
 | The person who held it is gone | nothing: what the key signed stands while nodes list it |
-| You want another key | `keygen` a new one; list both on every node; `mycelium authority sign-again --authority new/ --from authority/ --out again/`, and carry each file. **Before you take the old one off a node's list**, see that each entry under `standing` in `mycelium identity revocations --format json` from that node names the new key: what rests on the old one falls with it. Then take it off every list: nodes that list different keys each put back the record of their own, once a minute |
-| **It was stolen** | take it off every node's list and restart them: **all it signed falls, the thief's removals and yours**. Then `sign-again` with a new key, which reads your list and not the thief's. This is the one way a removal is undone |
+| You want another key | `keygen` a new one; list both on every node; `mycelium authority sign-again --authority new/ --from authority/ --out again/`, and carry each file. Each node keeps what either key signed. **Before you take the old one off a node's list**, see under `standing` in `mycelium identity revocations --format json` from that node that everything the old key signed is there from the new one too: what rests on the old one alone falls with it |
+| **It was stolen** | [the four steps below](#the-authoritys-key-was-stolen): what it signed falls, the thief's removals and yours, and yours are signed again beforehand |
+
+<a id="the-authoritys-key-was-stolen"></a>**The authority's key was stolen.** In this order, so that the members you removed are out for as
+short a time as possible:
+
+1. `mycelium authority keygen` a new key, and `mycelium authority sign-again --authority new/ --from authority/ --out again/`. It reads
+   **your** list, not the thief's, and takes from it only what your key signed. Read the files: they are what will stand.
+2. On every node, put the new key **in the old one's place** on the lists: one edit.
+3. Restart the nodes. All the old key signed falls with it. This is the one way a removal is undone.
+4. Carry every file to **the first node that is up**, at once, and look at every node as above.
+
+**A gap is left**: from a node's restart until it has the new records, it takes a member you had removed for one. The member needs a
+certificate that has not ended, and a key that no revocation names, so where you revoked its keys as well
+([above](#compromise-remediation--replace-the-key-then-say-when-it-was-stolen-soc-2-ws-b)) it stays out. If the thief has done nothing yet that hurts, go by *You want another key* instead: it leaves no
+gap, and the old key counts until you take it off.
 
 **Not covered:** gateway bearer tokens that the removed member held are a separate revocation ([rbac.md](rbac.md)). Design record:
 [member-removal.md](../design/member-removal.md).

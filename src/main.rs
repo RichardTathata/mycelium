@@ -545,7 +545,11 @@ fn authority_run(
                 let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
                 let said = rt.block_on(mycelium::identity_cli::Gateway::new(gateway, token)?.carry_standing(text))?;
                 if json { print_json(&document(verb, serde_json::json!({ "record": said }))); }
-                else { println!("{path}: in force at {gateway}, and on its way to every member"); }
+                else if said["in_force"] == false { println!("{path}: known at {gateway}, where a later record of the same key about the same stands"); }
+                else { println!("{path}: in force at {gateway}, and on its way to every member. See there that it arrived: `mycelium identity revocations --format json`, under `standing`"); }
+                if said["stored"] == false {
+                    eprintln!("{path}: **{gateway} could not put it in the shared store** (is it full?), so no other node learns of it from there: carry the file to each node");
+                }
             }
             #[cfg(not(feature = "gateway"))]
             {

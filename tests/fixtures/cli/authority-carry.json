@@ -10,6 +10,8 @@
     "reason": "its disk was sold",
     "issued_at_ms": "<ms>",
     "authority": "${BY}",
-    "can_be_undone": false
+    "can_be_undone": false,
+    "in_force": true,
+    "stored": true
   }
 }

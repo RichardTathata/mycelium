@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::test_util::{alloc_port, authority_line, policy_by, removal_by};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::Relaxed;
 
@@ -52,8 +53,26 @@ fn fleet(a: &GossipAgent) -> mycelium_core::sig::FleetId {
     a.task_ctx.tls.get().unwrap().fleet()
 }
 
-fn path(node: &NodeId) -> String {
-    format!("sys/membership/removed/{node}")
+/// The records about `node`'s removal that the store of `a` holds.
+fn stored(a: &GossipAgent, node: &NodeId) -> Vec<crate::StandingRecord> {
+    let place = format!("sys/membership/removed/{node}/");
+    crate::store::scan_kv_prefix(&a.task_ctx.kv_state, &place).iter().filter_map(|(_, b)| crate::StandingRecord::decode(b).ok()).collect()
+}
+
+/// As a member writes it: `value`, or a delete marker, at `key` with any stamp.
+fn planted(nodes: &[&GossipAgent], key: &str, value: Option<&[u8]>, stamp: u64) {
+    let member = NodeId::new("127.0.0.1", 1).unwrap();
+    for a in nodes {
+        let u = crate::framing::make_gossip_update_stamped(&member, 5, Arc::from(key), Bytes::from(value.unwrap_or_default().to_vec()), value.is_none(), stamp);
+        crate::store::apply_and_notify(&a.task_ctx.kv_state, &u);
+    }
+}
+
+/// A removal dated `at`.
+fn removal_at(by: u8, a: &GossipAgent, node: &NodeId, at: u64) -> crate::StandingRecord {
+    let crate::Statement::Removal(mut r) = removal_by(by, fleet(a), node, vec![]).statement else { unreachable!() };
+    r.issued_at_ms = at;
+    crate::StandingRecord::sign(&crate::test_util::authority(by), fleet(a), crate::Statement::Removal(r)).unwrap()
 }
 
 fn kept(dir: &Path) -> crate::config::PersistenceConfig {
@@ -85,7 +104,7 @@ async fn a_removal_outlives_a_restart_and_its_deletion_from_the_store() {
     assert!(removed > 0, "setup: the store was there to be emptied");
     let (_, a) = started(cfg(&[OPERATOR])).await;
     let (still, keys) = (a.removed_members(), a.task_ctx.removed.is_key_removed(&[7; 32]));
-    let back = within(10, || a.kv().get(&path(&gone)).is_some()).await;
+    let back = within(10, || !stored(&a, &gone).is_empty()).await;
     a.shutdown().await;
     let (_, a) = started(cfg(&[NEXT])).await;
     let dropped = a.removed_members();
@@ -109,12 +128,12 @@ async fn a_deleted_record_is_written_again_and_reaches_a_newcomer() {
     for r in [&removal, &policy] {
         a.carry_standing_record(&r.to_text()).unwrap();
     }
-    let _ = a.kv().delete(path(&gone));
-    let _ = a.kv().set(policy.statement.path(), b"junk".to_vec());
+    let _ = a.kv().delete(removal.path());
+    let _ = a.kv().set(policy.path(), b"junk".to_vec());
     let holds = a.removed_members();
     // What each round of the identity upkeep does, a minute apart.
     standing::republish(&a.task_ctx);
-    let back = within(10, || a.kv().get(&path(&gone)).as_deref() == Some(&removal.encode()[..]) && a.kv().get(&policy.statement.path()).as_deref() == Some(&policy.encode()[..])).await;
+    let back = within(10, || a.kv().get(&removal.path()).as_deref() == Some(&removal.encode()[..]) && a.kv().get(&policy.path()).as_deref() == Some(&policy.encode()[..])).await;
     let (_, b) = started(config(alloc_port(), &dir, vec![ia], &[OPERATOR])).await;
     let learnt = within(20, || b.removed_members() == [gone.clone()]).await;
     a.shutdown().await;
@@ -125,10 +144,8 @@ async fn a_deleted_record_is_written_again_and_reaches_a_newcomer() {
     assert!(learnt, "a newcomer");
 }
 
-/// **A node that was away comes back with an old journal**: it learns of a removal made meanwhile, and what it puts back in the store
-/// does not come over what an authority's next key said in the meantime. Here its own store is lost as well.
-///
-/// Fails with the old record put back under a new stamp: every store then holds the old key's removal, until another node's next round.
+/// **A node that was away comes back with an old journal**: it learns of a removal made meanwhile and of what an authority's next key
+/// said in the meantime, and what it puts back in the store takes nothing away from that. Here its own store is lost as well.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_node_that_was_away_learns_and_puts_nothing_old_over_the_new() {
     let dir = fresh("away");
@@ -137,33 +154,132 @@ async fn a_node_that_was_away_learns_and_puts_nothing_old_over_the_new() {
     let mut cfg = config(alloc_port(), &dir, vec![ia], &[OPERATOR, NEXT]);
     cfg.persistence = Some(kept(&dir));
     let (ib, b) = started(cfg.clone()).await;
-    a.carry_standing_record(&removal_by(OPERATOR, fleet(&a), &first, vec![]).to_text()).unwrap();
+    let old = removal_by(OPERATOR, fleet(&a), &first, vec![]);
+    a.carry_standing_record(&old.to_text()).unwrap();
     let knew = within(20, || b.removed_members().contains(&first) && b.task_ctx.identity_ledger.standing.all_on_disk_for_test()).await;
     b.shutdown().await;
     drop(b);
     let store = dir.join("data").join(ib.to_string()).join("kv");
     let emptied = ["wal.bin", "snapshot.bin"].into_iter().filter(|f| std::fs::remove_file(store.join(f)).is_ok()).count();
-
-    let crate::Statement::Removal(mut again) = removal_by(NEXT, fleet(&a), &first, vec![]).statement else { unreachable!() };
-    again.issued_at_ms += 1;
-    let again = crate::StandingRecord::sign(&crate::test_util::authority(NEXT), fleet(&a), crate::Statement::Removal(again)).unwrap();
-    a.carry_standing_record(&again.to_text()).unwrap();
-    a.carry_standing_record(&removal_by(NEXT, fleet(&a), &meanwhile, vec![]).to_text()).unwrap();
-    let entry = |n: &GossipAgent| n.task_ctx.kv_state.store.pin().get(path(&first).as_str()).map(|e| (e.timestamp, e.data.clone()));
-    let before = entry(&a);
+    let (again, other) = (removal_at(NEXT, &a, &first, 1_001), removal_by(NEXT, fleet(&a), &meanwhile, vec![]));
+    for r in [&again, &other] {
+        a.carry_standing_record(&r.to_text()).unwrap();
+    }
 
     let (_, b) = started(cfg).await;
     let at_once = b.removed_members();
-    let learnt = within(20, || b.removed_members().contains(&meanwhile) && entry(&b) == before).await;
-    let after = entry(&a);
+    let holds = |n: &GossipAgent| [&old, &again, &other].iter().all(|r| n.kv().get(&r.path()).as_deref() == Some(&r.encode()[..]));
+    let learnt = within(20, || b.removed_members().contains(&meanwhile) && holds(&b)).await;
+    let untouched = holds(&a);
     a.shutdown().await;
     b.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
     assert!(knew && emptied > 0, "setup");
-    assert_eq!(before.as_ref().and_then(|(_, d)| d.as_deref()), Some(&again.encode()[..]), "setup: the new key's stands");
     assert!(at_once.contains(&first), "what its journal says");
-    assert!(after == before, "BACK: the old key's record, over the new one, at a node that never left");
+    assert!(untouched, "GONE: a record of a node that never left");
     assert!(learnt, "of the removal made while it was away, and of the new key's");
+}
+
+/// **Nobody can keep a removal from the others by writing first, nor by deleting it with a stamp that nothing gets past.** Before it is
+/// made its key is not known; afterwards a copy goes beside it, and a node that joins then learns of it from that. One copy is left.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_removal_reaches_the_others_whatever_was_written_at_its_place() {
+    let dir = fresh("occupied");
+    let gone: NodeId = "10.0.0.9:7000".parse().unwrap();
+    let (ia, a) = started(config(alloc_port(), &dir, vec![], &[OPERATOR])).await;
+    let (_, b) = started(config(alloc_port(), &dir, vec![ia.clone()], &[OPERATOR])).await;
+    let met = within(20, || a.peers().len() == 1 && b.peers().len() == 1).await;
+    for key in [format!("sys/membership/removed/{gone}"), format!("sys/membership/removed/{gone}/")] {
+        planted(&[&a, &b], &key, None, u64::MAX);
+    }
+    let removal = removal_by(OPERATOR, fleet(&a), &gone, vec![]);
+    let said = a.carry_standing_record(&removal.to_text()).unwrap();
+    let learnt = within(10, || b.removed_members().contains(&gone)).await;
+    // Now its key is known.
+    planted(&[&a, &b], &removal.path(), None, u64::MAX);
+    let emptied = stored(&a, &gone).is_empty();
+    let (first, second) = (standing::republish(&a.task_ctx), standing::republish(&a.task_ctx));
+    let (_, c) = started(config(alloc_port(), &dir, vec![ia], &[OPERATOR])).await;
+    let newcomer = within(20, || c.removed_members().contains(&gone)).await;
+    // A copy that another node wrote in the same round.
+    let _ = a.kv().set(format!("{}/ffffffffffffffff", removal.path()), removal.encode());
+    let two = stored(&a, &gone).len();
+    standing::republish(&a.task_ctx);
+    let left = stored(&a, &gone);
+    for n in [&a, &b, &c] {
+        n.shutdown().await;
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(met && emptied && two == 2, "setup: {met} {emptied} {two}");
+    assert!(said.in_force && said.stored && learnt, "KEPT FROM THE OTHERS: {said:?}");
+    assert_eq!((first, second), (1, 0), "a copy beside it, once");
+    assert!(newcomer, "KEPT FROM A NEWCOMER");
+    assert_eq!(left, [removal], "one copy is left");
+}
+
+/// **What one key signed does not hang on another's.** The old key's holder dates a removal far ahead: refused from the store as at the
+/// door, by name. He dates one later than the new key's: each is kept for itself, and when the old key goes off the list the new one's
+/// still stands over a restart.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn each_keys_removal_is_kept_for_itself() {
+    let dir = fresh("each");
+    let (gone, ahead): (NodeId, NodeId) = ("10.0.0.9:7000".parse().unwrap(), "10.0.0.8:7000".parse().unwrap());
+    let port = alloc_port();
+    let cfg = |list: &[u8]| {
+        let mut cfg = config(port, &dir, vec![], list);
+        cfg.persistence = Some(kept(&dir));
+        cfg
+    };
+    let now = mycelium_core::sim_seam::wall_now_ms();
+    let (_, a) = started(cfg(&[OPERATOR, NEXT])).await;
+    let (early, later, new) = (removal_at(OPERATOR, &a, &ahead, now + 86_400_000), removal_at(OPERATOR, &a, &gone, now), removal_at(NEXT, &a, &gone, 2_000));
+    for r in [&early, &later] {
+        let _ = a.kv().set(r.path(), r.encode());
+    }
+    let counted = within(10, || a.removed_members() == [gone.clone()]).await;
+    let said = a.carry_standing_record(&new.to_text()).unwrap();
+    let older = a.carry_standing_record(&removal_at(NEXT, &a, &gone, 1_999).to_text()).unwrap();
+    let ledger = Arc::clone(&a.task_ctx.identity_ledger);
+    let on_disk = within(10, || ledger.standing.all_on_disk_for_test()).await;
+    let only = a.removed_members();
+    a.shutdown().await;
+    let (_, a) = started(cfg(&[NEXT])).await;
+    let after = a.removed_members();
+    a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(counted && on_disk, "setup: {counted} {on_disk}");
+    assert_eq!(only, std::slice::from_ref(&gone), "TAKEN: one dated ahead, from the store");
+    assert!(said.in_force, "its own key's latest");
+    assert!(!older.in_force, "an earlier one of the same key, and it says so");
+    assert_eq!(after, [gone], "BACK: the new key's removal went with the old key");
+}
+
+/// **Nodes that list different keys do not write over each other**, and a store that is full says so instead of keeping it quiet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_lists_do_not_fight_and_a_full_store_says_so() {
+    let dir = fresh("two-lists");
+    let gone: NodeId = "10.0.0.9:7000".parse().unwrap();
+    let (ia, a) = started(config(alloc_port(), &dir, vec![], &[OPERATOR])).await;
+    let (_, b) = started(config(alloc_port(), &dir, vec![ia], &[NEXT])).await;
+    let met = within(20, || a.peers().len() == 1 && b.peers().len() == 1).await;
+    a.carry_standing_record(&removal_by(OPERATOR, fleet(&a), &gone, vec![]).to_text()).unwrap();
+    b.carry_standing_record(&removal_by(NEXT, fleet(&a), &gone, vec![]).to_text()).unwrap();
+    let both = within(20, || stored(&a, &gone).len() == 2 && stored(&b, &gone).len() == 2).await;
+    let rounds: Vec<usize> = (0..3).flat_map(|_| [standing::republish(&a.task_ctx), standing::republish(&b.task_ctx)]).collect();
+    let mut cfg = config(alloc_port(), &dir, vec![], &[OPERATOR]);
+    cfg.max_store_entries = 300;
+    let (_, full) = started(cfg).await;
+    for i in 0..600 {
+        planted(&[&full], &format!("junk/{i}"), Some(b"x"), crate::hlc::pack(mycelium_core::sim_seam::wall_now_ms(), 0));
+    }
+    let said = full.carry_standing_record(&removal_by(OPERATOR, fleet(&full), &gone, vec![]).to_text()).unwrap();
+    for n in [&a, &b, &full] {
+        n.shutdown().await;
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(met && both, "setup: {met} {both}");
+    assert_eq!(rounds, [0; 6], "OVER AND OVER: written back though each has its own");
+    assert!(said.in_force && !said.stored, "QUIET: {said:?}");
 }
 
 /// **A removal takes every key of the member that this node knows, wherever it knows it from**: one it was seen to use, one behind a
@@ -196,13 +312,13 @@ async fn junk_hides_no_removal_and_is_checked_once() {
         if let crate::Statement::Removal(r) = &mut forged.statement {
             r.node = NodeId::new("10.1.0.1", 1_000 + i as u16).unwrap();
         }
-        let _ = a.kv().set(forged.statement.path(), forged.encode());
+        let _ = a.kv().set(forged.path(), forged.encode());
         if i == 200 {
-            let _ = a.kv().set(path(&gone), genuine.encode());
+            let _ = a.kv().set(genuine.path(), genuine.encode());
         }
     }
     for i in 0..40u16 {
-        let _ = a.kv().set(path(&NodeId::new("10.2.0.1", 1_000 + i).unwrap()), genuine.encode());
+        let _ = a.kv().set(format!("sys/membership/removed/10.2.0.1:{}/{i}", 1_000 + i), genuine.encode());
     }
     let counted = within(30, || a.removed_members() == [gone.clone()]).await;
     let checked = || a.task_ctx.identity_ledger.standing.checked.load(Relaxed);
@@ -241,29 +357,25 @@ async fn what_is_refused_at_the_door_is_named() {
         let why = a.carry_standing_record(&text).expect_err(what).to_string();
         assert!(why.contains(says), "{what}: {why}");
     }
-    assert!(a.removed_members().is_empty() && a.kv().get(&path(&gone)).is_none());
+    assert!(a.removed_members().is_empty() && stored(&a, &gone).is_empty());
     a.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// **An authority's key is replaced without a gap**: nodes list both, the next one signs again, and the old one goes. A removal both
-/// signed stands under either.
+/// **An authority's key is replaced without a gap**: nodes list both, the next one signs again, and the old one goes. Each thing said is
+/// then there under either key, and a policy's later one is in force.
 #[tokio::test]
 async fn a_second_authority_may_say_the_same_again() {
     let dir = fresh("again");
     let (_, a) = started(config(alloc_port(), &dir, vec![], &[OPERATOR, NEXT])).await;
     let (gone, cap): (NodeId, _) = ("10.0.0.9:7000".parse().unwrap(), ("grid", "forecast"));
-    a.carry_standing_record(&removal_by(OPERATOR, fleet(&a), &gone, vec![]).to_text()).unwrap();
-    a.carry_standing_record(&policy_by(OPERATOR, fleet(&a), cap, &["a"], 1_000).to_text()).unwrap();
-    let crate::Statement::Removal(mut again) = removal_by(NEXT, fleet(&a), &gone, vec![]).statement else { unreachable!() };
-    again.issued_at_ms += 1;
-    let again = crate::StandingRecord::sign(&crate::test_util::authority(NEXT), fleet(&a), crate::Statement::Removal(again)).unwrap();
-    a.carry_standing_record(&again.to_text()).expect("said again");
-    a.carry_standing_record(&policy_by(NEXT, fleet(&a), cap, &["a"], 1_001).to_text()).unwrap();
-    let held = a.kv().get(&path(&gone)).map(|b| crate::StandingRecord::decode(&b).unwrap().signer().unwrap().to_string());
+    for r in [removal_by(OPERATOR, fleet(&a), &gone, vec![]), policy_by(OPERATOR, fleet(&a), cap, &["a"], 1_000), removal_at(NEXT, &a, &gone, 1_001), policy_by(NEXT, fleet(&a), cap, &["a"], 1_001)] {
+        a.carry_standing_record(&r.to_text()).expect("said, and said again");
+    }
+    let by = stored(&a, &gone).iter().map(|r| format!("pair:{}", r.signer().unwrap())).collect::<HashSet<_>>();
     a.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
-    assert_eq!(held.map(|k| format!("pair:{k}")), Some(authority_line(NEXT)), "GAP: the old key's removal is the one kept, and falls with the old key");
+    assert_eq!(by, HashSet::from([authority_line(OPERATOR), authority_line(NEXT)]), "GAP: the removal falls with the old key");
 }
 
 /// A node's own key in the list, an id twice, or a list without `[tls]`: the start is refused, and says what to do.

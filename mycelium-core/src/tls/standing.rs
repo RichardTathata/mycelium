@@ -19,7 +19,7 @@ use std::fmt;
 
 /// The PEM label of a record in a file.
 pub const STANDING_LABEL: &str = "MYCELIUM STANDING RECORD";
-/// Where a policy over a capability is kept: `{prefix}{namespace}/{name}`.
+/// Where policies over a capability are kept: `{prefix}{namespace}/{name}/…` ([`StandingRecord::path`]).
 pub const CAPABILITY_POLICY_PREFIX: &str = "sys/capauthz/";
 /// The longest encoded record. A longer value is refused unread.
 pub const MAX_STANDING_RECORD: usize = 16_384;
@@ -73,8 +73,8 @@ impl Statement {
         .unwrap_or_default()
     }
 
-    /// Where it is stored.
-    pub fn path(&self) -> String {
+    /// What it is about, as a place in the shared store: every record about the same lies below it ([`StandingRecord::path`]).
+    pub fn place(&self) -> String {
         match self {
             Statement::Removal(r) => format!("{}{}", crate::signal::kv_ns::MEMBERSHIP_REMOVED, r.node),
             Statement::Policy(p) => format!("{CAPABILITY_POLICY_PREFIX}{}/{}", p.namespace, p.name),
@@ -125,6 +125,8 @@ pub enum StandingRefused {
     OtherFleet(FleetId),
     /// The key that signed it is not on the reader's list.
     NotListed(KeyId),
+    /// It is dated later than the reader's clock allows, in ms since 1970.
+    Ahead(u64),
     Signature(sig::Refusal),
 }
 
@@ -136,6 +138,7 @@ impl StandingRefused {
             Self::MadeBy2x => "made_by_2x",
             Self::OtherFleet(_) => "other_fleet",
             Self::NotListed(_) => "authority_not_listed",
+            Self::Ahead(_) => "dated_ahead",
             Self::Signature(_) => "signature",
         }
     }
@@ -148,6 +151,7 @@ impl fmt::Display for StandingRefused {
             Self::MadeBy2x => write!(f, "it was made by Mycelium 2.x: sign it again with `mycelium authority`"),
             Self::OtherFleet(fleet) => write!(f, "it was made for fleet {fleet}"),
             Self::NotListed(key) => write!(f, "pair:{key} signed it, which this node does not list as an authority for it"),
+            Self::Ahead(made) => write!(f, "it is dated {}, which is still to come: set the clock where the authority signs", super::utc(*made)),
             Self::Signature(why) => write!(f, "{why}"),
         }
     }
@@ -192,6 +196,12 @@ impl StandingRecord {
         }
         record.statement.well_formed().map_err(StandingRefused::Malformed)?;
         Ok(record)
+    }
+
+    /// Where it is stored: below the [place](Statement::place) it is about, under its own digest. So nobody can know the key before
+    /// the record is made and occupy it, and two records, or two authorities, never stand in each other's way.
+    pub fn path(&self) -> String {
+        format!("{}/{}", self.statement.place(), super::sha256(&self.encode()).iter().map(|b| format!("{b:02x}")).collect::<String>())
     }
 
     /// The id of the key it says signed it.

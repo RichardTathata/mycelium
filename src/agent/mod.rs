@@ -880,7 +880,7 @@ pub struct SystemStats {
 
     /// Cumulative count of capability advertisements this node **declined to
     /// resolve** because the advertiser did not hold a role required by the
-    /// `sys/capauthz/{ns}/{name}` policy (WS-D / M6 · D5).
+    /// `sys/capauthz/{ns}/{name}/…` policy (WS-D / M6 · D5).
     ///
     /// **Detection, not prevention** (mirrors the tripwires above): the
     /// advertisement still propagates per LWW; this node simply routes around the
@@ -890,7 +890,7 @@ pub struct SystemStats {
     /// feature with a published policy.
     pub cap_authz_violations: u64,
 
-    /// Cumulative count of `sys/capauthz/{ns}/{name}` records met by a caller-facing read that **no authority on this node's
+    /// Cumulative count of `sys/capauthz/{ns}/{name}/…` records met by a caller-facing read that **no authority on this node's
     /// list signed** (`GossipConfig::capability_authorities`). Where no verified policy is known for the capability, such a
     /// record closes it: nobody qualifies. On a node that lists no authority it is ignored. Counted once for each capability in
     /// a read. The log names each record and why it does not count.
@@ -3244,8 +3244,9 @@ impl GossipAgent {
     /// ([`GossipConfig::membership_authorities`](crate::GossipConfig::membership_authorities),
     /// [`capability_authorities`](crate::GossipConfig::capability_authorities)), when it is for another fleet, and for a policy
     /// when a later one is in force. It needs no other authority, since it proves itself. **A removal cannot be undone.**
+    /// What came of it is in [`Carried`](crate::Carried): look at `stored`, and at the other nodes' [`removed_members`](Self::removed_members).
     #[cfg(feature = "tls")]
-    pub fn carry_standing_record(&self, text: &str) -> Result<mycelium_core::tls::standing::StandingRecord, crate::error::GossipError> {
+    pub fn carry_standing_record(&self, text: &str) -> Result<standing::Carried, crate::error::GossipError> {
         standing::carry(&self.task_ctx, text)
     }
 

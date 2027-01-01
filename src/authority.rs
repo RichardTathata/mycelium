@@ -95,8 +95,8 @@ impl Authority {
         if out.exists() {
             return Err(format!("{} exists: give --out another name", out.display()));
         }
-        let path = statement.path();
-        let last = self.signed()?.iter().filter(|r| r.statement.path() == path).map(|r| r.statement.issued_at_ms()).max();
+        let place = statement.place();
+        let last = self.signed()?.iter().filter(|r| r.statement.place() == place).map(|r| r.statement.issued_at_ms()).max();
         let at = match &mut statement {
             Statement::Removal(r) => &mut r.issued_at_ms,
             Statement::Policy(p) => &mut p.issued_at_ms,
@@ -104,7 +104,7 @@ impl Authority {
         // And after its own date, when it is one of an earlier key signed again.
         *at = now_ms().max(last.map_or(0, |ms| ms + 1)).max(*at + 1);
         let record = StandingRecord::sign(&self.key, self.fleet, statement)?;
-        let mut line = json!({ "path": path, "issued_at_ms": record.statement.issued_at_ms(), "record": encode(&record) }).to_string();
+        let mut line = json!({ "place": place, "issued_at_ms": record.statement.issued_at_ms(), "record": encode(&record) }).to_string();
         line.push('\n');
         let list = self.dir.join(SIGNED);
         std::fs::OpenOptions::new().append(true).open(&list).and_then(|mut f| f.write_all(line.as_bytes()).and_then(|()| f.sync_all()))
@@ -135,9 +135,12 @@ fn listed(dir: &Path) -> Result<Vec<StandingRecord>, String> {
 /// says, so that it stands over it.
 pub fn sign_again(new: &Authority, old: &Path, out: &Path) -> Result<Vec<(PathBuf, StandingRecord)>, String> {
     let mut last: BTreeMap<String, Statement> = BTreeMap::new();
+    // Its own records alone: whoever can write to the list must not have the new key sign theirs.
+    let about: Value = serde_json::from_str(&read(&old.join(ABOUT))?).map_err(|e| format!("{}: {e}", old.join(ABOUT).display()))?;
+    let by = mycelium_core::tls::standing::parse_authority(about["authority"].as_str().unwrap_or_default()).map_err(|e| format!("{}: {e}", old.join(ABOUT).display()))?;
     for r in listed(old)? {
-        r.check(new.fleet, std::slice::from_ref(&r.signer().map_err(|e| e.to_string())?)).map_err(|e| format!("{}: {e}", old.display()))?;
-        last.insert(r.statement.path(), r.statement);
+        r.check(new.fleet, &[by]).map_err(|e| format!("{}: {}: {e}", old.display(), r.statement.place()))?;
+        last.insert(r.statement.place(), r.statement);
     }
     std::fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
     last.into_iter().enumerate().map(|(n, (_, statement))| {
@@ -198,7 +201,7 @@ mod tests {
         let Statement::Policy(mut p) = policy(roles) else { unreachable!() };
         p.issued_at_ms = ahead;
         let r = StandingRecord::sign(&a.key, a.fleet, Statement::Policy(p)).unwrap();
-        let line = json!({ "path": r.statement.path(), "issued_at_ms": ahead, "record": encode(&r) }).to_string() + "\n";
+        let line = json!({ "place": r.statement.place(), "issued_at_ms": ahead, "record": encode(&r) }).to_string() + "\n";
         std::fs::OpenOptions::new().append(true).open(a.dir.join(SIGNED)).unwrap().write_all(line.as_bytes()).unwrap();
         ahead
     }
@@ -247,6 +250,14 @@ mod tests {
         assert_eq!(says, ["capability grid/forecast: only members with one of these roles may provide it: b", "10.0.0.8:7000 is removed from the fleet", "10.0.0.9:7000 is removed from the fleet"]);
         assert!(made.iter().all(|(file, r)| file.exists() && r.check(new.fleet, &key_of(&new)).is_ok()));
         assert!(made[0].1.statement.issued_at_ms() > ahead, "UNDER the old key's, which was dated ahead");
+        // A record of somebody else's on the list.
+        let thief = Authority::make(&base.join("thief"), &base.join("ca/ca-cert.pem")).unwrap();
+        thief.sign(removal("10.0.0.7:7000"), &base.join("thief.txt")).unwrap();
+        let list = base.join("old").join(SIGNED);
+        let (whole, theirs) = (std::fs::read(&list).unwrap(), std::fs::read(base.join("thief").join(SIGNED)).unwrap());
+        std::fs::write(&list, [&whole[..], &theirs[..]].concat()).unwrap();
+        assert!(sign_again(&new, &base.join("old"), &base.join("out3")).unwrap_err().contains("does not list"), "SIGNED: another key's removal");
+        std::fs::write(&list, whole).unwrap();
         let elsewhere = Authority::make(&base.join("elsewhere"), &base.join("other/ca-cert.pem")).unwrap();
         assert!(sign_again(&elsewhere, &base.join("old"), &base.join("out2")).unwrap_err().contains("made for fleet"));
         let _ = std::fs::remove_dir_all(&base);

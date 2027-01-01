@@ -643,18 +643,6 @@ pub fn kv_set_over(ctx: &CoreCtx, key: Arc<str>, value: Bytes) -> bool {
     kv_set_at(ctx, key, value, stamp).0
 }
 
-/// **Put back** a value that was said at `said_ms`: just past what this node's store holds for the key, and otherwise at that time.
-/// So it stands over a deletion this node has seen, and under whatever was written later elsewhere and has not come here yet.
-#[cfg(feature = "tls")]
-pub fn kv_put_back(ctx: &CoreCtx, key: Arc<str>, value: Bytes, said_ms: u64) -> bool {
-    if reject_oversized_write(&key, value.len()) {
-        return false;
-    }
-    let held = ctx.kv_state.store.pin().get(&key).map_or(0, |e| e.timestamp);
-    let said = crate::hlc::pack(said_ms.min(crate::sim_seam::wall_now_ms()), 0);
-    kv_set_at(ctx, key, value, said.max(held.saturating_add(1))).0
-}
-
 fn kv_set_at(ctx: &CoreCtx, key: Arc<str>, value: Bytes, stamp: u64) -> (bool, Option<crate::receipt::LocalApplication>) {
     let update = make_gossip_update_stamped(&ctx.node_id, ctx.default_ttl, key, value, false, stamp);
     // Apply first, then persist: the store is never behind the WAL, so a writer-side

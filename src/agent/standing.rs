@@ -2,17 +2,21 @@
 //! ([`mycelium_core::tls::standing`]).
 //!
 //! **One counts when a key on this node's list signed it** (`GossipConfig::membership_authorities`, `capability_authorities`).
-//! What is counted is kept in memory and in the identity journal, so nothing a member writes in the shared store takes it back:
-//! a record deleted there, or an older one put in its place, is written again by the next member that notices. Two ways round
-//! remain: a node that joins while the record is gone from the store does not learn of it, and neither does one that lost its
-//! journal.
+//! For each key the latest about one thing is kept, in memory and in the identity journal: so nothing a member writes in the
+//! shared store takes it back, and what one key signed does not fall with another key. A member is removed while any listed key
+//! says so; of policies the latest stands.
+//!
+//! **In the store each record lies under its own digest** ([`StandingRecord::path`]), so its key cannot be occupied before it is made.
+//! A member can delete it there afterwards, with a stamp nothing gets past. Whoever has counted it then writes a copy beside it,
+//! under an ending drawn at random. Two ways round remain: a node that joins while no copy is in the store does not learn of it
+//! until the next one is written, and neither does one that lost its journal.
 //!
 //! **A policy that cannot be verified closes its capability**, where no verified one is known: nobody qualifies. A member can so
 //! block a capability, which is counted and logged, and can never open one. A node that lists no authority for policies ignores
 //! them all, or any member could close every capability of a fleet that never used them.
 //!
 //! The list is read at the start and this node's fleet never changes, so what was found of a value stands for as long as the value
-//! is the same. Each is checked once.
+//! is the same, unless it was dated ahead. Each is checked once.
 
 use super::TaskCtx;
 use crate::node_id::NodeId;
@@ -22,7 +26,7 @@ use mycelium_core::error::GossipError;
 use mycelium_core::sig::KeyId;
 use mycelium_core::tls::sha256;
 use mycelium_core::tls::standing::{parse_authority, StandingRecord, StandingRefused, Statement, CAPABILITY_POLICY_PREFIX};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
@@ -30,6 +34,8 @@ type Writers = Arc<papaya::HashMap<NodeId, mycelium_core::writer::WriterEntry>>;
 
 /// Values checked for the first time in one pass over the store. When more wait, another pass follows.
 const FRESH_PER_PASS: usize = 64;
+/// How often the store is read without a change in it, for the values that were dated ahead.
+const AGAIN_MS: u64 = 60_000;
 
 #[derive(Clone)]
 struct Held {
@@ -49,10 +55,14 @@ struct Lists {
 #[derive(Default)]
 pub(crate) struct Standing {
     lists: OnceLock<Lists>,
-    /// What stands for each path of the store: the latest removal of a node, and the latest policy for a capability.
-    held: papaya::HashMap<String, Held>,
-    /// The values that do not count, by path, with their hash.
-    refused: papaya::HashMap<String, [u8; 32]>,
+    /// What counts: for each place and each key that signed about it, the latest.
+    held: papaya::HashMap<(String, KeyId), Held>,
+    /// Every record that was checked and found good, by digest, with its path: also those that a later one of the same key replaced.
+    good: papaya::HashMap<[u8; 32], String>,
+    /// Values in the store that do not count, by path: the value's digest, and until when that holds (ms since 1970).
+    refused: papaya::HashMap<String, ([u8; 32], u64)>,
+    /// Places of capabilities for which the store holds something that does not count, or is not looked at yet.
+    unproven: arc_swap::ArcSwap<HashSet<String>>,
     /// What the journal held at the start, not checked yet.
     journaled: papaya::HashSet<Vec<u8>>,
     writers: OnceLock<Writers>,
@@ -99,16 +109,8 @@ fn lists(ctx: &TaskCtx) -> &Lists {
     ledger(ctx).lists.get_or_init(|| Lists { membership: read(&ctx.config.membership_authorities), capability: read(&ctx.config.capability_authorities) })
 }
 
-/// Read `bytes`, which lies at `path` where a path is given, and check who signed it.
-fn check(ctx: &TaskCtx, path: Option<&str>, bytes: &[u8]) -> Result<StandingRecord, StandingRefused> {
-    let record = StandingRecord::decode(bytes)?;
-    if path.is_some_and(|p| p != record.statement.path()) {
-        return Err(StandingRefused::Malformed("it lies at another place than its own"));
-    }
-    check_signed(ctx, &record).map(|()| record)
-}
-
-fn check_signed(ctx: &TaskCtx, record: &StandingRecord) -> Result<(), StandingRefused> {
+/// Check who signed `record`, and when.
+fn check(ctx: &TaskCtx, record: &StandingRecord) -> Result<(), StandingRefused> {
     let fleet = ctx.tls.get().map(|t| t.fleet());
     #[cfg(test)]
     let fleet = fleet.or(ledger(ctx).fleet_for_test.get().copied());
@@ -122,27 +124,40 @@ fn check_signed(ctx: &TaskCtx, record: &StandingRecord) -> Result<(), StandingRe
     record.check(fleet, authorities)
 }
 
-/// Of two for one path, the one made later stands; of two made at once, the same one everywhere. For a removal too, though it says
-/// nothing new: said again by an authority's next key, it must not fall with the old one.
-fn stands_over(new: &Held, held: &Held) -> bool {
-    let rank = |h: &Held| (h.record.statement.issued_at_ms(), sha256(&h.bytes));
-    rank(new) > rank(held)
+/// As [`check`], for a record that comes in now: one dated ahead would stand over every later one.
+fn check_new(ctx: &TaskCtx, record: &StandingRecord) -> Result<(), StandingRefused> {
+    check(ctx, record)?;
+    let made = record.statement.issued_at_ms();
+    if made > mycelium_core::sim_seam::wall_now_ms().saturating_add(skew_ms(ctx)) { Err(StandingRefused::Ahead(made)) } else { Ok(()) }
 }
 
-/// Count `record`, which has been checked. `durable` when it came from the journal. Whether it stands now, or did before.
+/// Of two, the one made later stands; of two made at once, the same one everywhere.
+fn rank(h: &Held) -> (u64, [u8; 32]) {
+    (h.record.statement.issued_at_ms(), sha256(&h.bytes))
+}
+
+/// What counts about `place`, one for each listed key that signed about it.
+fn about(ctx: &TaskCtx, authorities: &[KeyId], place: &str) -> Vec<Held> {
+    let held = ledger(ctx).held.pin();
+    authorities.iter().filter_map(|k| held.get(&(place.to_string(), *k)).cloned()).collect()
+}
+
+/// Count `record`, which has been checked. `durable` when it came from the journal. Whether it is now the latest of its key.
 fn count(ctx: &TaskCtx, record: StandingRecord, durable: bool) -> bool {
+    let Ok(signer) = record.signer() else { return false };
     let bytes = Bytes::from(record.encode());
+    ledger(ctx).good.pin().insert(sha256(&bytes), record.path());
     let new = Held { record, bytes, durable: Arc::new(AtomicBool::new(durable)) };
     let (mut added, mut stands) = (false, false);
-    ledger(ctx).held.pin().compute(new.record.statement.path(), |held| {
-        added = held.is_none_or(|(_, held)| stands_over(&new, held));
+    ledger(ctx).held.pin().compute((new.record.statement.place(), signer), |held| {
+        added = held.is_none_or(|(_, held)| rank(&new) > rank(held));
         stands = added || held.is_some_and(|(_, held)| held.bytes == new.bytes);
         if added { papaya::Operation::Insert(new.clone()) } else { papaya::Operation::Abort(()) }
     });
     if added {
         match &new.record.statement {
             Statement::Removal(r) => remove_member(ctx, &r.node, &r.keys, &r.reason),
-            Statement::Policy(p) => tracing::info!(capability = %format!("{}/{}", p.namespace, p.name), roles = ?p.required_roles, "a policy over who may provide a capability is in force"),
+            Statement::Policy(p) => tracing::info!(capability = %format!("{}/{}", p.namespace, p.name), roles = ?p.required_roles, "a policy over who may provide a capability counts"),
         }
         if !durable {
             ctx.identity_ledger.journal_standing(new.bytes.to_vec(), Arc::clone(&new.durable));
@@ -181,50 +196,66 @@ pub(super) fn remove_member(ctx: &TaskCtx, node: &NodeId, named: &[[u8; 32]], re
     tracing::warn!(%node, %reason, "membership: member removed");
 }
 
-/// Check the value at `path` unless it has been, and count it.
-fn judge(ctx: &TaskCtx, path: &str, bytes: &Bytes) {
-    let s = ledger(ctx);
-    if s.held.pin().get(path).is_some_and(|h| h.bytes == *bytes) {
-        return;
-    }
-    let digest = sha256(bytes);
-    if s.refused.pin().get(path) == Some(&digest) {
-        return;
-    }
-    match check(ctx, Some(path), bytes) {
+/// Whether `path` is where the good record of `digest` may lie: its own path, or a copy beside it.
+fn lies_well(ctx: &TaskCtx, path: &str, digest: &[u8; 32]) -> bool {
+    ledger(ctx).good.pin().get(digest).is_some_and(|own| path.strip_prefix(own.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('/')))
+}
+
+/// Check the value at `path` and count it, or note that it does not count.
+fn judge(ctx: &TaskCtx, path: &str, bytes: &Bytes, digest: [u8; 32]) {
+    let read = || -> Result<StandingRecord, StandingRefused> {
+        let record = StandingRecord::decode(bytes)?;
+        if !path.strip_prefix(record.path().as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('/')) {
+            return Err(StandingRefused::Malformed("it lies at another place than its own"));
+        }
+        check_new(ctx, &record).map(|()| record)
+    };
+    match read() {
         Ok(record) => {
-            if count(ctx, record, false) {
-                s.refused.pin().remove(path);
-            } else {
-                // An earlier one than the one in force: known, and not looked at again.
-                s.refused.pin().insert(path.to_string(), digest);
-            }
+            count(ctx, record, false);
+            ledger(ctx).refused.pin().remove(path);
         }
         Err(why) => {
             tracing::warn!(%path, reason = why.code(), "a record in the shared store that says what only an authority may say does not count: {why}");
-            s.refused.pin().insert(path.to_string(), digest);
+            let until = if let StandingRefused::Ahead(made) = why { made.saturating_sub(skew_ms(ctx)) } else { u64::MAX };
+            ledger(ctx).refused.pin().insert(path.to_string(), (digest, until));
         }
     }
 }
 
-/// Go through the store once, for the kinds this node lists an authority for. Whether more waits.
-fn ingest(ctx: &TaskCtx) -> bool {
-    let (s, lists) = (ledger(ctx), lists(ctx));
+/// The capability's place that `path` lies at or below, if it is one.
+fn capability_place(path: &str) -> Option<String> {
+    let mut parts = path.strip_prefix(CAPABILITY_POLICY_PREFIX)?.splitn(3, '/');
+    Some(format!("{CAPABILITY_POLICY_PREFIX}{}/{}", parts.next()?, parts.next()?))
+}
+
+/// Go through the store once. Whether more waits. Only [`start`] and its one task run it.
+pub(super) fn ingest(ctx: &TaskCtx) -> bool {
+    let (s, lists, now) = (ledger(ctx), lists(ctx), mycelium_core::sim_seam::wall_now_ms());
     // The larger the pile, the more of it in one pass: each reads all of it.
     let most = super::ca_ended::slice(s.refused.len()).max(FRESH_PER_PASS);
-    let (mut fresh, mut waiting, mut seen) = (0usize, false, HashSet::new());
+    let (mut fresh, mut waiting, mut seen, mut unproven) = (0usize, false, HashSet::new(), HashSet::new());
     for (prefix, authorities) in [(MEMBERSHIP_REMOVED, &lists.membership), (CAPABILITY_POLICY_PREFIX, &lists.capability)] {
-        if authorities.is_empty() {
-            continue;
-        }
-        for (path, bytes) in crate::store::scan_kv_prefix(&ctx.kv_state, prefix) {
-            let known = s.held.pin().get(&*path).is_some_and(|h| h.bytes == bytes) || s.refused.pin().get(&*path) == Some(&sha256(&bytes));
-            if !known && fresh == most {
-                waiting = true;
-                continue;
+        let values = if authorities.is_empty() && prefix == MEMBERSHIP_REMOVED { Vec::new() } else { crate::store::scan_kv_prefix(&ctx.kv_state, prefix) };
+        for (path, bytes) in values {
+            let digest = sha256(&bytes);
+            if !authorities.is_empty() {
+                if lies_well(ctx, &path, &digest) {
+                    continue;
+                }
+                let refused = s.refused.pin().get(&*path).is_some_and(|(d, until)| *d == digest && now < *until);
+                if !refused && fresh == most {
+                    waiting = true;
+                } else if !refused {
+                    fresh += 1;
+                    judge(ctx, &path, &bytes, digest);
+                    if lies_well(ctx, &path, &digest) {
+                        continue;
+                    }
+                }
             }
-            fresh += usize::from(!known);
-            judge(ctx, &path, &bytes);
+            // Refused, not looked at yet, or this node lists nobody who could vouch for it.
+            unproven.extend(capability_place(&path));
             seen.insert(path);
         }
     }
@@ -235,26 +266,66 @@ fn ingest(ctx: &TaskCtx) -> bool {
             refused.remove(&path);
         }
     }
+    s.unproven.store(Arc::new(unproven));
     waiting
 }
 
-/// Write back each counted record that the store holds no more, or holds another value for; how many. Run at the start and at
-/// the periodic check. And try the journal again for one it has not taken.
+/// Write `h` to the store at its own path, or beside it where a stamp stands there that none of today gets past. Whether the store
+/// has it then.
+fn write(ctx: &TaskCtx, h: &Held) -> bool {
+    let mut path = h.record.path();
+    let stuck = ctx.kv_state.store.pin().get(path.as_str()).is_some_and(|e| {
+        mycelium_core::hlc::physical_ms(e.timestamp) > mycelium_core::sim_seam::wall_now_ms().saturating_add(skew_ms(ctx))
+    });
+    if stuck {
+        let Ok(ending) = mycelium_core::sim_seam::os_random_u64() else { return false };
+        path = format!("{path}/{ending:016x}");
+    }
+    let _ = mycelium_core::ops::kv_set_over(ctx, path.as_str().into(), h.bytes.clone());
+    mycelium_core::ops::kv_get(ctx, &path).as_ref() == Some(&h.bytes)
+}
+
+/// Write back each record that counts and of which the store holds no copy; how many. Clear the copies that are too many, and the
+/// records that a later one of the same key replaced. Run at the start and at the periodic check. And try the journal again for one
+/// it has not taken.
 pub(crate) fn republish(ctx: &TaskCtx) -> usize {
-    let held: Vec<(String, Held)> = ledger(ctx).held.pin().iter().map(|(p, h)| (p.clone(), h.clone())).collect();
-    let mut n = 0;
-    for (path, h) in held {
-        if mycelium_core::ops::kv_get(ctx, &path).as_ref() != Some(&h.bytes) {
-            // Not with a new stamp: a later record that has not come here yet, by an authority's next key, must stand over this one.
-            let _ = mycelium_core::ops::kv_put_back(ctx, path.into(), h.bytes.clone(), h.record.statement.issued_at_ms());
-            n += 1;
-        }
-        if !h.durable.load(Ordering::Acquire) {
-            ctx.identity_ledger.journal_standing(h.bytes.to_vec(), h.durable);
+    let held: Vec<Held> = ledger(ctx).held.pin().values().cloned().collect();
+    if held.is_empty() {
+        return 0;
+    }
+    let mut copies: HashMap<[u8; 32], Vec<Arc<str>>> = HashMap::new();
+    for prefix in [MEMBERSHIP_REMOVED, CAPABILITY_POLICY_PREFIX] {
+        // In key order, so that every node leaves the same copy.
+        for (path, bytes) in crate::store::scan_kv_prefix(&ctx.kv_state, prefix) {
+            let digest = sha256(&bytes);
+            if lies_well(ctx, &path, &digest) {
+                copies.entry(digest).or_default().push(path);
+            }
         }
     }
+    let (mut n, mut lost) = (0, 0);
+    for h in &held {
+        match copies.remove(&sha256(&h.bytes)) {
+            None if write(ctx, h) => n += 1,
+            None => lost += 1,
+            Some(paths) => {
+                for path in paths.into_iter().skip(1) {
+                    let _ = mycelium_core::ops::kv_delete(ctx, path);
+                }
+            }
+        }
+        if !h.durable.load(Ordering::Acquire) {
+            ctx.identity_ledger.journal_standing(h.bytes.to_vec(), Arc::clone(&h.durable));
+        }
+    }
+    for path in copies.into_values().flatten() {
+        let _ = mycelium_core::ops::kv_delete(ctx, path);
+    }
     if n > 0 {
-        tracing::warn!(records = n, "wrote back records of an authority that were missing from the store or overwritten there");
+        tracing::warn!(records = n, "wrote back records of an authority that were missing from the store");
+    }
+    if lost > 0 {
+        tracing::error!(records = lost, "this node's store does not take records of an authority that count here: no other node learns of them from it");
     }
     n
 }
@@ -266,11 +337,8 @@ pub(crate) fn start(ctx: &Arc<TaskCtx>, writers: &Writers, shutdown: tokio::sync
     let _ = s.writers.set(Arc::clone(writers));
     let journaled: Vec<Vec<u8>> = s.journaled.pin().iter().cloned().collect();
     s.journaled.pin().clear();
-    if lists(ctx).membership.is_empty() && lists(ctx).capability.is_empty() {
-        return;
-    }
     for bytes in journaled {
-        match check(ctx, None, &bytes) {
+        match StandingRecord::decode(&bytes).and_then(|r| check(ctx, &r).map(|()| r)) {
             Ok(record) => drop(count(ctx, record, true)),
             Err(why) => tracing::warn!(reason = why.code(), "a record in this node's journal no longer counts: {why}"),
         }
@@ -288,6 +356,7 @@ pub(crate) fn start(ctx: &Arc<TaskCtx>, writers: &Writers, shutdown: tokio::sync
                 _ = shutdown.wait_for(|v| *v) => return,
                 changed = removals.changed() => if changed.is_err() { return },
                 changed = policies.changed() => if changed.is_err() { return },
+                _ = mycelium_core::sim_seam::sleep_ms("standing/again", AGAIN_MS) => {}
             }
             loop {
                 let began = mycelium_core::sim_seam::mono_now_ns();
@@ -309,33 +378,51 @@ pub(crate) fn start(ctx: &Arc<TaskCtx>, writers: &Writers, shutdown: tokio::sync
     });
 }
 
-/// **Carry a record made with `mycelium authority` into the fleet**: the file's text, checked here first. In force on this node when
-/// it returns. Anybody may carry one, since it proves itself.
-pub(crate) fn carry(ctx: &TaskCtx, text: &str) -> Result<StandingRecord, GossipError> {
-    let err = |reason: String| GossipError::InvalidField { field: "record", reason };
-    let record = StandingRecord::from_text(text).map_err(|why| err(why.to_string()))?;
-    check_signed(ctx, &record).map_err(|why| err(why.to_string()))?;
-    let (path, made) = (record.statement.path(), record.statement.issued_at_ms());
-    if made > mycelium_core::sim_seam::wall_now_ms().saturating_add(skew_ms(ctx)) {
-        return Err(err(format!("it is dated {}, which is still to come: set the clock where the authority signs", mycelium_core::tls::utc(made))));
-    }
-    if !count(ctx, record.clone(), false) && matches!(record.statement, Statement::Policy(_)) {
-        let later = ledger(ctx).held.pin().get(&path).map_or(0, |h| h.record.statement.issued_at_ms());
-        return Err(err(format!("a policy made later, {}, is in force for this capability", mycelium_core::tls::utc(later))));
-    }
-    // Said now, whenever it was made: over a deletion elsewhere that has not come here yet.
-    let stands = ledger(ctx).held.pin().get(&path).map(|h| h.bytes.clone());
-    if let Some(bytes) = stands.filter(|b| mycelium_core::ops::kv_get(ctx, &path).as_ref() != Some(b)) {
-        let _ = mycelium_core::ops::kv_set_over(ctx, path.into(), bytes);
-    }
-    republish(ctx);
-    Ok(record)
+/// What came of [carrying](crate::GossipAgent::carry_standing_record) a record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Carried {
+    pub record: StandingRecord,
+    /// Whether it is the one that stands: `false` where this node has a later one of the same key about the same.
+    pub in_force: bool,
+    /// Whether this node's shared store took it. If not, no other node learns of it from here, and it is handed to each.
+    pub stored: bool,
 }
 
-/// What authorities said that is in force at this node, in the order of the records' places.
+/// **Carry a record made with `mycelium authority` into the fleet**: the file's text, checked here first. In force on this node when
+/// it returns. Anybody may carry one, since it proves itself.
+pub(crate) fn carry(ctx: &TaskCtx, text: &str) -> Result<Carried, GossipError> {
+    let err = |reason: String| GossipError::InvalidField { field: "record", reason };
+    let record = StandingRecord::from_text(text).map_err(|why| err(why.to_string()))?;
+    check_new(ctx, &record).map_err(|why| err(why.to_string()))?;
+    let (place, made) = (record.statement.place(), record.statement.issued_at_ms());
+    if let Statement::Policy(_) = record.statement
+        && let Some(later) = about(ctx, &lists(ctx).capability, &place).iter().map(|h| h.record.statement.issued_at_ms()).max().filter(|ms| *ms > made)
+    {
+        return Err(err(format!("a policy made later, {}, is in force for this capability", mycelium_core::tls::utc(later))));
+    }
+    let in_force = count(ctx, record.clone(), false);
+    let bytes = Bytes::from(record.encode());
+    let stored = !in_force
+        || mycelium_core::ops::kv_get(ctx, &record.path()).as_ref() == Some(&bytes)
+        || write(ctx, &Held { record: record.clone(), bytes, durable: Arc::default() });
+    Ok(Carried { record, in_force, stored })
+}
+
+/// What authorities said that counts at this node, in the order of the records' places, and whether each is in force: of policies
+/// for one capability the latest is.
 #[cfg(feature = "gateway")]
-pub(crate) fn in_force(ctx: &TaskCtx) -> Vec<StandingRecord> {
-    ledger(ctx).held.pin().iter().map(|(path, h)| (path.clone(), h.record.clone())).collect::<std::collections::BTreeMap<_, _>>().into_values().collect()
+pub(crate) fn counted(ctx: &TaskCtx) -> Vec<(StandingRecord, bool)> {
+    let held: BTreeMap<String, Held> = ledger(ctx).held.pin().values().map(|h| (h.record.path(), h.clone())).collect();
+    let mut latest: HashMap<String, (u64, [u8; 32])> = HashMap::new();
+    for h in held.values() {
+        let top = latest.entry(h.record.statement.place()).or_insert_with(|| rank(h));
+        *top = (*top).max(rank(h));
+    }
+    held.into_values().map(|h| {
+        let in_force = matches!(h.record.statement, Statement::Removal(_)) || latest[&h.record.statement.place()] == rank(&h);
+        (h.record, in_force)
+    }).collect()
 }
 
 /// What this node does with a capability, as its policies stand.
@@ -355,19 +442,14 @@ pub(crate) enum Policy {
 /// Read the policy for `namespace`/`name`.
 #[cfg(feature = "compliance")]
 pub(crate) fn policy(ctx: &TaskCtx, namespace: &str, name: &str) -> Policy {
-    let path = format!("{CAPABILITY_POLICY_PREFIX}{namespace}/{name}");
-    let stored = mycelium_core::ops::kv_get(ctx, &path);
-    if lists(ctx).capability.is_empty() {
-        return if stored.is_some() { Policy::Ignored } else { Policy::Open };
-    }
-    // One that has just come is judged now, and not when the task comes to it.
-    if let Some(bytes) = &stored {
-        judge(ctx, &path, bytes);
-    }
-    match ledger(ctx).held.pin().get(&path).map(|h| &h.record.statement) {
+    let place = format!("{CAPABILITY_POLICY_PREFIX}{namespace}/{name}");
+    let authorities = &lists(ctx).capability;
+    let latest = about(ctx, authorities, &place).into_iter().max_by_key(rank);
+    match latest.map(|h| h.record.statement) {
         Some(Statement::Policy(p)) if p.required_roles.is_empty() => Policy::Open,
-        Some(Statement::Policy(p)) => Policy::Roles(p.required_roles.clone()),
-        _ if stored.is_some() => Policy::Closed,
-        _ => Policy::Open,
+        Some(Statement::Policy(p)) => Policy::Roles(p.required_roles),
+        _ if !ledger(ctx).unproven.load().contains(&place) => Policy::Open,
+        _ if authorities.is_empty() => Policy::Ignored,
+        _ => Policy::Closed,
     }
 }

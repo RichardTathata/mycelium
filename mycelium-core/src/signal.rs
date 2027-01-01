@@ -1809,7 +1809,7 @@ pub mod kv_ns {
     /// refused instead. Self-owned (`sys/` tripwire), never written for another node.
     pub const CALLER_CONTEXT: &str = "sys/caller-context/";
 
-    /// Members removed. Key: `sys/membership/removed/{node}`, value: the
+    /// Members removed. Key: `sys/membership/removed/{node}/{digest of the record}`, value: the
     /// [`StandingRecord`](crate::tls::standing::StandingRecord) an authority signed. Written by the node it was handed
     /// to, and again by any that has counted it and finds it gone; a reader counts one only under a key on its own list.
     pub const MEMBERSHIP_REMOVED: &str = "sys/membership/removed/";
