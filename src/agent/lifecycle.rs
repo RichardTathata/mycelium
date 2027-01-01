@@ -923,7 +923,13 @@ impl GossipAgent {
                 field: "persistence",
                 reason: format!("{what} {}: {e}; whether this node may vote cannot be told, so it does not start", dir.join(crate::persistence::VOTES_WITHHELD).display()),
             };
-            if let Some(why) = crate::persistence::votes_withheld(&dir).map_err(|e| withheld(e, "cannot read"))? { self.withhold_votes(why); }
+            if let Some(why) = crate::persistence::votes_withheld(&dir).map_err(|e| withheld(e, "cannot read"))? {
+                self.withhold_votes(why);
+                let aside = crate::persistence::files_set_aside(&dir);
+                if !aside.is_empty() {
+                    warn!("persistence: {} holds files that an earlier start set aside: {}. What was in them and is at no peer is not in this node's store", dir.display(), aside.join(", "));
+                }
+            }
 
             // The ownership lock taken above is held from here by the WAL writer.
             match crate::persistence::replay(&dir, cipher.as_ref(), apply_fn).await {

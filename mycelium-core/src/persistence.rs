@@ -1133,11 +1133,14 @@ where
             WalEnd::Torn { offset } => {
                 // A crash's signature: the records before it were applied; the start's snapshot cuts it.
                 let tail = TornTail { at: offset as u64, bytes: (bytes.len() - offset) as u64, entries, gone: LOG.good_behind(&bytes, offset) };
-                warn!(
+                if damaged.is_some() {
+                    // Nothing is cut then: under `quarantine` the log is moved aside whole, and under `refuse` the node does not start.
+                    warn!(at = tail.at, bytes = tail.bytes, read = entries, "persistence: wal.bin ends in writes that a crash left unfinished (a torn tail), beside a snapshot that does not read");
+                } else { warn!(
                     at = tail.at, bytes = tail.bytes, kept = entries, gone = tail.gone,
                     "persistence: wal.bin ends in writes that a crash left unfinished (a torn tail). The entries before them are kept; the unfinished one and `gone` whole ones behind it are cut. If a \
                      crash left this, none of them was on disk when it was answered; a disk that damaged the last writes later looks the same. The peers give back those they hold"
-                );
+                ); }
                 read.torn = Some(tail);
             }
             WalEnd::Corrupt { offset } => {
@@ -1255,6 +1258,14 @@ pub fn quarantine_unreadable(dir: &std::path::Path) -> io::Result<Vec<PathBuf>> 
         if left.is_empty() { e } else { io::Error::new(e.kind(), format!("{e}; {}", left.join("; "))) }
     })?;
     Ok(moved)
+}
+
+/// The files set aside that lie in `dir`, by name, for a warning to name. A directory that cannot be read names none.
+pub fn files_set_aside(dir: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir).into_iter().flatten().flatten()
+        .filter_map(|f| f.file_name().into_string().ok()).filter(|n| n.contains(".unreadable-")).collect();
+    names.sort();
+    names
 }
 
 /// The names a file set aside can have: `<name>.unreadable-1` to one below this.

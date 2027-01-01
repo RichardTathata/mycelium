@@ -264,6 +264,8 @@ longer leaves the node marked self-opaque.
   no peer can give it back. It answers no proposer, and proposes nothing: a lock, an election or an electorate's step asked of it fails at once. It serves
   everything else. `GET /stats` says so in `votes_withheld`, and a file of that name in its KV directory keeps it so. To have a voter in its place,
   retire the node and take in a new one under a new name ([electorates](../guide/04-consensus.md#discovery-is-not-an-electorate)).
+  A crash after the files were moved and before the node has written its first snapshot leaves both aside, and what it had read of them is gone from its store
+  too. Each start of such a node names the files that lie there.
   What else such a node has lost is what no peer had yet:
   - an event it had consumed may be delivered to it again, and a person may be asked a second time for the same approval;
   - a write it had confirmed as on its disk may be there no more;

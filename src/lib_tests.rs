@@ -22066,6 +22066,9 @@ async fn a_node_that_set_its_files_aside_takes_part_in_no_vote() {
         let r = c.consensus().group_propose("council", "work/x", Bytes::from_static(b"v2"), cfg.clone()).await;
         assert!(!matches!(r, ConsensusResult::Committed { .. }), "TWICE: round {round}, a second value was decided with B's vote: {r:?}");
         assert!(b.votes_withheld().is_some_and(|why| why.contains("snapshot.bin")), "round {round}: {:?}", b.votes_withheld());
+        // What the next start names: nothing, once people have cleaned up.
+        let aside = crate::persistence::files_set_aside(&kv);
+        assert_eq!(aside.iter().any(|f| f == "snapshot.bin.unreadable-1"), round == 0, "round {round}: {aside:?}");
         assert!(b.task_ctx.consensus_accepted.pin().get("work/x").is_none(), "round {round}: B answered");
         // B's own proposals, for every scope: no promise and no acceptance of its own.
         let own = |slot: &str| b.task_ctx.consensus_accepted.pin().get(slot).is_some_and(|s| s.promised > 0 || s.accepted.is_some());
