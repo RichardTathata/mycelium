@@ -915,6 +915,13 @@ impl GossipAgent {
 
             let cipher = self.data_at_rest_cipher.get().cloned();
 
+            // A start before this one set files aside: the node has voted since as nobody, and goes on so.
+            let withheld = |e: std::io::Error, what: &str| GossipError::InvalidField {
+                field: "persistence",
+                reason: format!("{what} {}: {e}; whether this node may vote cannot be told, so it does not start", dir.join(crate::persistence::VOTES_WITHHELD).display()),
+            };
+            if let Some(why) = crate::persistence::votes_withheld(&dir).map_err(|e| withheld(e, "cannot read"))? { self.withhold_votes(why); }
+
             // The ownership lock taken above is held from here by the WAL writer.
             match crate::persistence::replay(&dir, cipher.as_ref(), apply_fn).await {
                 Ok(read) => {
@@ -935,10 +942,13 @@ impl GossipAgent {
                     crate::config::OnUnreadable::Refuse => {
                         return Err(GossipError::InvalidField {
                             field: "persistence",
-                            reason: format!("{e}; set `persistence.on_unreadable = \"quarantine\"` to move the files aside (they are never deleted) and start from what could be read of them, on one node at a time and while a peer that has the KV runs: if none does, keep every node's files and see docs/operations/deployment.md, \"Every node refuses its files\""),
+                            reason: format!("{e}; set `persistence.on_unreadable = \"quarantine\"` to move the files aside (they are never deleted) and start from what could be read of them; the node then takes part in no vote under its name, for good, since what it promised and accepted is in those files (to have a voter again, retire it and take in a new node). Do so on one node at a time and while a peer that has the KV runs: if none does, keep every node's files and see docs/operations/deployment.md, \"Every node refuses its files\""),
                         });
                     }
                     crate::config::OnUnreadable::Quarantine => {
+                        // First the mark, then the move: a crash in between leaves a node that does not vote, never one that forgot and does.
+                        crate::persistence::withhold_votes(&dir, &e.to_string()).map_err(|e| withheld(e, "cannot write"))?;
+                        self.withhold_votes(e.to_string());
                         let moved = crate::persistence::quarantine_unreadable(&dir);
                         warn!("persistence: {e}; quarantined {moved:?} — starting from what was readable; the fleet re-fills the rest by anti-entropy");
                         #[cfg(feature = "compliance")]
@@ -1052,6 +1062,7 @@ impl GossipAgent {
         // `start_commit` installs it, and shuts it down — releasing the directory's ownership — if the snapshot refuses.
         let wal = match (self.config.persistence.as_ref(), wal_dir) {
             (Some(pcfg), Some((dir, ownership))) => {
+                let kv_dir = dir.clone();
                 let kv_state = Arc::clone(&self.kv_state);
                 let node_id  = self.node_id.clone();
                 // Inject the Layer-II opacity check the snapshot loop uses to defer
@@ -1091,10 +1102,17 @@ impl GossipAgent {
                         crate::config::OnUnreadable::Refuse => {
                             return Err(GossipError::InvalidField {
                                 field: "persistence",
-                                reason: format!("the startup snapshot that repairs the WAL failed: {e}; the node would otherwise append behind a tail it cannot remove — fix the directory, or set `persistence.on_unreadable = \"quarantine\"` to start without the repair"),
+                                reason: format!("the startup snapshot that repairs the WAL failed: {e}; the node would otherwise append behind a tail it cannot remove — fix the directory, or set `persistence.on_unreadable = \"quarantine\"` to start without the repair; the node then takes part in no vote under its name, for good"),
                             });
                         }
                         crate::config::OnUnreadable::Quarantine => {
+                            // What this node votes now may not survive a restart, so it votes no more.
+                            let why = format!("the startup snapshot that repairs the log failed: {e}");
+                            crate::persistence::withhold_votes(&kv_dir, &why).map_err(|e| GossipError::InvalidField {
+                                field: "persistence",
+                                reason: format!("{why}, and the mark that it votes no more cannot be written: {e}"),
+                            })?;
+                            self.withhold_votes(why);
                             warn!("persistence: the startup snapshot that repairs the WAL failed: {e}; starting without the repair under `on_unreadable = \"quarantine\"` — appends before the next successful snapshot may not survive a restart");
                         }
                     }
@@ -1747,6 +1765,21 @@ impl GossipAgent {
                 ctx.clone(),
             ));
         }
+    }
+
+    /// From here on this process takes part in no vote ([`votes_withheld`](Self::votes_withheld)), and says so once.
+    fn withhold_votes(&self, why: String) {
+        warn!("consensus: this node takes part in NO VOTE under its name {}, now and after every restart: what it promised and accepted may be lost ({why}). \
+            It serves everything else. To have a voter in its place, retire it from its groups and electorates and take in a new node under a new name", self.node_id);
+        let _ = self.task_ctx.votes_withheld.set(why);
+    }
+
+    /// Why this node takes part in no vote, if it does not: a start set its files aside, or could not repair them
+    /// ([`OnUnreadable::Quarantine`](crate::config::OnUnreadable::Quarantine)), and what it promised and accepted as a voter was in them. It
+    /// answers no proposer and proposes nothing (`Timeout` at once). Nothing in the library ends it. Known once `start()` has returned;
+    /// also `votes_withheld` on `GET /stats`.
+    pub fn votes_withheld(&self) -> Option<&str> {
+        self.task_ctx.votes_withheld.get().map(String::as_str)
     }
 
     /// Bind the gateway's port and resolve its TLS material, so a busy port or an unreadable

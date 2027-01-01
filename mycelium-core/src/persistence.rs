@@ -1212,6 +1212,30 @@ pub enum WalEnd {
     Corrupt { offset: usize },
 }
 
+/// The file in a node's KV directory that says: what this node promised and accepted as a voter may be lost, so it votes no more under its name.
+/// It counts by being there, whatever it holds.
+pub const VOTES_WITHHELD: &str = "votes-withheld";
+
+/// Writes [`VOTES_WITHHELD`], with `why` for a person, and returns once it is on the disk. **Before** anything is moved aside: a crash in between must
+/// leave the mark, not the move. One that is there already stays as it is, and is synced.
+pub fn withhold_votes(dir: &std::path::Path, why: &str) -> io::Result<()> {
+    use std::io::Write;
+    let path = dir.join(VOTES_WITHHELD);
+    let mut file = crate::owner_only::open(std::fs::OpenOptions::new().create(true).append(true), &path)?;
+    if file.metadata()?.len() == 0 { writeln!(file, "{why}")?; }
+    file.sync_all()?;
+    sync_dir_blocking(dir, &mut |_| {})
+}
+
+/// Why this node votes no more, if [`VOTES_WITHHELD`] is in `dir`. An error is no answer: the caller must not take it for "it may vote".
+pub fn votes_withheld(dir: &std::path::Path) -> io::Result<Option<String>> {
+    match std::fs::read(dir.join(VOTES_WITHHELD)) {
+        Ok(why) => Ok(Some(String::from_utf8_lossy(&why).trim().to_string())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 /// Move `snapshot.bin` and `wal.bin` aside as `<name>.unreadable-N` (the first free `N`), never
 /// deleting either: the files stay for a human, and the node that chose `quarantine` starts from what was readable.
 /// Returns the paths moved. Startup-only filesystem setup.

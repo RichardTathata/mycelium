@@ -242,6 +242,7 @@ the notice.
 | 298 | **a backup job, a sidecar, a log shipper or a person that reads a node's files as another user**; a node that is not always run as the same user | 3.0.0 | run the reader as the node's user ([§298](#298-what-a-node-keeps-on-disk-is-its-own-users-alone-to-read-300)) | **No** — the reader is refused by the file system |
 | 299 | code that calls `ExecutionAuthority::assess_call`, or matches `CancelRefusal`; whoever matches the cause of a refused `call:` mandate | 3.0.0 (#1225) | return what the store holds, a deletion included; treat `barred` as `revoked`; cancel again on `NotStanding` ([§299](#299-a-cancel-stands-against-what-a-member-writes-300-1225)) | **Yes** for `assess_call`; **no** for the two names |
 | 303 | **a node started on the data directory of a 2.x node**; a `DataAtRestCipher` that counts its calls; Rust code that calls `persistence::replay` or names `KvSnapshot`; a tool that reads `wal.bin` or `snapshot.bin` | 3.0.0 | start on an empty directory ([§303](#303-the-kvs-log-and-snapshot-carry-checksums-and-2x-files-are-refused-300)) | **Yes** for the two Rust names; **no** for the files |
+| 310 | **a node with `on_unreadable = "quarantine"` that takes part in decisions** | 3.0.0 (#1246) | leave `refuse` on a node that votes; after a quarantine retire the node and take in a new one under a new name ([§310](#310-a-node-that-set-its-files-aside-votes-no-more-300)) | no |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -13820,3 +13821,24 @@ export it on 2.x, write it on 3.0. Keep the old directories until you have.
 
 - ***Check:*** a 3.0 node on a 2.x directory ends with `… is of a release before 3.0 …`, and the files are as they were.
 - **Code:** `mycelium-core/src/frames.rs`, `mycelium-core/src/persistence.rs` (`refuse_another_release`, `replay`).
+
+## 310. A node that set its files aside votes no more (3.0.0)
+
+With `persistence.on_unreadable = "quarantine"` a node moves files that it cannot read aside and starts. What it had promised and accepted as a voter is in
+those files, so a slot could be decided twice, for two values, with its help.
+
+**What changes.** The node starts and serves the KV and everything else, and takes part in no vote under its name, now and after every restart, whatever the
+setting says then. It answers no proposer: one that needs its vote waits until its timeout, as for a node that is away. What the node itself is asked to
+propose (a lock, an election, a slot, an electorate's founding, retirement or completion) fails at once. So does a start that cannot repair its log under `quarantine`.
+
+**What ends it.** Nothing in the library. Retire the node from its groups and electorates and take in a new one under a new name.
+
+**Where it shows.** A warning at each start; `votes_withheld` on `GET /stats`; `GossipAgent::votes_withheld()`. The file `votes-withheld` in the node's KV
+directory keeps it so. If that file cannot be read or written, the node does not start.
+
+**Who is affected.** Nodes with `quarantine` in groups, electorates or cluster decisions. The default, `refuse`, sets nothing aside.
+
+**Will the compiler tell me?** No.
+
+- ***Check:*** `curl -s http://NODE:HTTP_PORT/stats | jq .votes_withheld`.
+- **Code:** `mycelium-core/src/persistence.rs` (`withhold_votes`, `votes_withheld`), `src/agent/lifecycle.rs`, `src/agent/acceptor_guard.rs`.

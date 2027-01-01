@@ -255,10 +255,22 @@ longer leaves the node marked self-opaque.
   keeps what stands before, cuts the rest before it takes a write, and says so in the log and in the audit (`journal/cut/kv/wal`): how many
   entries it kept, and how many whole ones went. If a crash left it, none of those was on disk when it was answered; a disk that damaged the last writes later looks the
   same. The peers give back those they hold.
+  What is cut could hold a vote, and the node votes on: after a cut that no crash explains, take the disk for failing and the node for one that set its files aside.
 - **Anything else is damage**, and the node refuses to start and names the file and the byte. A wrong at-rest key reads the same. A snapshot that meets
   damage in the log stops, and cuts nothing.
 - `on_unreadable = "quarantine"` is the operator's choice to go on without the files: they are moved aside as `*.unreadable-N`, never deleted, and the
   node starts from what it could read. The peers give back what they have. The audit says what was set aside (`kv/set-aside`).
+  **The node then takes part in no vote under its name, now and after every restart**: what it promised and accepted as a voter was in those files, and
+  no peer can give it back. It answers no proposer, and proposes nothing: a lock, an election or an electorate's step asked of it fails at once. It serves
+  everything else. `GET /stats` says so in `votes_withheld`, and a file of that name in its KV directory keeps it so. To have a voter in its place,
+  retire the node and take in a new one under a new name ([electorates](../guide/04-consensus.md#discovery-is-not-an-electorate)).
+  What else such a node has lost is what no peer had yet:
+  - an event it had consumed may be delivered to it again, and a person may be asked a second time for the same approval;
+  - a write it had confirmed as on its disk may be there no more;
+  - a declarer that kept no award of its own can give work twice;
+
+  Not lost, since each stands in a file of its own that is not moved: which members were removed and who may provide a capability, as listed keys signed it;
+  the uses and answers of grants; revocations; and the log of a tuple space or a blackboard. Those two go on serving: who serves is not decided by a vote.
 - **A file of another release is not damage.** A 2.x file, or one of a later release, is refused under `quarantine` too, and nothing is changed
   ([what to do](../guide/deprecations.md#303-the-kvs-log-and-snapshot-carry-checksums-and-2x-files-are-refused-300)).
 
@@ -277,8 +289,9 @@ the path; the node does not start in a degraded mode for any of them.
 | The message says | Cause | Do |
 |---|---|---|
 | `the persistence directory … cannot be created` (2.24.0) | `base_path` not creatable by the node's user — a read-only mount, a missing parent, a file where the directory should be | fix the path or its permissions; before 2.24.0 the node ran **in memory** and lost every write at restart |
+| `cannot read …/votes-withheld`, `cannot write …/votes-withheld` | the file that says whether this node may vote cannot be read, or not be written before files are set aside | fix the directory (space, permissions). Do not delete the file: the node would vote as one that never voted |
 | `… is owned by another handle or process (lock file …/wal.bin.lock); one agent per persistence directory` (2.23.0) | a second agent on the same `{base_path}/{node_id}`, or the previous process still running | stop the other owner; **do not delete the lock file** — the lock is the OS's and is released when its holder exits |
-| `the startup snapshot that repairs the WAL failed …` (2.23.0) | the snapshot that truncates a torn WAL tail could not be written | fix the directory (space, permissions); `on_unreadable = "quarantine"` starts without the repair, and appends before the next good snapshot may not survive a restart |
+| `the startup snapshot that repairs the WAL failed …` | the snapshot that truncates a torn WAL tail could not be written | fix the directory (space, permissions); `on_unreadable = "quarantine"` starts without the repair: appends before the next good snapshot may not survive a restart, and so the node takes part in no vote any more |
 | `… is corrupt: …`, `… holds a corrupt record at byte …` | damage, or the wrong at-rest key | try the right key first; then the paragraph above, one node at a time |
 | `… is of a release before 3.0 …`, `… is of a later release …` | the directory of another release | start on an empty data directory, or go back to that release |
 
@@ -290,6 +303,8 @@ written, or that every node has the wrong at-rest key. `quarantine` on all nodes
 3. On one such node, the one with the newest `snapshot.bin`, set `on_unreadable = "quarantine"` and start it: it has the snapshot and its log up to the damage. If no snapshot reads either, there is no good copy left on
    these disks: restore a backup on that node.
 4. Look at what it holds. Then set it on the others too and start them one at a time, while that node runs. Take the setting back afterwards.
+5. None of these nodes votes again under its name. Where they are the majority of a group or an electorate, nothing is decided there any more: take in new nodes
+   under new names, and found a new electorate with them.
 
 The node-local journals (`DurableEpochs`, the evidence journal, the rights ledger) follow the same two
 rules in their own `open`: one owner per file — a second opener gets `WouldBlock` naming the path, so give

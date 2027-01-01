@@ -754,6 +754,12 @@ attempt it holds; the argument above then needs every other adopter of `k` to re
     peer writing a copy of this node's own record with a higher ballot withholds that one slot at once; liveness, one
     slot, within the trusted-domain model, and the write is a counted `sys/` namespace violation.
 
+  **Files the node set aside itself (#1246).** Under `on_unreadable = "quarantine"` a start moves the snapshot and the log aside, and the promises and
+  acceptances in them. Here the node knows that it forgot, so it does not wait for a copy to tell it: it writes `votes-withheld` into its KV directory
+  before it moves anything, and while that file is there every slot is withheld, for every scope. It also reports no manifest to a successor
+  electorate: an empty one would say that it accepted nothing. Nothing in the library ends it; the member is retired. A proposer hears nothing, since no
+  message says "I do not vote": a refusal names a ballot, and would only send the proposer to a higher one.
+
   **What this cannot see, stated.** The third detection needs the copy to **arrive** — a promise whose gossip reached
   no survivor is forgotten unseen — and to arrive **before** this node answers a higher ballot for the slot: once it
   has promised `b+1` empty-handed, a copy carrying `b` is below memory and reads as a stale record. Between the restart
