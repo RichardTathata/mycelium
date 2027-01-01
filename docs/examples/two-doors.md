@@ -189,8 +189,9 @@ rule is the only check there. A token that the gateway does not know ends with 4
 <!-- snippet: examples/two_doors.rs#call -->
 ```rust title="examples/two_doors.rs"
 let over_mcp = |args: Value| json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "kitchen.order", "arguments": args}});
-let over_a2a = |text: &str| json!({"jsonrpc": "2.0", "id": 1, "method": "tasks/send", "params": {
-    "id": "order", "skillId": "kitchen/order", "message": {"role": "user", "parts": [{"type": "text", "text": text}]}}});
+// Over A2A an order is a task with an id. A task belongs to whoever sent it first, so each order has an id of its own.
+let over_a2a = |task: &str, text: &str| json!({"jsonrpc": "2.0", "id": 1, "method": "tasks/send", "params": {
+    "id": task, "skillId": "kitchen/order", "message": {"role": "user", "parts": [{"type": "text", "text": text}]}}});
 let post = |path: &str, token: Option<&str>, body: Value| {
     let call = client.post(format!("{base}{path}")).json(&body);
     let call = match token {
