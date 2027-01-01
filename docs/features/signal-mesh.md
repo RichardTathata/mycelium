@@ -68,16 +68,35 @@ does not depend on membership).
   when a route can carry the vote (at most `k` members, or a proposer already a forwarding target or pinned); a plain
   group's votes, and an electorate's larger than `k` without a direct route, stay at the group's scope (`ConsensusEngine::phase2_vote_scope`). Only the address changes: a vote with no direct route to its proposer floods and is relayed without
   being admitted, like every `Individual` frame, and `individual_flood_fallbacks` counts it.
+- **A call goes straight to its target, in the forwarding set or not**, at the default. With
+  [`group_aware_forwarding`](../reference/configuration.md#group_aware_forwarding)` = false` it goes to the forwarding set alone, and a first call to a node that
+  has just joined can be lost, which no counter names. For a request or a reply of its own to a node outside the
+  set, a node opens a link, which closes after 2 s without a frame ([`connect_peer`](../operations/tuning.md#rpc-heavy-pairs--the-topology-pressure-warn)
+  keeps one open); 64 at most, beside those that are closing, the one idle longest making room and one used within the last second never. When no link may be
+  opened, or the peer turns this node's dial away, the call goes by relay (`left_to_relays`); so it does when the dial has had no answer
+  for 500 ms, while the dial goes on. For a peer in the set the call waits for the next dial (below),
+  unless this process has never connected to it and nothing answers the dial.
+- **A link is opened only to a node this one has reason to know**: a member; one that was a member in this process and was not
+  removed; and one that is configured (`bootstrap_peers`) or pinned. The target of a call can be named by a client of the gateway, and a
+  link to any address would tell the client what listens where this node can reach. A reply also goes straight to whoever has just
+  called, if the call came on its own connection: under TLS the connection's certificate names it, in plaintext it came from the
+  address it names, which says the host and not the port. A caller behind address translation, in plaintext and not yet a member, has
+  its reply by relay. **So in plaintext a caller chooses the port on its own host that the reply goes to.** Behind a proxy, or with several nodes on one
+  machine, that host is this node's own: use `[tls]` where callers are not trusted.
+- A former member never expires: a call may open a link to it for as long as this process runs. Only the first 4,096 are remembered; a later one is
+  called by relay until it is a member again.
+- **The first call to a peer outside the set that has just restarted can end as `CalleeRestarted`** though nothing ran it, until the name of its new process has
+  spread ([what a caller does then](service-calls.md#a-request-the-node-could-not-send)).
 - **An `Individual` frame skips a direct route whose writer is backing off** ([deprecations §226](../guide/deprecations.md)):
   a frame to a forwarding target or a pinned peer (`connect_peer`) goes to that peer's writer alone, as before, while
-  the writer is connected or still dialling (a first contact does not flood), and also when its last try found the peer's
+  the writer is connected or still dialling (a first contact does not flood, unless nothing answers its dial for 500 ms), and also when its last try found the peer's
   process gone: its port refused or reset the dial, it closed the connection, or it cut one TLS handshake off. When the last dial ended any other way — it timed out, or the
   handshake was refused or cut off a second time running, as by a peer at its connection cap — the peer may be alive and reached by others, so the frame floods to every forwarding target and
   `individual_flood_fallbacks` counts it; the peer's writer is given a `Ping` to redial for, or the frame itself when no relay
   took it. A peer passes for gone as long as this node may take to declare it dead (29 s at the defaults, 50 s without SWIM);
   one that is still a member after that refuses only this node, and its frames flood too. **So a peer that turns away this
   node alone** — its port refuses, or it closes each connection, as one at `max_connections` or `max_connections_per_source`
-  does — **costs this node's calls to it that time before they go by relay** (#1198), and the time starts again when the
+  does — **costs this node's calls to it that time before they go by relay** (#1198; half a minute and more: 29 to 37 s measured with a health tick of 10 s, longer with a longer one), and the time starts again when the
   writer is replaced. Under TLS a peer at its cap cuts the handshake off, and passes for gone for one dial only, two
   to three seconds; one that refuses the port, or closes after the handshake as it refuses this node's certificate, for the whole time.
   A call made just after a handshake was cut off by a node that was stopping waits for the next dial, two to three seconds. A pin is still a route when

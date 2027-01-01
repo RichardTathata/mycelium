@@ -347,7 +347,7 @@ pub mod egress_credentials;
 pub(crate) use bulk::BulkTransport;
 #[allow(unused_imports)]
 pub(crate) use capability_ops::FilterOpacityRegistry;
-#[cfg(feature = "consensus")]
+#[cfg(any(feature = "consensus", all(test, feature = "compliance")))]
 pub(crate) use helpers::emit_signal;
 #[cfg(feature = "consensus")]
 pub(crate) use helpers::emit_signal_async;
@@ -999,6 +999,11 @@ pub struct SystemStats {
     /// Cumulative inbound connections refused because their source address was already at
     /// `max_connections_per_source` (opt-in; always 0 when it is 0). Keys exact IPs.
     pub inbound_per_source_refused: u64,
+
+    /// Cumulative inbound connections this node closed to make room: `max_connections` was nearly used up, and they had
+    /// carried nothing but calls to this node. Their callers dial again at the next call. A steady rise says that more
+    /// nodes call this one than it has slots for: raise `max_connections`.
+    pub inbound_call_links_closed: u64,
 
 
     /// Cumulative outbound writer connections failed because the peer accepted no byte for
@@ -1794,6 +1799,8 @@ pub struct GossipAgent {
     pub(super) pinned_peers: Arc<papaya::HashMap<NodeId, ()>>,
     /// The names of the item stores that this node drives (`item_ledger::driver`): one driver for each.
     pub(crate) driven_stores: Arc<papaya::HashMap<String, ()>>,
+    /// The SWIM socket, for [`shutdown`](Self::shutdown) to see it released.
+    pub(super) swim_socket: std::sync::OnceLock<std::sync::Weak<tokio::net::UdpSocket>>,
     /// Cached count of live (non-tombstone) store entries. Updated by the GC task;
     /// up to one GC interval stale but O(1) to read via system_stats().
     pub(super) live_entries: Arc<AtomicUsize>,
@@ -2401,6 +2408,13 @@ impl GossipAgent {
             mailbox_in_flight: Default::default(),
             electorate_routes: Arc::clone(&electorate_routes),
         });
+        let _ = task_ctx.transport_bounds.calls.set(mycelium_core::outbound::Calls::new(
+            task_ctx.node_id.clone(), task_ctx.gossip_txs.clone(),
+            mycelium_core::outbound::Known {
+                members: Arc::clone(&task_ctx.peers), removed: Arc::clone(&task_ctx.removed), life: Arc::clone(&task_ctx.swim_health),
+                bootstrap: Arc::clone(&bootstrap_peers), pinned: Arc::clone(&pinned_peers),
+            },
+        ));
         // The acceptor's forgotten-promise detector watches inbound copies of this node's own acceptor records
         // (`acceptor_guard`); installed before any connection exists, once, on the core seam.
         #[cfg(feature = "consensus")]
@@ -2416,6 +2430,7 @@ impl GossipAgent {
             peer_writers: peer_writers_arc,
             pinned_peers,
             driven_stores: Arc::new(papaya::HashMap::new()),
+            swim_socket: std::sync::OnceLock::new(),
             live_entries: Arc::new(AtomicUsize::new(0)),
             state: AtomicU8::new(AgentState::Idle as u8),
             shutdown_tx: shutdown_tx_arc,

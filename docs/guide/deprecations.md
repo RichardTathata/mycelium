@@ -13408,6 +13408,51 @@ them after a restart. Announce again what was open: its offers must be made agai
 - ***Check:*** `cargo test -p mycelium-commitment`; `cargo run -p mycelium-commitment --example redistribution_cn`.
 - **Code:** `mycelium-commitment/src/lib.rs` (`sign_as`, `holds`, `ContractNet::announce_signed`, `head_is`, `proven`).
 
+## 285. A node calls its target straight, and keeps room for its members (3.0.0)
+
+**What changes.** A node's own request or reply goes straight to its target whether or not the target is in the forwarding set
+([signal mesh](../features/signal-mesh.md)). Past about nine nodes a first call to a node that had just joined was lost, half of them
+in a fleet of seventeen, and so was the reply to one that called first. For such a call the node opens a link, which closes after
+2 s without a frame; 64 at most. It opens one only to a node it has reason to know, so a client of the gateway cannot make it dial an
+address of its choosing.
+
+**With `group_aware_forwarding = false` this is not so.** A call goes to the forwarding set alone there, as every frame does: 17 of 24 first calls to newcomers
+were lost in one test, and no counter names one. Leave the setting at its default, `true`, where nodes call nodes that have just joined.
+
+**The first call to a peer outside the set that has just restarted ends as `CalleeRestarted`**, although nothing ran it, until the name of its new
+process has reached the caller (12 of 12 in a test). The caller cannot tell that from a call that ran: send it again at once if it may run twice, else ask the peer
+first what became of it.
+
+When the last eighth of a node's `max_connections` is taken, it closes the inbound connection idle longest among those that carried
+nothing but calls to it, and a caller that gets one of those slots is served and leaves after its first call. That makes room for a
+member; it does not promise one ([measured](../operations/what-is-proven.md#callers-do-not-crowd-members-out)). The caller loses none that the node reads within a
+second, and dials again at its next one. A member's control lane that carried only calls can be asked to leave too; it opens again.
+`SystemStats::inbound_call_links_closed` and the metric `gossip_inbound_call_links_closed_total` count them.
+
+`shutdown()` returns with the SWIM port free: a probe the node was making for another member held it for 275 ms longer, and an
+application that started its node again met its own port in use. A node that is stopping answers no probe.
+
+**A peer that only relays reach** (behind address translation, or a firewall) is called through them, as before. This node tries the
+straight road first. For a member outside the forwarding set, what it cannot send goes to the relays: at once when the dial is
+refused, after 500 ms when nothing answers, and from then on at once while it dials on. Only a call that names the peer's process goes
+there ([§297](#297-a-call-that-leaves-by-relays-names-the-process-it-is-for-and-a-call-can-end-as-calleerestarted-300)), so none can run in two. So a call takes up to 500 ms longer, once and
+again after a while without calls. A member that accepts and closes, as one at `max_connections` does, loses the call that was written into the
+connection; the next ones go by relay.
+
+A peer **in** the set may have gone, and its next process be on its way, so its calls wait for the next dial
+([§271](#271-a-writer-notices-that-its-peer-has-gone-300)). One that this process has never had a connection to and that answers no
+dial for 500 ms is called by relay too. Calls to a configured node that nobody has heard from wait, in the set and out of it.
+
+**Who is affected.** Rust code that builds a `SystemStats` literal (one new field), calls
+`mycelium_core::connection::handle_connection` (one new argument, a guard from `InboundLinks::opened`), or matches `ForwardHint`
+without a `_` arm (`Reply`, `Relays`), or builds a `WriterTiming` literal (`calls`).
+
+**Will the compiler tell me?** Yes for the three Rust items. No for the rest.
+
+- ***Check:*** `cargo test --lib -- one_road_tests inbound_room_tests`.
+- **Code:** `src/agent/tasks.rs` (`run_gossip_shard`), `mycelium-core/src/outbound.rs` (`Calls`, `Known`), `mycelium-core/src/bounds.rs`
+  (`InboundLinks`), `mycelium-core/src/swim_health.rs` (`stop`).
+
 ## 286. A leadership says when its lease ends (3.0.0)
 
 **What changes.** `elect_leader` can commit what an earlier call of the same node proposed, and the lease then began with that call.

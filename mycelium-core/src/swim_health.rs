@@ -66,6 +66,7 @@
 //! never written from two stale snapshots at once; [`SwimHealth::note_frame`] only ever updates a key
 //! that is present, never inserts one, so the map is bounded by the membership.
 
+use crate::node_id::NodeId;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
@@ -79,6 +80,9 @@ const STAMP_GRAIN_NS: u64 = 1_000_000;
 /// The most the probe and suspicion timeouts are stretched: `1 + LOCAL_HEALTH_MAX_SCORE`.
 pub const LOCAL_HEALTH_MAX_MULTIPLIER: u32 = 1 + LOCAL_HEALTH_MAX_SCORE;
 
+/// How many former members are remembered.
+const FORMER_MAX: usize = 4096;
+
 /// A node's view of its own health as a SWIM observer, and the evidence of life it holds for the
 /// members it suspects. One per node, shared by the SWIM tasks and the connection read loop
 /// ([`crate::context::CoreCtx::swim_health`]).
@@ -89,6 +93,10 @@ pub struct SwimHealth {
     /// had already timed out, a refutation of a rumour about itself — and taken by the next
     /// [`Self::settle_round`].
     late_since_round: AtomicBool,
+    stopping: std::sync::atomic::AtomicBool,
+    stopped: tokio::sync::Notify,
+    /// The nodes that were members ([`left`](Self::left)).
+    former: papaya::HashMap<NodeId, ()>,
     /// The members' node-id hashes (every member this node holds `Alive` or `Suspect`) → when an
     /// accepted frame from that origin was last read, as nanoseconds after [`Self::base`] (`0`: none
     /// yet). Raised with `fetch_max`, so no closure runs and no stamp moves backwards.
@@ -114,6 +122,9 @@ impl Default for SwimHealth {
             watched: papaya::HashMap::new(),
             base: crate::sim_seam::mono_instant(),
             watching: AtomicUsize::new(0),
+            former: papaya::HashMap::new(),
+            stopping: std::sync::atomic::AtomicBool::new(false),
+            stopped: tokio::sync::Notify::new(),
             suspicion_ms: AtomicU64::new(0),
             held_by_traffic: AtomicU64::new(0),
             gossiped_dead_held: AtomicU64::new(0),
@@ -290,6 +301,39 @@ impl SwimHealth {
     /// Whether an accepted frame from `origin` was read less than `window` before `now`.
     pub(crate) fn heard_recently(&self, origin: u64, now: &std::time::Instant, window: Duration) -> bool {
         self.last_heard(origin).is_some_and(|h| crate::sim_seam::mono_span(&h, now) < window)
+    }
+
+    /// This node begins to stop: from here on it answers no probe and makes none. **Called before its port closes**, so that no
+    /// peer hears from SWIM that a node is there whose port refuses it.
+    pub fn stop(&self) {
+        self.stopping.store(true, Ordering::SeqCst);
+        self.stopped.notify_waiters();
+    }
+
+    /// Whether [`stop`](Self::stop) was called.
+    pub(crate) fn is_stopping(&self) -> bool {
+        self.stopping.load(Ordering::SeqCst)
+    }
+
+    /// Ends when [`stop`](Self::stop) is called.
+    pub(crate) async fn until_stopped(&self) {
+        let told = self.stopped.notified();
+        tokio::pin!(told);
+        // Registered before the flag is read, or a stop between the two would be missed.
+        told.as_mut().enable();
+        if !self.is_stopping() { told.await; }
+    }
+
+    /// `node` is no longer a member: declared dead, or silent for too long. Remembered, so that a call may still open a link to it
+    /// when it is back and not yet a member again; at most `FORMER_MAX` of them, the first ones.
+    pub fn left(&self, node: &NodeId) {
+        let map = self.former.pin();
+        if map.len() < FORMER_MAX { map.insert(node.clone(), ()); }
+    }
+
+    /// Whether `node` was a member in this process and left without being removed.
+    pub fn was_member(&self, node: &NodeId) -> bool {
+        self.former.pin().contains_key(node)
     }
 
     pub(crate) fn count_held(&self, n: u64) {

@@ -29,7 +29,7 @@ pub(super) const NAMELESS_MAX: usize = 48;
 pub(super) const NAMELESS_MAX_BYTES: usize = PARKED_MAX_BYTES / 4 * 3;
 pub(super) const NAMELESS_PER_TARGET: usize = 16;
 /// How long a frame is held. One default health interval: membership has long since named a live caller by then.
-pub(super) const PARKED_MS: u64 = 10_000;
+pub(crate) const PARKED_MS: u64 = 10_000;
 
 /// A frame on its way through a shard, and when it was first parked, if it was.
 pub(super) struct ParkedFrame {
@@ -44,6 +44,8 @@ pub(super) struct ParkedFrame {
     pub(super) since:       Option<u64>,
     /// The instant a request's caller stops waiting.
     pub(super) until:       Option<u64>,
+    /// It is a reply ([`ForwardHint::Reply`]).
+    pub(super) reply:       bool,
 }
 
 impl ParkedFrame {
@@ -141,7 +143,7 @@ mod tests {
     use super::*;
 
     fn frame(len: usize, since: Option<u64>) -> ParkedFrame {
-        ParkedFrame { data: Bytes::from(vec![0; len]), sender_hash: 1, hint: ForwardHint::All, name: None, nameless: false, since, until: None }
+        ParkedFrame { data: Bytes::from(vec![0; len]), sender_hash: 1, hint: ForwardHint::All, name: None, nameless: false, since, until: None, reply: false }
     }
 
     #[test]

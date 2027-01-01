@@ -172,6 +172,8 @@ async fn after_restarts(n: usize, rounds: usize, down: Down) -> (Vec<String>, u1
                     let (from, to, given, way) = if what == 0 { (&nodes[0], &back, &given_back, "to") } else { (&back, &nodes[0], &given_first, "from") };
                     let doors_before = (doors(from), doors(to));
                     match first_call(from, to, given, format!("{n} nodes, round {round}, step {step}, the first call {way} it")).await {
+                        // Without a cut handshake nothing makes a first call wait: a slowdown is a failure, not a line in a log.
+                        Ok(ms) if down != Down::HandshakeCut && ms > 5_000 => wrong.push(format!("{n} nodes, round {round}, step {step}: a first call took {ms} ms")),
                         Ok(ms) => slowest_call = slowest_call.max(ms),
                         Err(story) if given_up(&doors_before.0, &doors(from)) || given_up(&doors_before.1, &doors(to)) => println!("GIVEN UP {story}"),
                         Err(story) => wrong.push(story),
