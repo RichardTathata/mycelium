@@ -79,10 +79,9 @@ Make a key with `mycelium-artifact keygen --out publisher.key`, sign entries whe
 
 ## See it work
 
-The [example index](../../examples/README.md#the-capability-matrix) lists
-[`catalog`](../../examples/README.md#the-capability-matrix): a component read from disk into a library with a signed
-manifest, a librarian syncing it into the catalogue, and an installer that discovers the entry, verifies its
-provenance and pulls it over the mesh. CI runs it.
+[Install a tool after the library it came from is gone](../examples/catalog.md) shows it as a moving
+diagram and walks through the code of [`catalog`](../../examples/README.md#the-capability-matrix), which CI
+runs on every change.
 
 ## What it guarantees, and what it does not
 

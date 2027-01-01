@@ -48,9 +48,9 @@ every commit.
 
 The [example index](../../examples/README.md#the-capability-matrix) lists
 [`wiki_chat`](../../examples/README.md#the-capability-matrix): agents propose edits and a curator reconciles them over a
-mock model; CI runs it. [`curator_handover`](../../examples/README.md#the-capability-matrix), also in CI, changes the
-curator's appointment while a write is in flight: the write verifies the appointment and commits in one git
-transaction, or does neither. [`wiki_council_viz`](../../examples/README.md#the-capability-matrix) is the browser view.
+mock model; CI runs it. [`curator_handover`](../../examples/README.md#the-capability-matrix), also in CI, lets a
+curator write after the appointment has moved: the write is refused and leaves nothing behind
+([Hand over a job, and refuse the one who had it](../examples/curator-handover.md)). [`wiki_council_viz`](../../examples/README.md#the-capability-matrix) is the browser view.
 
 ## What it guarantees, and what it does not
 

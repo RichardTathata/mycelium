@@ -37,10 +37,10 @@ gate and the sealed denial (it forwards `mycelium/compliance`, which needs `tls`
 
 ## See it work
 
-The [example index](../../examples/README.md#the-capability-matrix) lists
-[`guardrail_fleet`](../../examples/README.md#the-capability-matrix) and
-[`guardrail_wedge`](../../examples/README.md#the-capability-matrix), both run in CI by
-`mycelium-guardrails/ci_smoke.sh`; [`guardrail_viz`](../../examples/README.md#the-capability-matrix) is the browser showcase.
+[Keep agents within their limits, and know which limits hold](../examples/guardrail-fleet.md) shows it as a moving diagram
+and walks through the code of [`guardrail_fleet`](../../examples/README.md#the-capability-matrix). CI runs it and
+[`guardrail_wedge`](../../examples/README.md#the-capability-matrix) on every change;
+[`guardrail_viz`](../../examples/README.md#the-capability-matrix) is the browser view.
 
 ## What it guarantees, and what it does not
 

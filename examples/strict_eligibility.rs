@@ -222,9 +222,11 @@ fn show(name: &str, e: &StrictEligibility) {
 
 fn main() {
     println!("\x1b[1mStrict eligibility — a food co-op's rotating coordinator\x1b[0m");
+    // ANCHOR: rules
     let mut rules = IncumbencyRules::default();
     rules.max_consecutive_terms = Some(2);
     rules.max_cumulative_ms = Some(3 * TERM);
+    // ANCHOR_END: rules
     let now = 7 * TERM; // the start of term 7: who may coordinate it?
     note("the members' rules: nobody coordinates for more than two terms in a row, or three in all");
     note("terms 1–6: amara · bea · bea · chidi · dana · dana — term 7 is being filled");
@@ -240,23 +242,29 @@ fn main() {
     let cp = pantry.reader.checkpoint(&assembly.issuer, STREAM).expect("a checkpoint");
     note(format!("six signed appointment records verified; the reader's checkpoint is head {}", cp.seq));
     assert_eq!(cp.seq, 6, "the reader holds the newest head");
+    // ANCHOR: history
     let history = pantry.history(&assembly, &published.heads, &keys);
+    // ANCHOR_END: history
     note(format!("coverage the source established: {:?}", history.coverage()));
     assert!(history.coverage().from_genesis && history.coverage().through_head, "the walk reached the role's first head");
     assert_eq!(history.coverage().continuous_suffix, 6, "every term vouched for");
 
     step(2, "bea, who coordinated terms 2–3 and has rested since, is eligible");
+    // ANCHOR: rested
     let bea = eligible_strict(&rules, &history, &pid("bea"), now);
     show("bea", &bea);
     assert_eq!(bea.verdict(), RuleVerdict::Eligible);
+    // ANCHOR_END: rested
     assert_eq!(bea.cumulative, Some(RuleVerdict::Eligible), "two terms in all, from the role's first, under three");
     note("her run of two was broken by chidi inside the verified history, and the history starts at the");
     note("role's first term, so her total (two terms) is known — both rules decided, in her favour.");
 
     step(3, "dana, who coordinated terms 5 and 6, is not eligible for a third in a row");
+    // ANCHOR: two-terms
     let dana = eligible_strict(&rules, &history, &pid("dana"), now);
     show("dana", &dana);
     assert_eq!(dana.verdict(), RuleVerdict::Ineligible(Ineligible::ConsecutiveTerms { served: 2, limit: 2 }));
+    // ANCHOR_END: two-terms
     note("two in a row meets the limit; someone else learns the role this time.");
 
     step(4, "unknown is never eligible");
@@ -268,12 +276,18 @@ fn main() {
     note(format!("coverage: {:?}", gapped.coverage()));
     assert_eq!(gapped.coverage().continuous_suffix, 1, "only term 6, after the gap, is vouched for");
     let held: Vec<TermRecord> = (1..=6).filter(|n| *n != 5).map(|n| bakery.appointment(&published.heads[n as usize - 1].head.record).expect("held")).collect();
+    // ANCHOR: lenient
     let lenient = eligible(&rules, &held, &pid("dana"), now);
+    // ANCHOR_END: lenient
     note(format!("lenient check over the records it holds: {lenient:?} — one visible term, so yes"));
     assert!(lenient.is_ok(), "the lenient check is fooled by the missing record");
+    // ANCHOR: gap
     let dana_gapped = eligible_strict(&rules, &gapped, &pid("dana"), now);
+    // ANCHOR_END: gap
     show("dana (strict)", &dana_gapped);
+    // ANCHOR: gap-answer
     assert!(matches!(dana_gapped.verdict(), RuleVerdict::Unknown(_)), "her run reaches the gap: an earlier term may extend it");
+    // ANCHOR_END: gap-answer
     let bea_gapped = eligible_strict(&rules, &gapped, &pid("bea"), now);
     show("bea (strict)", &bea_gapped);
     assert_eq!(bea_gapped.consecutive, Some(RuleVerdict::Eligible), "a gap leaves unknown only what it could change");
@@ -306,8 +320,10 @@ fn main() {
     step(5, "the assembly's first signing key is revoked (a lost laptop) — in a hand-built key view");
     note("the revocation is written into this node's key view by hand (`MemberKeys::revoked`), not learned");
     note("through the identity path a deployment uses (`GossipAgent::knowledge_member_keys`, `compliance`).");
+    // ANCHOR: revoked
     let after_revocation = assembly.key_view(&[&assembly.first_key]);
     let history = pantry.history(&assembly, &published.heads, &after_revocation);
+    // ANCHOR_END: revoked
     note(format!("pantry (checkpoint on head 6, under the current key): {:?}", history.coverage()));
     assert!(history.coverage().from_genesis && history.coverage().through_head, "terms 1–3 still count");
     assert_eq!(history.coverage().continuous_suffix, 6);
@@ -332,11 +348,13 @@ fn main() {
         text: "the orchard's Saturday drop moved to 9am; the dairy invoices are two weeks behind".into(),
     });
     let mut incoming = Successor::new();
+    // ANCHOR: ready
     let unread = ready(&incoming, &journal, &bea);
     note(format!("before reading: {:?}", unread.as_ref().map_err(ToString::to_string)));
     assert!(matches!(unread, Err(NotReadyStrict::Unread(_))), "reading comes first");
     incoming.read_through(journal.len());
     let ok = ready(&incoming, &journal, &bea);
+    // ANCHOR_END: ready
     note(format!("after reading: {:?}", ok.as_ref().map_err(ToString::to_string)));
     assert!(ok.is_ok(), "read, and eligible on history the source vouched for");
     let unknown = ready(&incoming, &journal, &bea_fresh);

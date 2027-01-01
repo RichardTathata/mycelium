@@ -15,7 +15,7 @@ Generated with:
 ```
 [orchestrator] Received invoke: topic="the Rust ownership model"
 [orchestrator] → tool_call: llm/researcher  {"topic": "the Rust ownership model", "max_points": 4}
-[researcher]   Received invoke                         ← routed to researcher2 (load-balanced)
+[researcher]   Received invoke                         ← researcher2
 [researcher]   LLM generating findings...
 [researcher]   → reply: 4 findings, summary ready
 [orchestrator] ← tool_result: llm/researcher
@@ -28,7 +28,7 @@ Generated with:
 ```
 
 Note: in this run the orchestrator selected **researcher2** (port 7954) — the second
-researcher started live during the demo — demonstrating automatic load-balancing.
+researcher started live during the demo. It takes one of the two it finds.
 
 ---
 

@@ -18,7 +18,7 @@ flowchart TB
 | Check a node before it starts | [Doctor](../features/doctor.md), [before go-live](../operations/production-readiness.md) | [The first hour](../guide/tutorials/07-the-first-hour.md) |
 | Bring a fleet up | [Deployment](../operations/deployment.md) | [Kubernetes](../../deploy/kubernetes/README.md), [Terraform](../../deploy/terraform/README.md) |
 | Watch it | [Observability](../operations/observability.md), [metrics](../operations/metrics.md) | [The Ops Console](../../examples/ops_console/README.md) |
-| Find out why something is missing | [Diagnostics](../operations/diagnostics.md) | [Food-Rescue Co-op, `diagnostics`](../../examples/coop/README.md) |
+| Find out why something is missing | [Diagnostics](../operations/diagnostics.md) | [Ask any node what is wrong](../examples/diagnostics.md) |
 | Keep a capability available | [Capability lifecycle](../operations/capability-lifecycle.md) | [A stem fleet](../examples/first-stem-fleet.md#step-6) |
 | Back up and restore | [Backup and restore](../operations/deployment.md#backup--restore) | |
 | Tune and scale | [Tuning](../operations/tuning.md), [scaling](../operations/dynamic-scaling.md) | |
