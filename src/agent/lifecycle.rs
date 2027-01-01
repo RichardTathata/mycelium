@@ -1876,6 +1876,11 @@ impl GossipAgent {
         // Closure plan C5 on the UDP path: SWIM never probes, relays for or re-admits a removed
         // member (#801's review, F2).
         state.set_removed(Arc::clone(&self.task_ctx.removed));
+        // A datagram does not prove who sent it. With [tls], who is of the fleet is known by its certificate record.
+        if self.config.tls.is_some() {
+            let core = Arc::clone(&self.task_ctx.core);
+            state.set_member(move |node| !core.trusted_keys(node).is_empty());
+        }
         // B1, M3: a member SWIM confirms dead loses its control lane with its data writer.
         state.set_control_lane(Arc::clone(&self.task_ctx.control_lane));
         state.set_transport_bounds(Arc::clone(&self.task_ctx.transport_bounds));

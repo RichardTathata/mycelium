@@ -54,7 +54,8 @@ case "${1:-}" in
     ;;
   peers)
     named "${2:-}"
-    curl -fsS -H "Authorization: Bearer $(value "$2" gateway_auth_token)" "http://127.0.0.1:$(value "$2" http_port)/stats" | sed 's/.*"peers":\([0-9]*\).*/\1/'
+    stats=$(curl -fsS -H "Authorization: Bearer $(value "$2" gateway_auth_token)" "http://127.0.0.1:$(value "$2" http_port)/stats")
+    echo "$stats" | sed 's/.*"peers":\([0-9]*\).*/\1/'
     ;;
   *)
     sed -n '2,8p' "$0"; exit 2

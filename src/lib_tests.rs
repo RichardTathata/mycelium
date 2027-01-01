@@ -20285,6 +20285,84 @@ async fn a_plaintext_mesh_beyond_this_host_refuses_to_start_unless_it_is_named()
     assert_eq!(mesh_exposure(&cfg), MeshExposure::Loopback);
 }
 
+/// **A node of another fleet is no peer, though SWIM hears it**: it dials ours, answers their probes and is probed, and is neither
+/// counted for a quorum nor sent anything, while two nodes of one fleet find each other. Seen failing first: each side
+/// counted the other's nodes.
+#[cfg(all(feature = "tls", feature = "consensus"))]
+#[tokio::test]
+async fn a_node_of_another_fleet_is_no_peer_though_swim_hears_it() {
+    let root = std::env::temp_dir().join(format!("other-fleet-{}", alloc_port()));
+    let ports = [alloc_port(), alloc_port(), alloc_port()];
+    let node = |i: usize, fleet: &str| {
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = ports[i];
+        cfg.swim_failure_detector = true;
+        cfg.swim_probe_interval_ms = 100;
+        cfg.reconnect_backoff_secs = 1;
+        cfg.bootstrap_peers = ports.iter().filter(|p| **p != ports[i]).map(|p| NodeId::new("127.0.0.1", *p).unwrap()).collect();
+        let mut tls = crate::config::TlsConfig::default();
+        tls.auto_cert_dir = root.join(fleet);
+        cfg.tls = Some(tls);
+        GossipAgent::new(NodeId::new("127.0.0.1", ports[i]).unwrap(), cfg)
+    };
+    let (a, b, stranger) = (node(0, "ours"), node(1, "ours"), node(2, "theirs"));
+    for n in [&a, &b, &stranger] {
+        n.start().await.unwrap();
+    }
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while a.peers().len() != 1 || b.peers().len() != 1 {
+        assert!(std::time::Instant::now() < deadline, "a {:?}, b {:?}", a.peers(), b.peers());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // Thirty periods more: everybody has been probed, and nobody who should not be is taken in.
+    for _ in 0..30 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!((a.peers(), b.peers()), (vec![b.node_id().clone()], vec![a.node_id().clone()]));
+        assert!(stranger.peers().is_empty(), "{:?}", stranger.peers());
+    }
+    for n in [&a, &b, &stranger] {
+        n.shutdown_with_timeout(Duration::from_secs(5)).await;
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// **A joiner becomes a peer of every member under `[tls]` and SWIM**, though it names the seed alone: the others learn of it from
+/// SWIM's datagrams, and take it in when its certificate record has reached them, as it does them.
+#[cfg(feature = "tls")]
+#[tokio::test]
+async fn a_joiner_that_names_the_seed_alone_becomes_a_peer_of_all() {
+    let root = std::env::temp_dir().join(format!("joiner-{}", alloc_port()));
+    let ports: Vec<u16> = (0..5).map(|_| alloc_port()).collect();
+    let node = |i: usize| {
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = ports[i];
+        cfg.swim_failure_detector = true;
+        if i > 0 { cfg.bootstrap_peers = vec![NodeId::new("127.0.0.1", ports[0]).unwrap()]; }
+        let mut tls = crate::config::TlsConfig::default();
+        tls.auto_cert_dir = root.clone();
+        cfg.tls = Some(tls);
+        GossipAgent::new(NodeId::new("127.0.0.1", ports[i]).unwrap(), cfg)
+    };
+    let mut fleet = Vec::new();
+    // Four at once, then the joiner. Each time everybody lists everybody; the event is waited for, and the time is a bound alone.
+    for more in [4, 1] {
+        for _ in 0..more {
+            let n = node(fleet.len());
+            n.start().await.unwrap();
+            fleet.push(n);
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while fleet.iter().any(|n| n.peers().len() != fleet.len() - 1) {
+            assert!(std::time::Instant::now() < deadline, "{:?}", fleet.iter().map(|n| n.peers().len()).collect::<Vec<_>>());
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+    for n in &fleet {
+        n.shutdown_with_timeout(Duration::from_secs(5)).await;
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// **A node with `[tls]` and one without are no members to each other, and each says so of the other** when it is dialled,
 /// whichever of them that is. Seen failing first: the one logged a corrupt message, the other a frame of 369 MB.
 #[cfg(feature = "tls")]
@@ -20314,8 +20392,7 @@ async fn a_node_with_tls_and_one_without_say_so_of_each_other() {
         assert!(std::time::Instant::now() < deadline, "with TLS {}, without {}", said(&with), said(&without));
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    with.kv().set("from-tls", "1").await.ok();
-    without.kv().set("from-plain", "1").await.ok();
+    assert!(with.kv().set("from-tls", "1") && without.kv().set("from-plain", "1"));
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert!(without.kv().get("from-tls").is_none() && with.kv().get("from-plain").is_none(), "neither takes the other's writes");
     for a in [&with, &without] {

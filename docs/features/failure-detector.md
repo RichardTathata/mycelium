@@ -65,6 +65,15 @@ in [`mycelium-core/src/swim.rs`](../../mycelium-core/src/swim.rs).
 - **A datagram of another version is dropped undecoded** and counted (`/stats` `wire_version_refused_by_door`, `datagram`), so
   a node of another wire version is never a member here, nor made one elsewhere by this node's gossip. One of this version
   that cannot be read is dropped and counted too (`wire_unreadable_by_door`).
+- **Under `[tls]` a node that SWIM hears is a candidate until it is known to be of the fleet**: it is probed, and it is listed among
+  the peers, counted for a quorum and sent work only when this node holds its certificate by the fleet's CA.
+  A joiner's certificate comes to the others by gossip, so each lists it a little after it first hears it, at most a probe period
+  after the certificate arrives (`a_joiner_that_names_the_seed_alone_becomes_a_peer_of_all`,
+  `a_node_of_another_fleet_is_no_peer_though_swim_hears_it`, in [`src/lib_tests.rs`](../../src/lib_tests.rs)).
+- **A datagram does not prove who sent it**, under `[tls]` too. Whoever can send to the port can report a member dead. A node holds that
+  back for a member it hears itself; any other leaves its list, and a majority counted from the list is then counted from fewer. Where
+  a lock or an election must be safe with SWIM on, give it an electorate with fixed members
+  ([electorates](consensus-electorates.md)), and let only the fleet's machines reach the port.
 - **Views can disagree while frames flow.** A member that answers no probe but keeps sending accepted frames — its
   UDP blocked one way, its TCP up — stays `Suspect` at a node that hears it, while members that do not hear it hold it
   `Dead`. That lasts as long as its frames reach the node; the node declares it `Dead` one window after they stop.

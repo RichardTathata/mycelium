@@ -11,6 +11,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Removed
 
+- **Breaking: a node that is open or forgets does not start** (2027-01-01, `deprecations.md` §306). Without `[tls]` a mesh beyond one machine is
+  refused unless `allow_plaintext_mesh` names it; so is `/a2a` beyond loopback without an evaluator, a node without `[persistence]`
+  that decides for others, and a data directory that is somebody else's. `tls` is a default feature, and `[tls]` can come from the
+  environment. Under `[tls]` SWIM takes only nodes of the fleet among the peers. New: `mycelium init --template lan-fleet`. ***Check:***
+  `mycelium doctor` on each node before the upgrade.
 - **The plain items 2.x deprecated** (`deprecations.md` §260): `system_propose` and the `"system"` scope, `KvQuorumExt` /
   `set_with_min_acks`, `kv_require_signed_frames`, `publish_field`, `signed_agent_facts`, `provision_for`,
   `resolve_trusted`, `artifact_router`, `unbound_installs`, `ApprovalTimedOut`, and the unused
