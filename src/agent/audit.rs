@@ -1144,11 +1144,64 @@ fn not_signed(e: SignError) -> crate::error::GossipError {
     crate::error::GossipError::InvalidField { field: "audit", reason: format!("nothing was signed: {e}") }
 }
 
+/// What the store holds of one stream, in key order, and the certificates to judge it by. **A read for one node walks everything under `sys/`**, so whoever
+/// reads many takes them [all at once](Self::of_all).
+pub(crate) struct StreamRows {
+    pub(crate) records: Vec<(std::sync::Arc<str>, bytes::Bytes)>,
+    pub(crate) checkpoints: Vec<(std::sync::Arc<str>, bytes::Bytes)>,
+    pub(crate) certificates: Vec<std::sync::Arc<[u8]>>,
+}
+
+impl StreamRows {
+    pub(crate) fn of(ctx: &TaskCtx, node: &NodeId) -> Self {
+        let read = |prefix: String| crate::store::scan_kv_prefix(&ctx.kv_state, &prefix);
+        Self {
+            records: read(audit_stream_prefix(node)),
+            checkpoints: read(format!("{AUDIT_CHECKPOINT_PREFIX}{node}/")),
+            certificates: super::revocation::certificates_of(ctx, node),
+        }
+    }
+
+    /// Of every node with a stream here, in five walks however many there are. By name.
+    pub(crate) fn of_all(ctx: &TaskCtx) -> BTreeMap<String, (NodeId, Self)> {
+        let identities = super::revocation::AllRows::of(ctx);
+        let mut all: BTreeMap<String, (NodeId, Self)> = BTreeMap::new();
+        for (key, value) in crate::store::scan_kv_prefix(&ctx.kv_state, AUDIT_PREFIX) {
+            let Some((name, _)) = key[AUDIT_PREFIX.len()..].split_once('/') else { continue };
+            if let Some((_, rows)) = all.get_mut(name) {
+                rows.records.push((key, value));
+            } else if let Some(node) = name.parse::<NodeId>().ok().filter(|n| n.to_string() == name) {
+                let certificates = identities.certificates_of(ctx, &node);
+                all.insert(name.to_string(), (node, Self { records: vec![(std::sync::Arc::clone(&key), value)], checkpoints: Vec::new(), certificates }));
+            }
+        }
+        for (key, value) in crate::store::scan_kv_prefix(&ctx.kv_state, AUDIT_CHECKPOINT_PREFIX) {
+            if let Some((name, _)) = key[AUDIT_CHECKPOINT_PREFIX.len()..].split_once('/')
+                && let Some((_, rows)) = all.get_mut(name)
+            {
+                rows.checkpoints.push((key, value));
+            }
+        }
+        all
+    }
+
+    /// The records of `node` among them, and how many keys are none ([`read_stream_checked`]).
+    pub(crate) fn read(&self, node: &NodeId) -> (Vec<SignedAuditRecord>, u64) {
+        records_in(&self.records, node)
+    }
+
+    pub(crate) fn read_checkpoints(&self, node: &NodeId) -> Vec<SignedAuditCheckpoint> {
+        checkpoints_in(&self.checkpoints, node)
+    }
+}
+
 /// The checkpoints of `node` in the store, as they are.
 pub(crate) fn stored_checkpoints(ctx: &TaskCtx, node: &NodeId) -> Vec<SignedAuditCheckpoint> {
-    let prefix = format!("{AUDIT_CHECKPOINT_PREFIX}{node}/");
-    crate::store::scan_kv_prefix(&ctx.kv_state, &prefix)
-        .iter()
+    checkpoints_in(&crate::store::scan_kv_prefix(&ctx.kv_state, &format!("{AUDIT_CHECKPOINT_PREFIX}{node}/")), node)
+}
+
+fn checkpoints_in(rows: &[(std::sync::Arc<str>, bytes::Bytes)], node: &NodeId) -> Vec<SignedAuditCheckpoint> {
+    rows.iter()
         .filter_map(|(_, v)| SignedAuditCheckpoint::decode(v))
         .filter(|c| &c.checkpoint.node_id == node)
         .collect()
@@ -1156,15 +1209,15 @@ pub(crate) fn stored_checkpoints(ctx: &TaskCtx, node: &NodeId) -> Vec<SignedAudi
 
 /// The checkpoints of `node` that a key of it signed, by `checkpoint_seq`. Where the stream begins is read from them, not what
 /// counts.
-fn read_checkpoints(ctx: &TaskCtx, node: &NodeId, keys: &Signers) -> Vec<AuditCheckpoint> {
-    let mut cps: Vec<AuditCheckpoint> = stored_checkpoints(ctx, node).into_iter().filter(|c| keys.of_checkpoint(c).is_some()).map(|c| c.checkpoint).collect();
+fn signed_checkpoints(stored: &[SignedAuditCheckpoint], keys: &Signers) -> Vec<AuditCheckpoint> {
+    let mut cps: Vec<AuditCheckpoint> = stored.iter().filter(|c| keys.of_checkpoint(c).is_some()).map(|c| c.checkpoint.clone()).collect();
     cps.sort_by_key(|c| c.checkpoint_seq);
     cps
 }
 
 /// The highest seq held here of `node`'s stream, whatever is at it.
 pub(crate) fn highest_seq(ctx: &TaskCtx, node: &NodeId) -> Option<u64> {
-    read_stream(ctx, node).last().map(|r| r.record.seq)
+    crate::store::scan_kv_prefix(&ctx.kv_state, &audit_stream_prefix(node)).iter().filter_map(|(key, _)| parse_audit_seq(key, node)).max()
 }
 
 /// Parse the `seq` out of an audit record key `sys/audit/{node}/{seq:016x}`.
@@ -1213,11 +1266,6 @@ pub(crate) fn prune_to_checkpoint(ctx: &TaskCtx, node: &NodeId) -> usize {
     pruned
 }
 
-/// Where a stream lies in the store: its records, and its checkpoints.
-pub(crate) fn prefixes_of(node: &NodeId) -> [String; 2] {
-    [audit_stream_prefix(node), format!("{AUDIT_CHECKPOINT_PREFIX}{node}/")]
-}
-
 /// Read `node`'s audit stream from the local KV view, decoded and ordered by seq. Only keys that are
 /// `{seq:016x}` and whose record names that seq and `node` are read (post-360 plan row Q): anything
 /// else under the prefix is not part of the stream — see [`read_stream_checked`].
@@ -1228,10 +1276,14 @@ pub(crate) fn read_stream(ctx: &TaskCtx, node: &NodeId) -> Vec<SignedAuditRecord
 /// [`read_stream`], with the number of keys under the stream's prefix that were not read: not
 /// `{seq:016x}`, not a record, or a record naming another seq or node.
 pub(crate) fn read_stream_checked(ctx: &TaskCtx, node: &NodeId) -> (Vec<SignedAuditRecord>, u64) {
+    records_in(&crate::store::scan_kv_prefix(&ctx.kv_state, &audit_stream_prefix(node)), node)
+}
+
+fn records_in(rows: &[(std::sync::Arc<str>, bytes::Bytes)], node: &NodeId) -> (Vec<SignedAuditRecord>, u64) {
     let mut malformed = 0u64;
     let mut out: Vec<SignedAuditRecord> = Vec::new();
-    for (key, value) in crate::store::scan_kv_prefix(&ctx.kv_state, &audit_stream_prefix(node)) {
-        match (parse_audit_seq(&key, node), SignedAuditRecord::decode(&value)) {
+    for (key, value) in rows {
+        match (parse_audit_seq(key, node), SignedAuditRecord::decode(value)) {
             (Some(seq), Some(sr)) if sr.record.seq == seq && &sr.record.node_id == node => out.push(sr),
             _ => malformed += 1,
         }
@@ -1363,8 +1415,8 @@ fn own_anchor(ctx: &TaskCtx, node: &NodeId, keys: &Signers, records: &[SignedAud
 }
 
 /// The anchor a node's stream verifies from: genesis, or the checkpoint at its first record.
-fn anchor(ctx: &TaskCtx, node: &NodeId, keys: &Signers, records: &[SignedAuditRecord]) -> Option<(u64, [u8; 32])> {
-    anchor_at(read_checkpoints(ctx, node, keys), records)
+fn anchor(stored: &[SignedAuditCheckpoint], keys: &Signers, records: &[SignedAuditRecord]) -> Option<(u64, [u8; 32])> {
+    anchor_at(signed_checkpoints(stored, keys), records)
 }
 
 fn anchor_at(cps: Vec<AuditCheckpoint>, records: &[SignedAuditRecord]) -> Option<(u64, [u8; 32])> {
@@ -1393,10 +1445,15 @@ pub(crate) struct StreamRead {
 /// Read `node`'s stream and judge it, each signature checked once, or not at all where the last look has. **It costs the stream**: from a handler, off the
 /// runtime.
 pub(crate) fn read_judged(ctx: &TaskCtx, node: &NodeId) -> StreamRead {
-    let keys = super::audit_history::signers(ctx, node);
-    let (records, malformed) = read_stream_checked(ctx, node);
-    let from = anchor(ctx, node, &keys, &records);
-    let judged = super::audit_history::judge(ctx, node, records, &stored_checkpoints(ctx, node), &keys);
+    judge_rows(ctx, node, &StreamRows::of(ctx, node))
+}
+
+/// [`read_judged`] of what was read from the store already.
+pub(crate) fn judge_rows(ctx: &TaskCtx, node: &NodeId, rows: &StreamRows) -> StreamRead {
+    let keys = super::audit_history::signers_by(ctx, node, &rows.certificates);
+    let ((records, malformed), checkpoints) = (rows.read(node), rows.read_checkpoints(node));
+    let from = anchor(&checkpoints, &keys, &records);
+    let judged = super::audit_history::judge(ctx, node, records, &checkpoints, &keys);
     let mut seg = AuditSegments::default();
     if let Some((seq, prev)) = from.filter(|_| !keys.is_empty() || !judged.records.is_empty()) {
         let journaled = if node == &ctx.node_id { ctx.audit_chain.lock().unwrap_or_else(|e| e.into_inner()).journaled_high } else { None };
@@ -1645,7 +1702,7 @@ pub(crate) fn recover_chain_head(ctx: &TaskCtx) -> Option<RecoveredHead> {
     // never a far-away value. At the end of the sequence there is no free slot: the head stays, and the first seal
     // refuses (exhausted).
     let next_seq = first_free(ctx, head_next).map_or(head_next, |(free, _)| free);
-    let newest_boundary = read_checkpoints(ctx, node, &keys).last().map_or(0, |cp| cp.checkpoint_seq);
+    let newest_boundary = signed_checkpoints(&stored_checkpoints(ctx, node), &keys).last().map_or(0, |cp| cp.checkpoint_seq);
     let held = held_slots(ctx, node, anchor_seq.max(newest_boundary));
     let mut held_runs = Vec::new();
     let mut runs_overflow = runs_from_sorted(&held, &mut held_runs);

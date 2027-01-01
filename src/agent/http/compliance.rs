@@ -38,21 +38,24 @@ pub(super) async fn gw_audit(
 
 #[cfg(feature = "compliance")]
 fn audit_answer(tc: &TaskCtx, q: &AuditQuery) -> Response {
-    let nodes: Vec<crate::node_id::NodeId> = match q.node.as_deref() {
+    let asked: Vec<(crate::node_id::NodeId, super::audit::StreamRows)> = match q.node.as_deref() {
         Some(s) => match s.parse() {
-            Ok(n) => vec![n],
+            Ok(n) => {
+                let rows = super::audit::StreamRows::of(tc, &n);
+                vec![(n, rows)]
+            }
             Err(_) => {
                 return (StatusCode::BAD_REQUEST, Json(json!({"error": "invalid node id"})))
                     .into_response();
             }
         },
-        None => super::audit::stream_nodes(tc),
+        None => super::audit::StreamRows::of_all(tc).into_values().collect(),
     };
     let limit = q.limit.unwrap_or(usize::MAX);
 
-    let mut streams = Vec::with_capacity(nodes.len());
-    for node in nodes {
-        let read = super::audit::read_judged(tc, &node);
+    let mut streams = Vec::with_capacity(asked.len());
+    for (node, rows) in asked {
+        let read = super::audit::judge_rows(tc, &node, &rows);
         let verify = read.verify();
         let (judged, seg) = (read.judged, read.seg);
         let records = &judged.records;
@@ -115,7 +118,13 @@ fn audit_answer(tc: &TaskCtx, q: &AuditQuery) -> Response {
             "records":      shown,
         }));
     }
-    Json(json!({ "streams": streams })).into_response()
+    // Whose refusals this gateway's evidence leaves out (#1079): the journal and the streams above hold nothing of them.
+    let left_out = tc.refusal_rate.left_out();
+    // 64 of each point, so that the names one gateway sends to a provider push nobody else off the list.
+    let presenters = left_out.len();
+    let mut of_point = std::collections::BTreeMap::<String, usize>::new();
+    let shown: Vec<_> = left_out.into_iter().filter(|p| { let n = of_point.entry(p.point.clone()).or_default(); *n += 1; *n <= 64 }).collect();
+    Json(json!({ "streams": streams, "refusals_not_recorded": { "presenters": presenters, "most": shown } })).into_response()
 }
 
 #[cfg(feature = "compliance")]

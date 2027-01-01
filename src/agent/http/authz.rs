@@ -1096,6 +1096,8 @@ pub(crate) struct Settling {
     /// Identity-and-lifecycle I3 (#754's review, finding 4): a signed grant decision as presented, for the record's
     /// `signed_decision`. Handed over by the grant decision routes in a typed argument, never read from `params`.
     signed_decision: Option<serde_json::Value>,
+    /// The bearer that presented a signed decision, whose refusals these are; `None` where the actor sent the request itself.
+    relay: Option<String>,
     /// The presented mandate's own window end, when one was assessed: a grant's use is kept at this door at least
     /// that long (identity-and-lifecycle I4's collector; #794's round-2 review, C2).
     mandate_until_ms: Option<u64>,
@@ -1215,7 +1217,10 @@ async fn ae_decide_verified(
     route: Option<&crate::agent::route_facts::RouteFacts>,
     verified: Option<super::grants::VerifiedDecision>,
 ) -> Decided {
-    let (verified_evidence, verified_signed_with) = verified.map(super::grants::VerifiedDecision::into_parts).unzip();
+    let (verified_evidence, verified_signed_with, relay) = match verified.map(super::grants::VerifiedDecision::into_parts) {
+        Some((evidence, signed_with, relay)) => (Some(evidence), Some(signed_with), Some(relay)),
+        None => (None, None, None),
+    };
     use super::action_evaluator as ae;
     // Adopter-surface X4: the request's causal fields, read from its own payload (`params._meta`, beside
     // `operation_id` and `mandate`) and nowhere else. Checked before the evaluator question so a malformed field is
@@ -1475,6 +1480,7 @@ async fn ae_decide_verified(
         },
         shadow_admit: false,
         signed_decision: verified_evidence,
+        relay,
         mandate_until_ms,
         held_claim: None,
     }))
@@ -1529,7 +1535,7 @@ impl Settling {
     /// Claim the permit's seats and record the decision: the rest of [`ae_preflight`].
     pub(crate) async fn finish(self) -> Preflight {
         use super::action_evaluator as ae;
-        let Settling { ctx, envelope, counters, mut outcome, history, admitted, point, enforcement_point, route, exposure_shadow, shadow_admit, signed_decision, mandate_until_ms, held_claim } = self;
+        let Settling { ctx, envelope, counters, mut outcome, history, admitted, point, enforcement_point, route, exposure_shadow, shadow_admit, signed_decision, relay, mandate_until_ms, held_claim } = self;
         let ctx = &ctx;
         let enforcement_point = enforcement_point.as_str();
         let (operation, resource) = (envelope.operation.clone(), envelope.resource.clone());
@@ -1733,7 +1739,7 @@ impl Settling {
         // rather than being taken back from under a record that exists. The retractions below are the only ones.
         provisional.armed = false;
         // A door on the shadow rung admits what was refused: the action waits for this record as for a permit's.
-        let recording = if outcome.is_err() && !shadow_admit { Recording::OfRefusal } else { Recording::Awaited };
+        let recording = if outcome.is_err() && !shadow_admit { Recording::OfRefusal { presenter: relay.as_deref().unwrap_or(&envelope.actor) } } else { Recording::Awaited };
         let recorded = ae_record(ctx, &evidence, recording).await;
         let journal_sha256 = match recorded {
             Ok(hash) => hash,
@@ -1856,11 +1862,11 @@ pub(crate) async fn ae_record_execution(
 /// What waits for a record ([`ae_record`]).
 #[cfg(all(feature = "gateway", feature = "tls"))]
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Recording {
+pub(super) enum Recording<'a> {
     /// An action: a permit's record, or an execution's.
     Awaited,
-    /// Nothing: a refusal's.
-    OfRefusal,
+    /// Nothing: a refusal's, of what `presenter` sent.
+    OfRefusal { presenter: &'a str },
 }
 
 /// Record one AE decision: **journal first, then a reference into the chain** (AE0 §5).
@@ -1882,18 +1888,54 @@ pub(super) enum Recording {
 pub(super) async fn ae_record(
     ctx: &Arc<TaskCtx>,
     evidence: &super::action_evaluator::AeEvidence,
-    recording: Recording,
+    recording: Recording<'_>,
 ) -> Result<Option<String>, String> {
     use super::action_evaluator::{AeReference, EvidenceState};
     use super::evidence_journal::{EvidenceProfile, JournalError};
+    use super::refusal_rate::Refused;
 
+    // A refusal is under its presenter's budget, but a provider's: a member gateway names the principal there, and could spend
+    // another's. What is left out is counted by presenter at either.
+    let now = super::refusal_rate::Now::read(ctx);
+    let at_a_gateway = super::evidence_journal::point_of(&evidence.enforcement_point) == "gateway";
+    let mut with_lines = None;
+    // The presenter, and at a gateway whose count it goes to with what its record is to say.
+    let refused = match recording {
+        Recording::Awaited => None,
+        Recording::OfRefusal { presenter } if !at_a_gateway => Some((presenter, None)),
+        Recording::OfRefusal { presenter } => {
+            let budget = Some(u64::from(ctx.config.evidence_refusals_per_minute)).filter(|b| *b > 0);
+            match ctx.refusal_rate.refused(presenter, budget, now) {
+                Refused::Count => {
+                    #[cfg(feature = "metrics")]
+                    metrics::counter!("mycelium_evidence_refusals_not_recorded_total", "reason" => "rate").increment(1);
+                    return Ok(None);
+                }
+                Refused::Record { lines, said, entry } => {
+                    if !lines.is_empty() {
+                        warn!(presenter = ?presenter, ?lines, "AE: refusals are left out of the evidence journal");
+                        let mut told = evidence.clone();
+                        told.checked.extend(lines);
+                        with_lines = Some(told);
+                    }
+                    Some((presenter, Some((entry, said))))
+                }
+            }
+        }
+    };
+    let evidence = with_lines.as_ref().unwrap_or(evidence);
     let bytes = serde_json::to_vec(evidence).map_err(|e| e.to_string())?;
 
     // Nothing runs on a refusal, so its caller has its own answer at once, whatever becomes of the record.
-    if recording == Recording::OfRefusal
+    if let Some((presenter, counted)) = refused
         && let Some(journal) = ctx.evidence_journal.get()
     {
-        record_refusal_later(ctx, journal, evidence, bytes);
+        if !record_refusal_later(ctx, journal, evidence, bytes) {
+            match counted {
+                Some((entry, said)) => ctx.refusal_rate.no_room(&entry, said, now),
+                None => ctx.refusal_rate.no_room_at_the_provider(presenter, now),
+            }
+        }
         return Ok(None);
     }
     let (journal_sha256, state, refuse) = match ctx.evidence_journal.get() {
@@ -1946,17 +1988,17 @@ pub(super) async fn ae_record(
 }
 
 /// **A refusal's record, which nobody waits for** (#1079): its place in the journal's queue is taken before this returns, and it is
-/// chained once it is written. Without a place it is counted, and neither recorded nor chained.
+/// chained once it is written. Without a place it is counted, and neither recorded nor chained: `false`.
 ///
 /// The actor's history counts it from now on, as the next decision is to see it; where the record is then lost, the history says that
 /// it is not complete, as after any other lost record.
 #[cfg(all(feature = "gateway", feature = "tls"))]
 fn record_refusal_later(
     ctx: &Arc<TaskCtx>, journal: &Arc<super::evidence_journal::EvidenceJournal>, evidence: &super::action_evaluator::AeEvidence, bytes: Vec<u8>,
-) {
+) -> bool {
     use super::action_evaluator::{AeReference, EvidenceState};
     use super::evidence_journal::JournalError;
-    let Some(handed_over) = journal.append_refusal(bytes) else { return };
+    let Some(handed_over) = journal.append_refusal(bytes) else { return false };
     if handed_over.is_ok()
         && let Some(index) = ctx.history_index.get()
     {
@@ -1982,6 +2024,7 @@ fn record_refusal_later(
         Ok(pending) => ctx.spawn_task(pending.settled(settle)),
         Err(e) => settle(Err(e)),
     }
+    true
 }
 
 /// Seal the safe reference record into the tamper-evident chain.

@@ -195,7 +195,9 @@ up to ten minutes of its last records read `not_linked`. They are kept, and the 
 [call the old one stolen](cert-rotation.md#2-what-happens-to-a-replaced-key).
 
 **A look costs what is new.** The first look at a stream checks each signature; a later one checks those of new and changed records, and one at a stream in which
-nothing changed judges nothing. LOOKCOST
+nothing changed judges nothing. With 100 streams of 10,000 records each (226 MB), measured once on a desktop, optimised
+build: the first look 62 s, one with ten new records in each stream 5.8 s, one with nothing new 1.0 s; `GET /gateway/audit` over all of them judges for 3.9 s. It runs off
+the node's runtime. A checked record costs 32 bytes of memory.
 
 ### Two branches
 
@@ -617,15 +619,17 @@ What an operator has to get right:
   evidence says it was produced under a profile that does not gate: weaker, and **legible as weaker**.
 - **Records can be missing, and neither a cursor nor a `seq` shows it.** Read beside an export, all from the node's start:
   - `/stats` `evidence_refusals_not_recorded` (`mycelium_evidence_refusals_not_recorded_total{reason}`): refusals answered
-    while 32 others waited for the disk. The journal and the chain hold nothing of them. Somebody who is refused, or permitted, often
-    enough can bring this about on purpose.
+    after their presenter had more than 600 refused in that minute (`rate`), or while 32 others waited for the disk (`queue_room`).
+    The journal and the chain hold nothing of them. Somebody who is refused, or permitted, often enough can bring this about on purpose. **Whose they
+    were** is in `GET /gateway/audit`, `refusals_not_recorded`: the 64 presenters with the most at the gateway's doors and the 64 at the provider's, each with its counts; and in the
+    journal, as a line in `checked` of the presenter's next record.
   - The chain's references (`ae:…`) whose `evidence` is not `on_disk`: `unknown` where the disk did not answer in time (also
     `/stats` `evidence_append_timeouts`), `not_established` where a write failed. The decision was made and its record may
     not exist: a refusal's under either profile, and under `Lenient` a permit's too.
   - The log: a `warn` `AE: …` for each record that could not be established.
 
   One gap shows nowhere: up to 32 refusals answered just before a crash, or before a shutdown that ran out of time, whose records had
-  not reached the disk.
+  not reached the disk. While that disk does not answer, a stop takes its full bound (5 s by default).
   Under `Strict` no action was dispatched without its record on disk.
 - **A cursor makes a re-read safe.** Exporters read the journal through a
   durable cursor. A re-read after a lost cursor re-sends the same record ids with byte-identical

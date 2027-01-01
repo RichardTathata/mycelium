@@ -790,6 +790,8 @@ pub(super) async fn run_gossip_shard(
                 }
                 settle!(data, sender_hash, hint, since, until);
             }
+            // After what is queued, which a stopping shard still hands on, and before the parked frames' waits.
+            _ = shutdown_rx.wait_for(|v| *v) => break,
             // Parked frames wait for the forwarding set to change…
             changed = peer_list_rx.changed(), if peer_list_open && parked.first_left_ms().is_some() => match changed {
                 Ok(()) => take_peer_list!(),
@@ -803,7 +805,6 @@ pub(super) async fn run_gossip_shard(
                     if let ForwardHint::Individual(target) = &f.hint { note_individual(IndividualDoor::NoRoute, target); }
                 }
             }
-            _ = shutdown_rx.wait_for(|v| *v) => break,
         }
     }
     for f in parked.take_all().iter().chain(&again) {

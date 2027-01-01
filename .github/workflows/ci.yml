@@ -1554,6 +1554,13 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       # --locked: the lockfile holds `dashmap` at 6.1.0 so that no shared dependency moved; an unlocked resolve would move it.
       - run: cargo test -p mycelium-model --release --locked
+      # The role machine against its model from seeds that no run has had: a fault that 80,000 runs from seed 0 pass by was found so.
+      # A failure names its seed, and running this job again takes the same range.
+      - name: The role machine against its model, on fresh seeds
+        run: |
+          export MYCELIUM_WORLD_SEED=$(( GITHUB_RUN_ID * 100000 ))
+          echo "20,000 runs of each kind from seed $MYCELIUM_WORLD_SEED; to repeat one: MYCELIUM_WORLD_RUNS=1 MYCELIUM_WORLD_SEED=<seed>"
+          cargo test -p mycelium-model --release --locked --test world -- --nocapture
       - run: cargo clippy -p mycelium-model --all-targets -- -D warnings
       # The module the model reaches the engine through (`mycelium`'s `model-internals`, on in no shipped build).
       - run: cargo clippy --lib --no-default-features --features model-internals -- -D warnings

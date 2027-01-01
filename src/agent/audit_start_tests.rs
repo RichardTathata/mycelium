@@ -27,6 +27,8 @@ async fn a_restart_with_no_memory_goes_on_with_its_log() {
         seal(&a, &format!("t/{i}"));
     }
     until("the peer has the log", || peer.audit_stream(&id).len() == 4).await;
+    let said = crate::agent::rpc::rpc_call_ctx(&a.task_ctx, peer.node_id().clone(), RPC_KIND.into(), bytes::Bytes::from_static(b"?"), Duration::from_secs(5)).await.unwrap();
+    assert_eq!(&said[..], 3u64.to_le_bytes(), "how far it goes there");
     look(&peer.task_ctx);
     a.shutdown().await;
     drop(a);

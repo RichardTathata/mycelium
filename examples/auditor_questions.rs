@@ -148,6 +148,11 @@ async fn main() {
         note(format!("  {} rests on: {}", j.signed.record.target, j.standing.explain()));
     }
 
+    // The sink is called on a task of its own, so that a slow exporter holds nobody's seal up.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while sink.0.lock().expect("sink lock").len() < 3 && std::time::Instant::now() < until {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
     let exported = sink.0.lock().expect("sink lock").clone();
     note(format!("exported to the sink: {} record(s), in seal order {:?}",
                  exported.len(), exported.iter().map(|(s, _)| *s).collect::<Vec<_>>()));
