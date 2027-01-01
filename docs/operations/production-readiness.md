@@ -59,6 +59,7 @@ this page is the index + the gate.
 
 > `mycelium doctor` answers for this section: `gw.not_open`, `gw.exposed_closed`, `gw.token_tables`, `gw.oidc`,
 > `gw.tls`, `gw.caller_profile`, `ae.authorised_at_seam`, `ae.recorded_before_dispatch`, `prov.enforcement`,
+> `prov.gateways_named`,
 > `a2a.admission`, `authz.execution_authority`, `authz.durable_epochs`, `egress.allow_list`, `egress.credentials`,
 > `cons.safety_profile`; an evaluator or an authority attached in code is outside its view and reads `not_configured`
 > until the node starts.
@@ -73,14 +74,14 @@ this page is the index + the gate.
 - ☐ **Start under the `secure-single-domain` profile** (`profile = "secure-single-domain"` or
   `GOSSIP_PROFILE`). The node then **refuses to start** unless each of these resolves `enforced` (or
   `not_applicable` to its role), and names every one that does not, with what is missing and where to
-  read — rev 8: `mesh.tls` · `mesh.signed_writes` · `id.proofs_required` ·
+  read — rev 9: `mesh.tls` · `mesh.signed_writes` · `id.proofs_required` ·
   `gw.not_open` · `gw.exposed_closed` · `gw.extra_routes_auth` · `gw.tls` ·
-  `gw.caller_profile` · `ae.authorised_at_seam` · `ae.recorded_before_dispatch` · `prov.enforcement` ·
+  `gw.caller_profile` · `ae.authorised_at_seam` · `ae.recorded_before_dispatch` · `prov.enforcement` · `prov.gateways_named` ·
   `a2a.admission` · `authz.execution_authority` · `authz.durable_epochs` · `audit.chain` ·
   `egress.allow_list` · `persist.configured` · `persist.sync_mode` · `persist.unreadable_refused` ·
   `id.ca_key_off_node` · `cons.safety_profile` · `host.component_bounded` · `host.component_no_ambient` ·
   `host.install_signed` · `host.install_namespaced` · `stem.activation_confined` · `stem.activation_egress`. It needs a `compliance` + `tls` build (anything less reads `not_in_build` and
-  refuses). **Rev 8's addition** is `host.install_namespaced` — a signed install only within its publisher's binding
+  refuses). **Rev 9's addition** is `prov.gateways_named` — another node speaks for a client here only where `gateways` names it. **Rev 8's addition** is `host.install_namespaced` — a signed install only within its publisher's binding
   (`[hosts].publisher_namespaces`); it resolves on exactly what `host.install_signed` does, so rev 8 admits every node
   rev 7 admitted. **Rev 7's additions** are the capability host's three `host.*` ids and the stem's two `stem.activation_*`
   ids: a node that hosts no component and runs no `[[activation]]` (an embedded node, the `mycelium` binary, a stem with

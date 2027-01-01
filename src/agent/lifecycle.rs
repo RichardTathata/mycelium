@@ -806,6 +806,9 @@ impl GossipAgent {
         }
         let report = super::guarantee::report(&self.task_ctx);
         super::guarantee::log_report(&report);
+        if let Some(why) = super::gateway_caller::no_gateways_named(&self.task_ctx) {
+            tracing::warn!("start: {why}");
+        }
         // Plan G5 (`profile_check`, shared with `mycelium doctor`): a refusal here un-marks the boundary — the guard's,
         // since this call holds the state.
         self.profile_check(&report)?;

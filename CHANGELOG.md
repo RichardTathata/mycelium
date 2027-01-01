@@ -28,6 +28,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   environment (`GOSSIP_GATEWAY_CALLER_PROFILE`) still names `legacy` does not start, and says what replaced it;
   `secure` starts and is logged as having no effect. A provider allow-list that named the gateway node to admit those
   clients must list their principals; a companion's peer still sees the gateway node (§261, *Not covered*).
+- **Breaking: only a named gateway speaks for a client.** `gateways` (`GOSSIP_GATEWAYS`) lists the nodes from which a provider takes a client's name; from
+  any other it refuses the call (`not_a_named_gateway`). Without the list, a provider with provider enforcement on refuses them all, and any other takes the
+  call, counts it by node (`calls_from_unnamed_gateways` on `GET /stats`) and warns. The production profiles require the list
+  (`prov.gateways_named`; `secure-single-domain` rev 9, `secure-multi-domain` rev 5).
 - **Breaking: a token's name counts only from the gateway that checked the token.** A provider refuses a caller context that names
   another node's token, `token_of_another_gateway`. A gateway whose `gateway_identity_issuer` is another
   node's id is told so at its start and by `mycelium doctor`. ***Check:*** `gateway_identity_issuer` on your gateways: a name, and no node's address.

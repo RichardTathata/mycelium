@@ -52,7 +52,7 @@ async fn secure_node(root: &Path) -> Arc<GossipAgent> {
     let toml = format!(
         "profile = \"secure-single-domain\"\nbind_address = \"127.0.0.1\"\nbind_port = {port}\nhttp_port = {http}\n\
          http_addr = \"127.0.0.1\"\ngateway_auth_token = \"s3cret\"\nrequire_identity_proofs = true\n\
-         consensus_require_electorate = true\n\n[tls]\nauto_cert_dir = \"{tls}\"\ncert_pem = \"{cert}\"\nkey_pem = \"{key}\"\n\n\
+         consensus_require_electorate = true\ngateways = []\n\n[tls]\nauto_cert_dir = \"{tls}\"\ncert_pem = \"{cert}\"\nkey_pem = \"{key}\"\n\n\
          [gateway_tls]\n\n[egress]\nallow_hosts = [\"idp.coop.example\"]\n\n[persistence]\nbase_path = \"{persist}\"\n\
          sync_mode = \"Flush\"\n\n[authority]\ndeclarations = \"{decl}\"\nunit = \"purchaser\"\njournal = \"{journal}\"\n",
         http = alloc_port(),
@@ -124,7 +124,7 @@ async fn a_stem_without_agent_fuel_is_refused_under_secure_single_domain() {
     // The case: no fuel_per_call while a non-operator publisher is trusted.
     let (agent, started, root) = stem_start(&hosts(""), "no-fuel").await;
     let err = started.expect_err("refused: host.component_bounded is not enforced").to_string();
-    for needle in ["profile `secure-single-domain` rev 8", "host.component_bounded", "hosts.fuel_per_call"] {
+    for needle in ["profile `secure-single-domain` rev 9", "host.component_bounded", "hosts.fuel_per_call"] {
         assert!(err.contains(needle), "{needle}: {err}");
     }
     assert!(
@@ -156,7 +156,7 @@ async fn a_late_provisioner_is_refused_under_a_profile_requiring_the_host_ids() 
         .to_string();
     for needle in [
         "Provisioner::new",
-        "profile `secure-single-domain` rev 8",
+        "profile `secure-single-domain` rev 9",
         "host.component_bounded",
         "host.install_signed",
         "host.install_namespaced",
@@ -186,7 +186,7 @@ async fn a_stem_accepting_unsigned_entries_is_refused_under_secure_single_domain
     let err = started.expect_err("refused: host.install_signed is not enforced").to_string();
     // #1076: rev 8 names `host.install_namespaced` beside `host.install_signed` — an entry with no provenance has no
     // publisher to bind. Seen failing first under rev 7, which named only `host.install_signed`.
-    for needle in ["profile `secure-single-domain` rev 8", "host.install_signed", "host.install_namespaced", "hosts.accept_unsigned"] {
+    for needle in ["profile `secure-single-domain` rev 9", "host.install_signed", "host.install_namespaced", "hosts.accept_unsigned"] {
         assert!(err.contains(needle), "{needle}: {err}");
     }
     assert!(!err.contains("host.component_bounded") && !err.contains("host.component_no_ambient"), "only the unmet id: {err}");

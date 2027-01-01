@@ -32,7 +32,7 @@ schema `mycelium.doctor/1`, with the logs on stderr.
   or reads its own `guarantee_report()` after attaching. **A stem** runs `mycelium-stem --doctor` (`stem_doctor`, the
   stem's own attachment from its unit): `mycelium doctor` does not read the unit, so it reads the `host.*` and
   `stem.activation_*` guarantees `not_applicable` and can say *would start* for a stem that `mycelium-stem` refuses
-  under `secure-single-domain` rev 8 or `secure-multi-domain` rev 4. Two journals `start()` would refuse are
+  under `secure-single-domain` rev 9 or `secure-multi-domain` rev 5. Two journals `start()` would refuse are
   checked, so `doctor` names their refusal in `start()`'s words: the audit head journal
   (`{base_path}/{node}/audit/head.journal`, when `[tls]` and `[persistence]` are set, in a `compliance` build; stage
   `preflight`, field `persistence`, #1074) is only read; `[authority]`'s epochs journal is read and checked for

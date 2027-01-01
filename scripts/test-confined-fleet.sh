@@ -187,6 +187,10 @@ phase2() {
     echo "FAIL  phase 2: agent pod $agent is not running the node image"; FAIL=1; return
   fi
 
+  # The provider waits for the gateways' ids: it takes a client's name from no other node.
+  local gateways; gateways="$(kubectl $ns get pod -l app=gateway --field-selector=status.phase=Running -o jsonpath='{range .items[*]}{.status.podIP}:57000 {end}' | xargs | tr ' ' ',')"
+  kubectl $ns exec provider -- sh -c 'printf %s "$1" > /tmp/gateways.new && mv /tmp/gateways.new /tmp/gateways' _ "$gateways"
+
   report() { kubectl $ns exec provider -- curl -s "http://127.0.0.1:9100/report?revoked_at=${1:-0}"; }
   field() { python3 -c "import json,sys; v=json.loads(sys.argv[1]).get(sys.argv[2]); print('null' if v is None else v)" "$1" "$2"; }
   local grant; grant="$(kubectl $ns exec authority -- curl -s http://127.0.0.1:8400/grant)"

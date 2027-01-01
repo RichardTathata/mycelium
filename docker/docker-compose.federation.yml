@@ -1,6 +1,6 @@
 # The two-mesh federation suite (v3 item 2 PR 10b) — item 2's release gate with process isolation
 # and a real network severance, which the in-process choreography (src/lib_tests.rs) cannot claim.
-# Since adopter-surface Y7 every mesh node runs under `profile = "secure-multi-domain"` (rev 4 since #1076): the
+# Since adopter-surface Y7 every mesh node runs under `profile = "secure-multi-domain"` (rev 5): the
 # single-domain twenty-seven and the federation family, so the gate is shown under the posture a federating
 # deployment is told to run, and the two-domain scaffold (Y8) starts from this fleet.
 #
@@ -129,6 +129,7 @@ services:
       FED_EXPORTS: "demo/whoami,demo/secret,demo/ledger"
       FED_PERMIT_EXPORTS: "demo/whoami,demo/secret"
       MYCELIUM_HOSTNAME: 172.30.0.11
+      FED_GATEWAYS: "172.30.0.13:57000,172.30.0.14:57000"
       MYCELIUM_PEERS: "172.30.0.12:57000,172.30.0.13:57000"
     volumes: [ "cert-alpha-a1:/certs:ro" ]
     depends_on:
@@ -148,6 +149,7 @@ services:
       FED_PERMIT_ACTOR: "federation:beta.example/svc/billing"
       FED_PERMIT_PROVIDERS: "172.30.0.11:57000"
       MYCELIUM_HOSTNAME: 172.30.0.12
+      FED_GATEWAYS: "172.30.0.13:57000,172.30.0.14:57000"
       MYCELIUM_PEERS: "172.30.0.11:57000,172.30.0.13:57000"
     volumes: [ "cert-alpha-a2:/certs:ro" ]
     depends_on:
@@ -172,6 +174,7 @@ services:
       FED_TRUST: "beta.example=${BETA_PUBLIC_KEY}"
       FED_SIGNING_SEED: "1111111111111111111111111111111111111111111111111111111111111111"
       MYCELIUM_HOSTNAME: 172.30.0.13
+      FED_GATEWAYS: "172.30.0.13:57000,172.30.0.14:57000"
       MYCELIUM_PEERS: "172.30.0.11:57000,172.30.0.12:57000"
     volumes: [ "cert-alpha-gw1:/certs:ro" ]
     depends_on:
@@ -197,6 +200,7 @@ services:
       FED_TRUST: "beta.example=${BETA_PUBLIC_KEY}"
       FED_SIGNING_SEED: "1111111111111111111111111111111111111111111111111111111111111111"
       MYCELIUM_HOSTNAME: 172.30.0.14
+      FED_GATEWAYS: "172.30.0.13:57000,172.30.0.14:57000"
       MYCELIUM_PEERS: "172.30.0.11:57000,172.30.0.12:57000"
     volumes: [ "cert-alpha-gw2:/certs:ro" ]
     depends_on:

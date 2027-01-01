@@ -27,6 +27,9 @@ It is on by default in a build with `gateway`; it is signed in a build with `tls
 - [`gateway_identity_issuer`](../reference/configuration.md#gateway_identity_issuer): the issuer that qualifies this
   gateway's token principals; without it, the gateway's node id, so two gateways never mint the same identity by
   accident. For gateways that share their tokens, set one name on each, and not a node's address: a provider takes such an issuer from that node alone.
+- [`gateways`](../reference/configuration.md#gateways), on each node that serves calls: the ids of the nodes that may speak for a client, as in
+  `gateways = ["10.0.0.10:8080"]`. It stands before the first `[table]` of the file. An empty list
+  says that none may: right only where no client's call goes from one node to another. It needs `[tls]`.
 - [`tls`](../reference/configuration.md#tls): the identity the context is signed with.
 - In a provider, [`request_principal`](../../src/agent/gateway_caller.rs) reads the caller and
   [`request_authorized`](../../src/agent/gateway_caller.rs) (`compliance`) checks it against an allow-list.
@@ -45,7 +48,17 @@ one of three questions. The end-to-end run is a test in
 ## What it guarantees, and what it does not
 
 - **Guarantee:** [`gw.caller_profile`](../reference/guarantee-catalogue.md#gw.caller_profile) — a provider sees the
-  gateway's client as the caller, attested by the gateway's identity.
+  gateway's client as the caller, attested by the gateway's identity; and
+  [`prov.gateways_named`](../reference/guarantee-catalogue.md#prov.gateways_named) — only a node named as a gateway counts for a client.
+- **Only a named gateway speaks for a client.** Any member can sign a caller context that names a client. A provider with `gateways` set takes one
+  from the nodes on its list and refuses it from every other (`not_a_named_gateway`), before anything runs. The refusal names the node and the line to
+  add. A node's own calls, and the clients of the provider's own gateway, need no entry.
+  - **Without the list,** a provider with [provider enforcement](provider-enforcement.md) on refuses them all, since it decides by the caller's
+    name; it says so at its start, and `mycelium doctor` before it. Any other provider takes the call, counts it and warns once for each node.
+  - **See it:** `calls_from_unnamed_gateways` on `GET /stats` counts both, by node. The production profiles do not start without the list.
+  - **Not covered: a gateway that is itself taken over.** It can name any client that does not sign its own calls. Take it off the list, or
+    [remove it from the fleet](../operations/cert-rotation.md).
+  - Tests: [`named_gateway_tests.rs`](../../src/agent/named_gateway_tests.rs).
 - **Under `tls`, a statement is good for one call, at one provider, in one fleet.** The [signature](../reference/signatures.md#what-a-caller-envelope-signs)
   covers the principal, the gateway, the scopes, the issue time, the payload, an id, the provider it is made for, the kind of
   call and the resource the call claims. A member that relays a call cannot put it under another kind or resource
@@ -55,8 +68,8 @@ one of three questions. The end-to-end run is a test in
   even under a key it trusts (`bad_signature`), and one that names no provider or carries no id is `malformed`. The first two are dropped without an
   answer and counted (`caller_envelopes_replayed` on `GET /stats`).
 - **A token counts only from the gateway that checked it**, where its issuer is a node's id, as by default: a provider refuses
-  `token:{node}/…` from any other node (`token_of_another_gateway`), before anything runs. **Not built:** the same
-  for an issuer that is a name, for `oidc:`, `federation:` and `anonymous`: these a provider takes from any member ([what is proven](../operations/what-is-proven.md#key-less-principal-is-bound-to-its-gateway)). Tests:
+  `token:{node}/…` from any other node (`token_of_another_gateway`), before anything runs, whether that node is a named
+  gateway or not. An issuer that is a name, `oidc:`, `federation:` and `anonymous` count from each named gateway. Tests:
   [`token_gateway_tests.rs`](../../src/agent/token_gateway_tests.rs).
 - **The gateway sends only to a provider whose promise it has seen** (#802, [§115](../guide/deprecations.md)). The
   provider promises what it enforces by publishing its marker before it advertises work; the gateway judges only what

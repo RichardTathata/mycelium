@@ -45,6 +45,8 @@ pub(crate) mod rpc;
 pub(crate) mod gateway_caller;
 #[cfg(all(test, feature = "gateway", feature = "tls"))]
 mod token_gateway_tests;
+#[cfg(all(test, feature = "gateway", feature = "tls"))]
+mod named_gateway_tests;
 /// The probes `mycelium test --faults` drives against a built fleet (adopter-surface X6). Its `revoke` class
 /// rotates a node on compromise, which `compliance` provides, so the probes exist under the same gate.
 #[cfg(all(feature = "tls", feature = "compliance"))]
@@ -1540,6 +1542,8 @@ pub(crate) struct TaskCtx {
     /// Post-360 row E: each gateway's recent caller-envelope ids, checked once per received request
     /// (`gateway_caller::verify_received`), so a captured envelope is not served twice.
     pub(crate) caller_replay: gateway_caller::ReplayWindows,
+    /// Calls for a client from a node that is not named as a gateway (`GossipConfig::gateways`).
+    pub(crate) unnamed_gateways: gateway_caller::UnnamedGateways,
     /// #864: this node's own RPC requests, by how each left (`GET /stats` `rpc_requests`).
     pub(crate) request_sends: rpc::RequestSends,
     /// #802's review, M1: providers a choosing door passed over for want of their caller-context marker, by door.
@@ -2334,6 +2338,7 @@ impl GossipAgent {
             #[cfg(feature = "tls")]
             client_key_sinks: papaya::HashMap::new(),
             caller_replay: Default::default(),
+            unnamed_gateways: Default::default(),
             request_sends: Default::default(),
             #[cfg(feature = "gateway")]
             passed_over: Default::default(),

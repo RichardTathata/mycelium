@@ -116,7 +116,8 @@ pub struct Doctor {
     pub confinement: Option<ConfinementReport>,
     pub persistence: Option<Persistence>,
     /// What `start()` would warn about in the configuration as a whole, though it would start: an audit log with neither `[persistence]` nor a
-    /// peer to find it with after a restart; a gateway whose `gateway_identity_issuer` is another node's id. In the JSON form, `warnings`.
+    /// peer to find it with after a restart; a gateway whose `gateway_identity_issuer` is another node's id; provider
+    /// enforcement without `gateways`. In the JSON form, `warnings`.
     pub warnings: Vec<String>,
     /// When the certificate a start would run with ends (`tls`): absent where a start would make the node its first one.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -148,6 +149,7 @@ pub const MATRIX_ROWS: &[(&str, &str)] = &[
     ("ae.authorised_at_seam", "Capability authorization (CC6)"),
     ("ae.recorded_before_dispatch", "Capability authorization (CC6) · Audit trail (CC7)"),
     ("prov.enforcement", "Capability authorization (CC6)"),
+    ("prov.gateways_named", "Capability authorization (CC6)"),
     ("a2a.admission", "Gateway access control (CC6)"),
     ("authz.execution_authority", "Scoped authority over a resource (mandates) (CC6)"),
     ("authz.durable_epochs", "Scoped authority over a resource (mandates) (CC6)"),
@@ -304,6 +306,7 @@ fn run_inner(config_path: Option<&Path>, attach: Option<Attach<'_>>) -> Doctor {
     {
         crate::agent::declared_authority::attach_for_report(&agent, &planned);
     }
+    d.warnings.extend(crate::agent::gateway_caller::no_gateways_named(&agent.task_ctx));
     let report = agent.guarantee_report();
     d.confinement = Some(agent.confinement_report());
     if d.refusal.is_none()
@@ -646,10 +649,10 @@ mod tests {
         let d = run(Some(&path));
         let refusal = d.refusal.clone().expect("secure-multi-domain over a bare configuration refuses");
         assert_eq!(refusal.stage, "profile", "{refusal:?}");
-        assert!(refusal.reason.contains("profile `secure-multi-domain` rev 4"), "{}", refusal.reason);
+        assert!(refusal.reason.contains("profile `secure-multi-domain` rev 5"), "{}", refusal.reason);
         assert!(refusal.reason.contains("[fed.domain_enforced: not_configured"), "{}", refusal.reason);
         let text = d.render();
-        assert!(text.contains("profile: secure-multi-domain rev 4"), "{text}");
+        assert!(text.contains("profile: secure-multi-domain rev 5"), "{text}");
         for id in ["fed.domain_enforced", "fed.pinned", "fed.body_bound", "fed.partner_slots", "fed.caller_named",
                    "fed.catalogue_signed", "fed.partner_egress", "fed.partner_posture", "fed.non_merger", "fed.clock_agreement"] {
             assert!(text.contains(&format!("  {id}: ")), "{id} is printed: {text}");

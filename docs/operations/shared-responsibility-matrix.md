@@ -111,6 +111,7 @@ and that a line no row covers says so and why.
 | `ae.authorised_at_seam` | Capability authorization (CC6) |
 | `ae.recorded_before_dispatch` | Capability authorization (CC6) · Audit trail (CC7) |
 | `prov.enforcement` | Capability authorization (CC6) |
+| `prov.gateways_named` | Capability authorization (CC6) |
 | `a2a.admission` | Gateway access control (CC6) |
 | `authz.execution_authority` | Scoped authority over a resource (mandates) (CC6) |
 | `authz.durable_epochs` | Scoped authority over a resource (mandates) (CC6) |

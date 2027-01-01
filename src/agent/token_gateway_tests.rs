@@ -14,19 +14,25 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-const MINE: &str = "depot.read";
+pub(super) const MINE: &str = "depot.read";
 
 /// A gateway, another member, and a provider that lets the gateway's token `ops` use the tool `greet` and nobody else anything.
-struct Fleet {
-    gateway:  Arc<GossipAgent>,
-    member:   Arc<GossipAgent>,
-    provider: Arc<GossipAgent>,
-    ran:      Arc<AtomicUsize>,
+pub(super) struct Fleet {
+    pub(super) gateway:  Arc<GossipAgent>,
+    pub(super) member:   Arc<GossipAgent>,
+    pub(super) provider: Arc<GossipAgent>,
+    pub(super) ran:      Arc<AtomicUsize>,
     dir:      std::path::PathBuf,
 }
 
 impl Fleet {
     async fn up(tag: &str) -> Self {
+        // Both named as gateways, so that what is refused here is refused for the token alone.
+        Self::up_with(tag, true, |ids| Some(ids[..2].to_vec())).await
+    }
+
+    /// `gateways`: what the provider is given, from the ids of the gateway, the member and the provider. `enforce`: provider enforcement.
+    pub(super) async fn up_with(tag: &str, enforce: bool, gateways: impl Fn(&[NodeId]) -> Option<Vec<NodeId>>) -> Self {
         let dir = std::env::temp_dir().join(format!("myc-token-gateway-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let ids: Vec<NodeId> = (0..3).map(|_| NodeId::new("127.0.0.1", alloc_port()).unwrap()).collect();
@@ -41,6 +47,7 @@ impl Fleet {
                 tls.auto_cert_dir = dir.clone();
                 tls
             });
+            if i == 2 { cfg.gateways = gateways(&ids); }
             let a = Arc::new(GossipAgent::new(id.clone(), cfg));
             if i == 2 {
                 let (ops, tool) = (gateway_caller::named_token_principal(ids[0].as_str(), "ops"), format!("tool:greet@{id}"));
@@ -49,7 +56,7 @@ impl Fleet {
                         .allow(Rule::new(ops, "tools/call", tool.clone()))
                         .allow(Rule::new("token:fleet/ops", "tools/call", tool)),
                 ));
-                a.with_provider_enforcement();
+                if enforce { a.with_provider_enforcement(); }
             }
             a.start().await.unwrap();
             up.push(a);
@@ -80,14 +87,14 @@ impl Fleet {
     }
 
     /// `from` frames a call as `principal`'s, as a gateway does, and sends it to the provider.
-    async fn call(&self, from: &GossipAgent, principal: &str, kind: &str) -> String {
+    pub(super) async fn call(&self, from: &GossipAgent, principal: &str, kind: &str) -> String {
         let payload = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "greet", "arguments": {}}}).to_string();
         let framed = gateway_caller::frame_with_context(&from.task_ctx, self.provider.node_id(), kind, principal, &["mcp:invoke".into()], Bytes::from(payload)).unwrap();
         let answer = super::rpc::rpc_call_framed(&from.task_ctx, self.provider.node_id().clone(), Arc::from(kind), framed, Duration::from_secs(10)).await;
         String::from_utf8(answer.expect("an answer").to_vec()).unwrap()
     }
 
-    async fn down(self) {
+    pub(super) async fn down(self) {
         for a in [&self.gateway, &self.member, &self.provider] { a.shutdown().await; }
         let _ = std::fs::remove_dir_all(&self.dir);
     }

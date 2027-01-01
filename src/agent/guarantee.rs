@@ -301,7 +301,10 @@ pub const SECURE_SINGLE_DOMAIN: Profile = Profile {
     // does (an unbound key provides nothing), so rev 8 admits every node rev 7 admits, and a node with no host policy
     // reads it not applicable; it is required by name so the report says a signed install is also a namespaced one.
     // `the_production_profiles_require_install_namespaced_and_refuse_no_node_rev7_admitted` fails if the two diverge.
-    revision: 8,
+    //
+    // Rev 9: `prov.gateways_named` — another node's caller context counts for a client only where `gateways` names that
+    // node. Met by configuration; a node that leaves `gateways` unset does not start under the profile.
+    revision: 9,
     required: &[
         "mesh.tls",
         "mesh.signed_writes",
@@ -314,6 +317,7 @@ pub const SECURE_SINGLE_DOMAIN: Profile = Profile {
         "ae.authorised_at_seam",
         "ae.recorded_before_dispatch",
         "prov.enforcement",
+        "prov.gateways_named",
         "a2a.admission",
         "authz.execution_authority",
         "authz.durable_epochs",
@@ -352,10 +356,11 @@ pub const SECURE_SINGLE_DOMAIN: Profile = Profile {
 /// until this list and its revision move with it. Rev 2 (SR1, `deprecations.md` §233): the single-domain
 /// set at its rev 6, which adds `gw.extra_routes_auth`. Rev 3 (SR3, `deprecations.md` §234): the single-domain set
 /// at its rev 7, which adds the capability host's three `host.*` ids and the two `stem.activation_*` ids. Rev 4 (#1076,
-/// `deprecations.md` §246): the single-domain set at its rev 8, which adds `host.install_namespaced`.
+/// `deprecations.md` §246): the single-domain set at its rev 8, which adds `host.install_namespaced`. Rev 5: at its rev 9, which
+/// adds `prov.gateways_named`.
 pub const SECURE_MULTI_DOMAIN: Profile = Profile {
     name: "secure-multi-domain",
-    revision: 4,
+    revision: 5,
     required: &[
         "mesh.tls",
         "mesh.signed_writes",
@@ -368,6 +373,7 @@ pub const SECURE_MULTI_DOMAIN: Profile = Profile {
         "ae.authorised_at_seam",
         "ae.recorded_before_dispatch",
         "prov.enforcement",
+        "prov.gateways_named",
         "a2a.admission",
         "authz.execution_authority",
         "authz.durable_epochs",
@@ -1116,6 +1122,20 @@ pub(crate) fn core_guarantees() -> Vec<GuaranteeDescriptor> {
               { if c.provider_enforcement.load(std::sync::atomic::Ordering::Acquire) { Resolution::Enforced } else { Resolution::NotConfigured { missing: "with_provider_enforcement (off: no authority is checked at this provider, whatever the gateway does; an attached cohort budget still admits by cohort)" } } }
               #[cfg(not(all(feature = "gateway", feature = "tls")))]
               { let _ = c; Resolution::NotInBuild { feature: "gateway + tls" } }
+          }),
+        g("prov.gateways_named", 1, "authority", Node,
+          "another node's caller context counts for a client only where that node is named as a gateway",
+          "`tls`; `[tls]` and `gateways` (an empty list: no other node speaks for a client here)",
+          &["gateway_caller::verify_at"], "docs/features/gateway-caller-identity.md",
+          always,
+          |c| {
+              #[cfg(feature = "tls")]
+              {
+                  if c.config.tls.is_none() { return Resolution::NotConfigured { missing: "[tls] (no sender is known without it)" }; }
+                  if c.config.gateways.is_some() { Resolution::Enforced } else { Resolution::NotConfigured { missing: "gateways (the ids of the nodes that may speak for a client, or an empty list)" } }
+              }
+              #[cfg(not(feature = "tls"))]
+              { let _ = c; Resolution::NotInBuild { feature: "tls" } }
           }),
         g("a2a.admission", 1, "authority", Node,
           "`/a2a` is not anonymous skill dispatch",
@@ -1914,10 +1934,13 @@ mod tests {
     /// bump and a release note), every id is a core guarantee, and none is an external prerequisite.
     #[test]
     fn the_secure_profiles_required_set_is_pinned() {
-        assert_eq!(SECURE_SINGLE_DOMAIN.revision, 8);
+        assert_eq!(SECURE_SINGLE_DOMAIN.revision, 9);
         assert_eq!(SECURE_SINGLE_DOMAIN.required, &[
             "mesh.tls", "mesh.signed_writes", "id.proofs_required", "gw.not_open", "gw.exposed_closed", "gw.extra_routes_auth", "gw.tls", "gw.caller_profile",
-            "ae.authorised_at_seam", "ae.recorded_before_dispatch", "prov.enforcement", "a2a.admission",
+            "ae.authorised_at_seam", "ae.recorded_before_dispatch", "prov.enforcement",
+            // Rev 9: whom a provider lets speak for a client.
+            "prov.gateways_named",
+            "a2a.admission",
             "authz.execution_authority", "authz.durable_epochs", "audit.chain", "egress.allow_list",
             "persist.configured", "persist.sync_mode", "persist.unreadable_refused", "id.ca_key_off_node",
             "cons.safety_profile",
@@ -1935,14 +1958,14 @@ mod tests {
         }
     }
 
-    /// Y7: `secure-multi-domain` (rev 4) is the single-domain set, at its revision, and the seven
+    /// Y7: `secure-multi-domain` (rev 5) is the single-domain set, at its revision, and the seven
     /// federation node facts. Copied rather than named (a `const` slice cannot be concatenated), so a
     /// change to the single-domain set fails here until this profile moves with it, in the open.
     #[test]
     fn the_multi_domain_profile_is_the_single_domain_set_and_the_family() {
-        assert_eq!(SECURE_MULTI_DOMAIN.revision, 4);
+        assert_eq!(SECURE_MULTI_DOMAIN.revision, 5);
         let (single, family) = SECURE_MULTI_DOMAIN.required.split_at(SECURE_SINGLE_DOMAIN.required.len());
-        assert_eq!(single, SECURE_SINGLE_DOMAIN.required, "the single-domain set, in its order — move rev 4 with rev {}", SECURE_SINGLE_DOMAIN.revision);
+        assert_eq!(single, SECURE_SINGLE_DOMAIN.required, "the single-domain set, in its order — move rev 5 with rev {}", SECURE_SINGLE_DOMAIN.revision);
         assert_eq!(family, FED_NODE_IDS, "and the federation family's node facts");
         let r = agent(GossipConfig::default()).guarantee_report();
         for id in SECURE_MULTI_DOMAIN.required {
@@ -2032,7 +2055,7 @@ mod tests {
             .with_federation_edge(Arc::new(edge))
             .with_federation_clients([Arc::new(client)]);
         let e = a.start().await.expect_err("the rest of the single-domain set is unmet, so start() refuses").to_string();
-        assert!(e.contains("profile `secure-multi-domain` rev 4"), "{e}");
+        assert!(e.contains("profile `secure-multi-domain` rev 5"), "{e}");
         assert!(!a.guarantee_report().started, "the boundary was not passed");
         (e, a.guarantee_report())
     }
@@ -2132,7 +2155,7 @@ mod tests {
         cfg.profile = Some("secure-single-domain".into());
         let a = GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg);
         let e = a.start().await.unwrap_err().to_string();
-        assert!(e.contains("profile `secure-single-domain` rev 8"), "{e}");
+        assert!(e.contains("profile `secure-single-domain` rev 9"), "{e}");
         // `cons.safety_profile` is `not_applicable` in a build without `consensus` — nothing proposes there.
         let consensus_id: &[&str] = if cfg!(feature = "consensus") { &["cons.safety_profile"] } else { &[] };
         for id in ["gw.not_open", "mesh.tls", "mesh.signed_writes", "egress.allow_list", "persist.configured", "ae.authorised_at_seam"].iter().chain(consensus_id) {
@@ -2169,7 +2192,7 @@ mod tests {
         };
         let os = start_under(SyncMode::Os);
         let e = os.start().await.unwrap_err().to_string();
-        assert!(e.contains("profile `secure-single-domain` rev 8"), "{e}");
+        assert!(e.contains("profile `secure-single-domain` rev 9"), "{e}");
         assert!(e.contains("persist.sync_mode"), "`os` is named as unmet — the writer treats it as `async`: {e}");
         assert!(e.contains("os: the OS buffers"), "what is missing says why: {e}");
         assert_eq!(os.guarantee_report().entry("persist.sync_mode").unwrap().resolution, Resolution::NotConfigured { missing: "sync_mode (os: the OS buffers; an ack is `buffered`)" });
