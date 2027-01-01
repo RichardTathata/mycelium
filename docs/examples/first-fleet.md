@@ -3,7 +3,7 @@ source: examples/first_fleet
 scene: docs/examples/scenes/first-fleet.scene.jsonl
 chapter: 1
 spine: 1
-themes: [develop, operate]
+themes: [develop, operate, secure]
 capabilities: [ST2, ST3, ST4, ST5, GC1, GC3, GC4, GC5]
 patterns: [P12, P13]
 ci: "✓"
@@ -316,8 +316,9 @@ the first one did: same file, same catalogue, same checks.
 Use this where machines should fill the gap themselves: small sites without an operator at hand, or a fleet in which the
 set of tools changes more often than the machines. Where one person decides which program runs on which machine, a plain
 deployment is simpler ([provisioning on demand](../features/demand-provisioning.md)). Go on with
-[developing](../develop/README.md) to write a component or an agent of your own, or with
-[operating](../operate/README.md) to run such a fleet.
+[developing](../develop/README.md) to write a component or an agent of your own, with
+[operating](../operate/README.md) to run such a fleet, or with [security](../secure/README.md) for
+[whose code may be installed](../secure/installing-code-safely.md).
 
 ## Tested by
 

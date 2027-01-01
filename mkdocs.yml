@@ -163,15 +163,20 @@ nav:
       - Who is in:
           - Security in the library: docs/guide/09-security.md
           - Certificates: docs/operations/cert-rotation.md
+          - Secure the gateway: docs/secure/securing-the-gateway.md
+          - Records you can trust: docs/secure/records-you-can-trust.md
           - Gateway TLS: docs/operations/gateway-tls.md
           - Single sign-on: docs/operations/sso.md
           - Roles: docs/operations/rbac.md
       - Who may act:
           - Authorising actions: docs/guide/20-authorising-actions.md
           - Mandates: docs/guide/21-mandates.md
-          - Guardrails: docs/guide/16-guardrails.md
+          - Limits for an agent: docs/secure/guardrails.md
+          - Guardrails, the guide: docs/guide/16-guardrails.md
           - Authority boundaries: docs/guide/tutorials/04-authority-boundaries.md
       - What is confined:
+          - What work can reach: docs/secure/confinement-and-egress.md
+          - Installing code safely: docs/secure/installing-code-safely.md
           - Confined fleet: docs/operations/confined-fleet.md
           - Confined fleet on Kubernetes: deploy/confined-fleet/README.md
           - Crown jewels: docs/operations/crown-jewel.md

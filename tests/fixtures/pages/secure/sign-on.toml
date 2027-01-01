@@ -1,0 +1,10 @@
+# ANCHOR: oidc
+[oidc]
+issuer      = "https://login.riverside.example/"   # exactly as in the token
+audience    = "mycelium"
+group_claim = "groups"
+
+[oidc.group_scopes]
+operators = ["fleet:read", "govern:read", "govern:write"]
+auditors  = ["audit:read"]
+# ANCHOR_END: oidc

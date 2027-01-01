@@ -1,0 +1,12 @@
+principal = "stem"
+
+# ANCHOR: hosts
+[hosts]
+kinds                = ["wasm-component"]
+trusted_publishers   = ["pair:1111111111111111111111111111111111111111111111111111111111111111"]   # the workshop
+trusted_reviewers    = ["pair:2222222222222222222222222222222222222222222222222222222222222222"]   # who accepts a proposal
+publisher_namespaces = { "pair:1111111111111111111111111111111111111111111111111111111111111111" = ["bikes", "tool/route"] }
+fuel_per_call        = 50000000          # how many steps one call may take
+call_deadline_ms     = 2000
+memory_limit_bytes   = 67108864          # for each running component
+# ANCHOR_END: hosts

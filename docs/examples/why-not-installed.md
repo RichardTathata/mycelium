@@ -2,7 +2,7 @@
 source: mycelium-wasm-host/examples/why_not_installed.rs
 scene: docs/examples/scenes/why-not-installed.scene.jsonl
 chapter: 9
-themes: [audit, operate]
+themes: [audit, operate, secure]
 capabilities: [AU2]
 patterns: [P12]
 ci: "✓"
@@ -232,6 +232,7 @@ assert_eq!(south.stem.hosted_count(), 0);
 
 ## Where this matters
 
+- [Security](../secure/README.md): [whose code a host may install](../secure/installing-code-safely.md), and what it says when it does not.
 - [Audit](../audit/README.md): every automatic decision has a rule and a reason that somebody can look up.
 - [Operations](../operate/README.md): when nothing happens, ask the host before you change something.
 - Go deeper: [rules and the decision trace](../features/rule-catalogue-and-decision-trace.md) and
