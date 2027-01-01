@@ -367,7 +367,20 @@ the three nearest-ranked members still holds the seed in its own view. When all 
 sparse membership), a member that holds it still defers to them and the in-degree can be 0. With each view losing the
 seed independently, that is about 0.1% when one view in ten has lost it and 12.5% when half have. The one agent that
 can assess its own inbound path is the seed: `inbound_signal_silent_rounds` (`SystemStats`, `/stats`) is its reading
-of consecutive health ticks with no signal frame from a peer. A seed asking for a route when silent is a follow-up. A
+of consecutive health ticks with no signal frame from a peer. **And it asks** (#922, `mycelium_core::route_ask`, the health monitor's side in `src/agent/inbound_route.rs`):
+  - *When:* no forwarded frame for three ticks, **and** a pull brought an entry written **in this silence**. Silence alone is an idle
+    fleet. An entry written before it is what the others wrote as they started (`sys/caller-context/`, the first `sys/ae-tally/` heartbeat):
+    counted, it made nodes ask that were forwarded to. For the same reason the first three ticks with a peer are no silence. No age is asked for: a pull comes every tick, so nothing is a tick old, and
+    with a writer whose clock is ahead nothing ever is.
+  - *Clocks:* the silence's beginning stays while it goes on, so a clock that is behind delays the sign and does not prevent it.
+  - *Who:* the frame's sender, on its sender's own connection, a member; the payload holds the time and no name.
+  - *How it ends:* by itself. While it holds, the node cannot see whether it still needs it. A rule that stops when all is well swings.
+  - *The cost:* three links for such a node, an idle fleet's seed included; a member keeps three askers. One that renews all the time yields after 48 ticks.
+  - *Without SWIM* nothing de-pins and nothing shuffles, so it is a node that joined when every set was full (`reconcile_active_targets` only fills and trims).
+    It asks at once when it knows more peers than a set holds; for whoever drops out later the sign is a tick without a `Ping`: whoever forwards Pings, and a peer not heard for three ticks leaves the list, so it has to ask at once. The member
+    asked keeps it whether it is listed or not.
+
+A
 node keeps at most `k − 1` bootstrap peers (none at `k = 1`), so its active set stays within `k`. The seed's inbound load is three
 forwarding writers and three anti-entropy pulls per cooldown with agreeing views (about `3/q` with views holding a
 fraction *q* of the membership — near an ordinary node's `k` at the sparse Docker membership), not `O(N)`.
@@ -420,7 +433,7 @@ it. Its KV stays current through its own anti-entropy pulls (`docs/plans/v2-wsb-
 such path. #874 PR 1's first run, at N = 30, saw the seed's ballot `Timeout` with 0 votes and its promises reach every
 node but the seed. #916's review reproduced it at N = 14, where the seed received neither a `Cluster` nor an
 `Individual` signal. A test of `Individual` traffic at N > `k + k/3` must not use a shared seed as a target, or must
-give each node its own bootstrap. Open, as #917.
+give each node its own bootstrap, unless it waits for the seed to ask for a route (#922).
 
 ## A node can never observe its own write's propagation (2026-09-15)
 
@@ -708,6 +721,32 @@ setting or constant with a counter (`SystemStats`, `docs/operations/metrics.md`)
   - *What waits for a name has its own share of the room* (`parked::NAMELESS_MAX`, `NAMELESS_PER_TARGET`), for anything can name a node that is not there; and an
     answer to a sender that names no process is not held at all, or one socket takes the room of a node's own signals.
   - *A frame draws no question*: a sender that names no process is answered without one, or made-up senders would flood the fleet.
+- **A node keeps an eighth of `max_connections` for its members** (`InboundLinks`, `mycelium-core/src/bounds.rs`). An inbound
+  connection is classed by what it has carried (`framing::carried`): nothing, calls to this node only, or a member's frames.
+  When the last eighth is taken the idlest of the second class is asked to leave, and a caller accepted into it leaves after its first
+  call: this side shuts its sending half and reads on
+  for a second at most, so a call under way is served; the caller's writer sees a close and dials again. The certificate
+  record that opens every connection under TLS, and the `Ping` a writer dials with, say nothing of the class: counted as a
+  member's, they would leave no caller to choose. A close after `LIVED` (250 ms) is never a *quick* one, or a caller asked
+  twice in a backoff's time would take a node that is there for gone.
+- **A node's own call goes straight to its target, in the forwarding set or not** (#1194; `ForwardHint::{Own, Reply}`,
+  `src/agent/tasks.rs`). Past about nine nodes a newcomer is in nobody's set until a health tick, and a call left to relays ended with
+  them as duplicates, counted by no door. One road: the link, or the flood when none may be opened, never both.
+  - **One door decides whom a link may be opened to** (`Calls::may_open`, `outbound::Known`): a gateway client names targets, and a
+    request's `sender` is unauthenticated. Every call passes it, whichever route brought the target.
+  - **Three doors send replies and must all say so** (`ops::emit_reply`): `rpc::respond`, `bulk_serve`, the gateway's `rpc/respond`.
+    Sent as any signal, a reply to a newcomer is lost.
+  - **For a member outside the set, what the writer has not written goes to the relays** (`Calls::is_outside`), whether this process
+    reached it before or not: a call that finds no link floods, so nothing is concluded from a dial that fails, and `found_gone`
+    is never set. Having met it is no reason to wait: one ping-back at the join is a meeting, and then a peer that refused this node
+    alone lost it every call for half a minute and more. What is given up was never written, and one task does both. **It names
+    its process** (`Calls::may_be_relayed`), or stays for the next dial: the shard names a call on the straight road too where its writer may
+    have to give it up (`Calls::may_need_relays`).
+  - **In the set the call waits**, as #746 has it: a peer that restarts is there again at the next dial, and no relay reaches it sooner. Except to a host that answers no dial and that
+    this process has never reached (`Calls::is_silent_stranger`); a slow TLS handshake is a peer that is there.
+  - **A refusal is also what a fleet's start looks like**: a configured node nobody has heard from is out of the set after a health
+    tick, and no relay reaches it. Its calls wait (the first call after its start was lost in 13 runs of 13).
+  - Test a join at twelve nodes and more: below nine every node is in every set.
 - **Whether a frame for a backing-off peer floods depends on how the writer's last try ended** (`PeerLink::found_gone`,
   `direct_route_usable!` in `src/agent/tasks.rs`). **One copy either way, never a copy beside the flood.**
   - *The process was gone* — its port refused or reset the dial, it closed the connection, or it cut **one** TLS handshake off

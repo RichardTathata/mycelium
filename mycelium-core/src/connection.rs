@@ -177,7 +177,7 @@ async fn apply_inbound_then_append(
     self_hash: u64,
     counter: &std::sync::atomic::AtomicU64,
     observer: Option<&InboundObserver>,
-) {
+) -> crate::receipt::LocalApplication {
     // Opened before the apply, closed once the record is queued: a replica-sync answer that
     // finds this record in the store while it is open declines the claim (external review
     // 2026-10-31, F3; `mycelium::agent::replica_sync`). Without a WAL nothing is claimed.
@@ -194,13 +194,14 @@ async fn apply_inbound_then_append(
         if let Some(window) = window {
             window.not_applied();
         }
-        return;
+        return outcome;
     }
     if let (Some(wal), Some(window)) = (wal, window) {
         #[cfg(any(test, feature = "test-support"))]
         wal.inbound_pause_point(&update.key).await;
         let _ = wal.append_inbound(sync_entry_from(update), window).await;
     }
+    outcome
 }
 
 /// What [`TEST_BEFORE_PEER_INSERT`] holds.
@@ -524,11 +525,14 @@ fn refuse_for_another_process(ctx: &crate::CoreCtx, sender: &NodeId, from: u64, 
     if again || [RPC_RESULT, BULK_RESULT, crate::process::PROCESS_IS].contains(&kind) { return; }
     crate::ops::emit_answer(ctx, Arc::from(crate::process::PROCESS_IS), sender.clone(), from, ctx.names.answer(payload));
 }
+/// How long a connection asked to make room is read on.
+const LEAVES_WITHIN: Duration = Duration::from_secs(1);
 
 pub async fn handle_connection(
     socket: GossipStream,
     peer_addr: SocketAddr,
     ctx: ConnContext,
+    place: crate::bounds::InboundLinkGuard,
 ) -> Result<(), GossipError> {
 
     let ConnContext {
@@ -619,6 +623,9 @@ pub async fn handle_connection(
         n => Some(Duration::from_secs(n)),
     };
     let mut spoke = false;
+    // Set once this node asked the connection to leave (`InboundLinks`): when it stops reading, whatever the peer does.
+    // When it asked, by the monotonic clock.
+    let mut leaves_at: Option<u64> = None;
     // Whether this connection's peer has been answered: its first Ping here gets the ping-back whether or not its
     // sender was already in `peers` (see the Ping arm; the random-partial-mesh gate, 2026-12-15).
     let mut greeted = false;
@@ -635,15 +642,16 @@ pub async fn handle_connection(
             recv_buf = BytesMut::with_capacity(2_048);
         }
         let silence_bound = if spoke { idle_bound } else { Some(first_frame_bound) };
+        if leaves_at.is_some_and(|asked| crate::sim_seam::mono_since(asked) >= LEAVES_WITHIN) { break; }
         // Two waits per frame (row B; #602's review, finding 1). First the frame's **first byte**,
         // under the silence bound — `handshake_timeout_ms` for a connection's first frame,
         // `inbound_idle_timeout_secs` after it. `fill_buf` consumes nothing, and `biased` keeps this
         // off the hot path: a frame already buffered never arms a timer. Then the rest of the frame
         // under the progress bound only, so a large frame on a slow link is read however long it
         // takes as a whole, while a stall mid-frame is closed and counted apart from silence.
-        let arrived = tokio::select! { biased;
+        let arrived: Option<bool> = tokio::select! { biased;
             r = async { socket.fill_buf().await.map(|b| !b.is_empty()) } => match r {
-                Ok(true)  => true,
+                Ok(true)  => Some(true),
                 Ok(false) => break, // closed between frames
                 Err(e) if matches!(e.kind(),
                     std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::ConnectionReset
@@ -651,6 +659,12 @@ pub async fn handle_connection(
                 Err(e) => { warn!("Read error from {}: {}", peer_addr, e); break; }
             },
             _ = shutdown_rx.wait_for(|v| *v) => break,
+            _ = place.link.leave.notified(), if leaves_at.is_none() => None,
+            _ = async {
+                let left = LEAVES_WITHIN.saturating_sub(crate::sim_seam::mono_since(leaves_at.expect("guarded")));
+                // As the silence bound below: a real socket's deadline, outside the replay kernel's coverage.
+                tokio::time::sleep(left + Duration::from_millis(1)).await
+            }, if leaves_at.is_some() => break,
             _ = async {
                 match silence_bound {
                     // A real-socket deadline: outside the replay kernel's coverage, like the
@@ -658,7 +672,17 @@ pub async fn handle_connection(
                     Some(d) => tokio::time::sleep(d).await,
                     None    => std::future::pending().await,
                 }
-            } => false,
+            } => Some(false),
+        };
+        // Asked to make room: this side stops sending, which the peer's writer sees as a close, and reads on until the peer
+        // closes too. What the peer had written by then is served, and what it had not goes on its next connection.
+        let Some(arrived) = arrived else {
+            leaves_at = Some(crate::sim_seam::mono_now_ns());
+            tokio::select! { biased;
+                _ = tokio::io::AsyncWriteExt::shutdown(socket.get_mut()) => {}
+                _ = tokio::time::sleep(LEAVES_WITHIN) => {}
+            }
+            continue;
         };
         if !arrived {
             task_ctx.transport_bounds.count_inbound_timeout();
@@ -715,6 +739,7 @@ pub async fn handle_connection(
         }
 
         spoke = true;
+        place.link.note(crate::framing::carried(&recv_buf, &node_id_str), &task_ctx.transport_bounds.inbound_links);
 
         // Inbound rate limiting: drop frames from a flooding peer. The effective limit is the
         // tightest of the global per-peer limit (`max_inbound_frames_per_sec`, M9-hot) and the M7
@@ -867,6 +892,7 @@ pub async fn handle_connection(
                     is_new
                 };
                 stamp_alive(&task_ctx, sender.id_hash());
+                task_ctx.transport_bounds.route_asks.pings.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 // The ping-back answers a sender new to `peers` OR, with SWIM off, a connection's first Ping. `peers`
                 // also fills from other nodes' `known_peers`, so a sender heard of second-hand before its own Ping
                 // arrived was not new, got no ping-back, and did not list this node — its bootstrap peer — until this
@@ -1130,7 +1156,10 @@ pub async fn handle_connection(
                     };
                     // Apply (running the `sys/` tripwire), then persist (persistence.rs durability
                     // invariant 1). An anti-entropy entry names no writer: `Origin::Unknown`.
-                    apply_inbound_then_append(wal.as_ref(), &kv_state, &update, Origin::Unknown, &node_id_str, self_hash, &sys_violations, inbound_observer.as_ref()).await;
+                    let outcome = apply_inbound_then_append(wal.as_ref(), &kv_state, &update, Origin::Unknown, &node_id_str, self_hash, &sys_violations, inbound_observer.as_ref()).await;
+                    if outcome == crate::receipt::LocalApplication::Applied {
+                        task_ctx.transport_bounds.route_asks.pulled(crate::hlc::physical_ms(update.timestamp));
+                    }
                     // A record of a node not trusted yet, brought by the pull: judged as one that came as a frame is.
                     #[cfg(feature = "tls")]
                     if let Some(rest) = update.key.strip_prefix(crate::signal::kv_ns::IDENTITY_CERT)
@@ -1159,14 +1188,42 @@ pub async fn handle_connection(
                     task_ctx.transport_bounds.count_removed_member_frame(crate::bounds::RemovedFrame::Signal);
                     continue;
                 }
-                // #917's detector: a member forwards to this node (counted before the seen-set).
-                signal_handlers.count_inbound_frame();
+                let addressed_here = matches!(&scope, SignalScope::Individual(peer) if *peer == node_id);
+                // Whether the frame came on its sender's own connection: under TLS its certificate names the sender, in plaintext it
+                // comes from the sender's host.
+                let its_own = || {
+                    let by_address = || sender.to_socket_addr().ip().to_canonical() == peer_addr.ip().to_canonical();
+                    #[cfg(feature = "tls")]
+                    let its_own = if tls.is_some() { matches!(&session_nodes[..], [one] if one == sender.as_str()) } else { by_address() };
+                    #[cfg(not(feature = "tls"))]
+                    let its_own = by_address();
+                    its_own
+                };
+                // #917's detector: a member forwards to this node (counted before the seen-set). A call or a reply its sender
+                // brought here itself shows no such thing.
+                if !(addressed_here && its_own()) {
+                    signal_handlers.count_inbound_frame();
+                    task_ctx.transport_bounds.route_asks.forwarded();
+                }
+                // #922: a member nobody forwards to asks for itself, on its own connection. It ends here, for no handler and no relay. Without SWIM it
+                // may have left this node's list, for the same reason: it is taken at its word, as by a Ping.
+                if &*kind == crate::route_ask::ROUTE_ASK {
+                    let own_conn = its_own();
+                    if addressed_here && !own_conn && task_ctx.transport_bounds.route_asks.astray.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0 {
+                        tracing::info!(%sender, from = %peer_addr, "a request for a route that does not come from the node it names is not taken: in plaintext, as from behind a translated address (said once)");
+                    }
+                    if addressed_here && own_conn && sender != node_id && (!task_ctx.config.swim_failure_detector || peers.pin().contains_key(&sender))
+                        && let Some(ticks) = payload.first_chunk::<4>()
+                    {
+                        task_ctx.transport_bounds.route_asks.askers.ask(&sender, u32::from_le_bytes(*ticks));
+                    }
+                    continue;
+                }
                 let ts = crate::hlc::physical_ms(hlc.current()); // C11: dedup TTL, fails closed
                 // RG5 step 1: the seen-set entry also records the clamped budget a first copy is passed on with
                 // (none for a frame addressed to this node: its route ends here, #162), so a later copy carrying more
                 // hops is counted — once per nonce — before it is dropped as before. Detection only: no forward and no
                 // admission changes.
-                let addressed_here = matches!(&scope, SignalScope::Individual(peer) if *peer == node_id);
                 let is_question = &*kind == crate::process::PROCESS_ASK;
                 // Under TLS a certificate names the node whose connection this is. In plaintext a call with no name is taken from any: a
                 // caller behind a translated address, or with several, has no other, and a relay that would take a name off could as well
@@ -1215,6 +1272,9 @@ pub async fn handle_connection(
                         crate::ops::ask_process(&task_ctx, &sender, false);
                     }
                     continue;
+                }
+                if addressed_here && let Some(calls) = task_ctx.transport_bounds.calls.get() {
+                    calls.called_by(&sender, its_own());
                 }
                 // Advance HLC on ordered signals so local writes after this
                 // observation carry a strictly greater timestamp.
@@ -1334,6 +1394,7 @@ pub async fn handle_connection(
 
             // signed-dispatch: allow (receive path — the frame a peer sent, not a local write)
             WireMessage::Data(mut update) => {
+                task_ctx.transport_bounds.route_asks.forwarded();
                 #[cfg(any(test, feature = "test-frame-filter"))]
                 if crate::store::frame_filtered(&kv_state, &crate::store::FrameView::Kv { key: &update.key, sender: update.sender }) {
                     continue;
@@ -1462,6 +1523,7 @@ pub async fn handle_connection(
             }
 
             WireMessage::SignedData { mut update, signer, signature } => {
+                task_ctx.transport_bounds.route_asks.forwarded();
                 #[cfg(any(test, feature = "test-frame-filter"))]
                 if crate::store::frame_filtered(&kv_state, &crate::store::FrameView::Kv { key: &update.key, sender: update.sender }) {
                     continue;

@@ -444,6 +444,7 @@ fn spawn_handler_on(
         socket,
         "127.0.0.1:0".parse().unwrap(),
         ctx,
+        Arc::new(mycelium_core::bounds::InboundLinks::default()).opened(8, 8),
     ));
     (shutdown_tx, handle)
 }
@@ -5578,6 +5579,8 @@ fn ttl960_relayed(rx: &mut mpsc::Receiver<(Bytes, u64, crate::framing::ForwardHi
             ForwardHint::Group(g) => format!("group:{g}"),
             ForwardHint::Individual(n) => format!("individual:{n}"),
             ForwardHint::Own(n, ..) => format!("own:{n}"),
+            ForwardHint::Reply(n) => format!("reply:{n}"),
+            ForwardHint::Relays(n) => format!("relays:{n}"),
         };
         if let Ok(WireMessage::Signal { nonce, ttl, .. }) = decode_wire(&frame) { out.push((nonce, ttl, hint)); }
     }
@@ -6127,7 +6130,7 @@ async fn test_subscribe_notified_via_gossip() {
             peer_list_tx: tokio::sync::watch::channel(std::sync::Arc::from(Vec::<NodeId>::new())).0,
         };
         use crate::connection::handle_connection;
-        tokio::spawn(handle_connection(crate::stream::GossipStream::Plain(reader), "127.0.0.1:0".parse().unwrap(), ctx));
+        tokio::spawn(handle_connection(crate::stream::GossipStream::Plain(reader), "127.0.0.1:0".parse().unwrap(), ctx, Arc::new(mycelium_core::bounds::InboundLinks::default()).opened(8, 8)));
     }
 
     send_wire(&mut writer, &WireMessage::Data(data_update("gossip_key", b"gossip_val", 42, false))).await;

@@ -68,16 +68,34 @@ does not depend on membership).
   when a route can carry the vote (at most `k` members, or a proposer already a forwarding target or pinned); a plain
   group's votes, and an electorate's larger than `k` without a direct route, stay at the group's scope (`ConsensusEngine::phase2_vote_scope`). Only the address changes: a vote with no direct route to its proposer floods and is relayed without
   being admitted, like every `Individual` frame, and `individual_flood_fallbacks` counts it.
+- **A call goes straight to its target, in the forwarding set or not**, with [`group_aware_forwarding`](../reference/configuration.md#group_aware_forwarding)
+  on or off. For a request or a reply of its own to a node outside the
+  set, a node opens a link, which closes after 2 s without a frame ([`connect_peer`](../operations/tuning.md#rpc-heavy-pairs--the-topology-pressure-warn)
+  keeps one open); 64 at most, beside those that are closing, the one idle longest making room and one used within the last second never. When no link may be
+  opened, or the peer turns this node's dial away, the call goes by relay (`left_to_relays`); so it does when the dial has had no answer
+  for 500 ms, while the dial goes on. For a peer in the set the call waits for the next dial (below),
+  unless this process has never connected to it and nothing answers the dial.
+- **A link is opened only to a node this one has reason to know**: a member; one that was a member in this process and was not
+  removed; and one that is configured (`bootstrap_peers`) or pinned. The target of a call can be named by a client of the gateway, and a
+  link to any address would tell the client what listens where this node can reach. A reply also goes straight to whoever has just
+  called, if the call came on its own connection: under TLS the connection's certificate names it, in plaintext it came from the
+  address it names, which says the host and not the port. A caller behind address translation, in plaintext and not yet a member, has
+  its reply by relay. **So in plaintext a caller chooses the port on its own host that the reply goes to.** Behind a proxy, or with several nodes on one
+  machine, that host is this node's own: use `[tls]` where callers are not trusted.
+- A former member never expires: a call may open a link to it for as long as this process runs. Only the first 4,096 are remembered; a later one is
+  called by relay until it is a member again.
+- **The first call to a peer outside the set that has just restarted can end as `CalleeRestarted`** though nothing ran it, until the name of its new process has
+  spread ([what a caller does then](service-calls.md#a-request-the-node-could-not-send)).
 - **An `Individual` frame skips a direct route whose writer is backing off** ([deprecations §226](../guide/deprecations.md)):
   a frame to a forwarding target or a pinned peer (`connect_peer`) goes to that peer's writer alone, as before, while
-  the writer is connected or still dialling (a first contact does not flood), and also when its last try found the peer's
+  the writer is connected or still dialling (a first contact does not flood, unless nothing answers its dial for 500 ms), and also when its last try found the peer's
   process gone: its port refused or reset the dial, it closed the connection, or it cut one TLS handshake off. When the last dial ended any other way — it timed out, or the
   handshake was refused or cut off a second time running, as by a peer at its connection cap — the peer may be alive and reached by others, so the frame floods to every forwarding target and
   `individual_flood_fallbacks` counts it; the peer's writer is given a `Ping` to redial for, or the frame itself when no relay
   took it. A peer passes for gone as long as this node may take to declare it dead (29 s at the defaults, 50 s without SWIM);
   one that is still a member after that refuses only this node, and its frames flood too. **So a peer that turns away this
   node alone** — its port refuses, or it closes each connection, as one at `max_connections` or `max_connections_per_source`
-  does — **costs this node's calls to it that time before they go by relay** (#1198), and the time starts again when the
+  does — **costs this node's calls to it that time before they go by relay** (#1198; half a minute and more: 29 to 37 s measured with a health tick of 10 s, longer with a longer one), and the time starts again when the
   writer is replaced. Under TLS a peer at its cap cuts the handshake off, and passes for gone for one dial only, two
   to three seconds; one that refuses the port, or closes after the handshake as it refuses this node's certificate, for the whole time.
   A call made just after a handshake was cut off by a node that was stopping waits for the next dial, two to three seconds. A pin is still a route when
@@ -172,7 +190,13 @@ does not depend on membership).
   nearest-ranked members still holds the seed in its own view. When all three have lost it, the in-degree can be 0
   (about 0.1% when one view in ten has lost the seed, 12.5% when half have). The seed reads that on
   `inbound_signal_silent_rounds` (`SystemStats`, `/stats`): consecutive health ticks with no signal frame from a peer.
-  A node keeps at most `k − 1` bootstrap peers, and none at `k = 1`. Test:
+  **A node that nobody forwards to asks for a route**: after three health ticks without a forwarded frame, when a state pull
+  has brought something written meanwhile, it asks three members, each of which forwards to it for 6 ticks. It asks for 12, 24 and 48
+  when it needs the route again soon after, and renews at half time once 48 are not enough. A member keeps three such peers at
+  most, and only one that asks for itself, on its own connection; one that never stops asking gives its place up after 48 ticks if another asks. **Without SWIM**
+  (`swim_failure_detector = false`) nothing is shuffled, and it is a node that joined when every set was full that stands in none: it asks as soon as it
+  knows more peers than a set holds, and later when a whole tick brings no `Ping`, since whoever forwards to it Pings it at every tick. A configured peer is the last to leave a set for it. `inbound_route` on `/stats` says that it asked and whether it helped.
+  A node keeps at most `k − 1` bootstrap peers, the ones that asked among them, and none at `k = 1`. Test:
   `a_shared_seed_receives_signals_and_commits_its_ballot_after_the_depin` (`src/seed_inbound_tests.rs`). **Not
   built:** a check of a seed's inbound path in the Docker scale suite; when all three keepers fail at once, the seed
   is unreachable until SWIM declares them dead and the next three take over.
@@ -185,7 +209,7 @@ does not depend on membership).
 - **At the gateway, a client's kinds are not the substrate's.** The doors that take a kind from an HTTP caller — the
   two signal streams, the serve stream, the mailbox stream and the six raw send routes — refuse the substrate's own
   kinds (`consensus.propose`, `consensus.vote`, `consensus.commit`, `consensus.nack`, `sys.explain`,
-  `sys.replica-sync.v1`, `sys.call-cancel.v1`, `sys.process-ask.v1`, `sys.process-is.v1`, `invoke.bulk`, and any kind starting `consensus.` or `sys.`) `403 protected_kind` for
+  `sys.replica-sync.v1`, `sys.call-cancel.v1`, `sys.process-ask.v1`, `sys.process-is.v1`, `sys.route-ask.v1`, `invoke.bulk`, and any kind starting `consensus.` or `sys.`) `403 protected_kind` for
   every token; the send routes refuse the RPC reply kinds, and the streams and the send routes a hosted
   capability's `cap.invoke/…`
   ([deprecations §103](../guide/deprecations.md), `src/agent/http/substrate_kind_tests.rs`). A member in the mesh

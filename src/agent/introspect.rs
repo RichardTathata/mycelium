@@ -257,6 +257,8 @@ impl GossipAgent {
                 self.task_ctx.transport_bounds.gateway_open.load(Ordering::Relaxed),
             inbound_frames_stalled:
                 self.task_ctx.transport_bounds.inbound_frames_stalled.load(Ordering::Relaxed),
+            inbound_call_links_closed:
+                self.task_ctx.transport_bounds.inbound_links.asked_to_leave.load(Ordering::Relaxed),
             inbound_per_source_refused:
                 self.task_ctx.transport_bounds.per_source_refused.load(Ordering::Relaxed),
             outbound_stalls:
@@ -279,6 +281,9 @@ impl GossipAgent {
                 self.task_ctx.transport_bounds.anti_entropy_replies_skipped.load(Ordering::Relaxed),
             signal_handler_drops:     self.task_ctx.signal_handlers.handler_drops(),
             inbound_signal_silent_rounds: self.task_ctx.signal_handlers.inbound_silent_rounds(),
+            inbound_route_asked:  self.task_ctx.transport_bounds.route_asks.asked.load(Ordering::Relaxed),
+            inbound_route_helped: self.task_ctx.transport_bounds.route_asks.helped.load(Ordering::Relaxed),
+            inbound_route_holds:  self.task_ctx.transport_bounds.route_asks.holds.load(Ordering::Relaxed),
             signals_shed_inbound:     self.task_ctx.signal_handlers.drops_at(mycelium_core::signal::SignalDropDoor::ShedInbound),
             signals_shed_local:       self.task_ctx.signal_handlers.drops_at(mycelium_core::signal::SignalDropDoor::ShedLocal),
             signal_forwards_dropped:  self.task_ctx.signal_handlers.drops_at(mycelium_core::signal::SignalDropDoor::ForwardFull),
