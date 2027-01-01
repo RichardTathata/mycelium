@@ -37,6 +37,7 @@
 //! Nothing here reads a clock. Every `now_ms` is the caller's, so the whole contract replays
 //! deterministically and both clock extremes are testable exactly.
 
+use crate::mandate::Moment;
 use std::collections::{BTreeMap, BTreeSet};
 
 use mycelium_core::sig;
@@ -111,15 +112,17 @@ impl FreshnessPolicy {
     /// `r` (reader clock) iff `(a − r) ≤ 2s ∧ (r − a) ≤ F − 2s`.
     ///
     /// Safety: accepted ⇒ real age ≤ *F*. Liveness: real age ≤ *F* − 4*s* ⇒ accepted.
-    pub fn is_fresh(&self, clock: ClockModel, issued_at_ms: u64, reader_now_ms: u64) -> bool {
-        let (a, r) = (i128::from(issued_at_ms), i128::from(reader_now_ms));
+    pub fn is_fresh(&self, clock: ClockModel, issued_at_ms: u64, now: impl Into<Moment>) -> bool {
+        let now = now.into();
+        let a = i128::from(issued_at_ms);
         let two_s = 2 * i128::from(clock.skew_ms);
-        (a - r) <= two_s && (r - a) <= i128::from(self.freshness_ms) - two_s
+        a - i128::from(now.wall_ms) <= two_s && i128::from(now.ended_ms) - a <= i128::from(self.freshness_ms) - two_s
     }
 
     /// Is `issued_at_ms` further in the future than any honest clock allows?
-    pub fn is_future_dated(&self, clock: ClockModel, issued_at_ms: u64, reader_now_ms: u64) -> bool {
-        i128::from(issued_at_ms) - i128::from(reader_now_ms) > 2 * i128::from(clock.skew_ms)
+    pub fn is_future_dated(&self, clock: ClockModel, issued_at_ms: u64, now: impl Into<Moment>) -> bool {
+        let now = now.into();
+        i128::from(issued_at_ms) - i128::from(now.wall_ms) > 2 * i128::from(clock.skew_ms)
     }
 }
 
@@ -272,11 +275,12 @@ impl RevocationView {
         signed: &SignedRevocationCheckpoint,
         policy: &FreshnessPolicy,
         clock: ClockModel,
-        now_ms: u64,
+        now: impl Into<Moment>,
         fleet: sig::FleetId,
         members: &impl MemberKeySource,
         external: &TrustedExternalIssuers,
     ) -> CheckpointOffer {
+        let now = now.into();
         let c = &signed.checkpoint;
         match signed.authenticity(fleet, members, external) {
             Authenticity::Current { .. } => {}
@@ -292,7 +296,7 @@ impl RevocationView {
         // late-arriving older checkpoint still revokes. (Found by an external review, 2026-09-25:
         // the view discarded an older checkpoint before reading its revocations.)
         self.revoked.entry(key.clone()).or_default().extend(c.revoked.iter().cloned());
-        if policy.is_future_dated(clock, c.issued_at_ms, now_ms) {
+        if policy.is_future_dated(clock, c.issued_at_ms, now) {
             return CheckpointOffer::FutureDated;
         }
         // A **grant's** checkpoint is exempt from the start rule (adopter-surface X3, second PR; #678's review,
@@ -359,8 +363,9 @@ impl RevocationView {
         term: &TermId,
         policy: &FreshnessPolicy,
         clock: ClockModel,
-        now_ms: u64,
+        now: impl Into<Moment>,
     ) -> RevocationStanding {
+        let now = now.into();
         let key = (authority.clone(), scope.to_string());
         if self.revoked.get(&key).is_some_and(|r| r.contains(term)) {
             // A revocation, once seen, stands whatever the freshness and whatever later
@@ -370,7 +375,7 @@ impl RevocationView {
         let Some(c) = self.newest.get(&key) else {
             return RevocationStanding::Unknown;
         };
-        if !policy.is_fresh(clock, c.issued_at_ms, now_ms) {
+        if !policy.is_fresh(clock, c.issued_at_ms, now) {
             return RevocationStanding::Unknown;
         }
         RevocationStanding::NotRevoked
@@ -543,13 +548,14 @@ impl ExecutionGate {
 
     /// **May this work run now?** Call it at admission, at dequeue, at every retry, and at every
     /// re-authorisation checkpoint: authority is re-established each time, never inherited.
-    pub fn check(&self, work: &AuthorizedWork, revocations: &RevocationView, now_ms: u64) -> Result<(), ExecutionDenial> {
+    pub fn check(&self, work: &AuthorizedWork, revocations: &RevocationView, now: impl Into<Moment>) -> Result<(), ExecutionDenial> {
+        let now = now.into();
         let Some(m) = &work.mandate else { return Err(ExecutionDenial::NoMandate) };
-        if now_ms > work.not_after_ms {
+        if now.ended_ms > work.not_after_ms {
             return Err(ExecutionDenial::WorkExpired);
         }
-        self.resource.check(m, &work.operation, now_ms).map_err(ExecutionDenial::Refused)?;
-        match revocations.standing(&m.established_by, &m.scope, &m.term, &self.freshness, self.clock, now_ms) {
+        self.resource.check(m, &work.operation, now.allowing(self.clock.skew_ms)).map_err(ExecutionDenial::Refused)?;
+        match revocations.standing(&m.established_by, &m.scope, &m.term, &self.freshness, self.clock, now) {
             RevocationStanding::NotRevoked => Ok(()),
             RevocationStanding::Revoked => Err(ExecutionDenial::Revoked),
             RevocationStanding::Unknown => Err(ExecutionDenial::RevocationUnknown),

@@ -50,6 +50,32 @@ struct Opts {
     a2a: bool,
     /// `max_store_entries`, when set.
     cap: usize,
+    /// `max_clock_drift_ms`, when set.
+    drift_ms: Option<u64>,
+    /// The gate's own scope has an operator, [`OPERATOR`], whose key this node trusts.
+    operator: bool,
+    /// The life of the grant that is issued across; and whether the issuing node's clock is moved ahead before it issues.
+    ttl_secs: Option<u64>,
+    moved: bool,
+    /// The issuing node's own clock was ahead by this, and is right again, before it issues.
+    was_ahead_ms: u64,
+}
+
+const OPERATOR: &str = "operator:acme";
+fn operator_key() -> ed25519_dalek::SigningKey {
+    ed25519_dalek::SigningKey::from_bytes(&[91u8; 32])
+}
+
+/// What any member can send: a write stamped as far ahead as a stamp goes. `from` does not apply it.
+fn stamp_ahead(from: &GossipAgent, key: &str) {
+    let u = crate::framing::make_gossip_update_stamped(from.node_id(), 5, Arc::from(key), bytes::Bytes::from_static(b"x"), false, u64::MAX);
+    let msg = crate::framing::local_kv_wire_msg(&from.task_ctx, u);
+    crate::framing::dispatch_gossip_try_send(&from.task_ctx.gossip_txs, msg, from.node_id().id_hash(), crate::framing::ForwardHint::All, &from.task_ctx.kv_state.dropped_frames);
+}
+
+/// How far the clock that orders `n`'s writes is ahead of its wall clock: what a stamp from elsewhere moves.
+fn ahead_ms(n: &GossipAgent) -> u64 {
+    mycelium_core::hlc::physical_ms(n.task_ctx.hlc.tick()).saturating_sub(mycelium_core::sim_seam::wall_now_ms())
 }
 
 async fn node_with(http_port: u16, opts: Opts) -> (Arc<GossipAgent>, std::path::PathBuf, Arc<AtomicUsize>) {
@@ -81,6 +107,9 @@ async fn node_with(http_port: u16, opts: Opts) -> (Arc<GossipAgent>, std::path::
         });
     }
     cfg.max_store_entries = opts.cap;
+    if let Some(ms) = opts.drift_ms {
+        cfg.max_clock_drift_ms = ms;
+    }
     cfg.gateway_identity_issuer = Some("gw".into());
     cfg.gateway_named_tokens = vec![
         GatewayNamedToken::new("alice", "alice-secret", vec!["grant:read".into(), "grant:issue".into(), "mcp:invoke".into()]),
@@ -122,6 +151,11 @@ async fn node_with(http_port: u16, opts: Opts) -> (Arc<GossipAgent>, std::path::
     if opts.fleet_grants {
         entitlements.entitle_grants_from_fleet();
     }
+    let mut external = TrustedExternalIssuers::new();
+    if opts.operator {
+        entitlements.entitle("unused", PrincipalId::new(OPERATOR).unwrap());
+        external.trust(crate::knowledge::IssuerId::new(OPERATOR).unwrap(), operator_key().verifying_key().to_bytes()).unwrap();
+    }
     let freshness_ms = opts.freshness_ms.unwrap_or(120_000);
     let gate = ExecutionGate::strict(
         ResourceAuthority::new("unused", 1),
@@ -130,7 +164,7 @@ async fn node_with(http_port: u16, opts: Opts) -> (Arc<GossipAgent>, std::path::
         FreshnessPolicy { freshness_ms, interval_ms: freshness_ms / 4, delivery_ms: freshness_ms / 12 },
     )
     .unwrap();
-    a.with_execution_authority(Arc::new(ExecutionAuthority::new(gate, GrantVerifier::new(entitlements), TrustedExternalIssuers::new())));
+    a.with_execution_authority(Arc::new(ExecutionAuthority::new(gate, GrantVerifier::new(entitlements), external)));
     a.with_provider_enforcement();
     a.start().await.unwrap();
     crate::agent::grant_test_signer::register(&a, &opts.cert_dir.clone().unwrap_or_else(|| dir.join("tls")));
@@ -781,6 +815,8 @@ struct GrantedAcross {
     /// The grant's key, `grant/{agent}/{request}`, and what B presents.
     key: String,
     mandate: serde_json::Value,
+    /// Just before the grant was issued.
+    issued: std::time::Instant,
 }
 
 /// What a member writes at the grant's revocation key: something, or a deletion.
@@ -817,9 +853,15 @@ impl GrantedAcross {
         let agent_b = crate::agent::gateway_caller::node_principal(b.node_id());
         assert!(until(|| !crate::store::scan_kv_prefix(&a.task_ctx.kv_state, &format!("grant/{agent_b}/")).is_empty(), Duration::from_secs(10)).await, "B's request reached A");
         crate::agent::grant_test_signer::past_the_start_fence(http[0]);
-        let request = issue_pending(Arc::clone(&a), http[0], agent_b.clone()).await;
+        if at_a.moved {
+            stamp_ahead(&b, "app/ahead");
+            assert!(until(|| ahead_ms(&a) > 0, Duration::from_secs(10)).await);
+        }
+        a.task_ctx.hlc.decides().at(mycelium_core::sim_seam::wall_now_ms() + at_a.was_ahead_ms);
+        let issued = std::time::Instant::now();
+        let request = issue_pending_for(Arc::clone(&a), http[0], agent_b.clone(), at_a.ttl_secs).await;
         let mandate = waiting.await.unwrap().expect("B's agent verified A's grant").expect("a grant");
-        Self { a, b, ran_at_b, http, opts: [at_a, at_b], cert_dir, key: format!("grant/{agent_b}/{request}"), mandate }
+        Self { a, b, ran_at_b, http, opts: [at_a, at_b], cert_dir, key: format!("grant/{agent_b}/{request}"), mandate, issued }
     }
     async fn know(x: &GossipAgent, y: &GossipAgent) {
         let knows = |x: &GossipAgent, n: &NodeId| x.task_ctx.peer_keys.pin().get(n).is_some_and(|k| !k.is_empty());
@@ -1082,7 +1124,7 @@ async fn a_made_up_revocation_is_not_kept_for_having_arrived() {
     let c = f.member().await;
     let authority = f.b.task_ctx.execution_authority.get().unwrap();
     let (_, before, _) = authority.view_sizes();
-    let made_up = |i: u32| bytes::Bytes::from(serde_json::to_vec(&crate::agent::grant_revocations::sign(&c.task_ctx, &format!("grant/x/made-up-{i}"), c.task_ctx.hlc.decision_now_ms()).unwrap()).unwrap());
+    let made_up = |i: u32| bytes::Bytes::from(serde_json::to_vec(&crate::agent::grant_revocations::sign(&c.task_ctx, &format!("grant/x/made-up-{i}"), c.task_ctx.hlc.moment().wall_ms).unwrap()).unwrap());
     for i in 0..50 {
         assert!(c.kv().set("grant/x/another/checkpoint", made_up(i)));
     }
@@ -1712,6 +1754,9 @@ async fn a_grant_is_bound_to_its_policy_revision_and_consumed_by_its_commit() {
 
 /// Wait for a fresh (unanswered, unconsumed) request under the agent, issue it as the supervisor, return its id.
 async fn issue_pending(a: Arc<GossipAgent>, http_port: u16, agent_principal: String) -> String {
+    issue_pending_for(a, http_port, agent_principal, None).await
+}
+async fn issue_pending_for(a: Arc<GossipAgent>, http_port: u16, agent_principal: String, ttl_secs: Option<u64>) -> String {
     let prefix = format!("grant/{agent_principal}/");
     let fresh = |a: &GossipAgent| -> Option<String> {
         let entries = crate::store::scan_kv_prefix(&a.task_ctx.kv_state, &prefix);
@@ -1724,7 +1769,7 @@ async fn issue_pending(a: Arc<GossipAgent>, http_port: u16, agent_principal: Str
     };
     assert!(until(|| fresh(&a).is_some(), Duration::from_secs(5)).await, "a fresh request is written");
     let request = fresh(&a).unwrap();
-    let (status, body) = supervisor(http_port, "alice-secret", reqwest::Method::POST, &format!("/gateway/grants/{agent_principal}/{request}"), Some(serde_json::json!({"decision": "issue"}))).await;
+    let (status, body) = supervisor(http_port, "alice-secret", reqwest::Method::POST, &format!("/gateway/grants/{agent_principal}/{request}"), Some(ttl_secs.map_or_else(|| serde_json::json!({"decision": "issue"}), |s| serde_json::json!({"decision": "issue", "ttl_secs": s})))).await;
     assert_eq!(status, 200, "{body}");
     request
 }
@@ -2351,4 +2396,155 @@ async fn the_agents_wait_reads_a_grant_copied_from_another_request_as_absent() {
     })
     .await
     .expect("bounded");
+}
+
+/// **A member's stamp does not stop the work of standing mandates, nor have calls under them refused** (the decision clock, 2027-01-01). One
+/// member sends a write stamped far ahead every half second; the operator says every half second that the right stands. Not so today: for as long as
+/// the member writes, each word of the operator reads as old.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_members_stamp_does_not_stop_work_under_a_standing_mandate() {
+    use crate::mandate::authority::{AuthorizedWork, RevocationCheckpoint};
+    use crate::mandate::{Mandate, TermId};
+    let cert_dir = std::env::temp_dir().join(format!("decision-clock-{}", alloc_port()));
+    let _ = std::fs::remove_dir_all(&cert_dir);
+    let opts = |bootstrap, operator| Opts { cert_dir: Some(cert_dir.clone()), bootstrap, operator, freshness_ms: Some(2_000), drift_ms: Some(5_000), ..Opts::default() };
+    let (n, ..) = node_with(alloc_port(), opts(vec![], true)).await;
+    let (member, ..) = node_with(alloc_port(), opts(vec![n.node_id().clone()], false)).await;
+    GrantedAcross::know(&n, &member).await;
+    let (authority, fleet) = (Arc::clone(n.task_ctx.execution_authority.get().unwrap()), n.fleet_id().unwrap());
+    let wall = mycelium_core::sim_seam::wall_now_ms;
+    let (said, stop) = (Arc::new(AtomicUsize::new(0)), Arc::new(std::sync::atomic::AtomicBool::new(false)));
+    let operator = tokio::spawn({ let (n, said) = (Arc::clone(&n), Arc::clone(&said)); async move { loop {
+        let c = RevocationCheckpoint { authority: PrincipalId::new(OPERATOR).unwrap(), scope: "unused".into(), seq: said.load(Ordering::SeqCst) as u64 + 1, issued_at_ms: wall(), revoked: Default::default() };
+        n.offer_revocation_checkpoint(&crate::mandate::test_sign::checkpoint(&operator_key(), c, fleet));
+        said.fetch_add(1, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    } } });
+    assert!(until(|| said.load(Ordering::SeqCst) > 0, Duration::from_secs(5)).await);
+    let me = crate::agent::gateway_caller::node_principal(n.node_id());
+    let (operation, resource) = ("tools/call", format!("tool:deploy@{}", n.node_id()));
+    let of_work = crate::agent::gateway_authority::mandate_operation(operation, &resource);
+    let m = Mandate { holder: PrincipalId::new(&me).unwrap(), established_by: PrincipalId::new(OPERATOR).unwrap(), purpose: "standing work".into(), scope: "unused".into(), operations: vec![of_work.clone()], epoch: 1, term: TermId::new("t1").unwrap(), valid_from_ms: 0, valid_until_ms: wall() + 600_000 };
+    let args = GrantedAcross::args();
+    let proof = n.prove_possession(&m, &crate::possession_request(operation, &resource, &crate::arguments_digest(&args))).unwrap();
+    let presented = crate::PresentedMandate::new(crate::mandate::test_sign::grant(&operator_key(), m.clone(), fleet), &proof);
+    let stands = || {
+        let a = authority.assess_arguments(&me, operation, &resource, &args, Some(&presented), n.task_ctx.hlc.decision_now_ms(), Some(fleet), &crate::agent::gateway_member_keys(&n.task_ctx));
+        matches!(a.binding.map(|b| b.state), Some(crate::agent::action_evaluator::MandateState::Established))
+    };
+    let ctx = Arc::clone(&n.task_ctx);
+    let work = authority.begin(AuthorizedWork::new(of_work, Some(m), u64::MAX), Arc::new(move || ctx.hlc.decision_now_ms()));
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    let before = (stands(), work.is_cancelled(), ahead_ms(&n));
+    let writer = tokio::spawn({ let (member, stop) = (Arc::clone(&member), Arc::clone(&stop)); async move { let mut i = 0; while !stop.load(Ordering::Relaxed) {
+        i += 1;
+        stamp_ahead(&member, &format!("app/ahead-{i}"));
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    } } });
+    assert!(until(|| ahead_ms(&n) > 0 || work.is_cancelled(), Duration::from_secs(5)).await || ahead_ms(&n) == 0);
+    let (mut refused, mut ahead, began) = (0, 0, std::time::Instant::now());
+    for _ in 0..100 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        refused += usize::from(!stands());
+        ahead = ahead.max(ahead_ms(&n));
+    }
+    let wrote_for = began.elapsed();
+    let cancelled = work.is_cancelled();
+    stop.store(true, Ordering::Relaxed);
+    writer.await.unwrap();
+    let quiet = std::time::Instant::now();
+    let again = until(stands, Duration::from_secs(20)).await.then(|| quiet.elapsed());
+    println!("FIGURES standing: before {before:?}; while the member wrote for {wrote_for:?}: refused {refused} of 100, work stopped {cancelled}, the clock up to {ahead} ms ahead; stands again {again:?} after the last write");
+    operator.abort();
+    drop(work);
+    member.shutdown().await;
+    n.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
+    assert_eq!(before, (true, false, 0));
+    assert!(ahead > 1_000, "the premise: the stamps came, and moved the clock that orders writes, by {ahead} ms");
+    assert!(refused == 0 && !cancelled, "refused {refused} of 100, the work stopped: {cancelled}");
+}
+
+/// **A grant lasts as long as it was given for**, also where a member's stamp moved the clock of the node that issues it (the decision clock,
+/// 2027-01-01). Not so today: it lasts longer by what the clock was moved. Measured by the work under it, which is stopped when the grant ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_grant_lasts_as_long_as_it_was_given_for_whatever_a_member_stamps() {
+    let mut lasted = Vec::new();
+    for moved in [false, true] {
+        let f = GrantedAcross::up_as(|a, b| {
+            (a.ttl_secs, a.moved) = (Some(6), moved);
+            (a.drift_ms, b.drift_ms) = (Some(10_000), Some(10_000));
+            (b.slow_ms, b.freshness_ms) = (120_000, Some(2_000));
+        }).await;
+        let (b, mandate) = (Arc::clone(&f.b), f.mandate.clone());
+        let call = tokio::spawn(async move { b.service().rpc_call_with_mandate(b.node_id().clone(), "mcp.invoke", serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "deploy", "arguments": GrantedAcross::args()}}).to_string().into_bytes(), &mandate, &format!("tool:deploy@{}", b.node_id()), Duration::from_secs(50)).await });
+        let authority = f.b.task_ctx.execution_authority.get().unwrap();
+        let ran = until(|| authority.running_count() == 1, Duration::from_secs(5)).await;
+        let ahead = (ahead_ms(&f.a), ahead_ms(&f.b));
+        let ended = until(|| authority.running_count() == 0, Duration::from_secs(45)).await;
+        let took = f.issued.elapsed();
+        println!("FIGURES grant of 6 s, issuer's clock moved {moved}: ran {ran}, ended {ended}, {took:?} after its issue; ahead then, issuer and provider: {ahead:?} ms");
+        call.abort();
+        f.down().await;
+        lasted.push((moved, ran, ended, took));
+    }
+    for (moved, ran, ended, took) in lasted {
+        assert!(ran && ended && took < Duration::from_secs(9), "moved {moved}: ran {ran}, ended {ended}, after {took:?}");
+    }
+}
+
+/// **What a node issues is dated by its clock as it is**, and not by the highest time it has read: that was five seconds ahead, and the grant does not
+/// begin in five seconds, nor last five seconds longer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_a_node_issues_is_dated_by_its_clock_as_it_is() {
+    let f = GrantedAcross::up_as(|a, _| (a.ttl_secs, a.was_ahead_ms) = (Some(6), 5_000)).await;
+    let after = mycelium_core::sim_seam::wall_now_ms();
+    let held = f.a.task_ctx.grant_decisions_spent.issued(&f.key, 0).expect("the issuer remembers it");
+    let (from, until) = (held.mandate.valid_from_ms, held.mandate.valid_until_ms);
+    f.down().await;
+    assert!(from <= after && until == from + 6_000, "from {from}, until {until}, issued before {after}");
+}
+
+/// The wall clock of this test's thread, moved; back to what it was when this goes.
+struct Clock;
+impl Clock {
+    fn moved(ms: i64) -> Self {
+        mycelium_core::sim_seam::step_wall_clock_for_test(ms);
+        Self
+    }
+}
+impl Drop for Clock {
+    fn drop(&mut self) {
+        mycelium_core::sim_seam::step_wall_clock_for_test(0);
+    }
+}
+
+/// **A clock set back brings back nothing that had ended**: while the node runs, and over a restart as late as its journals say it was. **A node that
+/// keeps no journal does not know it after a restart**, which the page on clocks states. The node and this test are on one thread, and share its clock.
+#[tokio::test]
+async fn a_clock_set_back_brings_back_no_grant_that_had_ended() {
+    for persist in [true, false] {
+        let (cert_dir, port) = (std::env::temp_dir().join(format!("clock-back-{}", alloc_port())), alloc_port());
+        let _ = std::fs::remove_dir_all(&cert_dir);
+        let _ = std::fs::remove_dir_all(std::env::temp_dir().join(format!("x3-grant-{port}")));
+        let opts = Opts { cert_dir: Some(cert_dir.clone()), gossip_port: Some(port), persist, ..Opts::default() };
+        let (n, ..) = node_with(alloc_port(), opts.clone()).await;
+        let t = mycelium_core::sim_seam::wall_now_ms();
+        let of = PrincipalId::new("operator:acme").unwrap();
+        let m = crate::mandate::Mandate { holder: of.clone(), established_by: of, purpose: "a test".into(), scope: "grant:r1".into(), operations: vec![], epoch: 1, term: crate::mandate::TermId::new("r1").unwrap(), valid_from_ms: t - 1_000, valid_until_ms: t + 600_000 };
+        let counts = |n: &GossipAgent| m.is_current(n.task_ctx.hlc.moment());
+        let mut seen = vec![counts(&n)];
+        let _clock = Clock::moved(1_200_000);
+        seen.push(counts(&n));
+        // Something is written after it ended, so that the journal knows.
+        n.task_ctx.grant_uses.record_use("grant/a/r2/used/provider", "u", n.task_ctx.hlc.moment(), t + 1_300_000).await.unwrap();
+        let _clock = Clock::moved(0);
+        seen.push(counts(&n));
+        GrantedAcross::stopped(n).await;
+        let (n, ..) = node_with(alloc_port(), opts).await;
+        seen.push(counts(&n));
+        GrantedAcross::stopped(n).await;
+        let _ = std::fs::remove_dir_all(&cert_dir);
+        assert_eq!(seen, [true, false, false, !persist], "persist {persist}: at first, when it has ended, after the clock went back, after a restart");
+    }
 }

@@ -971,6 +971,7 @@ impl GossipAgent {
         #[cfg(all(feature = "gateway", feature = "tls"))]
         {
             let (behind, ahead) = super::gateway_caller::client_issue_time_window(&self.task_ctx);
+            // By what this node decides ends by, the later of its readings: then the more is fenced.
             self.task_ctx.grant_decisions_spent.mark_started(self.task_ctx.hlc.decision_now_ms(), behind.saturating_add(ahead).saturating_add(1));
         }
         let report = super::guarantee::report(&self.task_ctx);
@@ -1156,7 +1157,12 @@ impl GossipAgent {
             #[cfg(all(feature = "gateway", feature = "tls"))]
             {
                 let path = super::grant_journals::uses_path(&pcfg.base_path, &self.node_id);
-                if let Err(e) = self.task_ctx.grant_uses.open_journal(&path, self.task_ctx.hlc.decision_now_ms()) {
+                // First how late it was when this node went down, as its journals say: a clock set back since brings nothing back that had
+                // ended by then, and what they hold is read by that.
+                let (base, node) = (&pcfg.base_path, &self.node_id);
+                let journals = [path.clone(), super::grant_journals::decisions_path(base, node), super::call_journal::path(base, node)];
+                self.task_ctx.hlc.decides().was(journals.iter().flat_map(|journal| super::grant_journals::readings(journal)));
+                if let Err(e) = self.task_ctx.grant_uses.open_journal(&path, self.task_ctx.hlc.moment().forget_ms) {
                     return Err(GossipError::InvalidField {
                         field: "persistence",
                         reason: format!("the grant-use journal {} cannot be opened: {e}", path.display()),
@@ -1166,7 +1172,7 @@ impl GossipAgent {
                 // any decision route serves — a request it answered before the restart stays answered whatever the
                 // gossip KV now holds at its answer's key.
                 let path = super::grant_journals::decisions_path(&pcfg.base_path, &self.node_id);
-                if let Err(e) = self.task_ctx.grant_decisions_spent.open_journal(&path, self.task_ctx.hlc.decision_now_ms()) {
+                if let Err(e) = self.task_ctx.grant_decisions_spent.open_journal(&path, self.task_ctx.hlc.moment().forget_ms) {
                     return Err(GossipError::InvalidField {
                         field: "persistence",
                         reason: format!("the grant-decision journal {} cannot be opened: {e}", path.display()),

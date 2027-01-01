@@ -3053,6 +3053,22 @@ impl GossipConfig {
                 });
             }
         }
+        // After a leap of the clock, tables of calls and tokens make room by the rule that nothing in them lasts as long as the leap is wide
+        // (`Moment::may_forget`). A call's records last an hour, twice the skew and the drain; a token an hour and twice the drift.
+        let hour_ms = crate::decision_clock::FOLLOWS_DOWN_MS / 2;
+        let skew_ms = self.authority.as_ref().map_or(1_000, |a| a.skew_ms);
+        if self.max_drain_secs.saturating_mul(1_000).saturating_add(skew_ms.saturating_mul(2)) > hour_ms {
+            return Err(GossipError::InvalidField {
+                field: "max_drain_secs",
+                reason: format!("{} s: with twice `[authority].skew_ms` it may be 3600 s at most, so at most {} here; a node forgets calls after a jump of its clock by that bound", self.max_drain_secs, hour_ms.saturating_sub(skew_ms.saturating_mul(2)) / 1_000),
+            });
+        }
+        if self.max_clock_drift_ms > hour_ms / 2 {
+            return Err(GossipError::InvalidField {
+                field: "max_clock_drift_ms",
+                reason: format!("{} ms: at most {}, half an hour; a node forgets exchanged tokens after a jump of its clock by that bound. Keep the clocks in step instead", self.max_clock_drift_ms, hour_ms / 2),
+            });
+        }
         if let Some(g) = &self.consensus_electorate
             && (g.is_empty() || g.contains('/')) {
             return Err(GossipError::InvalidField {
@@ -4832,6 +4848,11 @@ mod tests {
         assert!(edge.validate().is_ok());
         edge.max_drain_secs = 0;
         assert!(edge.validate().is_ok(), "no drain past the window is a choice, not a fault");
+        // What a table forgets after a leap of the clock lasts two hours at most.
+        assert_eq!(refused(&|c| c.max_drain_secs = 3_599), "max_drain_secs");
+        assert!(GossipConfig { max_drain_secs: 3_598, max_clock_drift_ms: 1_800_000, ..GossipConfig::default() }.validate().is_ok());
+        assert_eq!(refused(&|c| c.max_clock_drift_ms = 1_800_001), "max_clock_drift_ms");
+        assert!(GossipConfig { max_clock_drift_ms: 0, ..GossipConfig::default() }.validate().is_ok());
     }
 
     #[test]

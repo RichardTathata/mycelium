@@ -803,14 +803,14 @@ pub(crate) fn verify(
 /// What [`verify`] checks once the signature and the key's standing are established: the route's holder and request,
 /// this node, the decider's clock.
 #[cfg(all(feature = "gateway", feature = "tls"))]
-pub(crate) fn verify_targets(ctx: &super::TaskCtx, signed: &SignedDecision, holder: &str, request: &str, now_ms: u64) -> Result<(), DecisionRefusal> {
+pub(crate) fn verify_targets(ctx: &super::TaskCtx, signed: &SignedDecision, holder: &str, request: &str, now: impl Into<crate::mandate::Moment>) -> Result<(), DecisionRefusal> {
     if signed.agent != holder || signed.request != request {
         return Err(DecisionRefusal::Retargeted);
     }
     if signed.node != ctx.node_id.to_string() {
         return Err(DecisionRefusal::NotAddressedHere(signed.node.clone()));
     }
-    if !super::gateway_caller::client_issue_time_fresh(ctx, signed.t, now_ms) {
+    if !super::gateway_caller::client_issue_time_fresh(ctx, signed.t, now) {
         return Err(DecisionRefusal::Stale);
     }
     Ok(())

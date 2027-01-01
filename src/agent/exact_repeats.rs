@@ -177,7 +177,7 @@ pub(crate) struct ExactRepeats {
     entries: papaya::HashMap<[u8; 32], Arc<Entry>>,
     /// Entries in `entries`, reserved before each insert: the cap's atomic half.
     count: AtomicUsize,
-    /// When the last sweep of expired entries ran (`hlc.decision_now_ms()`): at most one a second.
+    /// When the last sweep of expired entries ran, by the monotonic clock: at most one a second, whatever the wall clock does.
     last_sweep_ms: AtomicU64,
     /// Exact repeats answered from the provider's own answer, given or joined, with no verify and no new work.
     pub(crate) answered: AtomicU64,
@@ -196,8 +196,7 @@ impl ExactRepeats {
     pub(crate) fn take_repeat(self: &Arc<Self>, ctx: &Arc<TaskCtx>, req: &RpcRequest) -> Repeat {
         let Some(k) = key(req) else { return Repeat::Miss };
         let Some(entry) = self.entries.pin().get(&k).cloned() else { return Repeat::Miss };
-        let now = ctx.hlc.decision_now_ms();
-        if now > entry.expires_ms {
+        if ctx.hlc.moment().back(1).may_forget(entry.expires_ms) {
             // Past the replay window: forget it; the full path refuses the frame as stale.
             if matches!(self.entries.pin().remove_if(&k, |_, v| Arc::ptr_eq(v, &entry)), Ok(Some(_))) {
                 self.count.fetch_sub(1, Ordering::AcqRel);
@@ -287,7 +286,7 @@ impl ExactRepeats {
         if lead.inserted.swap(true, Ordering::AcqRel) {
             return;
         }
-        if !self.reserve(ctx.hlc.decision_now_ms()) {
+        if !self.reserve(ctx.hlc.moment()) {
             self.full.fetch_add(1, Ordering::Relaxed);
             return;
         }
@@ -298,7 +297,9 @@ impl ExactRepeats {
     }
 
     /// Take one place in the set, sweeping out expired entries — at most once a second — when it is full.
-    fn reserve(&self, now: u64) -> bool {
+    fn reserve(&self, now: impl Into<crate::mandate::Moment>) -> bool {
+        let moment = now.into();
+        let now = mycelium_core::sim_seam::mono_now_ns() / 1_000_000;
         let take = || self.count.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < MAX_EXACT_REPEATS).then_some(n + 1)).is_ok();
         if take() {
             return true;
@@ -306,7 +307,7 @@ impl ExactRepeats {
         let last = self.last_sweep_ms.load(Ordering::Relaxed);
         if now.saturating_sub(last) >= 1_000 && self.last_sweep_ms.compare_exchange(last, now, Ordering::AcqRel, Ordering::Relaxed).is_ok() {
             let expired: Vec<([u8; 32], Arc<Entry>)> =
-                self.entries.pin().iter().filter(|(_, v)| now > v.expires_ms).map(|(k, v)| (*k, Arc::clone(v))).collect();
+                self.entries.pin().iter().filter(|(_, v)| moment.back(1).may_forget(v.expires_ms)).map(|(k, v)| (*k, Arc::clone(v))).collect();
             for (k, seen) in expired {
                 if matches!(self.entries.pin().remove_if(&k, |_, v| Arc::ptr_eq(v, &seen)), Ok(Some(_))) {
                     self.count.fetch_sub(1, Ordering::AcqRel);
@@ -333,5 +334,28 @@ impl ExactRepeats {
     #[cfg(test)]
     pub(crate) fn held(&self) -> usize {
         self.count.load(Ordering::Acquire)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// **A full set is swept again after the wall clock went back**: the sweep's own pace is not the wall clock's. Seen failing with the pace kept by the
+    /// time that decides ends: no sweep until that came back to where it had been.
+    #[test]
+    fn a_full_set_is_swept_also_after_the_clock_went_back() {
+        const T: u64 = 1_800_000_000_000;
+        let set = ExactRepeats::default();
+        let full_of_one_that_is_over = |key: u8| {
+            set.entries.pin().insert([key; 32], Entry::new(NodeId::new("127.0.0.1", 1).unwrap(), T - 1, 0));
+            set.count.store(MAX_EXACT_REPEATS, Ordering::Release);
+        };
+        full_of_one_that_is_over(1);
+        assert!(set.reserve(T + 86_400_000), "a day ahead");
+        full_of_one_that_is_over(2);
+        assert!(!set.reserve(T), "at most once a second");
+        std::thread::sleep(std::time::Duration::from_millis(1_050));
+        assert!(set.reserve(T), "and back");
     }
 }

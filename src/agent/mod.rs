@@ -664,6 +664,9 @@ impl AgentState {
     }
 }
 
+/// The skew between two nodes' clocks that this node allows for where no `[authority]` states one.
+pub(crate) const DEFAULT_SKEW_MS: u64 = 1_000;
+
 /// The consensus signal kinds (`consensus_kind`), spelled out here because a node built without the `consensus`
 /// feature still relays them and counts what it loses of them. Pinned equal to `consensus_kind` by
 /// `the_watched_consensus_kinds_are_the_engines`.
@@ -2161,7 +2164,11 @@ impl GossipAgent {
             hot:             Arc::new(mycelium_core::context::HotConfig::from_config(&config)),
             config:          Arc::clone(&config_arc),
             seen:            Arc::new(ShardedSeen::new(seen_shards)),
-            hlc:             Arc::new(crate::hlc::Hlc::with_max_drift(config.max_clock_drift_ms)),
+            hlc:             {
+                let hlc = crate::hlc::Hlc::with_max_drift(config.max_clock_drift_ms);
+                hlc.warn_when_behind_by(config.authority.as_ref().map_or(DEFAULT_SKEW_MS, |a| a.skew_ms));
+                Arc::new(hlc)
+            },
             signal_boundary: Arc::new(RwLock::new(Boundary::new(node_id.clone()))),
             decision_sink: std::sync::OnceLock::new(),
             inbound_observer: std::sync::OnceLock::new(),
@@ -2662,7 +2669,7 @@ impl GossipAgent {
             .flatten()
             .is_some();
         if wants {
-            index.start_loading(self.task_ctx.hlc.decision_now_ms());
+            index.start_loading(self.task_ctx.hlc.moment().wall_ms);
         }
     }
 
@@ -2824,6 +2831,7 @@ impl GossipAgent {
         self.note_attachment("with_execution_authority");
         // Closure plan C8: this reader starts now, so a checkpoint replayed from before the start
         // cannot refresh its revocation view.
+        // By what it decides ends by, the later of its readings: then the more is refused as older than the start.
         authority.mark_started(self.task_ctx.hlc.decision_now_ms());
         // Closure plan C10: re-check running work periodically, so work admitted under a mandate
         // stops when the mandate expires, is revoked, goes stale or is superseded.
@@ -2834,7 +2842,7 @@ impl GossipAgent {
                 tokio::select! {
                     biased;
                     _ = capability_ops::await_shutdown(&mut shutdown) => {}
-                    _ = sweeper.keep_sweeping(|| ctx.hlc.decision_now_ms()) => {}
+                    _ = sweeper.keep_sweeping(|| ctx.hlc.moment()) => {}
                 }
             });
         }
@@ -2896,10 +2904,7 @@ impl GossipAgent {
         signed: &crate::mandate::authority::SignedRevocationCheckpoint,
     ) -> Option<crate::mandate::authority::CheckpointOffer> {
         let authority = self.task_ctx.execution_authority.get()?;
-        // Checkpoint freshness is a deadline comparison, so it needs a live clock — a frozen
-        // one would make a stale checkpoint look current forever. See `Hlc::decision_now_ms`.
-        let now_ms = self.task_ctx.hlc.decision_now_ms();
-        Some(authority.offer_checkpoint(signed, now_ms, fleet_of(&self.task_ctx), &gateway_member_keys(&self.task_ctx)))
+        Some(authority.offer_checkpoint(signed, self.task_ctx.hlc.moment(), fleet_of(&self.task_ctx), &gateway_member_keys(&self.task_ctx)))
     }
 
     /// Record the policy revision an operator has reported as **deployed**.

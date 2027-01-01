@@ -255,6 +255,7 @@ the notice.
 | 307 | who reads `is_node_opaque` or `peer_load`, or sets `count_opaque_as_absent`; who relied on a node's stop to retract a group definition | 3.0.0 | give `max_age` ten seconds or more; drop the group's handle to retract it ([§307](#307-a-full-node-stays-full-at-its-peers-and-a-group-definition-outlives-its-definer-300)) | no |
 | 309 | an application that signs or checks data of its own with `GossipAgent::sign_with_identity`, `verify_signed_by`, `tls::sign_bytes` or `tls::verify_bytes` | 3.0.0 | sign with `GossipAgent::sign_app`, check with `sig::verify_app`, and sign stored data again | the compiler, for the first two; search for the `tls` ones |
 | 310 | **a node with `on_unreadable = "quarantine"` that takes part in decisions** | 3.0.0 (#1246) | leave `refuse` on a node that votes; after a quarantine retire the node and take in a new one under a new name ([§310](#310-a-node-that-set-its-files-aside-votes-no-more-300)) | no |
+| 312 | **every node whose clock is not kept in step**; Rust code that reads `Hlc::decision_now_ms`, or calls a check of a mandate with a number it does not name the type of; a program that gives `valid_from_ms` a time ahead of its own clock | 3.0.0 | run NTP on each node and watch `clock_set_back` in `/stats`; pass `GossipAgent`'s own moment or a `u64` ([§312](#312-a-node-decides-by-its-own-clock-300)) | **No** |
 | 315 | an exporter that refuses a field it does not know in an evidence record; code that names `mandate::LifecycleEvent` | 3.0.0 | let the exporter read `errors`; drop the type, nothing wrote one ([§315](#315-an-evidence-record-says-what-could-not-be-established-300)) | **Yes** for the type; **no** for the field |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
@@ -14339,6 +14340,48 @@ They are not part of `DecisionSink::dropped`.
 
 - ***Check:*** with a sink attached, a signal to a group this node is not in leaves one `signal.admission` record, `scope_not_admitted`.
 - **Code:** `mycelium-core/src/decision.rs` (`record_repeating`), `mycelium-core/src/ops.rs` (`note_not_delivered`).
+
+## 312. A node decides by its own clock (3.0.0)
+
+Whether a grant, a mandate or a call has ended was read from the later of the node's wall clock and the newest stamp it had seen, whoever wrote
+that. Stamps of other nodes have no part in it now. They order writes, as before.
+
+| It asks | It reads |
+|---|---|
+| has this ended, is it too old? | the highest time this node's wall clock has shown it. A clock that is set back by up to two hours brings nothing back that had ended |
+| has this begun, is it dated ahead? | the wall clock. A mandate may begin `[authority].skew_ms` early (1 s by default), so that a grant is honoured at once by a node that is a little behind |
+| what time do I write into what I sign? | the wall clock |
+| may I forget this? | as for an end; but after a leap forward of more than two hours, what was there before it is kept until the clock has gone on for two hours. So also after a node was away, or wrote nothing to its journals, for longer. What comes after the leap goes as it ends, so no table of calls or tokens fills up meanwhile |
+
+**When the clock goes back by more than two hours**, the node takes it for right from then on, says so in the log and counts it in `/stats`
+`clock_set_back`. Otherwise one wrong reading, hours ahead, would end everything until time had caught up.
+**That is so for what the node decides, and not for what it wrote while it was ahead**: those records are stamped with that time, and stand at every node
+over its later ones until then, its capabilities among them. A restart does not change that.
+
+A clock that jumps ahead in steps of less than two hours is believed at each step. If it then goes back by more than two hours in all, what the node
+forgot meanwhile, as that a grant was used, is gone.
+
+**Over a restart** a node with `[persistence]` goes on from the newest time its grant and call journals hold. Each keeps, when it drops what has
+ended, by which time that was.
+
+**What this rests on, and you provide:** each node's clock, kept in step ([clocks](../operations/confined-fleet.md)).
+
+- A clock that is slow lets things end late by as much, and refuses what other nodes have just issued once it is more than the skew behind. The
+  node says in its log when other nodes' stamps are ahead of it by more than the skew.
+- A clock that is fast by less than two hours and is then set right: until time has caught up, the node goes on ending things early, and may refuse
+  the envelopes of other nodes as too old. Only time ends that, and a restart does not where the node keeps journals. Do not move them away: they say
+  which grants were used.
+- A node without `[persistence]`, or one that wrote nothing to those journals since, does not know after a restart that its clock was set back. A grant
+  that had run out meanwhile counts again there, as at a slow node.
+
+**What you do.** Run NTP, or its like, on every node. Nothing else for a fleet whose clocks agree to within a second. **Two settings have an upper bound
+now, and a start past it is refused by name:** `max_drain_secs`, 3,600 s less twice `[authority].skew_ms`, and `max_clock_drift_ms`, half an hour.
+
+**Will the compiler tell me?** No. The checks of `mycelium::mandate` and `ExecutionAuthority` take `impl Into<Moment>` where they took a `u64`, and
+a `u64` still fits.
+
+- ***Check:*** `curl -s http://NODE:HTTP_PORT/stats | jq .clock_set_back`: `0`. A node where it rises has a clock that jumps.
+- **Code:** `mycelium-core/src/decision_clock.rs`, `Hlc::moment`.
 
 ## 315. An evidence record says what could not be established (3.0.0)
 

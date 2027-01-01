@@ -1251,7 +1251,7 @@ pub(crate) const DOOR_MCP: &str = "mcp";
 /// nothing.
 pub(crate) type McpCallKey = (String, String, String);
 
-/// One entry: the call's handle and when it was registered (`hlc.decision_now_ms()`).
+/// One entry: the call's handle and when it was registered, by the monotonic clock.
 pub(crate) struct McpCall {
     sink: Arc<CallSink>,
     at_ms: u64,
@@ -1273,7 +1273,7 @@ pub(crate) struct McpCancels {
     pub(crate) cancelled: AtomicU64,
     /// Entries in `calls`, reserved before each insert: the cap's atomic half.
     count: std::sync::atomic::AtomicUsize,
-    /// When the last eviction scan ran (`hlc.decision_now_ms()`): at most one a second.
+    /// When the last eviction scan ran, by the monotonic clock: at most one a second.
     last_evict_ms: AtomicU64,
 }
 
@@ -1307,7 +1307,8 @@ impl Drop for McpRegistration {
 /// `call_mandate_ttl_secs`: that call runs and stops only at its window.
 pub(crate) fn register_mcp_call(ctx: &Arc<TaskCtx>, key: McpCallKey) -> Option<McpRegistration> {
     let t = &ctx.call_issuer.mcp_cancels;
-    let now = ctx.hlc.decision_now_ms();
+    // The monotonic clock: these are intervals of this process, and a wall clock that goes back would hold up the eviction until time caught up.
+    let now = mycelium_core::sim_seam::mono_now_ns() / 1_000_000;
     #[cfg(test)]
     let now = test_hooks::mcp_table_now(&ctx.node_id).unwrap_or(now);
     // The cap is a reservation (#799's review, L5): a place is taken before the insert, so concurrent registrations
@@ -1453,7 +1454,7 @@ pub(super) async fn answer(ctx: &TaskCtx, by: &PrincipalId, signed: &SignedRevoc
     if !ctx.provider_enforcement.load(Ordering::Acquire) {
         return json!({ "v": 1, "class": "not_registered" }).to_string().into_bytes();
     }
-    let now = ctx.hlc.decision_now_ms();
+    let now = ctx.hlc.moment();
     let class = match authority.hold_call_revocation(by, signed, now, super::fleet_of(ctx), &super::gateway_member_keys(ctx)) {
         CallRevocationHeld::Malformed => return refused(ctx, "malformed", "not a revoking checkpoint for one call: scope"),
         CallRevocationHeld::NotVerified => return refused(ctx, "not_verified", "the checkpoint does not verify under the issuing gateway's node key"),
@@ -1873,7 +1874,7 @@ pub(crate) mod test_hooks {
     }
 
     /// Per gateway node (#958): the time the `/mcp` table stamps its entries with and evicts by, in place of
-    /// `hlc.decision_now_ms()`, so a test fills the table at one instant and ages it past the window in one step —
+    /// the monotonic clock, so a test fills the table at one instant and ages it past the window in one step —
     /// however long the fill takes on the machine running it.
     pub(crate) static MCP_TABLE_NOW_MS: std::sync::LazyLock<papaya::HashMap<String, u64>> = std::sync::LazyLock::new(papaya::HashMap::new);
 

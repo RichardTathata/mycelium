@@ -340,7 +340,8 @@ has no row for this feature. The tests: in [`src/mandate/grant.rs`](../../src/ma
   refusal is `GrantNotPresented`, a supervisor's refusal `GrantRefused`.
 - A grant binds one call: another argument digest is refused by name (`BoundToOtherArguments`) at the agent, the
   gateway and the provider; a decision under another policy revision is refused (`BoundToOtherPolicy`); a grant past
-  its window is out of window on the wall clock, however still the node's HLC stayed.
+  its window is out of window by the node's own clock, whatever other nodes stamp their writes with. So that clock must be right
+  ([what rests on it](../guide/deprecations.md#312-a-node-decides-by-its-own-clock-300)).
 - **The digest it binds is RFC 8785 (JCS)** since identity-and-lifecycle I3: the gateway's `arguments_digest`, Python's
   `arguments_digest` and TypeScript's `mandateArgumentsDigest` agree byte for byte, so a float in exponent form binds
   from every language (`a_grant_binds_the_jcs_digest_and_a_pre_i3_grant_is_refused`; the

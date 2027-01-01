@@ -61,7 +61,8 @@ treasurer issues a grant at the gateway and revokes it, and the provider door re
   2.41.0, [§108](../guide/deprecations.md#108-an-enforcing-provider-decides-a-hosted-capabilitys-kind-capinvokensname-2410-the-decision-of-2026-11-14))
   is qualified to this node, so the node admits only the tools, skills, prompt skills and hosted capabilities it
   serves itself.
-- **The clock:** the gate's guarantee assumes every issuing authority's clock is within `skew_ms` of this node's.
+- **The clock:** the gate's guarantee assumes every issuing authority's clock is within `skew_ms` of this node's. This node judges by its own clock
+  alone ([what rests on it](../guide/deprecations.md#312-a-node-decides-by-its-own-clock-300)), and lets a mandate begin `skew_ms` early.
 - **Epochs:** no route or setting installs a newer epoch on a table-only node, so its gate stays at the first epoch;
   an embedder installs one in code.
 - **Not built:**

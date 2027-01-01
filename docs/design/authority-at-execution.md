@@ -133,8 +133,8 @@ Rust tests and both SDKs.
 **Which clock.** A1's decisions need a clock that moves when nothing else does. The gateway read
 `Hlc::current()`, the last value the clock *ticked* to. A node with no event traffic stops ticking, so a check
 against `current` sees time stand still: a mandate never expires and a checkpoint never goes stale, which fails
-**open**. An external review found it on 2026-09-25, and the fix, `Hlc::decision_now_ms()` (the later of the wall
-clock and the HLC's physical time, advancing nothing), lands separately in #405 (`fix/preflight-reads-a-live-clock`),
+**open**. An external review found it on 2026-09-25, and the fix, `Hlc::decision_now_ms()` (then the later of the wall
+clock and the HLC's physical time; since 3.0.0 the highest wall time this node has read, [§312](../guide/deprecations.md#312-a-node-decides-by-its-own-clock-300)), lands separately in #405 (`fix/preflight-reads-a-live-clock`),
 covering `ae_preflight`, the caller envelope's `issued_at_ms` and `offer_revocation_checkpoint`. The clock model's
 *s* is therefore a bound on the **host wall clock's** error (NTP or equivalent), which a deployment must provide.
 The wiki store's `ExecutionGateAuthority` takes the deployment's clock as a closure, and the same rule applies to

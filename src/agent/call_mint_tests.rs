@@ -893,6 +893,29 @@ async fn a_call_that_ended_before_a_rotation_is_collected_after_it() {
     }
 }
 
+/// **While a leap of the clock is not believed, a gateway lets go of the calls that came after it as they end, and keeps those from before**: how many it
+/// holds is capped, and past that it mints no more. Seen failing with the collector going by the time that is believed alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_gateway_lets_go_of_calls_that_came_after_a_leap() {
+    use crate::mandate::Moment;
+    const DAY: u64 = 86_400_000;
+    for after in [false, true] {
+        let n = node(Opts { mint: true, tools: true, ..Opts::default() }).await;
+        let me = n.a.node_id().clone();
+        let began = n.now();
+        let (_framed, term) = n.framed(&me, "quick").await;
+        let window = call_window_key(&n.gateway(), &term);
+        let ends = call_issuer::verified_window(n.ctx(), &window, &n.kv(&window).unwrap()).unwrap().valid_until_ms;
+        let due = ends + 2 * SKEW_MS + n.ctx().config.max_drain_secs * 1_000 + 1;
+        // It leapt by a day, before the call; or after it, and the time shown is a day late.
+        let now = if after { Moment { forget_ms: began - DAY, leapt_ms: began, ..due.into() } } else { Moment { forget_ms: began, leapt_ms: began + DAY, ..(due + DAY).into() } };
+        let swept = call_issuer::collect(n.ctx(), now).await.call_records;
+        let held = n.ctx().call_issuer.known();
+        n.a.shutdown().await;
+        assert_eq!((swept > 0, held), if after { (true, 0) } else { (false, 1) }, "after the leap: {after}");
+    }
+}
+
 /// **Whoever kept a copy of a key this gateway has replaced hides no cancel** (the review of point 6, H1): a call runs, and a member writes
 /// a checkpoint of sequence 9 at its key, under the old key and dated back to when it still counted. The gateway writes its own
 /// again and the provider stops the call. Seen failing first: it took the forged one as its own, and the call ran on.
