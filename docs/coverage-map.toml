@@ -167,7 +167,7 @@
 "docs/features/tuple-space.md" = { state = "old", fate = "kept" }
 "docs/features/unit-files-and-wire-check.md" = { state = "old", fate = "kept" }
 "docs/features/wiki-substrate.md" = { state = "old", fate = "kept" }
-"docs/guide/00-concepts.md" = { state = "old", fate = "kept" }
+"docs/guide/00-concepts.md" = { state = "refreshed", fate = "kept" }
 "docs/guide/01-gossip-kv.md" = { state = "refreshed", fate = "replaced", into = ["docs/develop/sharing-state.md"] }
 "docs/guide/02-capabilities.md" = { state = "refreshed", fate = "split", into = ["docs/develop/a-fleet-that-grows.md", "docs/develop/service-calls.md"] }
 "docs/guide/03-signals.md" = { state = "refreshed", fate = "replaced", into = ["docs/develop/events-and-scopes.md"] }

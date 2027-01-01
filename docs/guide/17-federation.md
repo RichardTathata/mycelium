@@ -39,7 +39,7 @@ JSON-LD document — and **verifies the signature itself**.
 There is **no shared trust authority**. The facts are self-certified by your node's Ed25519
 identity, and trust is the *fetcher's* decision. That is exactly what lets two domains with
 different CAs federate discovery without federating their trust roots — see
-[00 · Concepts → Why A2A / MCP / AgentFacts are *not* the same](00-concepts.md#why-a2a--mcp--agentfacts-are-not-the-same-thing).
+[Concepts: capability, skill, tool, agent card](00-concepts.md#capability-skill-tool-agent-card).
 This is the `mycelium-agentfacts` crate.
 
 ```mermaid
@@ -411,7 +411,7 @@ the drift v2.4.1 and v2.4.2 were spent removing.
 
 **Part 1 — public discovery**
 
-- [00 · Concepts](00-concepts.md#why-a2a--mcp--agentfacts-are-not-the-same-thing) — the A2A vs MCP
+- [Concepts](00-concepts.md#capability-skill-tool-agent-card) — the A2A vs MCP
   vs AgentFacts distinction (native mesh call vs external tool call vs cross-domain discovery).
 - [give agents tools, and let agents call each other](../develop/tools-and-agents.md) — the *call-me* side (LangChain / AutoGen on the mesh).
 - [09 · Security](09-security.md) — the Ed25519 node identity that does the self-certifying.
