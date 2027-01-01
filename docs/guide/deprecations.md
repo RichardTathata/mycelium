@@ -13516,7 +13516,9 @@ could hold a lock file and keep the node from starting.
 
 - a directory outside `<base_path>/<node>/`: one that is missing is made as the umask says, so certificates beside the node's stay readable;
 - what a link names, and a file with a second name (a backup made of hard links): the node logs how many, and the first. `<base_path>/<node>` itself
-  may be a link to a data volume, and what it names is closed;
+  may be a link to a data volume, and what it names is closed.
+  A `wal.bin` with a second name, a backup made with `cp -l`, stays open to others as long as that name exists: remove it and start the node again, or
+  `chmod 600` the file, which closes both names. Such a link is no backup: both names are one file, which goes on changing;
 - an effects database that was there, since the application may share it. Close one that an earlier release made with `chmod 600 <file>`, and its
   `-wal` and `-shm` beside it;
 - what others are meant to read: certificates, requests and revocations, artifacts and their catalogue, a placed artifact, a wiki's pages, and the
