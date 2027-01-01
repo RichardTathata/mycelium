@@ -1,6 +1,6 @@
 # dev/operations — the diagnostic surface
 
-↑ [dev/](dev.md) · operator runbooks: `docs/operations/` (deployment, observability, tuning, dynamic-scaling…). Before a go-live, the [`production-readiness.md`](../../operations/production-readiness.md) pre-flight ties the topic runbooks into one sweep; for a first customer engagement, [`customer-pilot.md`](../../operations/customer-pilot.md) scopes it as external validation.
+↑ [dev/](dev.md) · operator runbooks: `docs/operations/` (deployment, observability, tuning, dynamic-scaling…). Before a go-live, the [before go-live](../../operate/before-go-live.md) pre-flight ties the topic runbooks into one sweep; for a first customer engagement, [`customer-pilot.md`](../../operations/customer-pilot.md) scopes it as external validation.
 
 ## Node-level HTTP endpoints (`gateway` feature)
 

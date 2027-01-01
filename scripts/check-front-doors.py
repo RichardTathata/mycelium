@@ -12,7 +12,7 @@ the mutation suite is scripts/test-check-front-doors.py.
   3. The README's *See it work* examples are the examples page's chooser examples, exactly.
   4. examples/README.md: the chooser, then the *Learning path* heading and the five steps, then the
      capability matrix.
-  5. docs/operations/README.md has its *Operator journey*: the heading and an ordered list that
+  5. docs/operate/README.md has its *Operator journey*: the heading and an ordered list that
      reaches the readiness checklist and the page on watching the fleet (the *Run a fleet* route's own targets).
      The operations door is not required to carry the five steps.
 """
@@ -25,15 +25,15 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # (label, the repository-relative targets the route must link; '#anchor' included where it matters)
 ROUTES = [
-    ('Build a fleet', ['docs/guide/README.md', 'docs/guide/tutorials/README.md',
+    ('Build a fleet', ['docs/develop/README.md', 'docs/develop/README.md#lessons-in-order',
                        'README.md#build-a-fleet--five-steps']),
-    ('Run a fleet', ['docs/operations/README.md#operator-journey',
-                     'docs/operations/production-readiness.md', 'docs/operate/watching-the-fleet.md']),
+    ('Run a fleet', ['docs/operate/README.md#operator-journey',
+                     'docs/operate/before-go-live.md', 'docs/operate/watching-the-fleet.md']),
     ('See it work', ['examples/README.md#what-do-you-want-to-see']),
     ('Check the evidence', ['docs/operations/what-is-proven.md']),
 ]
 SEE_COUNT = 4
-JOURNEY_NEEDS = ['production-readiness.md', 'watching-the-fleet.md']
+JOURNEY_NEEDS = ['before-go-live.md', 'watching-the-fleet.md']
 
 LINK = re.compile(r'\[((?:[^\[\]]|\[[^\]]*\])*)\]\(([^\s)]+)\)')
 ITEM = re.compile(r'^- \*\*([^*]+)\*\* (?:→|—) ')
@@ -171,18 +171,18 @@ def check(root):
         errors.append('examples/README.md: expected the chooser, then "## Learning path" and the five steps, then "## The capability matrix"')
 
     # 5. the operations door's own journey
-    ops = (root / 'docs/operations/README.md').read_text()
+    ops = (root / 'docs/operate/README.md').read_text()
     m = re.search(r'^## Operator journey\n(.*?)(?=^## |\Z)', ops, re.M | re.S)
     if not m:
-        errors.append('docs/operations/README.md: no "## Operator journey" section')
+        errors.append('docs/operate/README.md: no "## Operator journey" section')
     else:
         steps = [line for line in m.group(1).splitlines() if re.match(r'^\d+\. ', line)]
         linked = {Path(link.group(2).partition('#')[0]).name for step in steps for link in LINK.finditer(step)}
         if len(steps) < 3:
-            errors.append('docs/operations/README.md: the operator journey is not an ordered list of steps')
+            errors.append('docs/operate/README.md: the operator journey is not an ordered list of steps')
         for need in JOURNEY_NEEDS:
             if need not in linked:
-                errors.append(f'docs/operations/README.md: the operator journey does not reach {need}')
+                errors.append(f'docs/operate/README.md: the operator journey does not reach {need}')
     return errors
 
 

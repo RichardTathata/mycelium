@@ -1,6 +1,6 @@
 # First Customer Pilot — readiness & de-risking checklist
 
-↑ [Operations](README.md) · pairs with [production-readiness.md](production-readiness.md)
+↑ [Operations](../operate/README.md) · pairs with [before go-live](../operate/before-go-live.md)
 
 > **A fleet that grows the capabilities it lacks, under rules it can show it kept.**
 >
@@ -27,7 +27,7 @@ together, on one machine, before anything touches theirs:
 
 | Step | What you run | What it tells the pilot |
 |---|---|---|
-| 0 · the hour | [tutorial 7](../guide/tutorials/07-the-first-hour.md), the `one-hour` job's path from the published node | the machine, the network and the release do what the job shows; stop here if they do not |
+| 0 · the hour | [tutorial 7](../develop/first-hour.md), the `one-hour` job's path from the published node | the machine, the network and the release do what the job shows; stop here if they do not |
 | 1–2 · the scaffold | `mycelium init $PILOT --template two-domains`, pointed at a checkout as CI does, or from v2.39.0 at the tag it pins | two fleets of two nodes, each its own domain under `secure-multi-domain`, with the kit's declaration beside them |
 | 3 · the edge | `bash fleet.sh setup`, `start-all`, `connect`, `call` each way | certificates issued off-node, a pinned key each way, one call across the edge carrying the local caller's name |
 | 4 · `doctor` | `bash fleet.sh doctor <node>` on all four | what `start()` would say, one guarantee per line, under the profile; each line names its [matrix row](shared-responsibility-matrix.md#from-a-doctor-line-to-its-row), or says it has none and why |
@@ -70,7 +70,7 @@ counterparty runs it on their own hosts and signs the report.
 
 ## 2 · Production gates (inherited)
 
-- ☐ **Complete [production-readiness.md](production-readiness.md) for the deployment** — TLS, gateway
+- ☐ **Complete [before go-live](../operate/before-go-live.md) for the deployment** — TLS, gateway
   auth, persistence + restart rehearsal, sizing profile, metrics/alerts, `cargo audit`. The pilot does
   not get to skip these because it is "just a pilot." `doctor` answers most of them by guarantee id on each of the
   counterparty's nodes, and the [matrix's doctor-line table](shared-responsibility-matrix.md#from-a-doctor-line-to-its-row)

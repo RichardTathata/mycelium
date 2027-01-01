@@ -15,14 +15,14 @@ from urllib.parse import unquote, urlsplit
 ROOT = Path(__file__).resolve().parents[1]
 ROUTES = {
     'README.md': ['docs/README.md', 'docs/capabilities.md', 'docs/publications/research-guide.md'],
-    'docs/README.md': ['capabilities.md', 'publications/customer-pitch.html', 'guide/installation.md', 'operations/README.md', 'publications/research-guide.md'],
-    'docs/operations/README.md': ['deployment.md', 'production-readiness.md', '../operate/watching-the-fleet.md', '../operate/diagnosing.md', 'engagement-kit.md'],
+    'docs/README.md': ['capabilities.md', 'publications/customer-pitch.html', 'guide/installation.md', 'develop/README.md', 'operate/README.md', 'publications/research-guide.md'],
+    'docs/operate/README.md': ['../operations/deployment.md', 'before-go-live.md', 'watching-the-fleet.md', 'diagnosing.md', '../operations/engagement-kit.md'],
     'docs/publications/README.md': ['research-guide.md', 'overclaim-ledger.md'],
 }
 for deck in ('customer-pitch', 'presentation'):
     ROUTES[f'docs/publications/{deck}.html'] = ['../capabilities.md', '../../examples/README.md', '../operations/what-is-proven.md', '../operations/customer-pilot.md', 'research-guide.md']
-CHAPTERS = ['05-skills', '06-tool-discovery', '07-pipelines', '08-a2a-interop', '11-semantic-coordination', '15-reasoning-and-langgraph', '16-guardrails', '17-federation', '18-contracts-and-receipts', '19-replay-and-simulation', '20-authorising-actions', '21-mandates', '23-knowledge', '24-commitments']
-THEME_PAGES = ['sharing-state', 'events-and-scopes', 'service-calls', 'a-fleet-that-grows', 'agreeing']
+CHAPTERS = ['07-pipelines', '16-guardrails', '17-federation', '18-contracts-and-receipts', '19-replay-and-simulation', '20-authorising-actions', '21-mandates', '24-commitments']
+THEME_PAGES = ['sharing-state', 'events-and-scopes', 'service-calls', 'a-fleet-that-grows', 'agreeing', 'tools-and-agents', 'meaning-and-knowledge', 'sdks-and-frameworks']
 ROUTES['docs/capabilities.md'] = [f'guide/{chapter}.md' for chapter in CHAPTERS] + [f'develop/{page}.md' for page in THEME_PAGES]
 ROUTES['mycelium-wasm-host/README.md'] = ['../docs/guide/tutorials/01-first-stem-fleet.md']
 STALE = ['Every action runs under explicit authority and leaves a record you can replay.',
@@ -52,7 +52,7 @@ def companion_readme(path):
 
 def scoped(path):
     return (path in ('README.md', 'docs/README.md', 'docs/capabilities.md', 'docs/positioning.md')
-            or path.startswith(('docs/guide/', 'docs/operations/', 'examples/'))
+            or path.startswith(('docs/guide/', 'docs/develop/', 'docs/operate/', 'docs/operations/', 'examples/'))
             or (path.startswith('mycelium') and path.endswith('/README.md'))
             or companion_readme(path)
             or path in ('docs/publications/README.md', 'docs/publications/research-guide.md',

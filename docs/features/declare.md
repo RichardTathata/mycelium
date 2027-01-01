@@ -74,7 +74,7 @@ in [`tests/cli_json.rs`](../../tests/cli_json.rs), beside `a_retraction_the_gate
   run that is still exit 1, as before. A retry declares only what is not yet declared: a unit whose text is unchanged
   and whose handle is held is not declared again (review round 2).
 - Under `--watch` a declaration lives under a lease the watch heartbeats within; if the watch dies, the node
-  retracts it when the lease lapses, as for any SDK agent ([the lease](../guide/10-language-bridges.md)).
+  retracts it when the lease lapses, as for any SDK agent ([the lease](../develop/sdks-and-frameworks.md)).
   A handle the node no longer knows — after a node restart, or a lapsed lease — fails the heartbeat and is declared
   again at the next tick whether or not a file changed. Once, without `--watch`, no lease is sent: the declaration
   lives until the node stops or it is retracted, as an SDK agent's does.
@@ -115,9 +115,57 @@ in [`tests/cli_json.rs`](../../tests/cli_json.rs), beside `a_retraction_the_gate
   size, and a watched session is not something it records. The plan row is
   [`adopter-surface.md`](../plans/adopter-surface.md) X10.
 
+### Declaring a unit file from Python or TypeScript
+
+A Rust node reads its unit file at start. An SDK agent has no such start, so it hands the file's
+text to its node instead. The node parses and validates it with its own loader — the same file
+`mycelium wire-check` reads — and declares the unit's `[[capability]]`, `[[requirement]]` and
+`[[group]]` sections under **one handle**. The SDKs carry text; neither ships a TOML parser.
+
+The verbs:
+
+| SDK | Call | Returns |
+|---|---|---|
+| `mycelium-py` | `agent.declare_units(toml_text, *, interval_secs=30, lease_secs=None)` | `UnitHandle` with `principal`, `declared`, `not_enforced` |
+| `mycelium-py` | `agent.declare_from(path, **kwargs)` — reads the file, then `declare_units` | the same |
+| `mycelium-ts` | `agent.declareUnits(tomlText, { intervalSecs?, leaseSecs? })` — read the file yourself | `UnitHandle` with `principal`, `declared`, `notEnforced` |
+
+Both call `POST /gateway/units/declare`, scope `cap:write`
+([rbac.md](../operations/rbac.md)). The body is `{"toml": "…", "interval_secs": n, "lease_secs"?: n}`;
+the answer is
+
+```json
+{"handle_id": "…", "principal": "coop-matcher",
+ "declared": {"capabilities": 1, "requirements": 1, "groups": 0},
+ "not_enforced": ["[[lane]]"]}
+```
+
+What the node refuses, and what it only records (`gw_units_declare`, `src/agent/http/caps.rs`):
+
+- **400** — the text is not TOML, or the unit file's own `validate()` refuses it (an empty
+  `principal`, a bad constraint operator, a `[[mandate]]` with no operations, …). Nothing is
+  declared: the node converts every section before it declares any.
+- **422** — the file has a hosting section: `[hosts]`, `[[presence]]`, `[[activation]]` or
+  `[[serve]]`. Those belong to a stem (`mycelium-stem`); an SDK agent hosts nothing.
+- **403 `governed_group`** — a `[[group]]` whose name is under a live membership intent: its
+  definition decides whom the governor can elect, so this route does not redefine it. Nothing is declared.
+- **The causal fields** — every SDK verb that starts governed work (`A2aClient.send`, the prompt-skill `call`, the
+  federation `call`, `set`) takes `correlation` and `parent`, sent in the body's `_meta` and carried onto the
+  gateway's evidence records ([causal records](../features/causal-records.md)).
+- **Accepted, not enforced** — `[[lane]]`, `[[mandate]]` and `[[rule]]` are taken as declarations
+  and named in `not_enforced`. They inform `wire-check`; the node does not act on them.
+- A `[[capability]]`'s `probe_url` is not run on this path: the capability is advertised as
+  declared, for as long as the handle lives.
+
+`drop()` sends `DELETE /gateway/capability/{handle_id}` and retracts the whole unit — every
+capability, requirement and group it declared. Without `lease_secs` the node keeps re-asserting the
+unit until that `DELETE` or a node restart, even if your process dies. With `lease_secs`, call
+`heartbeat()` within every window (about a third of it is a safe beat); a missed window retracts
+the unit as `DELETE` would.
+
 ## Go deeper
 
 - Reference: [the unit file](../reference/unit-file.md) and [who reads which section](../reference/unit-file.md#who-reads-which-section).
-- Guide: [language bridges](../guide/10-language-bridges.md), where `POST /gateway/units/declare` is explained.
+- Guide: [language bridges](../develop/sdks-and-frameworks.md), where `POST /gateway/units/declare` is explained.
 - No runbook and no design record; the plan row is the record.
 - Code: [`src/declare.rs`](../../src/declare.rs), [`src/main.rs`](../../src/main.rs).

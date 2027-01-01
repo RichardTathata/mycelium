@@ -1,6 +1,6 @@
 # Metrics reference
 
-↑ [Operations](README.md)
+↑ [Operations](../operate/README.md)
 
 The canonical, complete list of every Prometheus metric a Mycelium node emits.
 [watching the fleet](../operate/watching-the-fleet.md) covers *how* to scrape; this is *what* the
@@ -158,7 +158,7 @@ captures the path tail, so the hierarchical slot is typed as-is; bearer when a t
 
 | Metric | Type | Labels | Meaning | Watch for / alert |
 |---|---|---|---|---|
-| `mycelium_consensus_timeouts_total` | counter | `reason` | consensus rounds that timed out without committing (no quorum) | `rate > 0` outside `reason="contended"` = the overlay is blocking → [consensus stalled](../operate/diagnosing.md#an-agreement-does-not-come-about). `reason` — what other acceptors answered on the last attempt: `no_voters` (none — a partition), `promise_short` (some promised, too few), `contended` (another proposer ahead), `blocked` (top acceptance known only by digest), `quorum_short` (members heard but quorum not met — overload / quorum set too high), `all_opaque` (every member shedding load), `empty_groups` (misuse), `ballot_exhausted` (the slot's next ballot would exceed `u64::MAX` — a decided floor or ballot key at the ceiling, most likely forged; also `/stats` `consensus_ballot_space_exhausted`) |
+| `mycelium_consensus_timeouts_total` | counter | `reason` | consensus rounds that timed out without committing (no quorum) | `rate > 0` outside `reason="contended"` = the overlay is blocking → [consensus stalled](../operate/diagnosing.md#an-agreement-does-not-come-about). `reason` — what other acceptors answered on the last attempt: `no_voters` (none — a partition), `promise_short` (some promised, too few), `contended` (another proposer ahead), `blocked` (top acceptance known only by digest), `quorum_short` (members heard but quorum not met — overload / quorum set too high), `all_opaque` (every member shedding load), `unrecorded` (this node could not make its own promise or vote durable), `empty_groups` (misuse), `ballot_exhausted` (the slot's next ballot would exceed `u64::MAX` — a decided floor or ballot key at the ceiling, most likely forged; also `/stats` `consensus_ballot_space_exhausted`) |
 | `mycelium_consensus_commit_conflicts` | gauge | — | cumulative split-brain double-commits (mirrors `/stats` `commit_conflicts`) | `delta > 0` = a slot was committed twice → [consensus commit conflict](../operate/diagnosing.md#two-answers-were-decided) |
 | `mycelium_consensus_split_decisions` | gauge | `kind` | split decisions this node confirmed: it held two live decided values for one `consensus/life/` slot. `kind` ∈ `above_live` (confirmed after a grace) · `same_ballot` · `against_own_acceptance` (an electorate's slot, at once) · `outside_safety_profile` (one ballot, two decisions, elsewhere). Every series is set to 0 when the consensus listener starts and on each collector tick. Detection only: nothing is refused. Mirrors `/stats` `consensus_split_decisions` and `consensus_split_decisions_by_kind` | `delta > 0` → [consensus split decision](../features/consensus-electorates.md#two-live-decisions-for-one-slot); read the kind and the cause first. Expected trips include two merged defaults, a healed partition, and a clock lagging past `max_clock_drift_ms` |
 | `mycelium_consensus_split_undeterminable` | gauge | — | split rows this node could not judge, each counted once: a lower lease in the drift window of the arrival (with the default 300 s bound, every plant over a leadership lease or short lock), a lease past its expiry plus the bound with no marker seen, a replay of a record this node collected, and an acceptance known only by digest. Never confirmed. Mirrors `/stats` `consensus_split_undeterminable` | a report, not an alarm: honest failovers after a holder died raise it |
@@ -628,3 +628,7 @@ In `/stats`:
 - `schema_mismatch` — see [diagnosing](../operate/diagnosing.md#schema-mismatch).
 - `inbound_signal_silent_rounds` — health ticks in a row with no signal frame from a peer. Any signal frame resets it, so a
   pinned RPC pair (`connect_peer`) can hide that signals for groups and for the fleet miss this node.
+- `federation_wrong_destination_refused`, `federation_replays_refused`, `federation_replays_undecidable`,
+  `federation_credentials_already_answered` — calls of partners that this node's edge refused, and why; always 0 without an edge.
+  `federation_catalogues_refused` — lists of partners that this node's clients did not accept
+  ([what each means](../operate/federation-in-operation.md#watch-the-link)).

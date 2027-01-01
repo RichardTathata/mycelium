@@ -107,7 +107,7 @@ def self_test() -> None:
     read = readers(ROOT, tracked(ROOT))
     # Pages the code is known to read, each in another way: compiled in from beside and from above, read at run time, built from a constant.
     for page, how in {"AGENTS.md": "src/agent_guide.rs", "docs/guide/24-commitments.md": "mycelium-commitment/",
-                      "docs/guide/19-replay-and-simulation.md": "src/span_export.rs", "docs/guide/tutorials/07-the-first-hour.md": "tests/",
+                      "docs/guide/19-replay-and-simulation.md": "src/span_export.rs", "docs/develop/first-hour.md": "tests/",
                       "README.md": ""}.items():
         assert read.get(page, "-").startswith(how), (page, read.get(page))
     with tempfile.TemporaryDirectory() as d:

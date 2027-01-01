@@ -275,5 +275,5 @@ subsystems (peering vs. capability gossip, governor vs. emergent join, MCP `tool
 vs. `cap/`) where the real pitfalls live. When you compose Mycelium primitives,
 **run the composition** — the seam is where it bites.
 
-**Next:** back to the [guide index](README.md), or [00 · Concepts](00-concepts.md)
+**Next:** back to the [Developer pages](../develop/README.md), or [00 · Concepts](00-concepts.md)
 for the vocabulary these patterns assume.

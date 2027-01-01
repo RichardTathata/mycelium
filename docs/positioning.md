@@ -103,10 +103,10 @@ The first choice a reader makes is **by role and intent**, not by audience page.
 
 - **The README carries the intent router** — between `<!-- router:start -->` and `<!-- router:end -->`,
   directly under the hero, the sentence and one plain-language line, four routes in this order:
-  - **Build a fleet** → the developer guide (`docs/guide/README.md`), its tutorials
-    (`docs/guide/tutorials/README.md`) and the five steps below the router;
-  - **Run a fleet** → the operations door's journey (`docs/operations/README.md#operator-journey`),
-    `production-readiness.md` and `watching-the-fleet.md`;
+  - **Build a fleet** → the Developer hub (`docs/develop/README.md`), its lessons
+    (`docs/develop/README.md#lessons-in-order`) and the five steps below the router;
+  - **Run a fleet** → the operations door's journey (`docs/operate/README.md#operator-journey`),
+    `before-go-live.md` and `watching-the-fleet.md`;
   - **See it work** → four curated examples, chosen on the examples page
     (`examples/README.md#what-do-you-want-to-see`): the mesh, self-provisioning, governed action and
     operational insight;
@@ -115,7 +115,7 @@ The first choice a reader makes is **by role and intent**, not by audience page.
   Below the router, a compact capability compass (`<!-- compass:start -->` … `<!-- compass:end -->`)
   points every row into [`capabilities.md`](capabilities.md); then the five steps.
 - **The five steps are the developer's canonical path.** They appear, identical, in three places:
-  the developer guide (`docs/guide/README.md`, the path's home for a reader), the README's *Build a fleet*
+  the Developer hub (`docs/develop/README.md`, the path's home for a reader), the README's *Build a fleet*
   route, and the examples page's *Learning path*. The check compares the text of the steps with link
   targets removed, since a relative link differs by directory.
 - **The examples page leads with the chooser** — *What do you want to see?*, the same four examples

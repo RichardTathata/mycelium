@@ -1,6 +1,6 @@
 # What is proven — and what is not
 
-↑ [Operations](README.md) · beside the [shared-responsibility matrix](shared-responsibility-matrix.md)
+↑ [Operations](../operate/README.md) · beside the [shared-responsibility matrix](shared-responsibility-matrix.md)
 
 **As of 2026-12-25 (v2.46.0).** One dated page for the line between what CI proves on every merge,
 what has been demonstrated with its bound stated, and what has not yet been shown. Every line names
@@ -15,7 +15,7 @@ stated honestly somewhere, and a reviewer assembling them from six places assemb
 
 ## Developer teaching checks added 2026-10-02
 
-The [new learning path](../guide/tutorials/README.md) adds the
+The [new learning path](../develop/README.md#lessons-in-order) adds the
 `first_stem_fleet` example and `scripts/check-stem-observations.py` to the
 `wasm-host` CI job. The checks cover a signed echo component, useful invocation,
 graceful provider replacement, a schema-validated declaration/observation join,

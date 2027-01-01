@@ -1,4 +1,4 @@
-//! Tutorial 7 (`docs/guide/tutorials/07-the-first-hour.md`) is the `one-hour` job in prose, step for step: a reader
+//! The page `docs/develop/first-hour.md` is the `one-hour` job in prose, step for step: a reader
 //! and the job walk one path, and the job's green run on a release is the proof that the tutorial's commands do not
 //! fail as written (adopter-surface X11, step 4). This test holds the two together: every fenced block the tutorial
 //! tags `one-hour:N` equals the workflow's step `N · …` with the job's bookkeeping removed — the shell options, the
@@ -7,7 +7,7 @@
 use std::path::Path;
 
 const WORKFLOW: &str = ".github/workflows/one-hour.yml";
-const TUTORIAL: &str = "docs/guide/tutorials/07-the-first-hour.md";
+const TUTORIAL: &str = "docs/develop/first-hour.md";
 
 /// The job's bookkeeping, which the tutorial does not carry.
 fn bookkeeping(line: &str) -> bool {

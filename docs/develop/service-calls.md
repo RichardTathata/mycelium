@@ -72,7 +72,7 @@ An offer with a stamp too far in the future is ignored in the same way, so a nod
 
 An offer made through [the HTTP gateway](../features/http-gateway.md) is renewed by the node, also after your own program
 has crashed. Give it a lease with `lease_secs` and renew that, so that the offer ends with your program
-([other languages](../guide/10-language-bridges.md)).
+([other languages](sdks-and-frameworks.md)).
 
 ### Find and call
 

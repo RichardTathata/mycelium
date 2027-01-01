@@ -6,7 +6,7 @@ choices over the same substrate, not different architecture layers.
 | Mode | What you deploy | First working path | Operations |
 |---|---|---|---|
 | Rust embed | Your application containing `GossipAgent` | [Integrator contract](building-on-mycelium.md), then `cargo run --example hello_mesh` from a source checkout | [Deployment](../operations/deployment.md) |
-| Python or TypeScript | Your application plus a Rust node exposing the HTTP gateway | [Language bridges](10-language-bridges.md), [Python SDK](../../mycelium-py/README.md), [TypeScript SDK](../../mycelium-ts/README.md) | [Gateway TLS](../operations/gateway-tls.md) (the SDKs reach it with `scheme="https"` / `{ scheme: "https" }` — [bridges § TLS](10-language-bridges.md#reaching-a-gateway-over-tls)), [readiness](../operations/production-readiness.md) |
+| Python or TypeScript | Your application plus a Rust node exposing the HTTP gateway | [Language bridges](../develop/sdks-and-frameworks.md), [Python SDK](../../mycelium-py/README.md), [TypeScript SDK](../../mycelium-ts/README.md) | [Gateway TLS](../operations/gateway-tls.md) (the SDKs reach it with `scheme="https"` / `{ scheme: "https" }` — [bridges § TLS](../develop/sdks-and-frameworks.md#connect)), [readiness](../operate/before-go-live.md) |
 | Published binary or image | The released `mycelium` node (and `mycelium-stem`), downloaded or pulled — no Rust toolchain | [The download block below](#the-published-node), then an SDK README | [Deployment](../operations/deployment.md#get-the-node) |
 | Generic stem host | `mycelium-stem`, unit declarations and configured artifact/runtime dependencies | [Wasm host](../../mycelium-wasm-host/README.md), [co-op examples](../../examples/coop/README.md) | [Capability lifecycle](../operate/capability-lifecycle.md) |
 
@@ -99,6 +99,6 @@ features, evaluator and configuration. A stem can place, activate and serve decl
 its activation command runs with the host's privileges. Offline unit checks do not turn declarations
 into a sandbox or automatically install runtime mandate enforcement.
 
-Continue to the [capability map](../capabilities.md), [developer guide](README.md), and
-[readiness checklist](../operations/production-readiness.md). For measured coverage and remaining
+Continue to the [capability map](../capabilities.md), [Developer pages](../develop/README.md), and
+[readiness checklist](../operate/before-go-live.md). For measured coverage and remaining
 limits use [what is proven](../operations/what-is-proven.md).

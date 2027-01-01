@@ -1,6 +1,6 @@
 # Building on Mycelium — an integrator on-ramp
 
-**Learning path:** [six developer tutorials](tutorials/README.md) connect stem declarations,
+**Learning path:** [seven lessons](../develop/README.md#lessons-in-order) connect stem declarations,
 acceptance, authority and runtime evidence with runnable examples.
 
 **A fleet that grows the capabilities it lacks, under rules it can show it kept.**

@@ -5,7 +5,7 @@
 > and the [FAQ](../guide/faq.md). This runbook is about *running one in production*.
 
 Every companion builds only on Mycelium's public API, but each has an operational surface the
-core-cluster runbooks don't cover. [Production-readiness §7](production-readiness.md#7--the-companions-you-actually-use)
+core-cluster runbooks don't cover. [The checklist before go-live](../operate/before-go-live.md)
 is the go-live gate; this is the detail behind it.
 
 **Four have a stateful serving role** — `mycelium-tuple-space`, `mycelium-blackboard`,
@@ -397,7 +397,7 @@ Nothing to persist: routing state is capability pheromone + **node-local** in-fl
   re-advertises only on change — the ad is the daemon's view, so a stale daemon shows as a stale ad.
 - **Position.** PAIR-class GPU planes place the GPU work; Mycelium is the agent plane — stackable,
   not competing (`docs/plans/mycelium-reason.md`, 2026-09-04 addendum; Dev chapter
-  [15 · Reasoning and LangGraph](../guide/15-reasoning-and-langgraph.md)).
+  [use Python, TypeScript or an agent framework](../develop/sdks-and-frameworks.md)).
 
 ## Companions with a thinner surface
 
@@ -424,7 +424,7 @@ an absent section.
   **each node's public key** from you, with the node's id, by a way it trusts: a copy that names your node and your fleet's id, signed by somebody
   else's key, verifies too. Tell those readers when a node changes its key, and at once when one is stolen: they do not see your
   revocations. The fleet id (`mycelium tls show`) is no proof.
-- **The federation runbook** is [federation.md](federation.md); this crate is only the *public
+- **The federation runbook** is [federation.md](../operate/federation-in-operation.md); this crate is only the *public
   discovery* half of chapter 17.
 
 ### mycelium-commitment — the contract net
@@ -583,7 +583,7 @@ act with a cost, not a flag left set. The redaction rules and the witness check 
 
 ## See also
 
-- [production-readiness §7](production-readiness.md#7--the-companions-you-actually-use) — the go-live checklist.
+- [before go-live](../operate/before-go-live.md) — the checklist.
 - Design & rationale (maintainer-facing): [`dev/companions/`](../wiki/dev/companions/companions.md) —
   [wiki curator/failover](../wiki/dev/companions/wiki.md#curator-election--failover-the-recallable-role-not-the-coordinator-trap),
   [tuple-space](../wiki/dev/companions/tuple-space.md), [blackboard](../wiki/dev/companions/blackboard.md).
@@ -597,7 +597,7 @@ operator's, not the integrator's:
 - **The trusted external issuers.** `TrustedExternalIssuers::trust(issuer, key)` is configuration: which
   operators, partners and catalogue owners may sign records your readers accept. A `node:` name is
   refused there by construction. To change a key, `untrust` the name and `trust` the new key; its records count again once the issuer has
-  [signed them again](../guide/23-knowledge.md#after-a-key-is-stolen). While both keys are trusted, both count.
+  [signed them again](../features/knowledge-layer.md#after-a-key-is-stolen). While both keys are trusted, both count.
 - **Cohort declarations.** A `CohortDeclaration` is signed by *you* (`operator`, `seq` monotonic,
   `valid_from_ms`/`valid_until_ms`), for one fleet's id (`mycelium tls show`): sign once for each fleet. A provider that budgets by cohort admits your fleet under the
   declared cap and strangers under the `undeclared` pool; `cohort_budget_refusals()` is the counter to
@@ -606,12 +606,12 @@ operator's, not the integrator's:
   (the paths you passed to `open`), never gossiped; they go in the backup set beside `auto_cert_dir`
   ([deployment.md § Backup & restore](deployment.md#backup--restore)).
 - **A rotated node key.** Records dated up to the rotation still count. The node's stream heads are refused until its application sends them
-  again ([when](../guide/23-knowledge.md#after-a-rotation-and-after-a-start)): plan rotations with its developer.
+  again ([when](../features/knowledge-layer.md#after-a-rotation-and-after-a-start)): plan rotations with its developer.
 - **A stolen node key.** Once you [call it stolen](cert-rotation.md), that node's knowledge records and heads stop counting, whatever
-  their dates, until the node [signs them again](../guide/23-knowledge.md#after-a-key-is-stolen), its withdrawals first. Tell its developer.
+  their dates, until the node [signs them again](../features/knowledge-layer.md#after-a-key-is-stolen), its withdrawals first. Tell its developer.
 - **`knowledge/own-heads.journal`** under the node's `base_path` belongs in the backup set. After its loss, or an older copy put back, the developer
   takes each stream's last head from the application's own records, never from the shared store.
 
 **What it rests on:** the member signing path's keys are the ones the fleet CA certified for that member
-([cert-rotation.md § Authenticated identity](cert-rotation.md#authenticated-identity--whose-key-a-node-trusts)). Dev chapter: [guide 23](../guide/23-knowledge.md).
+([cert-rotation.md § Authenticated identity](cert-rotation.md#authenticated-identity--whose-key-a-node-trusts)). Dev chapter: [work with what others say](../develop/meaning-and-knowledge.md).
 

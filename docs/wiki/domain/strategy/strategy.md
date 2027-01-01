@@ -23,7 +23,7 @@ slot Mycelium fills without stretching: the micro-layer substrate carrying bound
 lease-contained execution, and the audit stream — the properties the genre says LangGraph-class
 tools lack. The pillar-by-pillar mapping (ships vs. adopter-owns, same shape as the SOC 2
 shared-responsibility matrix) is the front-door doc
-[`guide/agentic-control-plane.md`](../../../guide/agentic-control-plane.md); it also states the
+[the library in one picture](../../../develop/one-picture.md); it also states the
 composition posture (drive Mycelium from a workflow step via gateway/SDKs; never sell Mycelium
 as a BPM engine) and the adoption triggers (no adoption from articles — a driving deployment
 pulls any new surface).

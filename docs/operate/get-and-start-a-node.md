@@ -161,12 +161,12 @@ volumes, no certificates and an open gateway, so add those before you depend on 
 
 - [`observed_fleet`](../../examples/README.md#the-capability-matrix): three nodes with a gateway each, started and stopped in
   order. Run `cargo run --example observed_fleet --features metrics`.
-- [The first hour](../guide/tutorials/07-the-first-hour.md): download the node, start two of them and make a call, without a
-  toolchain.
+- [The first hour](../develop/first-hour.md): download the program, start it from a small project and make a call, without
+  a toolchain.
 
 ## Reference
 
 - [Configuration](../reference/configuration.md): every setting, its default, and what happens with a bad value.
 - [Doctor](../features/doctor.md) and [the published node](../features/published-node.md).
-- [Keep state on disk](../operations/deployment.md#persistence-modes), and
-  [the readiness checklist](../operations/production-readiness.md) before you go live.
+- [Keep state on disk](persistence-and-recovery.md), and
+  [the readiness checklist](before-go-live.md) before you go live.

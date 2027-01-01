@@ -36,7 +36,7 @@ as the matrix's *CI* column says.
 ## Learning path
 
 The developer's five steps — the same five as the root README's *Build a fleet* route and the
-[developer guide](../docs/guide/README.md) ([`docs/positioning.md`](../docs/positioning.md)):
+[Developer pages](../docs/develop/README.md) ([`docs/positioning.md`](../docs/positioning.md)):
 
 <!-- path:start -->
 1. **[`hello_mesh`](hello_mesh.rs)** — two embedded agents share state by gossip: 30 seconds, no setup.
@@ -46,7 +46,7 @@ The developer's five steps — the same five as the root README's *Build a fleet
 5. **[`what-is-proven.md`](../docs/operations/what-is-proven.md)** — what CI proves on every merge, what is demonstrated with its bound stated, and what is not yet shown.
 <!-- path:end -->
 
-**Without a toolchain,** the path is [the first hour](../docs/guide/tutorials/07-the-first-hour.md): the
+**Without a toolchain,** the path is [the first hour](../docs/develop/first-hour.md): the
 [published node](../docs/features/published-node.md) and the two scaffolds `mycelium init` writes
 ([`governed-call`](../templates/governed-call/README.md) in Rust, [`governed-call-py`](../templates/governed-call-py/README.md)
 in Python; [feature page](../docs/features/init.md)). They are projects of their own, not rows of the matrix below:
@@ -56,7 +56,7 @@ grant and the selective-recovery demonstrations the adopter-surface plan named a
 example binaries — their feature pages say so ([grants](../docs/features/grants.md),
 [selective recovery](../docs/features/selective-recovery.md)).
 
-**Learn the newer surfaces:** [six developer tutorials](../docs/guide/tutorials/README.md) — stem fleets,
+**Learn the newer surfaces:** [seven lessons](../docs/develop/README.md#lessons-in-order) — stem fleets,
 declarations, shadow acceptance, authority boundaries, replay, and declared versus observed.
 
 ## Recommended paths
@@ -136,7 +136,7 @@ not to raw source. The suite READMEs carry the per-example walkthrough + the exa
 | [`conway`](../docs/develop/sharing-state.md#examples-that-show-this) · [src](conway.rs) | ● | ○ | · | · | Intro | Web | · | · | ✓ | · | · |
 | [`distributed_lock`](../docs/develop/agreeing.md#be-alone-with-something) · [src](distributed_lock.rs) | · | · | ● | · | Intro | CLI | · | · | · | · | · |
 | [`invoke_skill`](../docs/examples/community.md) · [src](invoke_skill.rs) | ○ | · | · | ● | Intro | CLI | · | · | · | · | · |
-| [`semantic_coordination`](../docs/guide/11-semantic-coordination.md#the-problem-type-erased-coordination) · [src](semantic_coordination.rs) | · | ● | · | ○ | Intro | CLI | · | · | · | · | [✓](units/semantic_coordination/) |
+| [`semantic_coordination`](../docs/develop/meaning-and-knowledge.md#examples-that-show-this) · [src](semantic_coordination.rs) | · | ● | · | ○ | Intro | CLI | · | · | · | · | [✓](units/semantic_coordination/) |
 | **Top-level** — beyond the ladder | | | | | | | | | | | |
 | [`harvest_log`](../docs/examples/harvest-log.md) · [src](harvest_log.rs) | ● | · | · | ○ | Adv | CLI | · | · | · | ✓ | · |
 | [`bike_depots`](../docs/examples/bike-depots.md) · [src](bike_depots.rs) | ● | ○ | · | ● | Adv | CLI | · | · | · | ✓ | [✓](units/bike_depots/) |

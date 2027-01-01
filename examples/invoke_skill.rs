@@ -1,6 +1,6 @@
 //! Minimal caller for SkillRunner skills — smoke test and demo driver.
 //!
-//! Guide chapter: docs/guide/05-skills.md
+//! Guide chapter: docs/develop/tools-and-agents.md
 //!
 //! Usage (in two terminals):
 //!   Terminal 1: cargo run --bin skillrunner -- --skill examples/skills/hello.skill.toml
