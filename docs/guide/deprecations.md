@@ -237,6 +237,7 @@ the notice.
 | 289 | Rust code that signs, checks or stores knowledge records, stream heads, cohort declarations or rights heads; **an application that publishes stream heads, at each rotation and start**; **an operator that signs cohort declarations, for each fleet**; **a program with a `DurableKnowledgeStore` that 2.x wrote**; a tool that signs or checks these outside Mycelium; a node that publishes a signed rights head without `[tls]` | 3.0.0 | sign with `SignedRecord::sign`, `sign_knowledge_head`, `SignedCohortDeclaration::sign`; pass `GossipAgent::fleet_id()` to each reader; move the old record journal away and have the records signed again; send `own_knowledge_heads()` again after each rotation and start; sign cohorts for the fleet's id (`mycelium tls show`) | **Yes** for Rust; **no** for the journal, which refuses to open and says why, nor for the rights head without `[tls]`, which goes out unsigned with a warning ([§289](#289-knowledge-records-cohort-declarations-and-rights-heads-are-signed-in-the-signing-envelope-300)) |
 | 290 | **a fleet that removes members or sets policies over capabilities**: code that calls `with_membership_authorities`, `offer_member_removal`, `with_capauthz_authorities`, `set_capability_authz`, `set_capability_authz_signed` or `set_capability_authz_via_consensus`, or names `mycelium::membership`; whoever holds such an authority's key | 3.0.0 | make a key with `mycelium authority keygen`, list it on every node, sign the removals and policies again ([§290](#290-an-authority-over-the-fleet-is-a-key-of-its-own-and-never-a-nodes-300)) | **Yes** for the calls; no for a policy that nobody signed: at a node that lists an authority for policies it closes its capability, at any other it is ignored |
 | 293 | a capability of your own whose name ends in `.store` | 3.0.0 | rename it, at its provider and its callers ([§293](#293-a-capability-name-that-ends-in-store-is-reserved-300-1176)) | no |
+| 294 | whoever still has a `ca-commit.pem` of a 2.x CA; Rust code that makes or checks a `CaCommitment` itself | 3.0.0 | remove the old file or pin, which the refusal names; pass the CA's pair, a `sig::SecretKey` ([§294](#294-a-cas-commitment-to-its-successor-is-signed-with-both-its-keys-300)) | **Yes** for the calls; an old file is refused by name at the start |
 | 295 | a gateway that issues grants without `[persistence]`; a client that reads the state of its grant (`barred` is new); whoever shows a holder who revoked a grant and why; a program that reads `grant/…/revoked` | 3.0.0 (#1167, #1219) | give it `[persistence]`; treat `barred` as `revoked`; read who and why with `audit:read` at the node that issued the grant |
 | 296 | Rust code that matches `ClientError` or builds `ClientError::Egress`, `ClientError::Transport` or `TlsRefusal::PinMismatch`; a caller of `POST /gateway/federation/call` that reads `delivery` or `error`; an alert on federated calls recorded `failed` | 3.0.0 | treat `outcome-unknown` as a call that may have run ([§296](#296-a-partners-answer-that-does-not-know-is-unknown-not-a-refusal-300)) | the three variants only |
 | 297 | **every caller that treats a call without an answer**; whoever acts on a signal to a group or to all; Rust code that builds a `Signal`, or matches `BulkError` in full | 3.0.0 | treat `CalleeRestarted`, `504 callee_restarted` and `CalleeRestartedError` as a timeout: the call may have run | the literals and the match only ([§297](#297-a-call-that-leaves-by-relays-names-the-process-it-is-for-and-a-call-can-end-as-calleerestarted-300)) |
@@ -13637,6 +13638,26 @@ name `store` alone, without a dot before it, is not affected.
 **Will the compiler tell me?** **No.**
 
 - ***Check:*** search your code and unit files for a capability name that ends in `.store`.
+
+## 294. A CA's commitment to its successor is signed with both its keys (3.0.0)
+
+**What changes.** `ca-commit.pem` is signed in the [signing envelope](../reference/signatures.md) as `ca/succession`, with both of the
+committing CA's keys, Ed25519 and ML-DSA-65, for the fleet its certificate names. It had the Ed25519 signature alone. The file is about 8 KB,
+was under 2 KB, and its signed section is version 2.
+
+**What 2.x wrote is refused as that**: as the operator's file, as a pin, and where `tls commit` would write. In the shared store it is read
+as absent and counted, as any copy that does not verify.
+
+| Rust, before | Now |
+|---|---|
+| `CaCommitment::sign(der, &signing_key, der)` | takes the CA's pair, a `sig::SecretKey` |
+| `CaCommitment::sig: [u8; 64]` | `signature: Vec<u8>` |
+
+**What to do.** A CA made for 3.0 makes its commitment with `mycelium tls commit`. Remove the file or the pin of a 2.x CA, which the
+refusal names.
+
+- ***Check:*** `cargo test -p mycelium-core --features compliance --lib ca_commit_tests`; `cargo test --lib --features compliance -- ca_commit`.
+- **Code:** `CaCommitment` (`mycelium-core/src/tls.rs`), `src/agent/ca_commit.rs`.
 
 ## 295. A revocation stands against what a member writes, and `grant/…/revoked` is signed (3.0.0, #1167)
 

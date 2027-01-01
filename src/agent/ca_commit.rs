@@ -32,9 +32,9 @@ use std::sync::Arc;
 /// KV namespace of the commitments nodes publish for detection: `sys/ca-commit/{node}/{predecessor-hex}`.
 pub const CA_COMMIT_PREFIX: &str = "sys/ca-commit/";
 
-/// A copy larger than this is not a commitment (one is under 2 KiB) and is skipped unread: any admitted member can
+/// A copy larger than this is not a commitment (one is about 8 KB) and is skipped unread: any admitted member can
 /// write a value of megabytes under the prefix, and the scan must not hash it.
-const MAX_COPY_BYTES: usize = 4_096;
+const MAX_COPY_BYTES: usize = 16_384;
 /// Copies read in one scan; the rest are left for the next scans and the scan says how many
 /// (`ca_commitment_scan_skipped`). Each scan starts where the last one stopped, in key order and wrapping, so with `n`
 /// readable copies every one is read within `ceil(n / MAX_COPIES_PER_SCAN)` consecutive scans.
@@ -220,7 +220,12 @@ pub(crate) fn scan(ctx: &TaskCtx) {
         copies.truncate(MAX_COPIES_PER_SCAN);
         skipped += (n - MAX_COPIES_PER_SCAN) as u64;
     }
+    // One value under many names is checked once in a scan.
+    let mut seen = std::collections::HashSet::new();
     for (path, bytes) in copies {
+        if !seen.insert(bytes.clone()) {
+            continue;
+        }
         let copy = std::str::from_utf8(&bytes).ok().and_then(|pem| CaCommitment::from_pem(pem).ok());
         if let Some(c) = &copy
             && pins.iter().any(|p| p.digest() == c.digest())

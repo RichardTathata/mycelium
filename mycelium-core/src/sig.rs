@@ -813,6 +813,11 @@ impl Signature {
         Ok(Signature { suite, hint, bytes: carried[HEADER..].to_vec() })
     }
 
+    /// The suite it says it is of.
+    pub fn suite(&self) -> Suite {
+        self.suite
+    }
+
     /// The carried bytes.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(HEADER + self.bytes.len());

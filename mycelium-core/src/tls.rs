@@ -1832,12 +1832,9 @@ pub const CA_COMMIT_PIN_SUFFIX: &str = ".pem";
 pub const SUCCESSION_DIR: &str = "succession";
 /// The PEM label of the commitment's signed section.
 pub const CA_COMMIT_PEM_LABEL: &str = "MYCELIUM CA COMMITMENT";
-/// What the old CA signs: this tag, the SHA-256 of its own certificate, the SHA-256 of the successor's.
+/// The signed section's one version: this byte, the committing CA's digest (32 bytes), the signature as a record carries it.
 #[cfg(feature = "tls")]
-const CA_COMMIT_DOMAIN: &[u8] = b"mycelium/ca-commit/v1\0";
-/// The signed section's one version.
-#[cfg(feature = "tls")]
-const CA_COMMIT_VERSION: u8 = 1;
+const CA_COMMIT_VERSION: u8 = 2;
 
 /// **A CA's commitment to its successor** (identity-and-lifecycle I2; the maintainer's decision (a), 2026-11-15): the
 /// **old CA's own promise**, signed with its key, that the CA whose certificate is carried here succeeds it. It names
@@ -1852,8 +1849,9 @@ pub struct CaCommitment {
     pub predecessor: [u8; 32],
     /// The successor CA's certificate, DER.
     pub successor_der: Vec<u8>,
-    /// The old CA's Ed25519 signature over the domain tag, `predecessor` and the SHA-256 of `successor_der`.
-    pub sig: [u8; 64],
+    /// The signature of the old CA's key pair over `predecessor` and the SHA-256 of `successor_der`, as `ca/succession` in the
+    /// fleet the old CA's certificate names. As a record carries it ([`Signature`](crate::sig::Signature)).
+    pub signature: Vec<u8>,
 }
 
 /// Why a commitment is not one this node can assess. Each is a refusal by name; none is ever read as "no commitment".
@@ -1864,9 +1862,11 @@ pub struct CaCommitment {
 pub enum CaCommitError {
     /// The document is not exactly one certificate and one commitment section of the one version, or carries a key.
     Malformed(String),
+    /// A commitment in the form Mycelium 2.x wrote: signed with one key, not a pair.
+    MadeBy2x,
     /// No root this node trusts is the CA the commitment names as its signer.
     UnknownPredecessor,
-    /// The named predecessor did not sign it (or is not an Ed25519 CA this tree mints).
+    /// The named predecessor's key pair did not sign it, in its own fleet.
     BadSignature,
     /// The committing CA's own generation cannot be read from the root this node trusts.
     PredecessorGeneration(CaGenerationError),
@@ -1889,6 +1889,7 @@ impl std::fmt::Display for CaCommitError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             CaCommitError::Malformed(why) => write!(f, "the commitment is malformed: {why}"),
+            CaCommitError::MadeBy2x => f.write_str("the commitment was made by Mycelium 2.x. A 3.0 fleet has a CA of its own, and takes only a commitment that CA makes"),
             CaCommitError::UnknownPredecessor => f.write_str("no root this node trusts is the CA the commitment names as its signer"),
             CaCommitError::BadSignature => f.write_str("the CA the commitment names did not sign it"),
             CaCommitError::PredecessorGeneration(why) => write!(f, "the committing CA's certificate is refused: {why}"),
@@ -1918,23 +1919,35 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
 
 #[cfg(feature = "tls")]
 impl CaCommitment {
-    fn message(predecessor: &[u8; 32], successor_der: &[u8]) -> Vec<u8> {
-        let mut m = Vec::with_capacity(CA_COMMIT_DOMAIN.len() + 64);
-        m.extend_from_slice(CA_COMMIT_DOMAIN);
-        m.extend_from_slice(predecessor);
-        m.extend_from_slice(&sha256(successor_der));
-        m
+    /// What is signed: both certificates' digests. The kind of record and the fleet are the envelope's.
+    fn payload(predecessor: &[u8; 32], successor_der: &[u8]) -> Vec<u8> {
+        [*predecessor, sha256(successor_der)].concat()
     }
 
-    /// The old CA's act: sign a commitment to `successor_der` with the key of the CA whose certificate is
+    /// Sign, and check nothing.
+    fn signed(predecessor: [u8; 32], fleet: crate::sig::FleetId, key: &crate::sig::SecretKey, successor_der: &[u8]) -> Result<Self, CaCommitError> {
+        let signature = crate::sig::sign(&crate::sig::domain::CA_SUCCESSION, fleet, key, &Self::payload(&predecessor, successor_der))
+            .map_err(|_| CaCommitError::BadSignature)?
+            .to_bytes();
+        Ok(CaCommitment { predecessor, successor_der: successor_der.to_vec(), signature })
+    }
+
+    /// The old CA's act: sign a commitment to `successor_der` with the key pair of the CA whose certificate is
     /// `predecessor_der`. Refused unless the result verifies against that certificate — a key that is not the
     /// certificate's, a successor of the wrong generation or not distinct.
-    pub fn sign(predecessor_der: &[u8], predecessor_key: &ed25519_dalek::SigningKey, successor_der: &[u8]) -> Result<Self, CaCommitError> {
-        let predecessor = sha256(predecessor_der);
-        let sig = sign_bytes(predecessor_key, &Self::message(&predecessor, successor_der));
-        let c = CaCommitment { predecessor, successor_der: successor_der.to_vec(), sig };
+    pub fn sign(predecessor_der: &[u8], predecessor_key: &crate::sig::SecretKey, successor_der: &[u8]) -> Result<Self, CaCommitError> {
+        let fleet = Self::committing(predecessor_der)?.fleet;
+        let c = Self::signed(sha256(predecessor_der), fleet, predecessor_key, successor_der)?;
         c.verify(&[predecessor_der.to_vec()])?;
         Ok(c)
+    }
+
+    /// What the committing CA's certificate says of it.
+    fn committing(der: &[u8]) -> Result<FleetProfile, CaCommitError> {
+        fleet_profile(der).map_err(|e| match e {
+            FleetProfileError::Generation(g) => CaCommitError::PredecessorGeneration(g),
+            e => CaCommitError::PredecessorProfile(e),
+        })
     }
 
     /// What identifies the promise: the SHA-256 of the predecessor's digest and the successor certificate's. Two
@@ -1953,14 +1966,11 @@ impl CaCommitment {
             .iter()
             .find(|r| sha256(r) == self.predecessor)
             .ok_or(CaCommitError::UnknownPredecessor)?;
-        let key = ed25519_key_from_cert_der(root).ok_or(CaCommitError::BadSignature)?;
-        if !verify_bytes(&key, &Self::message(&self.predecessor, &self.successor_der), &self.sig) {
-            return Err(CaCommitError::BadSignature);
-        }
-        let of = fleet_profile(root).map_err(|e| match e {
-            FleetProfileError::Generation(g) => CaCommitError::PredecessorGeneration(g),
-            e => CaCommitError::PredecessorProfile(e),
-        })?;
+        let of = Self::committing(root)?;
+        let payload = Self::payload(&self.predecessor, &self.successor_der);
+        crate::sig::Signature::from_bytes(&self.signature)
+            .and_then(|s| crate::sig::verify(&crate::sig::domain::CA_SUCCESSION, of.fleet, std::slice::from_ref(&of.key), &payload, &s).map(|_| ()))
+            .map_err(|_| CaCommitError::BadSignature)?;
         let to = fleet_profile(&self.successor_der).map_err(|e| match e {
             FleetProfileError::Generation(g) => CaCommitError::SuccessorGeneration(g),
             e => CaCommitError::SuccessorProfile(e),
@@ -1984,10 +1994,9 @@ impl CaCommitment {
     /// The `ca-commit.pem` document: the successor's certificate, then the signed section.
     pub fn to_pem(&self) -> String {
         use base64::{engine::general_purpose::STANDARD, Engine};
-        let mut body = Vec::with_capacity(97);
-        body.push(CA_COMMIT_VERSION);
+        let mut body = vec![CA_COMMIT_VERSION];
         body.extend_from_slice(&self.predecessor);
-        body.extend_from_slice(&self.sig);
+        body.extend_from_slice(&self.signature);
         let wrap = |label: &str, der: &[u8]| {
             let b64 = STANDARD.encode(der);
             let lines: Vec<&str> = b64.as_bytes().chunks(64).map(|c| std::str::from_utf8(c).unwrap_or_default()).collect();
@@ -2020,14 +2029,19 @@ impl CaCommitment {
         let ([successor_der], [body]) = (certs.as_slice(), commits.as_slice()) else {
             return Err(bad("it must hold exactly one certificate (the successor's) and exactly one commitment section"));
         };
-        if body.len() != 97 || body[0] != CA_COMMIT_VERSION {
-            return Err(bad("its commitment section is not version 1 (a version byte, a 32-byte digest, a 64-byte signature)"));
+        if body.len() == 97 && body[0] == 1 {
+            return Err(CaCommitError::MadeBy2x);
         }
-        let mut predecessor = [0u8; 32];
-        predecessor.copy_from_slice(&body[1..33]);
-        let mut sig = [0u8; 64];
-        sig.copy_from_slice(&body[33..]);
-        Ok(CaCommitment { predecessor, successor_der: successor_der.clone(), sig })
+        let Some((&CA_COMMIT_VERSION, rest)) = body.split_first() else {
+            return Err(bad("its commitment section is not version 2"));
+        };
+        let Some((predecessor, signature)) = rest.split_first_chunk::<32>() else {
+            return Err(bad("its commitment section is cut short"));
+        };
+        if !crate::sig::Signature::from_bytes(signature).is_ok_and(|s| s.suite() == crate::sig::Suite::Pair) {
+            return Err(bad("it carries no signature of a key pair"));
+        }
+        Ok(CaCommitment { predecessor: *predecessor, successor_der: successor_der.clone(), signature: signature.to_vec() })
     }
 }
 
@@ -2843,6 +2857,11 @@ mod imp {
             // A file that is not a commitment (empty, or cut short): what a crash left before this command synced the
             // file ahead of its name. It names no successor, so no node can have pinned from it; the operator checks
             // that no node was given another copy, and removes it.
+            Ok(text) if super::CaCommitment::from_pem(&text) == Err(super::CaCommitError::MadeBy2x) => {
+                return Err(err(format!(
+                    "TLS: {out:?} is a commitment made by Mycelium 2.x, and this fleet's CA made no such promise. Move it away and run `tls commit` again"
+                )))
+            }
             Ok(text) if super::CaCommitment::from_pem(&text).is_err() => {
                 return Err(err(format!(
                     "TLS: {out:?} exists and is not a commitment (it is empty or damaged — an interrupted `tls commit`). \
@@ -2868,7 +2887,7 @@ mod imp {
         let undo = || format!("remove {successor_dir:?} (no commitment names that CA) and run `tls commit` again");
         let pem = fs::read_to_string(&successor_cert).map_err(|e| err(format!("TLS: read {successor_cert:?}: {e}; {}", undo())))?;
         let successor_der = pem_cert_to_der(&pem)?;
-        let commitment = super::CaCommitment::sign(ca_cert_der.as_ref(), ca_key.pair.ed25519(), successor_der.as_ref())
+        let commitment = super::CaCommitment::sign(ca_cert_der.as_ref(), ca_key.pair.secret(), successor_der.as_ref())
             .map_err(|e| err(format!("TLS: the commitment could not be made: {e}; {}", undo())))?;
         let draw = crate::sim_seam::os_random_u64().map_err(|e| err(format!("TLS: name the commitment's temporary file: {e}; {}", undo())))?;
         let tmp = ca_dir.join(format!(".ca-commit.tmp-{}-{draw:x}", std::process::id()));
@@ -5287,8 +5306,7 @@ mod ca_race_tests {
         let commit = |ed, ml| {
             let (next, _) = ca(ed, ml, Some(fleet), 1);
             let predecessor = super::sha256(cert.as_ref());
-            let message = super::CaCommitment::message(&predecessor, next.as_ref());
-            let c = super::CaCommitment { predecessor, sig: super::sign_bytes(pair(1, 2).ed25519(), &message), successor_der: next.as_ref().to_vec() };
+            let c = super::CaCommitment::signed(predecessor, fleet, pair(1, 2).secret(), next.as_ref()).unwrap();
             c.verify(&[cert.as_ref().to_vec()])
         };
         assert_eq!(commit(3, 4), Ok(1), "plant: a successor with both halves new");
@@ -6950,8 +6968,14 @@ mod ca_commit_tests {
         CertificateDer::from_pem_file(p).unwrap().as_ref().to_vec()
     }
 
-    fn ca_key(dir: &Path) -> ed25519_dalek::SigningKey {
-        super::key_file::PairKey::parse(&std::fs::read(dir.join("ca-key.pem")).unwrap()).unwrap().ed25519().clone()
+    fn ca_key(dir: &Path) -> super::key_file::PairKey {
+        super::key_file::PairKey::parse(&std::fs::read(dir.join("ca-key.pem")).unwrap()).unwrap()
+    }
+
+    /// `successor`, committed to with `key` in the name of the CA `predecessor`, whatever comes of it.
+    fn signed_by(key: &super::key_file::PairKey, predecessor: &[u8], successor: &[u8]) -> CaCommitment {
+        let fleet = super::fleet_profile(predecessor).unwrap().fleet;
+        CaCommitment::signed(super::sha256(predecessor), fleet, key.secret(), successor).unwrap()
     }
 
     /// Another CA of `of`'s fleet at `generation`, in `dir`: what a second or a wrong successor is.
@@ -7010,15 +7034,14 @@ mod ca_commit_tests {
         let swapped = CaCommitment { successor_der: attacker.clone(), ..c.clone() };
         assert_eq!(swapped.verify(std::slice::from_ref(&old)), Err(CaCommitError::BadSignature));
         // The forged record: signed by a key that is not the old CA's, naming the old CA as its signer.
-        let forged_sig = super::sign_bytes(&ca_key(&base.join("attacker")), &CaCommitment::message(&c.predecessor, &attacker));
-        let forged = CaCommitment { predecessor: c.predecessor, successor_der: attacker.clone(), sig: forged_sig };
+        let forged = signed_by(&ca_key(&base.join("attacker")), &old, &attacker);
         assert_eq!(forged.verify(std::slice::from_ref(&old)), Err(CaCommitError::BadSignature));
-        assert!(CaCommitment::sign(&old, &ca_key(&base.join("attacker")), &attacker).is_err(), "a key that is not the certificate's signs nothing");
+        assert!(CaCommitment::sign(&old, ca_key(&base.join("attacker")).secret(), &attacker).is_err(), "a key that is not the certificate's signs nothing");
 
         // The generation: its predecessor's plus one, exactly.
         let key = ca_key(&d1);
         let gen2 = sibling(&old, &base.join("gen2"), 2);
-        let signed = |successor: &[u8]| CaCommitment { predecessor: c.predecessor, successor_der: successor.to_vec(), sig: super::sign_bytes(&key, &CaCommitment::message(&c.predecessor, successor)) };
+        let signed = |successor: &[u8]| signed_by(&key, &old, successor);
         assert_eq!(signed(&gen2).verify(std::slice::from_ref(&old)), Err(CaCommitError::WrongGeneration { predecessor: 0, successor: 2 }));
         // The fleet: its predecessor's. Another fleet's CA, first or successor, is no successor here.
         let of = |der: &[u8]| super::fleet_profile(der).unwrap().fleet;
@@ -7027,6 +7050,69 @@ mod ca_commit_tests {
             assert_eq!(signed(theirs).verify(std::slice::from_ref(&old)), Err(CaCommitError::OtherFleet { predecessor: of(&old), successor: of(&other) }));
         }
         assert_eq!(signed(&old).verify(std::slice::from_ref(&old)), Err(CaCommitError::WrongGeneration { predecessor: 0, successor: 0 }));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// **Both of the old CA's keys sign, for this kind of record and this fleet only.** With either half of the signature spoiled,
+    /// with the Ed25519 half alone, and for another domain or another fleet, it does not verify. Each has everything else right.
+    #[test]
+    fn a_commitment_counts_only_with_both_halves_in_its_domain_and_fleet() {
+        use crate::sig::{domain, sign, FleetId, SecretKey};
+        let base = fresh_dir("halves");
+        let (d1, old, c) = committed(&base);
+        let (key, fleet) = (ca_key(&d1), super::fleet_profile(&old).unwrap().fleet);
+        let payload = CaCommitment::payload(&c.predecessor, &c.successor_der);
+        let with = |signature: Vec<u8>| CaCommitment { signature, ..c.clone() }.verify(std::slice::from_ref(&old));
+        assert_eq!(with(sign(&domain::CA_SUCCESSION, fleet, key.secret(), &payload).unwrap().to_bytes()), Ok(1), "plant: the same record signed again");
+        // Suite (1), hint (8), then Ed25519 (64) and ML-DSA-65.
+        for (half, at) in [("Ed25519", 9), ("ML-DSA-65", 9 + 64)] {
+            let mut spoiled = c.signature.clone();
+            spoiled[at] ^= 1;
+            assert_eq!(with(spoiled), Err(CaCommitError::BadSignature), "TAKEN: a spoiled {half} half");
+        }
+        let alone = crate::sig::forge::Forged { suite: 1, domain: "ca/succession", scope_kind: 1, scope_id: *fleet.as_bytes(), key_id: None, payload: &payload };
+        let alone = alone.sign(&SecretKey::ed25519(key.ed25519())).to_bytes();
+        assert!(matches!(CaCommitment::from_pem(&CaCommitment { signature: alone.clone(), ..c.clone() }.to_pem()), Err(CaCommitError::Malformed(_))), "READ: one key's signature");
+        assert_eq!(with(alone), Err(CaCommitError::BadSignature), "TAKEN: one key's signature");
+        assert_eq!(with(sign(&domain::CA_KEY_REVOCATION, fleet, key.secret(), &payload).unwrap().to_bytes()), Err(CaCommitError::BadSignature), "TAKEN: another kind of record");
+        let other = FleetId::from_bytes([5; 32]).unwrap();
+        assert_eq!(with(sign(&domain::CA_SUCCESSION, other, key.secret(), &payload).unwrap().to_bytes()), Err(CaCommitError::BadSignature), "TAKEN: another fleet's");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// **A commitment 2.x made is refused as that**, wherever a node or the issuer meets it: as the operator's file, as a pin, and
+    /// where `tls commit` would write. Nothing is pinned, changed or overwritten.
+    #[test]
+    fn a_commitment_made_by_2x_is_refused_by_name_at_every_door() {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let base = fresh_dir("made-by-2x");
+        let (d1, old, c) = committed(&base);
+        let mut body = vec![1u8];
+        body.extend_from_slice(&c.predecessor);
+        body.extend_from_slice(&[7; 64]);
+        let pem = c.to_pem();
+        let v1 = format!("{}-----BEGIN MYCELIUM CA COMMITMENT-----\n{}\n-----END MYCELIUM CA COMMITMENT-----\n", &pem[..pem.find("-----BEGIN MYCELIUM").unwrap()], STANDARD.encode(&body));
+        assert_eq!(CaCommitment::from_pem(&v1), Err(CaCommitError::MadeBy2x));
+
+        let cfg = node_cfg(&base.join("node"));
+        std::fs::write(cfg.auto_cert_dir.join(super::CA_COMMIT_FILE), &v1).unwrap();
+        let start = |cfg: &TlsConfig| super::imp::pin_ca_commitment(cfg, std::slice::from_ref(&old)).expect_err("refused").to_string();
+        let err = start(&cfg);
+        assert!(err.contains("ca-commit.pem") && err.contains("made by Mycelium 2.x"), "{err}");
+        assert!(!cfg.auto_cert_dir.join(super::SUCCESSION_DIR).exists(), "nothing pinned");
+
+        let cfg = node_cfg(&base.join("pinned"));
+        let pin = pin_path(&cfg, &c);
+        std::fs::create_dir_all(pin.parent().unwrap()).unwrap();
+        std::fs::write(&pin, &v1).unwrap();
+        let err = start(&cfg);
+        assert!(err.contains("pin-") && err.contains("made by Mycelium 2.x") && err.contains("remove"), "{err}");
+
+        std::fs::write(d1.join(super::CA_COMMIT_FILE), &v1).unwrap();
+        let err = super::imp::commit_successor(&d1, &base.join("ca3")).expect_err("refused").to_string();
+        assert!(err.contains("made by Mycelium 2.x") && !err.contains("damaged"), "{err}");
+        assert_eq!(std::fs::read_to_string(d1.join(super::CA_COMMIT_FILE)).unwrap(), v1, "OVERWRITTEN");
+        assert!(!base.join("ca3").exists(), "no successor minted");
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -7115,7 +7201,7 @@ mod ca_commit_tests {
             p.custom_extensions = vec![rcgen::CustomExtension::from_oid_content(oid, super::ca_generation_extension_der(1))];
             p.self_signed(&k).unwrap().der().to_vec()
         };
-        let signed = |successor: &[u8]| CaCommitment { predecessor: c.predecessor, successor_der: successor.to_vec(), sig: super::sign_bytes(&key, &CaCommitment::message(&c.predecessor, successor)) };
+        let signed = |successor: &[u8]| signed_by(&key, &old, successor);
         assert_eq!(signed(&c.successor_der).verify(std::slice::from_ref(&old)), Ok(1), "plant: the committed successor is assessed");
         let unmarked = successor_with(super::CA_GENERATION_OID);
         assert_eq!(
@@ -7129,7 +7215,7 @@ mod ca_commit_tests {
             Err(CaCommitError::SuccessorGeneration(super::CaGenerationError::Retired)),
             "ASSESSED: a successor under the retired arc"
         );
-        assert!(CaCommitment::sign(&old, &key, &retired).is_err(), "the old CA signs no commitment to it");
+        assert!(CaCommitment::sign(&old, key.secret(), &retired).is_err(), "the old CA signs no commitment to it");
         let cfg = node_cfg(&base.join("node"));
         std::fs::write(cfg.auto_cert_dir.join(super::CA_COMMIT_FILE), signed(&retired).to_pem()).unwrap();
         let err = super::imp::pin_ca_commitment(&cfg, std::slice::from_ref(&old)).expect_err("refused");
@@ -7181,7 +7267,7 @@ mod ca_commit_tests {
 
         // A second commitment the old CA's key did sign: a stolen key's.
         let rival = sibling(&old, &base.join("rival"), 1);
-        let second = CaCommitment::sign(&old, &ca_key(&d1), &rival).unwrap();
+        let second = CaCommitment::sign(&old, ca_key(&d1).secret(), &rival).unwrap();
         assert_eq!(second.verify(&roots), Ok(1), "it verifies: only the pin refuses it");
         std::fs::write(&file, second.to_pem()).unwrap();
         assert_eq!(pins(&cfg, &roots), CommitmentPins { pins: vec![pinned(&c, false, true)], offered: Offered::Conflict(second.digest()) });
@@ -7190,7 +7276,7 @@ mod ca_commit_tests {
 
         // A forged commitment, offered to a node with no pin.
         let fresh = node_cfg(&base.join("node2"));
-        let forged = CaCommitment { sig: super::sign_bytes(&ca_key(&base.join("rival")), &CaCommitment::message(&c.predecessor, &rival)), ..second.clone() };
+        let forged = signed_by(&ca_key(&base.join("rival")), &old, &rival);
         std::fs::write(fresh.auto_cert_dir.join(super::CA_COMMIT_FILE), forged.to_pem()).unwrap();
         let err = super::imp::pin_ca_commitment(&fresh, &roots).expect_err("forged");
         assert!(err.to_string().contains("ca-commit.pem") && err.to_string().contains("did not sign"), "{err}");
@@ -7238,7 +7324,7 @@ mod ca_commit_tests {
         assert_eq!((again.pins.len(), &again.offered), (2, &Offered::Nothing));
         // A second commitment CA1's key signed.
         let rival = sibling(&ca1, &base.join("rival"), 2);
-        let stolen = CaCommitment::sign(&ca1, &ca_key(&base.join("ca2")), &rival).unwrap();
+        let stolen = CaCommitment::sign(&ca1, ca_key(&base.join("ca2")).secret(), &rival).unwrap();
         place(&cfg, &stolen);
         let got = pins(&cfg, now);
         assert_eq!(got.offered, Offered::Conflict(stolen.digest()), "the same CA's second commitment");
@@ -7362,7 +7448,7 @@ mod ca_commit_tests {
             err
         };
         let attacker = sibling(&old, &base.join("attacker"), 1);
-        let forged = CaCommitment { predecessor: c.predecessor, successor_der: attacker.clone(), sig: [7u8; 64] };
+        let forged = signed_by(&ca_key(&base.join("attacker")), &old, &attacker);
         assert!(refused(&forged.to_pem(), "no CA signed it").contains("did not sign"));
         refused("not a commitment", "text");
         refused("", "an empty file");
@@ -7370,7 +7456,7 @@ mod ca_commit_tests {
         assert!(refused(&with_key, "the CA's key in the file").contains("private key"));
         let elsewhere = CaCommitment { predecessor: [9u8; 32], ..forged.clone() };
         assert_eq!(offered(&elsewhere.to_pem()).unwrap(), Offered::UntrustedCa, "a CA this node does not trust: the start goes on");
-        let second = CaCommitment::sign(&old, &ca_key(&d1), &attacker).unwrap();
+        let second = CaCommitment::sign(&old, ca_key(&d1).secret(), &attacker).unwrap();
         assert_eq!(offered(&second.to_pem()).unwrap(), Offered::Conflict(second.digest()), "the pinned CA's key signed this one");
         assert_eq!(offered(&c.to_pem()).unwrap(), Offered::Nothing);
         let _ = std::fs::remove_dir_all(&base);
@@ -7465,7 +7551,7 @@ mod ca_commit_tests {
         place(&cfg, &c);
         pins(&cfg, std::slice::from_ref(&old));
         let rival = sibling(&old, &base.join("rival"), 1);
-        let second = CaCommitment::sign(&old, &ca_key(&d1), &rival).unwrap();
+        let second = CaCommitment::sign(&old, ca_key(&d1).secret(), &rival).unwrap();
         place(&cfg, &second);
         let got = pins(&cfg, std::slice::from_ref(&c.successor_der));
         assert_eq!(got, CommitmentPins { pins: vec![pinned(&c, false, false)], offered: Offered::DiffersFromSpentPin(second.digest()) });
