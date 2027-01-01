@@ -808,15 +808,15 @@ pub async fn handle_connection(
             let ts = crate::hlc::physical_ms(hlc.current());
             #[cfg(feature = "tls")]
             { data_ts = ts; }
-            // **A node with `[tls]` marks only what has proved itself** (the `Data` and `SignedData` arms): whoever passes a write on knows its
-            // nonce, and could have the write itself dropped as a copy of some other frame.
+            // **A node with `[tls]` marks only what has proved itself**, by more than its nonce (the `Data` and `SignedData` arms): whoever passes
+            // a write on knows that, and could have the write itself dropped as a copy of some other frame.
             #[cfg(feature = "tls")]
-            let (proving, held) = (tls.is_some(), tls.is_some() && seen.holds_proven(nonce));
+            let proving = tls.is_some();
             #[cfg(not(feature = "tls"))]
-            let (proving, held) = (false, false);
+            let proving = false;
             #[cfg(any(test, feature = "test-support"))]
             if proving { seen.mark_and_check(nonce, ts); }
-            if held || (!proving && seen.mark_and_check(nonce, ts)) {
+            if !proving && seen.mark_and_check(nonce, ts) {
                 continue;
             }
         }
@@ -1411,7 +1411,7 @@ pub async fn handle_connection(
                 }
                 #[cfg(feature = "tls")]
                 if identity_frame == IdentityFrame::Exempt {
-                    if seen.mark_proven(update.nonce, data_ts) {
+                    if seen.mark_and_check(seen.record_entry(&update), data_ts) {
                         continue;
                     }
                     // The one exemption: a sealed identity record that proves itself. Counted, and
@@ -1544,8 +1544,10 @@ pub async fn handle_connection(
                 {
                     #[cfg(any(test, feature = "test-support"))]
                     seen.mark_and_check(update.nonce, ts);
-                    if seen.holds_proven(update.nonce) {
-                        seen.mark_proven(update.nonce, ts);
+                    let entry = seen.signed_entry(update.nonce, signer, &signature);
+                    let record = update.key.starts_with(crate::signal::kv_ns::REVOCATION).then(|| seen.record_entry(&update));
+                    if let Some(held) = [Some(entry), record].into_iter().flatten().find(|e| seen.contains(*e)) {
+                        seen.mark_and_check(held, ts);
                         continue;
                     }
                     // Retained key set per node (WS5): try every published key so a
@@ -1637,7 +1639,9 @@ pub async fn handle_connection(
                         }
                         continue;
                     }
-                    if seen.mark_proven(update.nonce, ts) {
+                    // A record taken by its own proof leaves no entry for the frame's signature, which was not good and may be another frame's.
+                    let before = record.is_some_and(|e| seen.mark_and_check(e, ts));
+                    if (by_own_proof.is_none() && seen.mark_and_check(entry, ts)) || before {
                         continue;
                     }
                 }

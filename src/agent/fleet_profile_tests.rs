@@ -283,7 +283,7 @@ async fn a_key_not_judged_yet_is_unknown_and_not_revoked() {
     let fenced = within(20, || a.kv().get("fence").is_some()).await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     let refused = a.kv().get("by-c").is_none();
-    let (counted, marked) = (refused_as_revoked(&a), a.task_ctx.seen.holds_proven(nonce));
+    let (counted, marked) = (refused_as_revoked(&a), a.task_ctx.seen.contains(a.task_ctx.seen.signed_entry(nonce, ic.id_hash(), &(lo, hi))));
     #[cfg(feature = "compliance")]
     let said = a.knowledge_member_keys().get(&ic).cloned().unwrap_or_default();
 
@@ -501,7 +501,7 @@ async fn a_frame_refused_before_its_signer_is_trusted_is_taken_when_it_comes_aga
         };
         send(write.clone());
         tokio::time::sleep(Duration::from_millis(300)).await;
-        let marked = a.task_ctx.seen.holds_proven(nonce);
+        let marked = a.task_ctx.seen.contains(a.task_ctx.seen.signed_entry(nonce, ix.id_hash(), &signature));
         let record = crate::test_util::certified(&dir.join("tls"), &ix, vk);
         let mut r = crate::framing::make_gossip_update_stamped(&ix, 1, super::revocation::cert_record_key(&ix, &vk).into(), record.into(), false, b.task_ctx.hlc.tick());
         r.sender = ix.id_hash();

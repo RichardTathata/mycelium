@@ -9,7 +9,7 @@ pub struct ShardedSeen {
     shards: Box<[papaya::HashMap<u64, SeenEntry>]>,
     /// `n_shards - 1`; shard selection is `nonce & mask` (cheap bitwise AND).
     mask: usize,
-    /// Where a proven write's nonce is kept ([`Self::mark_proven`]): drawn at start, so nobody else can tell.
+    /// What a proven write's entry is hashed with ([`Self::signed_entry`], [`Self::record_entry`]): drawn at start, so nobody else can work one out.
     proven: std::hash::RandomState,
 }
 
@@ -61,21 +61,18 @@ impl ShardedSeen {
         }
     }
 
-    /// The entry of a write that has shown who made it. A nonce is no secret: whoever passes a write on reads it, and could send a frame of its
-    /// own under it first. So such a write is not looked up under its nonce, which any frame marks, but under one only this process can work out.
-    fn proven_entry(&self, nonce: u64) -> u64 {
-        std::hash::BuildHasher::hash_one(&self.proven, nonce)
+    /// Where a write is kept whose signature has been checked: by its nonce, its signer **and the signature**. A nonce is no secret: whoever passes a
+    /// write on reads it, and can send a good write of its own under it. So a write is a copy of another only if the signature is the same,
+    /// which nobody else can make for what it says. Never marked for a frame whose signature was not checked: anybody can copy one.
+    pub fn signed_entry(&self, nonce: u64, signer: u64, signature: &([u8; 32], [u8; 32])) -> u64 {
+        std::hash::BuildHasher::hash_one(&self.proven, (0u8, nonce, signer, signature))
     }
 
-    /// [`Self::mark_and_check`] for a write whose signature, or whose record's own proof, has been checked. Never for another.
-    pub fn mark_proven(&self, nonce: u64, ts: u64) -> bool {
-        self.mark_and_check(self.proven_entry(nonce), ts)
-    }
-
-    /// Whether a proven write with `nonce` came before: a copy of it needs no check.
-    pub fn holds_proven(&self, nonce: u64) -> bool {
-        let entry = self.proven_entry(nonce);
-        self.shard(entry).pin().contains_key(&entry)
+    /// Where a record is kept that proved itself, whoever sent it: by the nonce and all it says. **Not by the frame's signature**, which was not good and may
+    /// be copied from another write. A signed write is not kept so: that would cost a hash of its whole value for each copy, where the signature says as much.
+    /// The time to live is left out, as in what is signed.
+    pub fn record_entry(&self, u: &crate::framing::GossipUpdate) -> u64 {
+        std::hash::BuildHasher::hash_one(&self.proven, (1u8, u.nonce, u.sender, u.is_tombstone, u.timestamp, &*u.key, &u.value[..]))
     }
 
     #[inline]
@@ -127,7 +124,7 @@ impl ShardedSeen {
     }
 
     /// Whether `nonce` is held, read without marking it: a test's receipt that a frame reached this node's reader (#1084). The reader of a
-    /// node with `[tls]` notes every write's nonce for that, in test builds only, and decides nothing by it ([`Self::holds_proven`] does).
+    /// node with `[tls]` notes every write's nonce for that, in test builds only, and decides nothing by it (a proven write's own entry does).
     pub fn contains(&self, nonce: u64) -> bool {
         self.shard(nonce).pin().contains_key(&nonce)
     }
