@@ -69,11 +69,20 @@ You need a Rust toolchain (the repository pins it in `rust-toolchain.toml`) and 
 cargo run -p mycelium-coop-examples --bin elastic_intent
 ```
 
-**You should see** a few lines for each of three phases, with the number of members each time. The run can take a
-minute or two, and ends with this line:
+**You should see** a few lines for each of three phases, with the number of members each time. The run can take a minute or two:
 
 <!-- output: examples/coop/ci_smoke.sh::elastic_intent -->
 ```text
+5 candidates eligible for rush-pool; governors on, awaiting intent
+…
+[operator] intent: keep rush-pool in [2, 3]  (of 5 eligible)
+[phase 1] pool members: … (band [2, 3], a subset of 5)
+[operator] going offline — intent stays gossiped within its TTL …
+…
+[phase 2] operator gone; pool members still: … (band maintained without a controller)
+[phase 3] stopping …: 1 pool member stays, and the floor is 2
+…
+[phase 3] after loss, pool self-healed from 1 to: … (>= MIN 2)
 All assertions passed — elastic band held by intent + local self-election, no coordinator.
 ```
 

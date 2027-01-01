@@ -345,7 +345,7 @@ def the_example_page_passes():
 
 LOG = ('2027-01-01T10:00:00.0000000Z @@case@@ examples::a\n2027-01-01T10:00:00.0000000Z \x1b[1m  Running\x1b[0m a\n'
        '2027-01-01T10:00:01.0000000Z one: 7 crates\n2027-01-01T10:00:01.0000000Z two\n2027-01-01T10:00:01.0000000Z three\n'
-       '2027-01-01T10:00:02.0000000Z ##[group]next step\n2027-01-01T10:00:02.0000000Z late\n')
+       '2027-01-01T10:00:02.0000000Z ##[group]Run the next step\n2027-01-01T10:00:02.0000000Z late\n')
 
 
 def compared(block, log=LOG, mark='<!-- output: examples::a -->'):
@@ -360,6 +360,8 @@ def printed_output_is_what_the_run_printed():
     for block, say in [('one: 9 crates\ntwo', 'one: 9 crates'), ('one: 7 crates\nthree', 'three'), ('three\n…\none: 7 crates', 'one: 7 crates'),
                        ('two\nlate', 'late'), ('one: 7', 'one: 7')]:
         has(compared(block)[0], f'did not print, where it should stand: {say}')
+    folded = LOG.replace('Z one: 7', 'Z ##[group]a: the whole output\n2027-01-01T10:00:01.0000000Z one: 7')
+    assert not compared('one: 7 crates\ntwo', folded)[0], 'a group that the script itself opens is not the next step'
     has(compared('two', mark='<!-- output: examples::b -->')[0], 'no job of this run printed @@case@@ examples::b')
     with repo({'docs/examples/a.md': '<!-- output: examples::a -->\n```console\none: 9 crates\n```\n', 'logs/job.txt': LOG}) as root:
         has(pages.check_executed(root, root / 'logs')[0], 'did not print')  # a mark is read whatever the language

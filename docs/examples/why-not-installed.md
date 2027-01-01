@@ -59,6 +59,16 @@ cargo run -p mycelium-wasm-host --example why_not_installed
 
 **You should see** a line for each of the five parts, with its number in front, and at the end `All assertions passed.`
 
+<!-- output: examples::why_not_installed -->
+```text
+1. north did not install it: provenance_rejected
+2. south did not install it: budget
+3. in words: prov.presence_floor → refusal provenance_rejected …
+4. with the right key in its file, north installs it
+5. south still has none, and now for another reason: floor_met
+All assertions passed.
+```
+
 ## What this run shows, and what it does not
 
 **What it asserts.** The run stops with an error unless each of these holds. The north gives the reason
