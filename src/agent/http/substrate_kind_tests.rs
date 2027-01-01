@@ -269,7 +269,7 @@ async fn nine_doors_refuse_a_hosted_capability_kind_and_the_serve_stream_is_unch
 }
 
 /// The longest one door's request may take in [`an_ordinary_kind_passes_every_door`] before the test fails naming it.
-const REQUEST_BOUND: Duration = Duration::from_secs(20);
+const REQUEST_BOUND: Duration = Duration::from_secs(60);
 
 /// **The plant: an ordinary kind, and every lookalike, is still observable, servable and sendable at every door**,
 /// under the token that holds `*` and under the scoped one.

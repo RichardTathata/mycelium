@@ -405,6 +405,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `delivery` they do not know as `unknown`.
 - **A federated call gives its slot back however it ends.** An egress refusal, and a caller that stopped waiting, kept it:
   after `slots_per_partner` of them, 1 say, every call to that partner's gateway was refused `NoCapacity` until a restart.
+- **Calls that claim a fleet-wide seat at the same moment stand back for one another** (`HistoryScope::FleetConsensus`, guide 20). Each
+  took the other's ballot, and when none had one left every call was told `Indeterminate` with every seat free. A claim waits for the
+  others now, up to 2 s in all: of 90 free seats, twelve calls at once on a loaded machine took 80, where they took 64. All can still be
+  refused where the machine stands still; trying again is right then. A seat's lease is longer by the same: one whose holder crashed
+  stays held for the window and about 21 s, where it was 19 s. Never more calls than seats in one window, as before.
 - **Rights whose allocation is in doubt are not given out twice** (#1191). When the disk did not answer in time, `RightsLedger` told
   the allocator `DeliveryUnknown` and went on. If the record landed after all, the next open counted it as live, beside the right the
   allocator had given to somebody else instead. The ledger now refuses every further change of rights as `LedgerRefusal::Unsettled`

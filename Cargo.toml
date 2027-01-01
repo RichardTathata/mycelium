@@ -393,6 +393,13 @@ opt-level = 3
 panic = "abort"
 incremental = false
 
+# Optimised also in a debug build: a signature check there takes 0.4 ms without it and 0.05 to 0.1 ms with it, and a test that sends
+# thousands of signed records would measure that instead of the library (#866). About half a second more in a clean build.
+[profile.dev.package]
+curve25519-dalek = { opt-level = 3 }
+ed25519-dalek = { opt-level = 3 }
+sha2 = { opt-level = 3 }
+
 [lints.clippy]
 # Pre-existing pattern in test code — not worth refactoring 61 test initialisers
 field_reassign_with_default = "allow"

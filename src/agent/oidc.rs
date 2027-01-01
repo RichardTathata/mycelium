@@ -1144,20 +1144,25 @@ mod tests {
             stub_cfg(port),
             open_egress(),
             limits(|l| {
-                l.ttl = Duration::from_millis(500);
+                l.ttl = Duration::from_secs(600);
                 l.refresh_cooldown = Duration::ZERO;
-                l.max_stale = Duration::from_secs(3);
+                l.max_stale = Duration::from_secs(3_600);
             }),
         );
+        // The keys' age is set and not waited for: the last success is moved back.
+        let aged = |by: u64| {
+            let mut c = v.shared.cache.write().unwrap();
+            c.fetched_at = Some(std::time::Instant::now().checked_sub(Duration::from_secs(by)).expect("the machine is up that long"));
+        };
         assert!(v.verify(&token("test-kid")).await.is_some());
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        aged(1_200);
         assert!(v.verify(&token("test-kid")).await.is_some(), "past the TTL, inside the ceiling: the keys still verify while the refresh fails");
-        for _ in 0..100 {
-            if hits(&n) >= 2 { break; }
+        let give_up = std::time::Instant::now() + Duration::from_secs(60);
+        while hits(&n) < 2 {
+            assert!(std::time::Instant::now() < give_up, "the TTL refresh was not attempted");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        assert!(hits(&n) >= 2, "the TTL refresh was attempted");
-        tokio::time::sleep(Duration::from_millis(2500)).await;
+        aged(3_601);
         assert!(v.verify(&token("test-kid")).await.is_none(), "past the ceiling: refused, however well the kid is known");
         assert!(hits(&n) >= 3, "and a fetch was tried for it");
     }
