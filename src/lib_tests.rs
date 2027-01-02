@@ -4561,10 +4561,12 @@ async fn a_revocation_that_does_not_prove_itself_is_refused_like_any_other_write
 async fn junk_revocations_cost_a_bounded_number_of_checks_and_hold_up_no_genuine_one() {
     use crate::agent::revocation_record::SignedRevocation;
     let (a, b, c, nb, nc, dir) = three_signed_nodes("own-proof-flood", false).await;
-    // **C has a connection of its own to B: that is the condition under which the promise holds.** The checks are counted for each connection. Where a record of C's comes by A alone, a flood by A delays it
+    // **C passes its writes to B itself, on a connection of its own: that is the condition under which the promise holds.** The checks are counted for each connection. Where a record of C's comes by A alone, a flood by A delays it
     // until B's next pull of the state, as is meant: an honest relay passes on only what it could prove, so who fills a connection with junk is the peer on it, who could as well drop the record.
     c.connect_peer(nb.clone());
-    let linked = || c.peer_writers.pin().get(&nb).is_some_and(|w| w.connected.load(Ordering::SeqCst));
+    // The connection alone is not enough: a write goes to the forwarding set, which the next tick would draw, a minute from now.
+    c.peer_list_tx.send_modify(|set| *set = vec![a.node_id().clone(), nb.clone()].into());
+    let linked = || c.peer_list_tx.borrow().contains(&nb) && c.peer_writers.pin().get(&nb).is_some_and(|w| w.connected.load(Ordering::SeqCst));
     let _ = c.kv().set("own-proof-flood/hello", b"v".to_vec());
     let own = eventually(linked).await;
     let tls = Arc::clone(c.task_ctx.tls.get().unwrap());
@@ -4577,22 +4579,34 @@ async fn junk_revocations_cost_a_bounded_number_of_checks_and_hold_up_no_genuine
     let read = SignedRevocation::decode(&path.1).unwrap();
     let checked = || b.task_ctx.identity_ledger.revocations_checked.load(Ordering::Relaxed);
     let (before, started) = (checked(), std::time::Instant::now());
-    let mut last = 0;
-    for i in 0..500 {
-        let mut r = read.clone();
-        r.revocation.reason = Some(format!("junk {i}"));
-        let frame = signed_write(&c, &nc, &strange, &path.0, r.encode().to_vec(), false);
-        if let WireMessage::SignedData { update, .. } = &frame { last = update.nonce; }
-        pass_on(&a, frame);
-        if i % 16 == 15 { tokio::time::sleep(Duration::from_millis(1)).await; }
-    }
-    let k2 = c.rotate_identity(Duration::from_millis(300)).await.unwrap();
-    let next = within_3s(|| !b.task_ctx.trusted_keys(&nc).contains(&k1) && b.task_ctx.trusted_keys(&nc).contains(&k2)).await;
-    let through = eventually(|| b.task_ctx.seen.contains(last)).await;
+    // It goes on while C changes its key again: each quarter of a second B checks one more, and a pause in the junk would leave that to C's record by A.
+    let (last, done) = (std::cell::Cell::new(0), std::cell::Cell::new(false));
+    let flood = async {
+        let mut i = 0;
+        while i < 500 || !done.get() {
+            let mut r = read.clone();
+            r.revocation.reason = Some(format!("junk {i}"));
+            let frame = signed_write(&c, &nc, &strange, &path.0, r.encode().to_vec(), false);
+            if let WireMessage::SignedData { update, .. } = &frame { last.set(update.nonce); }
+            pass_on(&a, frame);
+            i += 1;
+            if i % 16 == 0 { tokio::time::sleep(Duration::from_millis(if i < 500 { 1 } else { 10 })).await; }
+        }
+    };
+    let change = async {
+        // Once B has checked as many as it does at once.
+        let spent = eventually(|| checked() - before >= 64).await;
+        let k2 = c.rotate_identity(Duration::from_millis(300)).await.unwrap();
+        let next = within_3s(|| !b.task_ctx.trusted_keys(&nc).contains(&k1) && b.task_ctx.trusted_keys(&nc).contains(&k2)).await;
+        done.set(true);
+        (spent && linked(), next)
+    };
+    let ((), (own_still, next)) = tokio::join!(flood, change);
+    let through = eventually(|| b.task_ctx.seen.contains(last.get())).await;
     let (n, most) = (checked() - before, 64 + started.elapsed().as_millis() / 250 + 8);
     a.shutdown().await; b.shutdown().await; c.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(own && ended && through, "setup: {own} {ended} {through}");
+    assert!(own && ended && own_still && through, "setup: {own} {ended} {own_still} {through}");
     assert!(next, "HELD UP: C's next key change did not reach B through the junk");
     assert!((64..=most).contains(&u128::from(n)), "{n} checks, at most {most}");
 }
