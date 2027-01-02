@@ -312,17 +312,24 @@ async fn a_clock_set_back_does_not_bring_the_last_processs_name_back() {
     serve(b, &served);
     let ready = until_answered(a, &last).await;
     let known = || mycelium_core::ops::known_process(&a.task_ctx, &last);
-    // The last process started an hour from now; this one now.
-    let now = b.task_ctx.hlc.decision_now_ms();
-    b.task_ctx.names.draw(now + 3_600_000);
-    let (old, old_record) = (b.task_ctx.names.mine(), mycelium_core::ops::process_record(&b.task_ctx));
-    b.task_ctx.names.draw(now);
     let key = format!("sys/process/{last}");
     // Written again while the caller does not hold it: B writes its own record over another, and the caller may hear of B's first.
-    let holds_old = || { let held = a.kv().get(&key).is_some_and(|v| v == old_record); if !held { let _ = c.kv().set(key.clone(), old_record.clone()); } held };
-    let believed = until(Duration::from_secs(20), || holds_old() && known() == Some(old)).await;
-    let first = try_call(a, &last, Duration::from_secs(20)).await;
-    let learned = known();
+    let holds = |record: &Bytes| { let held = a.kv().get(&key).is_some_and(|v| v == *record); if !held { let _ = c.kv().set(key.clone(), record.clone()); } held };
+    let (mut believed, mut now, mut old, mut old_record, mut first, mut learned) = (false, 0, 0, Bytes::new(), Ok(Bytes::new()), None);
+    // A call of the node's own can go out under the old name as soon as it believes that, and be told before this looks or calls: then once more, with another old name.
+    for _ in 0..8 {
+        // The last process started an hour from now; this one now.
+        now = b.task_ctx.hlc.decision_now_ms();
+        b.task_ctx.names.draw(now + 3_600_000);
+        (old, old_record) = (b.task_ctx.names.mine(), mycelium_core::ops::process_record(&b.task_ctx));
+        b.task_ctx.names.draw(now);
+        believed = until(Duration::from_secs(5), || holds(&old_record) && known() == Some(old)).await;
+        if !believed { continue; }
+        first = try_call(a, &last, Duration::from_secs(20)).await;
+        learned = known();
+        if first.is_err() { break; }
+    }
+    let holds_old = || holds(&old_record);
     let again = until(Duration::from_secs(20), holds_old).await;
     let (kept, next) = (known(), try_call(a, &last, Duration::from_secs(20)).await);
     // One that only sends, and waits for nothing: the refusals name another process, so it asks.
