@@ -218,12 +218,14 @@ fn own_hint(ctx: &CoreCtx, scope: &SignalScope) -> ForwardHint {
 }
 
 /// [`emit_signal`] for a request to `target` whose caller waits `wait_ms`: with no route for it, it is held no longer
-/// than that ([`ForwardHint::Own`]). `name` as for [`emit_request`]. A best-effort send otherwise; [`emit_request`] is the one that waits for room.
+/// than that ([`ForwardHint::Own`]). `name` as for [`emit_request`]: a copy sent again names its process on the
+/// straight road too, whose next one would take it for a first. A best-effort send otherwise; [`emit_request`] is the one that waits for room.
 pub fn emit_signal_while_awaited(ctx: &CoreCtx, kind: Arc<str>, target: crate::node_id::NodeId, payload: Bytes, wait_ms: u64, name: CallName) -> bool {
     let until = crate::sim_seam::mono_now_ns().saturating_add(wait_ms.saturating_mul(1_000_000));
     let hint = ForwardHint::Own(target.clone(), name, Some(until), None);
     let nonce = crate::busy::correlation_nonce(&payload);
-    emit_signal_hinted(ctx, kind, SignalScope::Individual(target), payload, hint, 0, nonce, true)
+    let to = match name { CallName::Again(process) => process, _ => 0 };
+    emit_signal_hinted(ctx, kind, SignalScope::Individual(target), payload, hint, to, nonce, true)
 }
 
 /// [`emit_signal`] to one node, **for the process that sent what this answers**: a reply, a vote, a promise. Its next process, which

@@ -1281,9 +1281,10 @@ enum Way<'a> {
     Tickets(super::bulk::Tickets<'a>),
 }
 
-/// [`call_until_known`] for a bulk call, whose ticket is the request.
+/// [`call_until_known`] for a bulk call, whose ticket is the request. Sent again only under `[tls]`, where the provider keeps the call's id: without, no honest one
+/// refuses a ticket, and a refusal that somebody made up would run the call twice.
 pub(crate) async fn bulk_until_known(ctx: &TaskCtx, target: NodeId, framed: Bytes, tickets: super::bulk::Tickets<'_>, timeout: std::time::Duration, begun: std::time::Instant) -> Result<Bytes, RpcError> {
-    send_until_known(ctx, target, std::sync::Arc::from(crate::signal::signal_kind::INVOKE_BULK), framed, Way::Tickets(tickets), None, timeout, || false, begun).await
+    send_until_known(ctx, target, std::sync::Arc::from(crate::signal::signal_kind::INVOKE_BULK), framed, Way::Tickets(tickets), None, timeout, || !shows_who_calls(ctx), begun).await
 }
 
 /// `refused`: the copy before these, if there was one.

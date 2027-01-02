@@ -384,6 +384,7 @@ async fn a_bulk_call_before_the_callers_key_is_sent_again_and_runs_once() {
     let (a, b) = (&nodes[0], &nodes[1]);
     let (ran, r) = { let ran = Arc::new(Mutex::new(Vec::new())); (Arc::clone(&ran), ran) };
     let _serving = b.service().bulk_serve("t.bulk", move |_, p| { r.lock().unwrap().push(p.len()); async move { p } });
+    let mut tickets = b.mesh().signal_rx(crate::signal::signal_kind::INVOKE_BULK);
     let linked = until(Duration::from_secs(30), || connected(a, b.node_id()) && !b.task_ctx.trusted_keys(a.node_id()).is_empty()).await;
     let refusals = || b.task_ctx.caller_refusals.to_json()["unknown_signer"].as_u64().unwrap_or(0);
     let bulk = |len: usize| { let (a, to) = (Arc::clone(a), b.node_id().clone()); async move { a.service().bulk_call(to, "t.bulk", Bytes::from(vec![7; len]), Duration::from_secs(30)).await } };
@@ -394,17 +395,19 @@ async fn a_bulk_call_before_the_callers_key_is_sent_again_and_runs_once() {
     crate::agent::gateway_caller::TEST_KEYS_NOT_LEARNED.pin().remove(&unknown);
     let early = calling.await.unwrap();
     crate::agent::gateway_caller::TEST_KEYS_NOT_LEARNED.pin().insert(unknown.clone());
+    let named: Vec<u64> = std::iter::from_fn(|| tickets.try_recv().ok()).map(|ticket| ticket.named).collect();
     let t = std::time::Instant::now();
     let never = bulk(6_000).await;
     let took = t.elapsed();
     crate::agent::gateway_caller::TEST_KEYS_NOT_LEARNED.pin().remove(&unknown);
-    let held = a.task_ctx.bulk_transport.staged_count();
+    let (held, process) = (a.task_ctx.bulk_transport.staged_count(), b.task_ctx.names.mine());
     let ran = ran.lock().unwrap().clone();
     for n in &nodes { n.shutdown().await; }
     assert!(linked && refused, "setup: {linked} {refused}");
     assert_eq!((early.map(|p| p.len()), ran), (Ok(5_000), vec![5_000]), "LOST or TWICE");
     assert!(matches!(&never, Err(crate::BulkError::Refused(r)) if r.reason == "unknown_signer") && took < Duration::from_secs(20), "the caller is told: {never:?} after {took:?}");
     assert_eq!(held, 0, "no payload is held after its call");
+    assert!(named.len() > 1 && named[0] == 0 && named[1..].iter().all(|n| *n == process), "a ticket sent again is for the process the first was for: {named:?}, {process}");
 }
 
 /// **A removed member's calls end with its removal**, while its connection still stands.
