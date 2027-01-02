@@ -14393,7 +14393,8 @@ write over. Now the connection or a signature shows it, or the call is refused: 
 | | Without `[tls]` | With `[tls]` |
 |---|---|---|
 | a call by `rpc_call`, and all that is built on it | as before | as before for the application |
-| a call by `bulk_call` | as before | signed. A provider that does not hold the caller's key yet drops it, and the caller has `Timeout`: call again a few seconds after the caller joined or changed its key |
+| a call by `bulk_call` | as before | signed. A provider that refuses it says why: `BulkError::Refused`, a new variant. One that does not hold the caller's key yet is asked again for some seconds, as by `rpc_call` |
+| two `bulk_serve` of one kind on a node | both run a call | one runs it |
 | a request built by hand: a signal whose payload begins with a number, sent by `emit`, by `MeshHandle::request` to a kind that `rpc_rx` serves, or by a hosted component's `mesh.emit` | taken, as before | refused: `missing` |
 | `Signal` | has the field `straight`: the way it came shows its sender | the same |
 | a call from a node whose clock is ahead by more than `max_clock_drift_ms` | as before | refused: `stale`, as a gateway's |

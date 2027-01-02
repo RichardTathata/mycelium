@@ -521,7 +521,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Breaking: under `[tls]` a call counts only where its sender is shown** (`deprecations.md` §313). A call from a node that serves no HTTP carried no proof of its sender: a member
   could call in that node's name, past role checks and caller lists. Now the connection it came on shows the sender, or a signature does, and a node signs a call only where it goes
   by other nodes. A request built by hand as a signal is refused. Counted in `/stats` `calls_refused_by_caller`. A node that changes its key makes its connections anew.
-  **Source break:** `Signal` literals (`straight`).
+  A bulk call that is refused ends in `BulkError::Refused` (new) with the reason. **Source break:** `Signal` literals (`straight`).
 - **A federated call that the partner does not know the end of is no longer recorded as failed** (#1226, `deprecations.md`
   §296). Every error a partner answered was `ClientError::Refused`: a provider that did not answer in time, or a call
   stopped while it ran, was recorded `failed` and answered `delivery: "refused"`, and a caller could send it again. It is

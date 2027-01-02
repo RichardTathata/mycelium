@@ -374,6 +374,39 @@ async fn a_refusal_made_up_from_the_answer_runs_nothing_twice() {
     }
 }
 
+/// **A bulk call that comes before its caller's key is sent again until the key is there, and runs once**; and where the key never comes the caller is told so, and does not wait
+/// its time out. Seen failing first: both ended in `Timeout`.
+#[cfg(feature = "gateway")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_bulk_call_before_the_callers_key_is_sent_again_and_runs_once() {
+    let tls = over(tls_dir("bulk-early"));
+    let (nodes, _) = fleet(2, move |c: &mut crate::GossipConfig| { tls(c); c.http_port = Some(crate::test_util::alloc_port()); c.http_addr = "127.0.0.1".into(); }).await;
+    let (a, b) = (&nodes[0], &nodes[1]);
+    let (ran, r) = { let ran = Arc::new(Mutex::new(Vec::new())); (Arc::clone(&ran), ran) };
+    let _serving = b.service().bulk_serve("t.bulk", move |_, p| { r.lock().unwrap().push(p.len()); async move { p } });
+    let linked = until(Duration::from_secs(30), || connected(a, b.node_id()) && !b.task_ctx.trusted_keys(a.node_id()).is_empty()).await;
+    let refusals = || b.task_ctx.caller_refusals.to_json()["unknown_signer"].as_u64().unwrap_or(0);
+    let bulk = |len: usize| { let (a, to) = (Arc::clone(a), b.node_id().clone()); async move { a.service().bulk_call(to, "t.bulk", Bytes::from(vec![7; len]), Duration::from_secs(30)).await } };
+    let unknown = format!("{} {}", b.node_id(), a.node_id());
+    crate::agent::gateway_caller::TEST_KEYS_NOT_LEARNED.pin().insert(unknown.clone());
+    let calling = tokio::spawn(bulk(5_000));
+    let refused = until(Duration::from_secs(20), || refusals() > 0).await;
+    crate::agent::gateway_caller::TEST_KEYS_NOT_LEARNED.pin().remove(&unknown);
+    let early = calling.await.unwrap();
+    crate::agent::gateway_caller::TEST_KEYS_NOT_LEARNED.pin().insert(unknown.clone());
+    let t = std::time::Instant::now();
+    let never = bulk(6_000).await;
+    let took = t.elapsed();
+    crate::agent::gateway_caller::TEST_KEYS_NOT_LEARNED.pin().remove(&unknown);
+    let held = a.task_ctx.bulk_transport.staged_count();
+    let ran = ran.lock().unwrap().clone();
+    for n in &nodes { n.shutdown().await; }
+    assert!(linked && refused, "setup: {linked} {refused}");
+    assert_eq!((early.map(|p| p.len()), ran), (Ok(5_000), vec![5_000]), "LOST or TWICE");
+    assert!(matches!(&never, Err(crate::BulkError::Refused(r)) if r.reason == "unknown_signer") && took < Duration::from_secs(20), "the caller is told: {never:?} after {took:?}");
+    assert_eq!(held, 0, "no payload is held after its call");
+}
+
 /// **A removed member's calls end with its removal**, while its connection still stands.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_removed_members_standing_connection_proves_nothing() {

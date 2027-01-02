@@ -1227,7 +1227,7 @@ pub(crate) async fn call_until_known(
     stop: impl Fn() -> bool,
 ) -> Result<Bytes, super::rpc::RpcError> {
     let begun = mycelium_core::sim_seam::mono_instant();
-    let answer = send_until_known(ctx, target, kind, framed, None, timeout, stop, begun).await;
+    let answer = send_until_known(ctx, target, kind, framed, Way::Request, None, timeout, stop, begun).await;
     note_answered(&answer, begun);
     answer
 }
@@ -1249,7 +1249,7 @@ pub(crate) async fn call_as_itself(ctx: &TaskCtx, target: NodeId, kind: std::syn
     let not_shown = refused_as(&answer, &CallerError::NotShown);
     if not_shown || refused_as(&answer, &CallerError::UnknownSigner) {
         let refused = Refused { nonce, refusal: answer, at_once: not_shown };
-        answer = send_until_known(ctx, target, kind, own.sealed.bytes(), Some(refused), timeout, || false, begun).await;
+        answer = send_until_known(ctx, target, kind, own.sealed.bytes(), Way::Request, Some(refused), timeout, || false, begun).await;
     }
     note_answered(&answer, begun);
     answer
@@ -1273,13 +1273,27 @@ fn note_answered(answer: &Result<Bytes, super::rpc::RpcError>, begun: std::time:
     let _ = (answer, begun);
 }
 
+/// How the copies of a call go.
+enum Way<'a> {
+    /// As a request.
+    Request,
+    /// As a bulk call's tickets.
+    Tickets(super::bulk::Tickets<'a>),
+}
+
+/// [`call_until_known`] for a bulk call, whose ticket is the request.
+pub(crate) async fn bulk_until_known(ctx: &TaskCtx, target: NodeId, framed: Bytes, tickets: super::bulk::Tickets<'_>, timeout: std::time::Duration, begun: std::time::Instant) -> Result<Bytes, RpcError> {
+    send_until_known(ctx, target, std::sync::Arc::from(crate::signal::signal_kind::INVOKE_BULK), framed, Way::Tickets(tickets), None, timeout, || false, begun).await
+}
+
 /// `refused`: the copy before these, if there was one.
 #[allow(clippy::too_many_arguments)] // one call's
-async fn send_until_known(
-    ctx: &TaskCtx,
+async fn send_until_known<'a>(
+    ctx: &'a TaskCtx,
     target: NodeId,
     kind: std::sync::Arc<str>,
     framed: Bytes,
+    mut way: Way<'a>,
     refused: Option<Refused>,
     timeout: std::time::Duration,
     stop: impl Fn() -> bool,
@@ -1317,9 +1331,16 @@ async fn send_until_known(
             return refusal.clone();
         }
         let nonce = copies.register();
-        let sent = tokio::select! { biased;
-            sent = super::rpc::send_request(ctx, &target, std::sync::Arc::clone(&kind), nonce, framed.clone(), left(), copies.refusal.is_some(), None) => sent,
-            answer = copies.first_answer() => return answer,
+        let again = copies.refusal.is_some();
+        let sent = match &mut way {
+            Way::Request => tokio::select! { biased;
+                sent = super::rpc::send_request(ctx, &target, std::sync::Arc::clone(&kind), nonce, framed.clone(), left(), again, None) => sent,
+                answer = copies.first_answer() => return answer,
+            },
+            Way::Tickets(tickets) => {
+                tickets.send(ctx, &target, nonce, &framed, left(), again);
+                true
+            }
         };
         if !sent {
             // This copy never left, and those before it were refused: nothing ran.

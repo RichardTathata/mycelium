@@ -230,7 +230,7 @@ A node signs its own call only when that is needed: a call that has to go by oth
 A provider takes a call once, whether it comes signed or not. So it refuses one dated ahead of its clock by more than `max_clock_drift_ms` (`stale`), and drops one that waited unread
 while its sender made 65,536 others to it.
 A request built by hand as a signal is refused under `[tls]`, since a gateway's client can have its gateway send one, and a hosted component its node.
-`bulk_call` is not told of a refusal: where the provider does not hold the caller's key yet, just after the caller joined or changed its key, it ends with `Timeout`. **Not proven:** who wrote an **answer**: a node that passes it on can change it or make one up, a refusal
+**Not proven:** who wrote an **answer**: a node that passes it on can change it or make one up, a refusal
 too, and the call still does not run twice; the sender of a signal that is no
 call, and the sender a [mailbox event](cookbook.md#actorevent-mailboxes) names. Without `[tls]` no sender is proven.
 
