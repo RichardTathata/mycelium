@@ -113,6 +113,7 @@ macro_rules! within {
     }};
 }
 
+#[cfg(feature = "consensus")]
 pub(super) use within;
 
 /// **A clock that was a year ahead for a while costs the fleet nothing, and the node a restart.** What the node writes meanwhile is applied nowhere else, so
