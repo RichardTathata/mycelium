@@ -15,7 +15,7 @@
 use crate::node_id::NodeId;
 use bytes::Bytes;
 use std::sync::{
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     Arc,
 };
 
@@ -104,12 +104,20 @@ pub struct TransportBounds {
     /// `GET /stats` `kv_retired_key_refused`.
     pub kv_retired_key_refused: AtomicU64,
     /// Inbound KV entries whose stamp was **beyond this node's drift bound** (`max_clock_drift_ms`),
-    /// one counter per door ([`StampDoor`]) — external-critique plan CR13, step 1. **Detection, not
-    /// prevention**: the entry is applied, forwarded and written to the WAL exactly as before; the
-    /// clock's clamp (`Hlc::observe_reporting`) is what reports it. Always zero when the bound is 0.
+    /// one counter per door ([`StampDoor`]): what the clock's clamp caught. Those beyond twice the bound are among them, and were not applied
+    /// ([`kv_stamps_refused`](Self::kv_stamps_refused)). Always zero when the bound is 0.
     /// Entries, not keys or peers: an entry that loses last-writer-wins is counted too.
     /// `GET /stats` `kv_future_stamps` (and `kv_future_stamps_by_door`), `SystemStats::kv_future_stamps`.
     kv_future_stamps: [AtomicU64; 3],
+    /// Those of them that were not applied, because their stamp is more than twice the bound ahead (`Hlc::admit`). Forwarded all the same.
+    /// `GET /stats` `kv_stamps_refused` and `kv_stamps_refused_by_door`.
+    kv_stamps_refused: [AtomicU64; 3],
+    /// Entries of this node's own files that were dated again at its start: written while its clock ran ahead. `GET /stats` `kv_dated_again`.
+    pub kv_dated_again: AtomicU64,
+    /// The sender of the last live entry refused for its stamp, `0` once one was taken; and whether two senders were refused with none taken
+    /// between them: then it is this node's clock that is behind. `GET /stats` `clock_behind_fleet`.
+    refused_sender: AtomicU64,
+    clock_behind: AtomicBool,
     /// Frames the gossip read loop (`connection.rs`, `handle_connection`) refused because their origin is a
     /// **removed member** (closure plan C5), one counter per frame ([`RemovedFrame`]). **Detection, not
     /// prevention**: the refusal is C5's and is unchanged; this makes a removed member that does not know it was
@@ -380,8 +388,7 @@ impl RemovedFrame {
 /// The three doors a remote KV entry's stamp comes through (`connection.rs`'s `StateResponse`, `Data`
 /// and `SignedData` arms) — the breakdown of [`TransportBounds::kv_future_stamps`].
 ///
-/// `#[non_exhaustive]`: replay at start is a named later door (CR13, step 2), so a `match` outside
-/// this crate takes a wildcard arm, and [`StampDoor::ALL`] is to be iterated, not indexed by length.
+/// `#[non_exhaustive]`: [`StampDoor::ALL`] is to be iterated, not indexed by length.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum StampDoor {
@@ -640,6 +647,47 @@ impl TransportBounds {
         self.kv_future_stamps[door as usize].fetch_add(1, Ordering::Relaxed);
         #[cfg(feature = "metrics")]
         metrics::counter!("mycelium_kv_future_stamps_total", "door" => door.name()).increment(1);
+    }
+
+    /// Counts an entry that was not applied, at `door`. `from`: who wrote it, where the frame says.
+    pub fn count_refused_stamp(&self, door: StampDoor, from: Option<u64>) {
+        self.count_future_stamp(door);
+        self.kv_stamps_refused[door as usize].fetch_add(1, Ordering::Relaxed);
+        #[cfg(feature = "metrics")]
+        metrics::counter!("mycelium_kv_stamps_refused_total", "door" => door.name()).increment(1);
+        let Some(from) = from else { return };
+        let before = self.refused_sender.swap(from, Ordering::Relaxed);
+        if before != 0 && before != from && !self.clock_behind.swap(true, Ordering::Relaxed) {
+            tracing::error!(
+                "THIS NODE'S CLOCK IS BEHIND: what two other nodes write is dated too far ahead of it, one after the other, and is not applied here. \
+                 Set the clock right (NTP); the node then takes from its peers what it missed"
+            );
+        }
+    }
+
+    /// A live entry of another node was taken: that node's clock and this one's agree.
+    pub fn stamp_taken(&self) {
+        if self.refused_sender.load(Ordering::Relaxed) != 0 {
+            self.refused_sender.store(0, Ordering::Relaxed);
+            if self.clock_behind.swap(false, Ordering::Relaxed) {
+                tracing::info!("this node's clock agrees with its peers' again");
+            }
+        }
+    }
+
+    /// Whether this node's clock is behind those of at least two others, as the entries say that it refuses.
+    pub fn clock_behind(&self) -> bool {
+        self.clock_behind.load(Ordering::Relaxed)
+    }
+
+    /// Entries not applied at `door`.
+    pub fn kv_stamps_refused_at(&self, door: StampDoor) -> u64 {
+        self.kv_stamps_refused[door as usize].load(Ordering::Relaxed)
+    }
+
+    /// Entries not applied at every door: `GET /stats` `kv_stamps_refused`.
+    pub fn kv_stamps_refused(&self) -> u64 {
+        StampDoor::ALL.iter().map(|d| self.kv_stamps_refused_at(*d)).sum()
     }
 
     /// Entries counted at `door` ([`Self::count_future_stamp`]).

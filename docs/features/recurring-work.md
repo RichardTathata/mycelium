@@ -88,10 +88,9 @@ the gap decided as run once or skipped, the run naming the decision its parent) 
   that deduplicates. A run recorded ahead of a holder's clock (a fast clock elsewhere) is said once (`last_ahead`) and
   nothing runs until the clock reaches it. **A node whose wall clock steps back runs nothing for the length of the
   step:** its HLC keeps its stamps ahead, so its own advertisements read as from the future until its clock catches
-  up — also when it restarts corrected over an entry it wrote while ahead (from its store or a peer, within
-  `max_clock_drift_ms`); past that bound such an entry holds its key against the node's writes, the trace says
-  `superseded by a newer stamp`, and the slot runs each check interval until the clock passes the stamp
-  ([the far-future-stamp limit](../operations/what-is-proven.md#far-future-stamp-holds-its-key)). A schedule with no recorded run starts at the slot due. Holders whose clocks disagree
+  up — also when it restarts corrected over an entry it wrote while ahead (from its store or a peer, by at most
+  twice `max_clock_drift_ms`: what it wrote further ahead is [dated again at its start](gossip-kv.md)). Meanwhile the trace says
+  `superseded by a newer stamp`, and the slot runs each check interval. A schedule with no recorded run starts at the slot due. Holders whose clocks disagree
   across a slot boundary compute two slots — two keys.
 - One id is one schedule: candidates that declare another period or phase hold nowhere (`declaration_mismatch`) —
   so changing a running schedule's period or phase stops it fleet-wide for the rollout; roll a change under a new id,

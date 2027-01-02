@@ -1069,18 +1069,26 @@ impl GossipAgent {
         // What the audit is to say of it, once it can: a tail that was cut, or files set aside.
         #[cfg(feature = "compliance")]
         let mut kv_to_tell: Option<(String, serde_json::Value)> = None;
+        let withheld = |dir: &std::path::Path, e: std::io::Error, what: &str| GossipError::InvalidField {
+            field: "persistence",
+            reason: format!("{what} {}: {e}; whether this node may vote cannot be told, so it does not start", dir.join(crate::persistence::VOTES_WITHHELD).display()),
+        };
         let mut wal_dir: Option<(std::path::PathBuf, crate::persistence::OwnershipLock)> = None;
+        // Why the files there are to be set aside (`quarantine`), once nothing but the first snapshot can refuse the start.
+        let mut unreadable: Option<String> = None;
         if let (Some(pcfg), Some((dir, ownership))) = (self.config.persistence.as_ref(), persistence_owned) {
             let kv_state     = Arc::clone(&self.kv_state);
             let intern_keys  = self.config.intern_keys;
             let intern_max   = self.config.intern_max_keys;
 
-            // The highest stamp read, which a replay that ends in an error does not return.
-            let highest = Arc::new(std::sync::atomic::AtomicU64::new(0));
+            // What the files hold from a clock that ran ahead ([`FromAhead`]) is applied after the rest. The time is that of this agent's making: no
+            // further look at the clock, which a recording would have to hold.
+            let mut ahead = FromAhead::new(self.task_ctx.hlc.refuses_past(mycelium_core::hlc::physical_ms(self.task_ctx.hlc.current()))); // C11: made from the wall clock just now, and nothing has moved it
             let apply_fn = {
-                let (kv_state, highest) = (Arc::clone(&kv_state), Arc::clone(&highest));
+                let kv_state = Arc::clone(&kv_state);
+                let ahead = &mut ahead;
                 move |entry: crate::framing::SyncEntry| {
-                    highest.fetch_max(entry.timestamp, std::sync::atomic::Ordering::Relaxed);
+                    let Some(entry) = ahead.keep(entry) else { return };
                     let key = if intern_keys {
                         intern_key(entry.key, intern_max)
                     } else {
@@ -1104,11 +1112,7 @@ impl GossipAgent {
             let cipher = self.data_at_rest_cipher.get().cloned();
 
             // A start before this one set files aside: the node has voted since as nobody, and goes on so.
-            let withheld = |e: std::io::Error, what: &str| GossipError::InvalidField {
-                field: "persistence",
-                reason: format!("{what} {}: {e}; whether this node may vote cannot be told, so it does not start", dir.join(crate::persistence::VOTES_WITHHELD).display()),
-            };
-            if let Some(why) = crate::persistence::votes_withheld(&dir).map_err(|e| withheld(e, "cannot read"))? {
+            if let Some(why) = crate::persistence::votes_withheld(&dir).map_err(|e| withheld(&dir, e, "cannot read"))? {
                 self.withhold_votes(why);
                 let aside = crate::persistence::files_set_aside(&dir);
                 if !aside.is_empty() {
@@ -1119,7 +1123,8 @@ impl GossipAgent {
             // The ownership lock taken above is held from here by the WAL writer.
             match crate::persistence::replay(&dir, cipher.as_ref(), apply_fn).await {
                 Ok(read) => {
-                    if read.max_ts > 0 { self.task_ctx.hlc.observe(read.max_ts); }
+                    if read.max_ts > 0 { self.task_ctx.hlc.observe(ahead.newest); }
+                    ahead.date_again(&self.task_ctx, intern_keys, intern_max);
                     #[cfg(feature = "compliance")]
                     if let Some(t) = read.torn {
                         kv_to_tell = Some((format!("{}kv/wal", super::audit::JOURNAL_CUT_TARGET), serde_json::json!({ "records_kept": t.entries, "at_byte": t.at, "bytes_cut": t.bytes, "whole_entries_cut": t.gone })));
@@ -1141,19 +1146,11 @@ impl GossipAgent {
                     }
                     crate::config::OnUnreadable::Quarantine => {
                         // What the node wrote before the damage is not newer than what it writes next, its clock set back or not.
-                        self.task_ctx.hlc.observe(highest.load(std::sync::atomic::Ordering::Relaxed));
-                        // First the mark, then the move: a crash in between leaves a node that does not vote, never one that forgot and does.
-                        crate::persistence::withhold_votes(&dir, &e.to_string()).map_err(|e| withheld(e, "cannot write"))?;
-                        self.withhold_votes(e.to_string());
-                        let moved = crate::persistence::quarantine_unreadable(&dir).map_err(|e| GossipError::InvalidField {
-                            field: "persistence",
-                            reason: format!("the files that cannot be read could not be set aside: {e}; the node does not start, or its next snapshot would be written over them. Those that were moved before are back in their place, unless this says otherwise. It is marked as one that takes part in no vote any more"),
-                        })?;
-                        warn!("persistence: {e}; quarantined {moved:?} — starting from what was readable; the fleet re-fills the rest by anti-entropy");
-                        #[cfg(feature = "compliance")]
-                        {
-                            kv_to_tell = Some((super::audit::KV_SET_ASIDE_TARGET.to_string(), serde_json::json!({ "why": e.to_string(), "files": moved })));
-                        }
+                        self.task_ctx.hlc.observe(ahead.newest);
+                        // Nothing is moved yet: a start that is refused further on leaves the directory as it found it. But this process votes no more from here on.
+                        let _ = self.task_ctx.votes_withheld.set(e.to_string());
+                        ahead.date_again(&self.task_ctx, intern_keys, intern_max);
+                        unreadable = Some(e.to_string());
                     }
                 },
             }
@@ -1267,6 +1264,20 @@ impl GossipAgent {
         let wal = match (self.config.persistence.as_ref(), wal_dir) {
             (Some(pcfg), Some((dir, ownership))) => {
                 let kv_dir = dir.clone();
+                if let Some(why) = &unreadable {
+                    // First the mark, then the move: a crash in between leaves a node that does not vote, never one that forgot and does.
+                    crate::persistence::withhold_votes(&dir, why).map_err(|e| withheld(&dir, e, "cannot write"))?;
+                    self.withhold_votes(why.clone());
+                    let moved = crate::persistence::quarantine_unreadable(&dir).map_err(|e| GossipError::InvalidField {
+                        field: "persistence",
+                        reason: format!("the files that cannot be read could not be set aside: {e}; the node does not start, or its next snapshot would be written over them. Those that were moved before are back in their place, unless this says otherwise. It is marked as one that takes part in no vote any more"),
+                    })?;
+                    warn!("persistence: {why}; quarantined {moved:?} — starting from what was readable; the fleet re-fills the rest by anti-entropy");
+                    #[cfg(feature = "compliance")]
+                    {
+                        kv_to_tell = Some((super::audit::KV_SET_ASIDE_TARGET.to_string(), serde_json::json!({ "why": why, "files": moved })));
+                    }
+                }
                 let kv_state = Arc::clone(&self.kv_state);
                 let node_id  = self.node_id.clone();
                 // Inject the Layer-II opacity check the snapshot loop uses to defer
@@ -1302,7 +1313,16 @@ impl GossipAgent {
                 // F01). A refusal by default — a node used to start degraded — or, under
                 // `quarantine`, a warning: the files are readable, so nothing is moved aside.
                 if let Err(e) = handle.trigger_snapshot().await {
-                    match pcfg.on_unreadable {
+                    // What was dated again is on the disk under its old stamps only, until a snapshot is: the next start would date it after what is written from here on.
+                    // Not where this start set the files aside: nothing reads them again, and a refusal would leave the next start with nothing.
+                    let dated_again = unreadable.is_none() && self.task_ctx.transport_bounds.kv_dated_again.load(std::sync::atomic::Ordering::Relaxed) > 0;
+                    match if dated_again { crate::config::OnUnreadable::Refuse } else { pcfg.on_unreadable } {
+                        crate::config::OnUnreadable::Refuse if dated_again => {
+                            return Err(GossipError::InvalidField {
+                                field: "persistence",
+                                reason: format!("the first snapshot of this start cannot be written: {e}. This node's files hold entries from a clock that ran ahead, which were dated again, and the disk has to take a snapshot of them before the node writes anything: make room or fix the directory, then start it again. No setting starts it without"),
+                            });
+                        }
                         crate::config::OnUnreadable::Refuse => {
                             return Err(GossipError::InvalidField {
                                 field: "persistence",
@@ -2666,6 +2686,58 @@ fn identity_resync(
     let keys = super::helpers::parse_identity_keys(history);
     if !keys.is_empty() {
         super::helpers::validate_and_merge_identity_with_revocations(peer_keys, anchor_keys, revoked, conflicts, node_id, history, &keys, proof, require_proofs);
+    }
+}
+
+/// **What this node's own files hold with a stamp that no peer would take** ([`Hlc::admit`](mycelium_core::hlc::Hlc::admit)): written while its
+/// clock ran ahead, or its clock is behind now. Under that stamp an entry would stand over the node's later writes for as long as the clock was ahead. It is not
+/// thrown away: a write that was confirmed stays, an acceptor keeps what it promised, a log keeps its records. **It is dated again**, as of this start, in the
+/// order of the old stamps.
+pub(super) struct FromAhead {
+    past_ms: Option<u64>,
+    /// By key, the one that the old stamps say is the newest.
+    held: std::collections::HashMap<Arc<str>, crate::framing::SyncEntry>,
+    /// The newest stamp of the rest.
+    newest: u64,
+}
+
+impl FromAhead {
+    pub(super) fn new(past_ms: Option<u64>) -> Self {
+        Self { past_ms, held: std::collections::HashMap::new(), newest: 0 }
+    }
+
+    /// The entry, if it is to be applied as it stands.
+    pub(super) fn keep(&mut self, entry: crate::framing::SyncEntry) -> Option<crate::framing::SyncEntry> {
+        if !self.past_ms.is_some_and(|ms| mycelium_core::hlc::beyond_drift_bound(entry.timestamp, ms)) {
+            self.newest = self.newest.max(entry.timestamp);
+            return Some(entry);
+        }
+        let newer = self.held.get(&entry.key).is_none_or(|held| mycelium_core::persistence::sync_entry_wins(&entry, held));
+        if newer { self.held.insert(Arc::clone(&entry.key), entry); }
+        None
+    }
+
+    pub(super) fn date_again(self, ctx: &super::TaskCtx, intern_keys: bool, intern_max: usize) {
+        let (Some(past_ms), false) = (self.past_ms, self.held.is_empty()) else { return };
+        let count = self.held.len();
+        let furthest = self.held.values().map(|e| mycelium_core::hlc::physical_ms(e.timestamp)).max().unwrap_or(past_ms);
+        let mut held: Vec<_> = self.held.into_values().collect();
+        held.sort_unstable_by(|a, b| (a.timestamp, &a.key).cmp(&(b.timestamp, &b.key)));
+        for entry in held {
+            let key = if intern_keys { intern_key(entry.key, intern_max) } else { entry.key };
+            // Above what the files hold of the key beside it, which can itself be a little ahead of the clock.
+            let beside = ctx.kv_state.store.pin().get(key.as_ref()).map_or(0, |e| e.timestamp.saturating_add(1));
+            let stamp = ctx.hlc.tick().max(beside);
+            let update = crate::framing::make_gossip_update_stamped(&ctx.node_id, 1, key, entry.value, entry.is_tombstone, stamp);
+            let _ = crate::store::apply_and_notify_uncapped(&ctx.kv_state, &update);
+        }
+        ctx.hlc.date_again_past(past_ms);
+        ctx.transport_bounds.kv_dated_again.fetch_add(count as u64, std::sync::atomic::Ordering::Relaxed);
+        tracing::error!(
+            count, ahead_ms = furthest.saturating_sub(past_ms),
+            "persistence: entries on this node's disk are dated further ahead of its clock than any peer takes. Its clock ran ahead when it wrote them, or is \
+             behind now (check NTP). They are kept and dated as of this start, so that later writes win over them"
+        );
     }
 }
 

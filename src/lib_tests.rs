@@ -2394,7 +2394,10 @@ async fn only_a_self_authenticating_sealed_identity_is_exempt_from_the_refusal()
     let known_sk = SigningKey::from_bytes(&[78u8; 32]);
     let other_sk = SigningKey::from_bytes(&[79u8; 32]);
     let (tls, dir) = test_tls_identity("identity-exempt", &me);
-    let opts = HandlerOpts { tls: Some(tls), peer_keys: vec![(known.clone(), vec![known_sk.verifying_key().to_bytes()])], ..Default::default() };
+    let health = Arc::new(mycelium_core::swim_health::SwimHealth::new());
+    let far_senders = [7480, 7481].map(|port| NodeId::new("127.0.0.1", port).unwrap());
+    health.sync_watch(&[fresh.id_hash(), known.id_hash(), far_senders[0].id_hash(), far_senders[1].id_hash()]);
+    let opts = HandlerOpts { tls: Some(tls), swim_health: Arc::clone(&health), peer_keys: vec![(known.clone(), vec![known_sk.verifying_key().to_bytes()])], ..Default::default() };
     let bounds = Arc::clone(&opts.bounds);
     let _ = spawn_handler_with(reader, Arc::clone(&store), Arc::new(papaya::HashMap::new()), tx,
                                Arc::new(ShardedSeen::new(N_GOSSIP_SHARDS)), GossipConfig::default().default_ttl, opts);
@@ -2437,6 +2440,20 @@ async fn only_a_self_authenticating_sealed_identity_is_exempt_from_the_refusal()
     }
     assert_eq!(bounds.kv_unsigned_refused.load(Ordering::Relaxed), 5, "garbage, bare, proof, tombstone and the unchained record");
     assert_eq!(bounds.kv_identity_exempt.load(Ordering::Relaxed), 2, "and the two exempt frames are counted");
+    // Such a record says nothing of who sent the frame, or when: two of them from two made-up senders, stamped a year ahead, are refused and are no sign that
+    // this node's clock is behind. Seen failing first: it said so.
+    for (i, seed) in [80u8, 81].into_iter().enumerate() {
+        let (sk, node) = (SigningKey::from_bytes(&[seed; 32]), far_senders[i].clone());
+        let mut far = send(format!("sys/identity-signed/{node}"), sealed_record(&[sk.verifying_key().to_bytes()], &sk), false, &node);
+        let WireMessage::Data(u) = &mut far else { unreachable!() };
+        u.timestamp = crate::hlc::pack(mycelium_core::sim_seam::wall_now_ms() + 365 * 86_400_000, 0);
+        send_wire(&mut writer, &far).await;
+    }
+    poll_until(|| bounds.kv_stamps_refused() == 2, 1000).await;
+    assert_eq!((bounds.kv_stamps_refused(), bounds.clock_behind()), (2, false), "made-up senders say nothing about this node's clock");
+    // Nor that the node it names is alive: whoever keeps the record of a dead node can send it. Seen failing first: all four were heard.
+    let heard: Vec<_> = [&fresh, &known, &far_senders[0], &far_senders[1]].into_iter().filter(|n| health.last_heard(n.id_hash()).is_some()).collect();
+    assert!(heard.is_empty(), "taken for alive by a record that anybody can send: {heard:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -25213,8 +25230,7 @@ async fn a_bulk_call_after_rotate_and_revoke_presents_the_new_certificate() {
 }
 
 // ── CR13, step 1: an inbound entry stamped beyond the drift bound is counted ─────────────────────
-// (external-critique plan, `docs/plans/external-critique-2026-11-12.md`). Detection only: every
-// test here also holds the store and the forward to what they were before the counter existed.
+// and one beyond twice the bound is not applied (`docs/plans/external-critique-2026-11-12.md`).
 
 /// The wall clock the future-stamp tests hold their node at, and the default drift bound.
 #[cfg(not(feature = "sim"))]
@@ -25350,49 +25366,49 @@ impl StampDoors {
     }
 }
 
-/// **An entry stamped beyond the drift bound is counted once at the door it came through, and is
-/// still applied and still forwarded** (CR13, step 1). Through each of the three doors: `u64::MAX`,
-/// one millisecond past the bound, and a tombstone one millisecond past it. The clock is held still,
-/// so "one millisecond past" is exact. Seen failing first with each door's count removed in turn
-/// (that door: 0 of 3), and with the `Data` door made to skip an entry it counted (the store did
-/// not hold it). The forward, per door (#782's review, F5), seen failing first with the `Data`
-/// arm's forward skipped for a `u64::MAX` stamp, and with the `SignedData` arm forwarding a
-/// lowered stamp.
+/// **An entry stamped more than twice the drift bound ahead is not applied, at any door, and is still passed on** at its own stamp; one between the
+/// bound and twice the bound is counted and applied. Through each of the three doors: `u64::MAX`, one millisecond past twice the bound, a tombstone there
+/// over a key the store holds, and the last millisecond that is taken. The clock is held still, so the edge is exact, and a refused stamp moves no clock.
+/// Seen failing first before the rule: every entry was applied, and the tombstone deleted the key.
 #[cfg(not(feature = "sim"))]
 #[tokio::test]
-async fn an_entry_stamped_beyond_the_drift_bound_is_counted_at_its_door_and_still_applied() {
+async fn an_entry_beyond_twice_the_drift_bound_is_not_applied_and_still_forwarded() {
     use mycelium_core::bounds::StampDoor;
-    use mycelium_core::hlc::pack;
+    use mycelium_core::hlc::{pack, LOGICAL_MASK};
     let _wall = PinnedWall::at(FS_WALL);
     let mut d = StampDoors::open(FS_BOUND).await;
-    let past = pack(FS_WALL + FS_BOUND + 1, 0);
+    let (last, past) = (pack(FS_WALL + 2 * FS_BOUND, LOGICAL_MASK), pack(FS_WALL + 2 * FS_BOUND + 1, 0));
 
     for &door in StampDoor::ALL {
         let n = door.name();
+        d.send(door, &format!("fs/{n}/held"), 7, false).await;
         d.send(door, &format!("fs/{n}/max"), u64::MAX, false).await;
         d.send(door, &format!("fs/{n}/past"), past, false).await;
-        d.send(door, &format!("fs/{n}/tomb"), past, true).await;
+        d.send(door, &format!("fs/{n}/held"), past, true).await;
+        d.send(door, &format!("fs/{n}/last"), last, false).await;
     }
     d.drained("beyond").await;
 
     for &door in StampDoor::ALL {
         let n = door.name();
-        assert_eq!(d.counted(door), 3, "{n}: u64::MAX, bound+1 and a tombstone at bound+1, once each");
-        assert_eq!(d.held(&format!("fs/{n}/max")), Some((u64::MAX, true)), "{n}: the u64::MAX entry is applied, at its own stamp");
-        assert_eq!(d.held(&format!("fs/{n}/past")), Some((past, true)), "{n}: the bound+1 entry is applied");
-        assert_eq!(d.held(&format!("fs/{n}/tomb")), Some((past, false)), "{n}: the tombstone is applied");
+        assert_eq!((d.counted(door), d.bounds.kv_stamps_refused_at(door)), (4, 3), "{n}: all four are beyond the bound, three beyond twice that");
+        assert_eq!(d.held(&format!("fs/{n}/max")), None, "{n}: u64::MAX is not applied");
+        assert_eq!(d.held(&format!("fs/{n}/past")), None, "{n}: nor a millisecond past twice the bound");
+        assert_eq!(d.held(&format!("fs/{n}/held")), Some((7, true)), "{n}: a deletion from there leaves the key as it was");
+        assert_eq!(d.held(&format!("fs/{n}/last")), Some((last, true)), "{n}: on twice the bound an entry is applied, at its own stamp");
     }
-    assert_eq!(d.bounds.kv_future_stamps(), 9, "the total is the three doors'");
-    // Each live door's three frames went on to the shards, each with the stamp it arrived with (a
-    // counted frame is not forwarded clamped) and one hop spent; an anti-entropy entry never does.
+    assert_eq!((d.bounds.kv_future_stamps(), d.bounds.kv_stamps_refused()), (12, 9));
+    // Each live door's frames went on to the shards, applied or not, each with the stamp it arrived with and one hop spent; an
+    // anti-entropy entry never does.
     let forwarded = d.forwarded();
     for door in [StampDoor::Data, StampDoor::SignedData] {
         let n = door.name();
         let mine: Vec<_> = forwarded.iter().filter(|f| f.0 == door).map(|f| (f.1.clone(), f.2, f.3)).collect();
-        assert_eq!(mine, vec![(format!("fs/{n}/max"), u64::MAX, 2), (format!("fs/{n}/past"), past, 2), (format!("fs/{n}/tomb"), past, 2)],
-                   "{n}: every counted frame is still forwarded, at its own stamp");
+        let key = |k: &str| format!("fs/{n}/{k}");
+        assert_eq!(mine, vec![(key("held"), 7, 2), (key("max"), u64::MAX, 2), (key("past"), past, 2), (key("held"), past, 2), (key("last"), last, 2)],
+                   "{n}: every frame is still forwarded, at its own stamp");
     }
-    assert_eq!(forwarded.len(), 6, "and nothing else: no anti-entropy entry is forwarded");
+    assert_eq!(forwarded.len(), 10, "and nothing else: no anti-entropy entry is forwarded");
 }
 
 /// **An entry on the bound, or inside it, is not counted** — on it with the logical counter full,
@@ -25444,52 +25460,49 @@ async fn with_no_drift_bound_no_stamp_is_counted() {
     }
     d.drained("unbounded").await;
 
-    assert_eq!(d.bounds.kv_future_stamps(), 0, "no bound, nothing counted");
+    assert_eq!((d.bounds.kv_future_stamps(), d.bounds.kv_stamps_refused()), (0, 0), "no bound, nothing counted and nothing refused");
     for &door in StampDoor::ALL {
         assert_eq!(d.held(&format!("fs/{}/past", door.name())), Some((past, true)), "{}", door.name());
         assert_eq!(d.held(&format!("fs/{}/max", door.name())), Some((u64::MAX, true)), "{}", door.name());
     }
 }
 
-/// **The slow-clock receiver, as an observation** (the evidence CR13's second step waits for): a node
-/// whose own clock is more than the bound behind — booted before NTP — counts the fleet's *ordinary*
-/// entries, every one, at every door, and applies them; once its clock is corrected the same entries
-/// are not counted. So the counter rises for a far-future sender *and* for a slow receiver, and a
-/// refusal built on it would have this node refuse the whole fleet until its clock was fixed. The
-/// clock is driven through the seam; nothing sleeps.
+/// **A node whose clock is more than twice the bound behind takes nothing that the fleet writes now, says that its clock is behind, and takes it all once the
+/// clock is right.** The same entries come in again by anti-entropy; a minute less than that behind, it takes them. One sender alone does not tell
+/// whose clock is wrong, and then it is not said.
 #[cfg(not(feature = "sim"))]
 #[tokio::test]
-async fn a_node_whose_clock_is_behind_counts_the_fleets_ordinary_entries() {
+async fn a_node_whose_clock_is_far_behind_takes_nothing_until_it_is_right() {
     use mycelium_core::bounds::StampDoor;
     use mycelium_core::hlc::pack;
-    // The fleet is at FS_WALL. This node is a minute more than the bound behind it.
-    let wall = PinnedWall::at(FS_WALL - FS_BOUND - 60_000);
+    // The fleet is at FS_WALL. This node is a minute more than twice the bound behind it.
+    let wall = PinnedWall::at(FS_WALL - 2 * FS_BOUND - 60_000);
     let mut d = StampDoors::open(FS_BOUND).await;
-    for (i, door) in StampDoor::ALL.iter().copied().enumerate() {
-        d.send(door, &format!("fs/{}/slow", door.name()), pack(FS_WALL, i as u64), false).await;
-    }
+    let slow = |door: StampDoor| format!("fs/{}/slow", door.name());
+    for &door in StampDoor::ALL { d.send(door, &slow(door), pack(FS_WALL, 1), false).await; }
     d.drained("slow").await;
-    for &door in StampDoor::ALL {
-        assert_eq!(d.counted(door), 1, "{}: a slow node counts an entry stamped at the fleet's present", door.name());
-        assert!(d.held(&format!("fs/{}/slow", door.name())).is_some_and(|(_, live)| live), "{}: and applies it", door.name());
-    }
+    for &door in StampDoor::ALL { assert_eq!((d.held(&slow(door)), d.bounds.kv_stamps_refused_at(door)), (None, 1), "{}", door.name()); }
+    assert!(!d.bounds.clock_behind(), "one sender: it can be the other clock");
+    d.bounds.count_refused_stamp(StampDoor::Data, Some(99));
+    assert!(d.bounds.clock_behind(), "two senders, and nothing taken between them");
 
-    // NTP corrects the clock: the fleet's entries are ordinary again.
+    // A minute inside it: taken, and counted as before.
+    drop(wall);
+    let wall = PinnedWall::at(FS_WALL - 2 * FS_BOUND + 60_000);
+    d.send(StampDoor::Data, "fs/near", pack(FS_WALL, 2), false).await;
+    d.drained("near").await;
+    assert!(d.held("fs/near").is_some() && !d.bounds.clock_behind(), "a live entry was taken: the clocks agree well enough");
+
     drop(wall);
     let _wall = PinnedWall::at(FS_WALL);
-    for (i, door) in StampDoor::ALL.iter().copied().enumerate() {
-        d.send(door, &format!("fs/{}/synced", door.name()), pack(FS_WALL + 1_000, i as u64), false).await;
-    }
+    for &door in StampDoor::ALL { d.send(StampDoor::AntiEntropy, &slow(door), pack(FS_WALL, 1), false).await; }
     d.drained("synced").await;
-    assert_eq!(d.bounds.kv_future_stamps(), 3, "nothing more is counted once the clock is right");
-    for &door in StampDoor::ALL {
-        assert!(d.held(&format!("fs/{}/synced", door.name())).is_some(), "{}", door.name());
-    }
+    for &door in StampDoor::ALL { assert_eq!(d.held(&slow(door)), Some((pack(FS_WALL, 1), true)), "{}", door.name()); }
 }
 
 /// **The counter is on `GET /stats`, on `SystemStats` and in the metrics export**, from a frame on a
-/// running node's gossip port: a `Data` frame stamped `u64::MAX` is applied, `kv_future_stamps` and
-/// its `data` door read 1, the other doors 0, and (under `metrics`) the series
+/// running node's gossip port: a `Data` frame stamped `u64::MAX` is refused, `kv_future_stamps`, `kv_stamps_refused` and
+/// the `data` door of each read 1, the other doors 0, and (under `metrics`) the series
 /// `mycelium_kv_future_stamps_total{door="data"}` is exported. Seen failing first with the `/stats`
 /// field removed, and with the metric's line removed.
 #[cfg(feature = "gateway")]
@@ -25506,13 +25519,15 @@ async fn the_future_stamp_counter_is_on_stats_and_in_the_metrics_export() {
     let mut far = data_update("fs/stats/max", b"v", 74_900, false);
     far.timestamp = u64::MAX;
     send_wire(&mut writer, &WireMessage::Data(far)).await;
-    poll_until(|| a.kv().get("fs/stats/max").is_some(), 10_000).await;
-    assert_eq!(a.system_stats().kv_future_stamps, 1, "counted on SystemStats, and applied");
+    poll_until(|| a.system_stats().kv_future_stamps == 1, 10_000).await;
+    assert!(a.kv().get("fs/stats/max").is_none(), "counted on SystemStats, and not applied");
 
     let client = reqwest::Client::new();
     let stats: serde_json::Value = client.get(format!("http://127.0.0.1:{http_port}/stats")).send().await.unwrap().json().await.unwrap();
     assert_eq!(stats["kv_future_stamps"], 1, "{stats}");
     assert_eq!(stats["kv_future_stamps_by_door"], serde_json::json!({ "anti_entropy": 0, "data": 1, "signed_data": 0 }), "{stats}");
+    assert_eq!((&stats["kv_stamps_refused"], &stats["kv_stamps_refused_by_door"]["data"]), (&serde_json::json!(1), &serde_json::json!(1)), "{stats}");
+    assert_eq!((&stats["clock_behind_fleet"], &stats["kv_dated_again"]), (&serde_json::json!(false), &serde_json::json!(0)), "{stats}");
 
     // The recorder is process-wide, so another test's count may be in the series: at least this one.
     #[cfg(feature = "metrics")]
@@ -25555,19 +25570,27 @@ async fn an_honest_write_after_a_stamp_on_the_bound_is_counted_at_a_same_clock_p
     d.send(StampDoor::Data, "fs/f1/honest", honest_write, false).await;
     d.drained("f1-honest").await;
     assert_eq!(d.counted(StampDoor::Data), 1, "an honest write from a good clock is counted");
-    assert_eq!(d.held("fs/f1/honest"), Some((honest_write, true)), "and applied");
+    assert_eq!((d.held("fs/f1/honest"), d.bounds.kv_stamps_refused()), (Some((honest_write, true)), 0), "and applied");
+
+    // Nor can any member's stamp bring an honest writer to where it is refused: the worst one there is leaves it a millisecond past the bound, so a
+    // receiver may be almost a whole bound behind it.
+    let _ = honest.observe_reporting(u64::MAX);
+    let (worst, slow) = (honest.tick(), Hlc::with_max_drift(FS_BOUND));
+    drop(_wall);
+    let _wall = PinnedWall::at(FS_WALL - FS_BOUND + 1);
+    assert!(slow.admit(worst).is_some(), "a receiver a bound behind less a millisecond takes it");
+    drop(_wall);
+    let _wall = PinnedWall::at(FS_WALL - FS_BOUND);
+    assert!(slow.admit(worst).is_none(), "the edge: one a whole bound behind does not");
 }
 
-/// **A counted entry is appended to the WAL as before, and replay does not count it** (#782's
-/// review, F5): a `Data` frame stamped `u64::MAX` reaches a node with `[persistence]`, and its
+/// **A refused entry reaches no file, and a counted one is appended to the WAL as any other, and replay does not count it** (#782's
+/// review, F5): a `Data` frame stamped `u64::MAX` and one a little past the bound reach a node with `[persistence]`, and only the second one's
 /// record is read back from the node's WAL on disk **while the node runs** — no snapshot has been
-/// taken since it arrived, so only the append can have put it there (a shutdown's snapshot would
-/// persist it from the store whatever the append did). Then the node is stopped and started over the
-/// same directory: the entry is back at its own stamp, and the restarted node's counter is 0 —
-/// replay is not one of the three doors. Seen failing first with the append skipped for a
-/// `u64::MAX` stamp (the WAL never held the record).
+/// taken since it arrived, so only the append can have put it there. Then the node is stopped and started over the
+/// same directory: the entry is back at its own stamp, and the restarted node's counter is 0.
 #[tokio::test]
-async fn a_counted_entry_is_persisted_as_before_and_replay_does_not_count_it() {
+async fn a_counted_entry_is_persisted_and_a_refused_one_is_not() {
     use crate::config::{PersistenceConfig, SyncMode};
     let port = alloc_port();
     let base = std::env::temp_dir().join(format!("myc-fs-wal-{}-{port}", std::process::id()));
@@ -25586,10 +25609,14 @@ async fn a_counted_entry_is_persisted_as_before_and_replay_does_not_count_it() {
     a.start().await.unwrap();
 
     let mut writer = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-    let mut far = data_update("fs/wal/max", b"v", 74_950, false);
+    let mut far = data_update("fs/wal/max", b"v", 74_949, false);
     far.timestamp = u64::MAX;
     send_wire(&mut writer, &WireMessage::Data(far)).await;
-    poll_until(|| a.kv().get("fs/wal/max").is_some(), 10_000).await;
+    let mut far = data_update("fs/wal/past", b"v", 74_950, false);
+    let past = mycelium_core::hlc::pack(mycelium_core::sim_seam::wall_now_ms() + mycelium_core::hlc::DEFAULT_MAX_CLOCK_DRIFT_MS + 60_000, 0);
+    far.timestamp = past;
+    send_wire(&mut writer, &WireMessage::Data(far)).await;
+    poll_until(|| a.kv().get("fs/wal/past").is_some(), 10_000).await;
     let counted = a.system_stats().kv_future_stamps;
     // The WAL on disk, read as replay reads it, until the record is there (`SyncMode::Flush`).
     let kv_dir = base.join(node.to_string()).join("kv");
@@ -25597,7 +25624,7 @@ async fn a_counted_entry_is_persisted_as_before_and_replay_does_not_count_it() {
     for _ in 0..400 {
         let mut found = None;
         let _ = mycelium_core::persistence::replay(&kv_dir, None, |e| {
-            if &*e.key == "fs/wal/max" { found = Some((e.timestamp, e.is_tombstone)); }
+            if e.key.starts_with("fs/wal/") { assert_eq!(&*e.key, "fs/wal/past", "the refused entry is in no file"); found = Some((e.timestamp, e.is_tombstone)); }
         }).await;
         if found.is_some() { in_wal = found; break; }
         tokio::time::sleep(Duration::from_millis(25)).await;
@@ -25608,13 +25635,13 @@ async fn a_counted_entry_is_persisted_as_before_and_replay_does_not_count_it() {
 
     let a = GossipAgent::new(node, cfg);
     a.start().await.unwrap();
-    let held = a.task_ctx.kv_state.store.pin().get("fs/wal/max").map(|e| (e.timestamp, e.data.is_some()));
+    let held = a.task_ctx.kv_state.store.pin().get("fs/wal/past").map(|e| (e.timestamp, e.data.is_some()));
     let after_replay = a.system_stats().kv_future_stamps;
     a.shutdown().await;
     let _ = std::fs::remove_dir_all(&base);
-    assert_eq!(counted, 1, "counted when it arrived");
-    assert_eq!(in_wal, Some((u64::MAX, false)), "the counted entry's record is in the WAL, at its own stamp, before any snapshot");
-    assert_eq!(held, Some((u64::MAX, true)), "the counted entry was persisted and is replayed at its own stamp");
+    assert_eq!(counted, 2, "both counted when they arrived");
+    assert_eq!(in_wal, Some((past, false)), "the counted entry's record is in the WAL, at its own stamp, before any snapshot");
+    assert_eq!(held, Some((past, true)), "the counted entry was persisted and is replayed at its own stamp");
     assert_eq!(after_replay, 0, "and replay counts nothing");
 }
 

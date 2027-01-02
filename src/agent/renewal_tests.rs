@@ -177,8 +177,9 @@ async fn a_running_node_takes_a_renewed_certificate_and_no_other() {
     let after = trusts(&b, &n);
     let write = n.kv().set("renewed/write".to_string(), b"v".to_vec());
     let _ = write;
-    step(0);
+    // While both clocks say so: set back, they would refuse what was stamped two hours ahead.
     let wrote = within(10, || b.kv().get("renewed/write").is_some()).await;
+    step(0);
     let now_held = sessions();
     n.shutdown().await;
     b.shutdown().await;
@@ -566,15 +567,17 @@ async fn a_members_records_outlive_its_certificate() {
     assert!(taken_back, "a removed member's key and a stolen one count for nothing, ended or not: {then:?}");
 }
 
-/// **A clock that ran ahead while a node signed for itself costs it nothing for long**: the certificate made then is dated ahead, and no peer believes it
-/// before that date. Once the clock is right, the next round makes another and publishes it.
+/// **A clock that ran ahead while a node signed for itself costs it one restart**: the certificate made then is dated ahead, and no peer believes it
+/// before that date. Once the clock is right, the next round makes another. What the node writes is stamped ahead until its restart, so that one reaches its peers only
+/// then; meanwhile they trust the node by the record they have.
 ///
 /// Seen failing first: the node kept the one dated ahead, since it ends later, and its peers trusted it for nothing.
 #[tokio::test]
 async fn a_running_node_gives_up_a_certificate_dated_ahead() {
     let dir = fresh("ahead");
     let (ib, b) = started(config(alloc_port(), beside(&dir), vec![], None)).await;
-    let (_, n) = started(config(alloc_port(), beside(&dir), vec![ib], None)).await;
+    let cfg = config(alloc_port(), beside(&dir), vec![ib], None);
+    let (_, n) = started(cfg.clone()).await;
     let issued = || NodeRecord::parse(&n.task_ctx.tls.get().unwrap().node_record()).unwrap().identity.issued_ms.unwrap();
     let first = within(20, || trusts(&b, &n)).await;
     step(320 * DAY as i64);
@@ -583,10 +586,12 @@ async fn a_running_node_gives_up_a_certificate_dated_ahead() {
     let ahead = issued();
     renewal::round(&n.task_ctx);
     let (right, now) = (issued(), wall_now_ms());
-    let path = revocation::cert_record_key(&n.node_id, &n.identity_public_key().unwrap());
-    let presented = n.task_ctx.tls.get().unwrap().node_record();
-    let published = within(10, || b.kv().get(&path).as_deref() == Some(&presented[..])).await;
     let trusted = trusts(&b, &n);
+    n.shutdown().await;
+    let (_, n) = started(cfg).await;
+    let path = revocation::cert_record_key(&n.node_id, &n.identity_public_key().unwrap());
+    let presented = || n.task_ctx.tls.get().unwrap().node_record();
+    let published = within(20, || b.kv().get(&path).as_deref() == Some(&presented()[..]) && trusts(&b, &n)).await;
     n.shutdown().await;
     b.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
@@ -679,11 +684,10 @@ async fn an_issued_certificate_outlasts_a_clock_that_was_ahead() {
     assert!(trusted && wrote, "LOST after the clock came back: {trusted} {wrote}");
 }
 
-/// **After its clock ran a year ahead a node keeps stamping ahead; a restart ends that, with `[persistence]` too, and takes back nothing that it wrote.**
-/// Those records stand over every later write, the node's own included, here and at a peer whose clock was never wrong: so the capability that
-/// the node advertised is found by nobody. What `cert-rotation.md` tells an operator.
+/// **After its clock ran a year ahead a node keeps stamping ahead, and no peer takes what it writes; a restart ends that, with `[persistence]` too.** Its later
+/// writes win then, over those from that time as well, and its capability is found. What `cert-rotation.md` tells an operator.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn what_a_node_wrote_while_its_clock_was_ahead_outlasts_its_restart() {
+async fn a_restart_ends_what_a_clock_that_ran_ahead_did_to_a_node() {
     let dir = fresh("stamps");
     let (ca, own) = (dir.join("ca"), dir.join("n"));
     let (peer_port, port) = (alloc_port(), alloc_port());
@@ -708,7 +712,9 @@ async fn what_a_node_wrote_while_its_clock_was_ahead_outlasts_its_restart() {
     step(0);
     // The peer's clock was never wrong: it starts now.
     let (_, b) = started(config(peer_port, beside(&ca), vec![], None)).await;
-    let reached = within(60, || at(&b, "k/then").as_deref() == Some("ahead") && b.kv().get(&cap).is_some()).await;
+    let refused = within(60, || b.task_ctx.transport_bounds.kv_stamps_refused() > 0).await;
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await; // and so is what comes after the first
+    let reached = at(&b, "k/then").is_some() || b.kv().get(&cap).is_some();
     let running = days_ahead(&n);
     n.shutdown().await;
 
@@ -720,14 +726,15 @@ async fn what_a_node_wrote_while_its_clock_was_ahead_outlasts_its_restart() {
     let arrived = within(30, || at(&b, "k/new").is_some()).await;
     set(&b, "k/new", "2");
     let peers_write_wins = within(20, || at(&n, "k/new").as_deref() == Some("2")).await;
-    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-    let (then, caps) = ([at(&n, "k/then"), at(&b, "k/then")], [found(&n), found(&b)]);
+    let found_again = within(20, || found(&n) == 1 && found(&b) == 1).await;
+    let then = [at(&n, "k/then"), at(&b, "k/then")];
     n.shutdown().await;
     b.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(before && refreshed && reached && arrived, "setup: {before} {refreshed} {reached} {arrived}");
+    assert!(before && refreshed && refused && arrived, "setup: {before} {refreshed} {refused} {arrived}");
+    assert!(!reached, "the peer took what is stamped a year ahead");
     assert!(running >= 364, "the running node stamps {running} days ahead");
     assert_eq!((restarted, peers_write_wins), (0, true), "a restart ends it");
-    assert_eq!(then, [Some("ahead".to_string()), Some("ahead".to_string())], "what it wrote then stands");
-    assert_eq!(caps, [0, 0], "and its capability is not found");
+    assert_eq!(then, [Some("later".to_string()), Some("later".to_string())], "what it writes now wins");
+    assert!(found_again, "and its capability is found");
 }

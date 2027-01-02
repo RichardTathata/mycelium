@@ -9,3 +9,5 @@
 mycelium-core/src/persistence.rs 2
 # src/consensus.rs: a test that sanity-checks the HLC's own reading.
 src/consensus.rs 1
+# src/agent/lifecycle.rs: at the start, the wall time this agent was made at, for what its files hold from ahead (`FromAhead`).
+src/agent/lifecycle.rs 1

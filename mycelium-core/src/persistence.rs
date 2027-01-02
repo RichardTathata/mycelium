@@ -2292,7 +2292,7 @@ async fn fsync_dir(dir: &std::path::Path) -> io::Result<()> {
 
 /// `lww_wins` over two WAL/snapshot records — the store's exact conflict rule, so
 /// the snapshot merge and a later replay agree.
-fn sync_entry_wins(incoming: &SyncEntry, current: &SyncEntry) -> bool {
+pub fn sync_entry_wins(incoming: &SyncEntry, current: &SyncEntry) -> bool {
     let inc_val = if incoming.is_tombstone { None } else { Some(incoming.value.clone()) };
     let cur = StoreEntry {
         data:      if current.is_tombstone { None } else { Some(current.value.clone()) },
@@ -2398,6 +2398,7 @@ async fn do_snapshot(
     // replay diverged at `wall now_ms()` where the recording had the snapshot write, and the sweep
     // measured nothing (the adversarial review's follow-up on #584).
     crate::sim_seam::after_a_timeout().await;
+    if result.is_ok() { hlc.snapshot_done(); }
     let lower_upd = match &result {
         Ok(()) => crate::framing::make_gossip_update(
             node_id, default_ttl, opacity_key, bytes::Bytes::new(), true, hlc,
@@ -2491,7 +2492,10 @@ async fn snapshot_body(
     // `wal_merge_removed()` is the item 6 PR 4 witness and is `false` in every shipped build.
     if !wal_bytes.is_empty() && !wal_merge_removed() {
         let mut tail: AHashMap<Arc<str>, SyncEntry> = AHashMap::new();
+        // What the start dated again is in the store under its new stamp; the log still has it under the old one.
+        let old = hlc.dated_again_past();
         let end = decode_wal_records(&wal_bytes, cipher, |rec| {
+            if old.is_some_and(|ms| crate::hlc::beyond_drift_bound(rec.timestamp, ms)) { return; }
             match tail.get(&rec.key) {
                 Some(cur) if !sync_entry_wins(&rec, cur) => {}
                 _ => { tail.insert(Arc::clone(&rec.key), rec); }

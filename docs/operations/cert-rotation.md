@@ -159,16 +159,19 @@ cut off within about that time. As long as a session stays open, what the node s
 #### When a node's clock ran ahead
 
 A clock a year ahead makes a good certificate read as ended, and that passes: once the clock is right the peers trust the node again within a minute,
-with no restart and no new certificate. **What the node wrote meanwhile does not pass.**
+with no restart and no new certificate. **What the node writes does not reach them before it is restarted.**
 
-- **The running node goes on stamping ahead** after the clock is right, because its stamps never go back. Each thing that it writes stands over what the
-  others write later. **Restart it once the clock is right**: its stamps are then at most `max_clock_drift_ms` ahead, with `[persistence]` or without.
-- **What it wrote before the restart stays** at every node, until the time it is stamped with. No write or deletion of that key wins before, the
-  node's own neither. Use other keys.
-- **The capabilities that it advertised are not found**, for the same reason: a record from the time to come counts as not fresh, and the node's next one
-  does not replace it. Start the node under another address or port, and give it a certificate for that name.
+- **The running node goes on stamping ahead** after the clock is right, because its stamps never go back. No peer takes an entry that is stamped more than
+  twice `max_clock_drift_ms` ahead, ten minutes by default: not its writes, nor its capabilities. **Restart it once the clock is right**, and then look
+  at what it revoked meanwhile, below.
+- **With `[persistence]` it keeps what it wrote meanwhile**, dated as of the restart: a later write wins over it, but so does it over what others wrote to
+  the same key before the restart ([why](../features/gossip-kv.md)).
+- **Without `[persistence]` what it wrote meanwhile is gone** with the restart, for no peer took it.
+- **A key that was revoked there meanwhile is still trusted everywhere else.** In an emergency publish or carry a revocation at a member whose clock is right, and ask another
+  member with `mycelium identity revocations --gateway <url>` whether it is there. A node whose clock is more than ten minutes **behind** takes no new
+  revocation, and trusts the key until its clock is right.
 
-`kv_future_stamps` on `GET /stats` of its peers counts the writes that came from too far ahead: alert on it, and the node is caught in minutes.
+On `GET /stats` of its peers `kv_stamps_refused` counts what they did not take: alert on it, and the node is caught in minutes.
 
 #### Once a year
 
@@ -271,7 +274,8 @@ not be the node's.
 
 1. **Replace the key.** Where the CA's key is on the node: `rotate_identity`. Otherwise `mycelium tls issue --node <ip:port> --force` on
    the CA's host, copy both files, and restart the node.
-2. **Say since when it was stolen**, at that node's gateway:
+2. **Say since when it was stolen**, at that node's gateway. **Its clock must be right, and if it ran ahead the node restarted first**: a revocation stamped more
+   than ten minutes ahead reaches no other node. Check at another member that it is there: `mycelium identity revocations --gateway <url>`.
 
 ```bash
 mycelium identity revoke --key <old key, 64 hex digits> --stolen-since 2026-12-20T18:00Z \

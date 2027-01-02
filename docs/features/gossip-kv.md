@@ -56,12 +56,14 @@ local replica, in a browser.
   agent facts (rule revision 3; until it, the A2A, governor and gateway readers did not). A node judges its **own**
   entries on staleness only — the provider preflight, the group projection, its own eligibility and its agent facts
   (revision 4) — so a clock that reads its own stamp as ahead does not cost it its own skill; a peer's entry is judged
-  both ways. An own entry stamped far ahead and persisted before a clock correction therefore stays live until the
-  wall clock catches up with its stamp. A
+  both ways. An own entry stamped ahead before a clock correction therefore stays live until the
+  wall clock catches up with its stamp, or the next start dates it again. A
   tombstone is collected by the sweep (revision 2 replaced a function and tests the tree does not have).
 - **An identical tombstone is not a change**: re-applying the delete a key already holds (anti-entropy re-sends a
   divergent bucket's tombstones) is `AlreadyCurrent` and wakes no subscriber or prefix watcher (engineering review
   ER17); an equal-stamp tombstone over live data still wins.
+- **Two nodes may hold a deletion under two stamps.** The digest by which they find out that they differ covers live entries only. Both read the key as deleted, and
+  the sweep removes each. Should an old value reach the node with the lower stamp, it is live there until the next pull, when the other node's deletion wins.
 - **A dial that connects to itself is never a connection** (#895): on Linux a dial to a closed port on the same host
   can return a socket connected to itself. A peer writer or control lane resets it before writing a byte, so it does
   not hold the down peer's port, and counts it (`outbound_self_connects_refused` on
@@ -84,11 +86,19 @@ local replica, in a browser.
   mean a namespace (engineering review ER16).
 - **Not built:** agreement between writers; authenticated anti-entropy (a state reply's entries carry no author, the
   [mesh mTLS](mesh-mtls.md) page's limit); the store enforces no ownership of a namespace — the doors do, and the
-  `sys/` tripwire counts rather than refuses. An inbound entry stamped beyond the receiver's drift bound
-  ([`max_clock_drift_ms`](../reference/configuration.md#max_clock_drift_ms)) is counted and still applied
-  (`kv_future_stamps` on [`/stats`](../operations/observability.md#reading-stats)): it holds its key until the
-  wall clock passes its stamp, and nothing refuses it
-  ([the ledger row](../operations/what-is-proven.md#far-future-stamp-holds-its-key)).
+  `sys/` tripwire counts rather than refuses. A member can hold any key for as long as it goes on writing it.
+- **An entry dated far ahead is not applied.** The order of writes rests on clocks that agree. So a node does not take an entry that is stamped more than
+  twice [`max_clock_drift_ms`](../reference/configuration.md#max_clock_drift_ms) ahead of its own clock, ten minutes by default, from whomever it comes. It passes
+  the frame on, for another clock may judge otherwise, and counts it (`kv_stamps_refused` on [`/stats`](../operations/observability.md#reading-stats)).
+  - **A node whose clock ran ahead** writes nothing to the others meanwhile. Set its clock right and restart it. With `[persistence]` what it wrote is kept and
+    **dated again** at that start, so that later writes win over it; **a key that another node wrote in between goes back** to what this node had
+    written, for nothing says which of the two came later. So restart the node soon.
+  - **A node whose clock is more than that behind** takes nothing that the others write now. When two of them have been refused one after the other, it
+    logs `THIS NODE'S CLOCK IS BEHIND` and `/stats` `clock_behind_fleet` is `true`. Once its clock is right it takes what it missed at its next pull
+    ([when](../reference/configuration.md#health_check_interval_secs)).
+  - **Less than that ahead** an entry is applied and stands over later writes until its time comes: a member can hold a key for at most ten minutes after
+    its last write to it.
+  - **With `max_clock_drift_ms = 0` none of this holds**: every stamp is taken, and one entry dated far ahead holds its key until then.
 - **Evidence:** the ledger rows [a TLS node refuses unsigned KV frames](../operations/what-is-proven.md#tls-node-refuses-unsigned-kv-frames),
   [the 100-node cluster](../operations/what-is-proven.md#100-node-cluster) and the
   [hot-path costs](../operations/what-is-proven.md#hot-path-cost).
