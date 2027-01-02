@@ -54,6 +54,9 @@ impl MeshHandle {
     }
 
     /// Emits a signal to the cluster.
+    ///
+    /// **Do not pass on bytes from somebody else, as they are, to one node under a kind that is served as a call** (`rpc_rx`): on this node's connection they can
+    /// pass for its own call. Use `rpc_call`, which says what it is.
     #[must_use]
     #[tracing::instrument(level = "debug", skip(self, kind, payload), fields(node = %self.ctx.node_id))]
     pub fn emit(

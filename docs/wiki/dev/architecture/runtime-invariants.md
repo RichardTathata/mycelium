@@ -930,6 +930,17 @@ on cancellation), `a_registration_removes_only_its_own_entry` (a forced collisio
 `a_reply_emitted_by_the_awaiting_emitter_reaches_a_caller_on_this_node`, and
 `a_probe_dropped_mid_flight_leaves_nothing_pending`.
 
+## A call sent again has the id of its first copy (2027-01-02)
+
+Under `[tls]` a node's own call goes unsigned on its own connection, where the certificate shows the sender, and signed by any other road
+(`gateway_caller::OwnCall`). Both forms carry one time and one id, and the provider admits those once per sender (`ReplayWindows::once`). **The refusal that
+makes a caller send again is not proven**: answers are unsigned, and a relay can make one up after the call has run. So never let a copy go out under a new
+id, and never send a form that the provider cannot hold against the first. The window compares frames, too: two receivers of a kind that read one frame both
+have the call.
+
+What decides is how the call came, not what it says: `Signal::straight` is set by the connection, and by the node's own call path for a call to itself. A signal
+that `mesh().emit` sends is never `straight` on its own node, since its bytes can be somebody else's (a hosted component's). Tests: `src/own_connection_tests.rs`.
+
 ## A standing watch subscribes before its snapshot, and wakes from the clock read it judged at (2026-12-15)
 
 Two orderings for every loop that publishes a view of the KV and re-reads it on a change or at a freshness boundary

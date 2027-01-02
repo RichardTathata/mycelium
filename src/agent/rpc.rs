@@ -100,7 +100,7 @@ impl RpcRequest {
     pub fn payload(&self) -> Bytes {
         match self.frame() {
             super::gateway_caller::Frame::Unframed(app) => app,
-            super::gateway_caller::Frame::Framed { app, .. } => app,
+            super::gateway_caller::Frame::Framed { app, .. } | super::gateway_caller::Frame::Own { app, .. } => app,
             // A recognised but malformed frame has no defined application payload: never hand a
             // handler the raw bytes as if they were one (review finding 4). Verification refuses
             // the request before any handler behind `rpc_rx` sees it.
@@ -117,9 +117,8 @@ impl RpcRequest {
     /// [`GossipAgent::gateway_caller`](crate::GossipAgent::gateway_caller) to verify it).
     pub fn has_caller_context(&self) -> bool {
         match self.frame() {
-            super::gateway_caller::Frame::Unframed(_) => false,
-            super::gateway_caller::Frame::Framed { envelope, .. } => !envelope.is_empty(),
-            super::gateway_caller::Frame::Malformed(_) => true,
+            super::gateway_caller::Frame::Unframed(_) | super::gateway_caller::Frame::Own { .. } => false,
+            super::gateway_caller::Frame::Framed { .. } | super::gateway_caller::Frame::Malformed(_) => true,
         }
     }
     /// NodeId of the node that sent the request.

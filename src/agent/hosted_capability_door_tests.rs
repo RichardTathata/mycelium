@@ -317,7 +317,7 @@ async fn the_envelopes_claim_does_not_redirect_a_hosted_capability_call() {
 /// says (`mycelium-core/src/connection.rs` delivers it as written: only the envelope inside is signed). There is
 /// no such exemption: the bridge hands its call over in process (`mycelium-wasm-host`'s `serve_loop`), so this
 /// frame — delivered here exactly as the connection delivers one off the wire, its sender this node — is decided
-/// as `node:{self}`. The tool `clientonly` is the client's alone: the frame is refused, the receiver untouched,
+/// as `node:{self}` where it says that it is the node's call, and is refused before that where it is bare bytes. The tool `clientonly` is the client's alone: the frame is refused, the receiver untouched,
 /// and the refusal on the record under the node's own principal; the client's own envelope for the same tool is
 /// admitted by the same rule. Seen failing first: with the family outside the provider's protected set, the forged
 /// frame ran the capability.
@@ -327,16 +327,19 @@ async fn a_frame_naming_this_node_as_its_sender_is_decided_as_the_node() {
     let me = d.me();
     let k = kind("tool", "clientonly");
 
-    let mut wire = BytesMut::new();
-    wire.put_u64_le(0x5eed_f00d);
-    wire.put_slice(br#"{"kg": 5}"#);
-    d.a.task_ctx.signal_handlers.deliver(&Signal {
-        kind: Arc::from(k.as_str()),
-        scope: SignalScope::Individual(d.a.node_id().clone()),
-        payload: wire.freeze(),
-        sender: d.a.node_id().clone(),
-        nonce: 0x0bad_cafe, process: 0, named: 0, straight: true
-    });
+    for (nonce, frame) in [(0x0bad_cafe, vec![]), (0x0bad_caff, crate::own_connection_tests::own_act())] {
+        let mut wire = BytesMut::new();
+        wire.put_u64_le(nonce);
+        wire.put_slice(&frame);
+        wire.put_slice(br#"{"kg": 5}"#);
+        d.a.task_ctx.signal_handlers.deliver(&Signal {
+            kind: Arc::from(k.as_str()),
+            scope: SignalScope::Individual(d.a.node_id().clone()),
+            payload: wire.freeze(),
+            sender: d.a.node_id().clone(),
+            nonce, process: 0, named: 0, straight: true
+        });
+    }
     let node = node_principal(d.a.node_id());
     let resource = format!("tool:clientonly@{me}");
     let decided = |d: &Door| d.decisions().into_iter().filter(|(_, _, r, _)| *r == resource).collect::<Vec<_>>();
@@ -347,6 +350,7 @@ async fn a_frame_naming_this_node_as_its_sender_is_decided_as_the_node() {
     assert_eq!(d.ran("tool", "clientonly"), 0, "FORGED: a frame naming this node as its sender ran the capability undecided");
     let found = decided(&d);
     assert!(found.len() == 1 && found[0].0 == node && found[0].3 != DecisionKind::Permit, "decided as the node, and refused: {found:?}");
+    assert_eq!(d.a.task_ctx.caller_refusals.to_json()["missing"], 1, "the bare one is refused before any decision");
 
     // The client's own envelope, same tool, same rule.
     assert_ran(&d.call_framed(CLIENT, &k, br#"{"kg": 5}"#, None).await, &k);

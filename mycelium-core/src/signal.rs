@@ -100,7 +100,8 @@ pub struct Signal {
     /// The process of this node it named, or 0: it came by the straight road, for whoever is there.
     pub named:   u64,
     /// Whether [`sender`](Self::sender) is shown by the way it came: on a connection whose certificate names that node, with a key this node trusted when
-    /// it came; or this process sent it itself. Without `[tls]` nothing is shown, and it is `true`.
+    /// it came; or this node's own call to itself. Bytes that this node emitted to itself otherwise (`mesh().emit`) are `false`: they may be somebody else's. From
+    /// another node without `[tls]` nothing is shown, and it is `true`.
     pub straight: bool,
 }
 

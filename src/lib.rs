@@ -753,6 +753,11 @@ pub mod fuzz_internals {
                 );
                 true
             }
+            Frame::Own { app, .. } => {
+                // The same header, then two numbers of eight bytes, then the rest.
+                assert_eq!(7 + 16 + app.len(), data.len(), "framing lost or invented bytes");
+                true
+            }
             Frame::Unframed(rest) => {
                 assert_eq!(rest.as_ref(), data, "an unframed payload was altered in passing");
                 false

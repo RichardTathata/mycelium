@@ -14392,8 +14392,11 @@ write over. Now the connection or a signature shows it, or the call is refused: 
 | | Without `[tls]` | With `[tls]` |
 |---|---|---|
 | a call by `rpc_call`, and all that is built on it | as before | as before for the application |
-| a request built by hand: a signal whose payload begins with a number, sent by `emit` | taken, as before | refused: `missing` |
+| a call by `bulk_call` | as before | signed. A provider that does not hold the caller's key yet drops it, and the caller has `Timeout`: call again a few seconds after the caller joined or changed its key |
+| a request built by hand: a signal whose payload begins with a number, sent by `emit`, by `MeshHandle::request` to a kind that `rpc_rx` serves, or by a hosted component's `mesh.emit` | taken, as before | refused: `missing` |
 | `Signal` | has the field `straight`: the way it came shows its sender | the same |
+| a call from a node whose clock is ahead by more than `max_clock_drift_ms` | as before | refused: `stale`, as a gateway's |
+| a call that waits unread while its sender makes 65,536 others to the same node, of any kind | as before | dropped, and its caller has `Timeout`, as a gateway's |
 
 **Will the compiler tell me?** For a `Signal` literal only.
 
