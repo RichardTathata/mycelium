@@ -326,13 +326,20 @@ fn link_stands(ctx: &CoreCtx, peer: &crate::node_id::NodeId) -> bool {
 
 /// **The process a call to `peer` names**, chosen before the call is signed: the one this node knows; or, where no direct link stands and the
 /// call may need relays, the peer's answer to a question, awaited `wait_ms` at most. Without either the call goes straight or not at all.
+///
+/// **Under `[tls]` it asks also where a link stands**: such a call can be refused for want of this node's key and be sent again, and a second copy has to name the process
+/// the first was for. Once for each peer whose record has not come yet.
 pub async fn name_for_call(ctx: &CoreCtx, peer: &crate::node_id::NodeId, wait_ms: u64) -> CallName {
     // What can be said at once, before any clock is read: most calls end here, whether or not the name is known, and a recording holds the same
     // for them either way.
+    #[cfg(feature = "tls")]
+    let goes_again = ctx.tls.get().is_some();
+    #[cfg(not(feature = "tls"))]
+    let goes_again = false;
     let at_once = || match known_process(ctx, peer) {
         _ if *peer == ctx.node_id => Some(CallName::StraightOnly),
         Some(name) => Some(CallName::Process(name)),
-        None => link_stands(ctx, peer).then_some(CallName::StraightOnly),
+        None => (!goes_again && link_stands(ctx, peer)).then_some(CallName::StraightOnly),
     };
     if let Some(name) = at_once() { return name; }
     let started = crate::sim_seam::mono_now_ns();

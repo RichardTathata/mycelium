@@ -1223,7 +1223,8 @@ pub(crate) const UNKNOWN_SIGNER_RESEND_MS: [u64; 5] = [100, 200, 400, 800, 1_600
 ///
 /// **It never runs twice.** What is sent again is the same signed envelope, and a provider admits an envelope once
 /// ([`verify_received`]): a copy of a call that ran is dropped as a replay, and answered by nobody. A provider that restarts between two
-/// copies forgets that. So each copy after the first names the process it was signed for, by the straight road too, and the next process refuses it: an answer
+/// copies forgets that. So each copy after the first names the process it was signed for, by the straight road too, and the next process refuses it; a call for which no name
+/// was found goes once. An answer
 /// is not signed, and a relay that carried the first copy can make up the refusal that draws the second.
 ///
 /// **The first answer that is not this refusal is the call's**, to whichever copy it comes: the replies to every copy
@@ -1381,7 +1382,12 @@ async fn send_until_known<'a>(
         copies.replies.hear_again(r.nonce);
         (copies.refusal, at_once) = (Some(r.refusal), r.at_once);
     }
+    // Signed for no process, since its target told none in time: the next process would take a second copy for a first, so there is none.
+    let goes_once = target != ctx.node_id && shows_who_calls(ctx) && matches!(named_in(&framed), Some(mycelium_core::framing::CallName::StraightOnly));
     loop {
+        if goes_once && let Some(refusal) = &copies.refusal {
+            return refusal.clone();
+        }
         if !std::mem::take(&mut at_once) {
             let Some(wait) = waits.next().filter(|wait| *wait < left()) else {
                 return copies.refusal.unwrap_or(Err(super::rpc::RpcError::Timeout));

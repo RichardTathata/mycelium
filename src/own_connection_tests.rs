@@ -403,6 +403,48 @@ async fn a_refusal_made_up_from_the_answer_runs_nothing_twice() {
     }
 }
 
+/// **A call names the process it is for, also where a connection stands and the name is not known yet**: it asks first, so that a second copy can name the same one. Where the
+/// peer does not tell it, the call goes once: a process that starts meanwhile would take a second copy for a first. Seen failing first: 0 on every copy, and five of them.
+#[cfg(feature = "test-frame-filter")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_asks_for_the_name_or_goes_once() {
+    let (nodes, _) = fleet(2, over(tls_dir("asks-name"))).await;
+    let (a, b) = (&nodes[0], &nodes[1]);
+    let ran = serve(b);
+    let mut frames = b.mesh().signal_rx(WHO);
+    let linked = until(Duration::from_secs(30), || connected(a, b.node_id()) && !b.task_ctx.trusted_keys(a.node_id()).is_empty()).await;
+    // A holds no record of B's process from here on, and has heard nothing of it.
+    a.task_ctx.kv_state.frame_filter.pin().insert(78, Arc::new(|v: &crate::store::FrameView<'_>| matches!(v, crate::store::FrameView::Kv { key, .. } if key.starts_with("sys/process/"))));
+    let forget = || { let _ = a.kv().delete(format!("sys/process/{}", b.node_id())); a.task_ctx.names.forget(b.node_id()); };
+    let unknown = format!("{} {}", b.node_id(), a.node_id());
+    let refusals = || b.task_ctx.caller_refusals.to_json()["unknown_signer"].as_u64().unwrap_or(0);
+    let signed = async |body: &'static str| {
+        let (ctx, to, kind) = (&a.task_ctx, b.node_id().clone(), Arc::<str>::from(WHO));
+        let _ = crate::agent::rpc::name_for(ctx, &to, Duration::from_secs(10)).await;
+        let framed = crate::agent::gateway_caller::frame_self(ctx, &to, WHO, Bytes::from_static(body.as_bytes()));
+        crate::agent::gateway_caller::call_until_known(ctx, to, kind, framed, Duration::from_secs(10), || false).await
+    };
+    let mut names = || -> Vec<u64> { std::iter::from_fn(|| frames.try_recv().ok()).map(|f| f.named).collect() };
+    crate::agent::gateway_caller::TEST_KEYS_NOT_LEARNED.pin().insert(unknown.clone());
+    forget();
+    let told = signed("told").await;
+    let (with_name, before) = (names(), refusals());
+    // B tells nobody its name.
+    b.task_ctx.kv_state.frame_filter.pin().insert(78, Arc::new(|v: &crate::store::FrameView<'_>| matches!(v, crate::store::FrameView::Signal { kind, .. } if *kind == mycelium_core::process::PROCESS_ASK)));
+    // Any signal of B's tells its name, so A hears none but the refusals, which come after the call is signed.
+    a.task_ctx.kv_state.frame_filter.pin().insert(79, Arc::new(|v: &crate::store::FrameView<'_>| matches!(v, crate::store::FrameView::Signal { kind, .. } if *kind != crate::signal::signal_kind::CALL_REFUSED)));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    forget();
+    let untold = signed("untold").await;
+    let (without, refused) = (names(), refusals() - before);
+    crate::agent::gateway_caller::TEST_KEYS_NOT_LEARNED.pin().remove(&unknown);
+    let (ran, mine) = (ran.lock().unwrap().clone(), b.task_ctx.names.mine());
+    for n in &nodes { n.shutdown().await; }
+    assert!(linked && told.is_err() && ran.is_empty(), "setup: refused each time for want of the key: {linked} {told:?} {ran:?}");
+    assert!(with_name.len() > 2 && with_name[1..].iter().all(|n| *n == mine), "NAMELESS: a second copy for whoever is there: {with_name:x?}, {mine:x}");
+    assert_eq!((without, refused), (vec![0], 1), "a call for no named process went again; {untold:?}");
+}
+
 /// **A bulk call that comes before its caller's key is sent again until the key is there, and runs once**; and where the key never comes the caller is told so, and does not wait
 /// its time out. Seen failing first: both ended in `Timeout`.
 #[cfg(feature = "gateway")]
@@ -572,8 +614,9 @@ async fn a_record_in_a_call_is_taken_only_for_its_own_caller() {
     let ahead = mycelium_core::hlc::pack(mycelium_core::sim_seam::wall_now_ms() + 300_000, 0);
     mycelium_core::store::apply_and_notify(&b.task_ctx.kv_state, &mycelium_core::framing::GossipUpdate {
         nonce: 1, sender: c.node_id().id_hash(), ttl: 1, is_tombstone: false, timestamp: ahead, key: Arc::from(path.as_str()), value: Bytes::from_static(b"not a record") });
+    // A signed the junk calls itself: one that B comes to once it has A's record is a call like any other, and runs.
+    let _ = until(Duration::from_secs(20), || refused() >= 400).await;
     let honest = a.service().rpc_call(b.node_id().clone(), WHO, Bytes::from_static(b"honest"), Duration::from_secs(2)).await;
-    let _ = until(Duration::from_secs(10), || refused() >= 400).await;
     let ran: Vec<_> = ran.lock().unwrap().iter().map(|(_, _, body)| body.clone()).collect();
     // C, an honest relay, passes junk calls on and A's next revocation behind them: that has a bound of its own, and ends A's third key.
     let others = ["sys/identity-cert/", "sys/identity-signed/", "sys/identity-proof/", "sys/identity/"].map(|p| format!("{p}{}", a.node_id()));

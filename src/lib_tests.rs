@@ -4618,7 +4618,8 @@ async fn junk_revocations_cost_a_bounded_number_of_checks_and_hold_up_no_genuine
         let k2 = c.rotate_identity(Duration::from_millis(300)).await.unwrap();
         let next = within_3s(|| !b.task_ctx.trusted_keys(&nc).contains(&k1) && b.task_ctx.trusted_keys(&nc).contains(&k2)).await;
         done.set(true);
-        (spent && linked(), next)
+        // A node remakes its connections once its key has changed, so for a moment there may be none.
+        (spent && eventually(linked).await, next)
     };
     let ((), (own_still, next)) = tokio::join!(flood, change);
     let through = eventually(|| b.task_ctx.seen.contains(last.get())).await;

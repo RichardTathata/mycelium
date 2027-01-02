@@ -841,7 +841,7 @@ pub(crate) async fn rpc_call_framed(
     call_framed(ctx, target, kind, payload, timeout, false).await
 }
 
-/// Most a call waits for the name of its target's process, where no link to it stands; and no more than half the call's own time.
+/// Most a call waits for the name of its target's process, where no link to it stands or, under `[tls]`, at all; and no more than half the call's own time.
 const ASK_MS: u64 = 1_000;
 
 /// **The process of `target` a call names** ([`name_for_call`](mycelium_core::ops::name_for_call)). A caller that signs asks before it signs: the

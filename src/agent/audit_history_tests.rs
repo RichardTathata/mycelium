@@ -966,6 +966,8 @@ async fn newest_records_taken_away_show_to_who_saw_them_and_with_the_next_record
     let a = joined(&dir, port, true, pp).await;
     let stranger = joined(&dir, sp, true, pp).await;
     let id = a.node_id().clone();
+    // A node looks at every stream by itself a few seconds after its start, and then after ten minutes: a stranger that did so while the four stood would have seen them.
+    until("the looks of the start are over", || [&saw, &stranger].iter().all(|n| n.task_ctx.audit_history.has_looked())).await;
     for i in 0..4 {
         seal(&a, &format!("t/{i}"));
     }
