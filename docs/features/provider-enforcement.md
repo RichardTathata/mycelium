@@ -73,8 +73,9 @@ confirmed stop, checked against the class's bound. CI runs it.
   that claimed the grant keeps it spent, §104), and counted in
   `mycelium_provider_call_mandate_refusals_total{cause}`) or `mandate_lapsed_before_run` (the
   preflight permitted on an established mandate and the re-assessment that registers the work no longer finds it
-  established — a revocation in between refuses the call rather than running it unregistered; it answers as
-  *authority not established*, `data.detail` `mandate_lapsed_before_run`, and the evidence journal records that
+  established, so the call is refused rather than run unregistered; it answers as
+  *authority not established*, `data.detail` `mandate_lapsed_before_run`, or, where the mandate was revoked in between, as a revoked mandate is
+  answered at the preflight: `action_denied`, `data.detail` `mandate_revoked`; and the evidence journal records that
   nothing ran, `execution: none`, beside the permit, as it does after an `at_capacity` refusal of a permit; under a
   seat claim that window can be a consensus round long). The catalogue's `mandate_lapsed_before_run` is the wire
   `detail` under the reason `authority_not_established`. With

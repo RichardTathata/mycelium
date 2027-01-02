@@ -346,7 +346,8 @@ cannot be permitted, so a non-zero series there is a defect, not a policy questi
 
 **`evidence_not_recorded` is the one to page on.** The action was refused *even though the policy
 permitted it*, because the decision could not be written down. That is a storage or journal fault
-wearing an authorisation costume, and it will not look like one in a dashboard of denials. A rising
+wearing an authorisation costume, and it will not look like one in a dashboard of denials. Calls under a revoked mandate count as
+`action_denied`. A rising
 `authority_not_established` is usually a policy or deployment problem instead: a stale revision, an
 operation outside the reviewed catalogue, or a declared argument callers are not sending.
 

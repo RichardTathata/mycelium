@@ -1241,13 +1241,12 @@ mod revoke {
         let signed1 = signed_checkpoint(c1);
         let offered = authority.offer_checkpoint(&signed1, now + 3_000, Some(fleet_id), &members);
         let after = authority.assess(&holder_name, &operation, &resource, &digest, Some(&presented), now + 4_000, Some(fleet_id), &members);
-        // A revoked appointment is *not established* — `Unknown`, naming the revocation — never a permit and never
-        // read as a prohibition (the gate's `ExecutionDenial::Revoked`, mapped by `assess`).
-        let refused = matches!(after.binding.as_ref().map(|b| &b.state), Some(MandateState::Unknown(why)) if why.contains("revoked"));
+        // A revoked appointment is refused by name (the gate's `ExecutionDenial::Revoked`, mapped by `assess`).
+        let refused = matches!(after.binding.as_ref().map(|b| &b.state), Some(MandateState::Refused(crate::mandate::MandateRefusal::Revoked { .. })));
         check(
             rep,
             &t,
-            "a mandate: established at the execution authority, then not established once a checkpoint revokes its term",
+            "a mandate: established at the execution authority, then refused once a checkpoint revokes its term",
             Some(was_established && refused),
             format!("unit {}: holder {holder_name}, scope {}, {operation} on {resource}; established {was_established}; checkpoint {offered:?}; after: {:?}", unit.name, decl.scope, after.binding.map(|b| b.state)),
         );
@@ -1806,7 +1805,7 @@ mod tests {
         let c = run_class(Class::Revoke, &units, &cfg, &dir, None);
         assert!(all_held(&c), "{c:?}");
         assert_eq!(c.checks.len(), 6, "{c:?}");
-        assert!(c.checks[5].detail.contains("the appointment is revoked"), "{}", c.checks[5].detail);
+        assert!(c.checks[5].detail.contains("Revoked"), "{}", c.checks[5].detail);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

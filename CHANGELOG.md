@@ -262,6 +262,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A removed node says so of itself**, as an error in its own log, with what to do; it ran on in silence.
 - **`mycelium doctor` lists nothing about single sign-on on a node without `[oidc]`**, and judges the node's certificate by its file, before the start
   (`id.revocation_authority`).
+- **Breaking: a revoked mandate or grant is denied** (`deprecations.md` §319). A call that presents a revoked one is refused also where the rule asks for
+  none: send it without, or with a new one. Each door answers `action_denied` (`-32030`) with `data.detail` `mandate_revoked`, where it said
+  `authority_not_established`; the evidence record says `deny`, `prove_denials` lists it, and both SDKs have `mandate_revoked` / `mandateRevoked`.
 - **Breaking: a provider's refusal is an error, and never the call's result** (`deprecations.md` §317). `POST /gateway/rpc/call` answered `200` with `"ok": true` and the
   refusal as the result, and the reliable emit said `acknowledged`. It is `403` with the provider's `reason` now, `409` for a call that was stopped while it ran,
   `CalleeRefusedError` in both SDKs and `RpcError::Refused` in Rust. What a program answers is its result, whatever it looks like. New:

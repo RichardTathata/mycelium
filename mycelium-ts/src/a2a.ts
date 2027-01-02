@@ -181,8 +181,9 @@ export class A2aError extends Error {
  * **Three refusals, and they must not be collapsed.** This is the distinction the whole
  * authorisation slice exists to keep, and it has to survive the trip to a caller:
  *
- * - `action_denied` (-32030) — an authority decided **no**; a prohibition matched. Do not retry;
- *   the answer will not change until the policy does.
+ * - `action_denied` (-32030) — an authority decided **no**: a prohibition matched, or the mandate presented does not
+ *   admit the call. Do not retry; the answer will not change until the policy or the mandate does. `mandateRevoked` names
+ *   the one case to ask anew for.
  * - `authority_not_established` (-32031) — **nobody decided**. No clause covered the action, a
  *   fact could not be established, the policy revision was not the expected one, or the operation
  *   is outside the reviewed catalogue. This is *not* evidence of drift: treating it as a violation
@@ -219,6 +220,11 @@ export class ActionRefusedError extends A2aError {
   /** An authority decided no. */
   get denied(): boolean {
     return this.reason === ActionRefusedError.DENIED;
+  }
+
+  /** The mandate or grant presented is revoked and will never be admitted again: send the call without it, or with a new one. */
+  get mandateRevoked(): boolean {
+    return this.data.detail === "mandate_revoked";
   }
 
   /** Nobody decided — **never** the same as a denial. */

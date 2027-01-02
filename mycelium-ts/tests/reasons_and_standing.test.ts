@@ -1,5 +1,5 @@
 /** What a caller reads off an answer: a cancel's reason, a grant's state, an audit record's standing. No node: fetch is replaced. */
-import { A2aClient, A2aError, auditStands, GrantNotIssuedError, McpClient, MyceliumAgent } from "../src/index";
+import { A2aClient, A2aError, ActionRefusedError, auditStands, CalleeRefusedError, GrantNotIssuedError, McpClient, MyceliumAgent } from "../src/index";
 
 const realFetch = globalThis.fetch;
 afterAll(() => { globalThis.fetch = realFetch; });
@@ -23,6 +23,16 @@ test.each([
   const e = (await failure(new A2aClient("http://gw").cancel("t-1"))) as A2aError;
   expect(e).toBeInstanceOf(A2aError);
   expect([e.code, e.reason, e.mandateCause]).toEqual([-32603, reason, cause]);
+});
+
+test.each([["mandate_revoked", true], [undefined, false]])("a refusal for a revoked mandate is read from its data: %s", async (detail, revoked) => {
+  const data = { reason: "action_denied", detail };
+  answers({ jsonrpc: "2.0", id: 1, error: { code: -32030, message: "m", data } });
+  const e = (await failure(new A2aClient("http://gw").cancel("t-1"))) as ActionRefusedError;
+  expect(e).toBeInstanceOf(ActionRefusedError);
+  expect([e.denied, e.mandateRevoked]).toEqual([true, revoked]);
+  expect(new CalleeRefusedError("n", 403, { reason: "action_denied", data }).mandateRevoked).toBe(revoked);
+  expect(new CalleeRefusedError("n", 403, { reason: "action_denied" }).mandateRevoked).toBe(false);
 });
 
 test.each(["barred", "revoked", "refused", "expired"])("a wait for a grant ends in the state the node gave: %s", async (state) => {

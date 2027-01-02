@@ -6,7 +6,7 @@ import httpx
 import pytest
 
 import mycelium._pool as pool
-from mycelium import A2aClient, A2aError, GrantNotIssuedError, McpClient, MyceliumAgent, audit_stands
+from mycelium import A2aClient, A2aError, ActionRefusedError, CalleeRefusedError, GrantNotIssuedError, McpClient, MyceliumAgent, audit_stands
 
 ANSWERS: dict = {}
 SEEN: list = []
@@ -39,6 +39,17 @@ def test_a_cancel_says_why_it_was_refused(data, reason, cause):
     with pytest.raises(A2aError) as e:
         A2aClient("http://gw").cancel("t-1")
     assert (e.value.code, e.value.reason, e.value.mandate_cause) == (-32603, reason, cause)
+
+
+@pytest.mark.parametrize("detail, revoked", [("mandate_revoked", True), (None, False)])
+def test_a_refusal_for_a_revoked_mandate_is_read_from_its_data(detail, revoked):
+    data = {"reason": "action_denied", **({"detail": detail} if detail else {})}
+    ANSWERS["/a2a"] = (200, {"jsonrpc": "2.0", "id": 1, "error": {"code": -32030, "message": "m", "data": data}})
+    with pytest.raises(ActionRefusedError) as e:
+        A2aClient("http://gw").cancel("t-1")
+    assert (e.value.denied, e.value.mandate_revoked) == (True, revoked)
+    assert CalleeRefusedError("n", {"reason": "action_denied", "data": data}).mandate_revoked is revoked
+    assert not CalleeRefusedError("n", {"reason": "action_denied", "data": None}).mandate_revoked
 
 
 @pytest.mark.parametrize("state", ["barred", "revoked", "refused", "expired"])

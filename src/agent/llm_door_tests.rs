@@ -446,7 +446,8 @@ async fn a_revoked_mandate_runs_no_llm_backend() {
 
     d.offer_depot_checkpoint(2, &["t1"]);
     let reply = d.direct("guarded", &mandate).await;
-    assert_refused(&reply, "authority_not_established");
+    assert_refused(&reply, "action_denied");
+    assert_eq!((reply["code"].as_i64(), reply["data"]["detail"].as_str()), (Some(-32030), Some("mandate_revoked")), "{reply}");
     assert_eq!(d.fast.counts(), (1, 1), "the backend did not run after the revocation");
     d.a.shutdown().await;
 }
@@ -691,7 +692,8 @@ mod with_member_keys {
         d.offer_depot_checkpoint(2, &["t1"]);
         let (status, reply) = through_the_gateway(Some(&mandate)).await;
         assert_eq!((status, reply["error"].as_str()), (403, Some("policy")), "refused at the gateway: {reply}");
-        assert_refused(&d.direct("guarded", &mandate).await, "authority_not_established");
+        assert_eq!(reply["data"]["detail"].as_str(), Some("mandate_revoked"), "{reply}");
+        assert_refused(&d.direct("guarded", &mandate).await, "action_denied");
         assert_eq!(d.fast.counts(), (2, 2), "no door ran the backend after the revocation");
         d.a.shutdown().await;
     }

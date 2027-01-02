@@ -56,9 +56,9 @@ gateway call. Reading one record back by its hash is
   and a profile that requires it refuses the node
   ([§223](../guide/deprecations.md#223-a-lenient-evidence-journal-no-longer-reads-as-enforcing-aerecorded_before_dispatch-2430),
   [§254](../guide/deprecations.md#254-a-refusal-is-not-always-recorded-under-a-flood-it-is-answered-and-counted-300-1079)).
-- **A record says why, as the caller was told**: the evaluator's `reason`, and in `errors` what it could not establish, a revoked mandate by that name.
+- **A record says why, as the caller was told**: the evaluator's `reason`, and in `errors` what it could not establish. A revoked mandate is a `deny`, and the reason names it.
   Of `errors` it keeps at most 16 lines of 256 bytes and says how many more there were; a character that does not show is written as its number
-  (`the_record_of_a_revoked_mandate_says_that_it_is_revoked`, `the_errors_on_a_record_are_bounded_and_show_every_character`,
+  (`the_record_of_a_mandate_that_does_not_stand_says_why`, `the_errors_on_a_record_are_bounded_and_show_every_character`,
   `src/agent/action_evaluator.rs`). What an evaluator of your own puts in them is in the journal: no argument's value, and no policy text.
 - **Not built:** evidence does not survive the loss of the node's disk (the journal is node-local by design), and the
   chain's reference proves a record matches its hash, not that every decision was recorded or exported: what a consumer sees

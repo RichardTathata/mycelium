@@ -313,7 +313,7 @@ This feature is turned on in code.
   another request's `…/issued` is not revoked in that request's name, nor taken by the agent's wait as its answer.
 - `a_grant_revoked_between_the_preflight_and_the_registration_refuses_the_call`, in
   [`src/agent/http/grant_tests.rs`](../../src/agent/http/grant_tests.rs): a call held after the provider's preflight
-  while its grant is revoked is refused by name (mandate lapsed before run), and the tool does not run.
+  while its grant is revoked is denied as revoked, and the tool does not run.
 
 ## See it work
 
@@ -469,13 +469,13 @@ has no row for this feature. The tests: in [`src/mandate/grant.rs`](../../src/ma
   enumerated operation and its holder), not from the request record, and publishes the next checkpoint for the grant's scope naming the
   term, offers it to its own authority — whose sweep judges work under a grant by that standing and its window, not by
   the resource gate, and stops it within the drain bound (sweep interval plus the handler's own stop) — and writes it
-  to the shared store, from which every node's authority is fed. A revoked grant is refused at every door as *not established*, the
-  words `the grant is revoked` with it; one revoked between a provider's preflight and the start of the work is refused as
-  `mandate_lapsed_before_run` (`deprecations.md` §84). Revoking is an action the evaluator decides (`grant.revoke`); a node that did not
+  to the shared store, from which every node's authority is fed. A revoked grant is refused at every door as
+  `action_denied`, `data.detail` `mandate_revoked`, and so is one revoked between a provider's preflight and the start of the work.
+  A call that presents one is refused also where the rule asks for no grant. Revoking is an action the evaluator decides (`grant.revoke`); a node that did not
   issue the grant answers `409 not_the_issuer`.
   - **A member cannot undo it** ([`is_barred`](../../src/agent/grant_revocations.rs)). The issuing node writes its signed revocation
     twice, over the grant's checkpoint and at `…/revoked`. A door refuses on either. At `…/revoked` it refuses on **anything**, a deletion
-    too, and lets a new call through only where nothing was ever written, so what hides a revocation there is itself a refusal. While
+    too (as `authority_not_established`, where it is not the signed revocation: nobody entitled to has said that the grant is revoked), and lets a new call through only where nothing was ever written, so what hides a revocation there is itself a refusal. While
     the grant stands, the issuing node writes both again when a member has changed them, after its own restart too, with no memory of it as
     soon as it finds its signed revocation at another node: at once, then after 1 s,
     2 s, 4 s and so on to every 30 s, two messages each time, whatever the member's pace (`/stats`
@@ -586,13 +586,9 @@ has no row for this feature. The tests: in [`src/mandate/grant.rs`](../../src/ma
   for the same tool and arguments finds the one request, does not ask twice, and the grant issued against it before
   the restart is honoured once after it; an expired request is not re-waited — a new one is written and silence
   refuses it.
-- **Reconstructable:** a used or mis-bound grant's refusal is a **denial**, sealed into the audit chain with the
+- **Reconstructable:** the refusal of a used, mis-bound or revoked grant is a **denial**, sealed into the audit chain with the
   operation it refused; `prove_denials` (mycelium-guardrails) reads exactly those records, and the evidence record the
-  reference cites carries the reason. A *revoked* grant's refusal is sealed as *not established* (an error outcome),
-  which `prove_denials` does not list — stated. **Found, not closed:** an indeterminate decision's record names the grant
-  (its hash — an unknown standing carries the mandate's facts since this PR, as a refusal did) and the rule it could
-  not satisfy, but not the standing's words (*the grant is revoked*), which reach the caller in the door's answer and
-  the decision's missing facts only; the record alone does not say *why* not established.
+  reference cites carries the reason and the grant's hash.
 - Refusing is an action the evaluator decides too (`grant.refuse`), recorded like issuing; the record of either says
   what the write did.
 - **A decision refused on authority grounds before the evaluator runs is recorded too** (#911, `deprecations.md` §244).

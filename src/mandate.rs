@@ -232,8 +232,7 @@ pub enum MandateRefusal {
     /// digest is RFC 8785 (JCS), which writes such a number as the nearest double, so a mandate cannot bind it
     /// exactly — two neighbouring ids would digest alike. Send large ids as strings.
     UnsafeInteger,
-    /// The mandate's term is **revoked** (identity-and-lifecycle I4): its issuer's checkpoint for the mandate's
-    /// scope lists it. Read for a `call:` mandate — a cancelled call presented again inside its window. Terminal:
+    /// The mandate's term is **revoked**: its issuer's checkpoint for the mandate's scope lists it. Terminal:
     /// revocation is monotonic, so nothing a caller does makes the term current again.
     Revoked {
         /// The revoked term.

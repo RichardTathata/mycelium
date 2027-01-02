@@ -422,7 +422,13 @@ pub struct Decision {
     /// that does not map the notion treats no rule as cancellable, and the requirement is not applied under it.
     /// Meaningful only on a `Permit`.
     pub cancellable: bool,
+    /// The refusal by one word, for a program that acts on it: `mandate_revoked` where the mandate presented is revoked.
+    /// It reaches the caller as `data.detail`. `None` from every constructor.
+    pub detail: Option<&'static str>,
 }
+
+/// [`Decision::detail`] of a call whose mandate its issuer has revoked: the same mandate will never be admitted again.
+pub const MANDATE_REVOKED: &str = "mandate_revoked";
 
 impl Decision {
     /// A decision with an explicit verdict. **The constructor external adapters use**: `Decision`
@@ -439,6 +445,7 @@ impl Decision {
             policy_revision: policy_revision.into(),
             errors: Vec::new(),
             cancellable: false,
+            detail: None,
         }
     }
 
@@ -1633,12 +1640,14 @@ impl PreflightRefusal {
     /// denial, and those call for opposite responses — retry after redeploying, versus stop.
     pub fn error_data(&self) -> serde_json::Value {
         let d = self.decision();
-        serde_json::json!({
+        let mut data = serde_json::json!({
             "reason": self.reason(),
             "policy_revision": d.policy_revision,
             "checked": d.checked,
             "errors": d.errors,
-        })
+        });
+        if let Some(detail) = d.detail { data["detail"] = detail.into(); }
+        data
     }
 
     /// JSON-RPC error code for the MCP and A2A surfaces.
@@ -1739,7 +1748,7 @@ pub fn preflight_with_history(
 
     // Expiry is the seam's own check: an evaluator is deterministic and holds no clock.
     if envelope.is_expired(now_ms) {
-        return Err(PreflightRefusal::Denied(Decision { cancellable: false,
+        return Err(PreflightRefusal::Denied(Decision { cancellable: false, detail: None,
             verdict: Verdict::Deny,
             checked: vec!["validity".into()],
             reason: format!("envelope expired at {} (now {now_ms})", envelope.not_after_ms),
@@ -2325,6 +2334,7 @@ impl ActionEvaluator for ReferenceEvaluator {
         });
         if let Some((b, refusal)) = refused {
             return Decision { cancellable: false,
+                detail: matches!(refusal, MandateRefusal::Revoked { .. }).then_some(MANDATE_REVOKED),
                 verdict: Verdict::Deny,
                 checked: vec![format!(
                     "mandate holder={} term={} scope={} epoch={}",
@@ -2342,7 +2352,7 @@ impl ActionEvaluator for ReferenceEvaluator {
         if let Some(p) = self.prohibitions.iter().find(|r| r.matches(env)) {
             let missing = unestablished(p);
             if !missing.is_empty() {
-                return Decision { cancellable: false,
+                return Decision { cancellable: false, detail: None,
                     verdict: Verdict::Indeterminate,
                     checked: std::iter::once(format!("prohibition actor={} operation={}", p.actor, p.operation))
                         .chain(p.route_clause(env))
@@ -2352,7 +2362,7 @@ impl ActionEvaluator for ReferenceEvaluator {
                     errors: missing,
                 };
             }
-            return Decision { cancellable: false,
+            return Decision { cancellable: false, detail: None,
                 verdict: Verdict::Deny,
                 checked: std::iter::once(format!(
                     "prohibition actor={} operation={} resource={}",
@@ -2370,7 +2380,7 @@ impl ActionEvaluator for ReferenceEvaluator {
         if let Some(a) = self.allowances.iter().find(|r| r.matches(env)) {
             let missing = unestablished(a);
             if !missing.is_empty() {
-                return Decision { cancellable: false,
+                return Decision { cancellable: false, detail: None,
                     verdict: Verdict::Indeterminate,
                     checked: std::iter::once(format!("allowance actor={} operation={}", a.actor, a.operation))
                         .chain(a.route_clause(env))
@@ -2391,7 +2401,7 @@ impl ActionEvaluator for ReferenceEvaluator {
                 let view = match history {
                     History::View(v) => v,
                     History::Unavailable(why) => {
-                        return Decision { cancellable: false,
+                        return Decision { cancellable: false, detail: None,
                             verdict: Verdict::Indeterminate,
                             checked: vec![limited],
                             reason: "the matching allowance is limited over the actor's history, which was not established".into(),
@@ -2401,7 +2411,7 @@ impl ActionEvaluator for ReferenceEvaluator {
                     }
                 };
                 if limit.window_ms == 0 {
-                    return Decision { cancellable: false,
+                    return Decision { cancellable: false, detail: None,
                         verdict: Verdict::Indeterminate,
                         checked: vec![limited],
                         reason: "the allowance is limited over an empty window, which counts nothing".into(),
@@ -2435,7 +2445,7 @@ impl ActionEvaluator for ReferenceEvaluator {
                     view.point, limit.window_ms, limit.count
                 );
                 if n >= limit.count as usize {
-                    return Decision { cancellable: false,
+                    return Decision { cancellable: false, detail: None,
                         verdict: Verdict::Deny,
                         checked: vec![limited, tally],
                         reason: format!(
@@ -2447,7 +2457,7 @@ impl ActionEvaluator for ReferenceEvaluator {
                     };
                 }
                 if !view.complete_for(limit.window_ms) {
-                    return Decision { cancellable: false,
+                    return Decision { cancellable: false, detail: None,
                         verdict: Verdict::Indeterminate,
                         checked: vec![limited, tally],
                         reason: "the actor's history is incomplete, so a count below the limit is not established".into(),
@@ -2498,6 +2508,7 @@ fn permit_of(a: &Rule, env: &ActionEnvelope, counted: Option<String>, rev: Strin
         policy_revision: rev,
         errors: Vec::new(),
         cancellable: a.cancellable,
+        detail: None,
     }
 }
 
@@ -2512,7 +2523,7 @@ fn fleet_limit(a: &Rule, limit: HistoryLimit, view: &HistoryView, rev: &str, lim
     // to every member. The reference evaluator bounds that growth by the policy: an exact fleet limit names its
     // actor (review finding 4).
     if limit.scope == HistoryScope::FleetConsensus && a.actor == "*" {
-        return Err(Decision { cancellable: false,
+        return Err(Decision { cancellable: false, detail: None,
             verdict: Verdict::Indeterminate,
             checked: vec![limited],
             reason: format!("a limit at scope {scope} must name its actor, not `*`"),
@@ -2526,7 +2537,7 @@ fn fleet_limit(a: &Rule, limit: HistoryLimit, view: &HistoryView, rev: &str, lim
     // A fleet limit is bounded: past the seat cap or the history horizon it is a cost on every request the rule covers,
     // not a limit (the Cedar adapter's review). Not established, as a wildcard actor is — never clamped.
     if let Err(out) = check_fleet_bounds(limit.count, limit.window_ms) {
-        return Err(Decision { cancellable: false,
+        return Err(Decision { cancellable: false, detail: None,
             verdict: Verdict::Indeterminate,
             checked: vec![limited],
             reason: format!("a limit at scope {scope} must be within the fleet bounds: {out}"),
@@ -2534,7 +2545,7 @@ fn fleet_limit(a: &Rule, limit: HistoryLimit, view: &HistoryView, rev: &str, lim
             errors: vec![format!("fleet history not established at scope {scope}: {out}")],
         });
     }
-    let undecided = |why: String| Decision { cancellable: false,
+    let undecided = |why: String| Decision { cancellable: false, detail: None,
         verdict: Verdict::Indeterminate,
         checked: vec![limited.clone()],
         reason: format!("the matching allowance is limited at scope {scope}, whose count was not established"),
@@ -2544,7 +2555,7 @@ fn fleet_limit(a: &Rule, limit: HistoryLimit, view: &HistoryView, rev: &str, lim
     let Some(found) = view.fleet.iter().find(|c| c.counter.scope == limit.scope && c.counter.key == key) else {
         return Err(undecided("the enforcement point gave no count for this rule's counter".into()));
     };
-    let deny = |line: String, held: u32, caveat: &str| Decision { cancellable: false,
+    let deny = |line: String, held: u32, caveat: &str| Decision { cancellable: false, detail: None,
         verdict: Verdict::Deny,
         checked: vec![limited.clone(), line],
         reason: format!(
@@ -3218,7 +3229,7 @@ mod tests {
         struct Permissive(FleetCounter);
         impl ActionEvaluator for Permissive {
             fn evaluate(&self, _env: &ActionEnvelope) -> Decision {
-                Decision { cancellable: false, verdict: Verdict::Permit, checked: vec!["anything".into()], reason: "permissive".into(), policy_revision: "rev-1".into(), errors: Vec::new() }
+                Decision { cancellable: false, detail: None, verdict: Verdict::Permit, checked: vec!["anything".into()], reason: "permissive".into(), policy_revision: "rev-1".into(), errors: Vec::new() }
             }
             fn fleet_counters(&self, _env: &ActionEnvelope) -> Vec<FleetCounter> {
                 vec![self.0.clone()]
@@ -3374,13 +3385,14 @@ mod tests {
         );
     }
 
-    /// The other three fence refusals deny too, each by its own name.
+    /// The other fence refusals deny too, each by its own name.
     #[test]
     fn every_mandate_refusal_denies_by_its_own_name() {
         let cases = [
             (MandateRefusal::NotEnumerated { operation: "tools/call".into() }, "enumerate"),
             (MandateRefusal::OutOfWindow { now_ms: 5_000, valid_until_ms: 4_000 }, "window"),
             (MandateRefusal::WrongScope { resource: "depot-ops".into(), mandate: "kitchen-ops".into() }, "scope"),
+            (MandateRefusal::Revoked { term: "term-2026-q3".into() }, "revoked"),
         ];
         for (refusal, needle) in cases {
             let d = mandated_allowance().evaluate(&with_mandate(MandateState::Refused(refusal.clone()), 9));
@@ -3419,18 +3431,27 @@ mod tests {
         );
     }
 
-    /// **The record says why, as the caller is told.** Seen failing first: the record of a revoked appointment had the evaluator's general
-    /// reason alone, the same as that of a missing number.
+    /// **The record says why, as the caller is told.** Seen failing first: the record of an appointment that could not be established had
+    /// the evaluator's general reason alone, the same as that of a missing number. A revoked one is denied, and the record says so.
     #[test]
-    fn the_record_of_a_revoked_mandate_says_that_it_is_revoked() {
-        let env = with_mandate(MandateState::Unknown("the appointment is revoked".into()), 9);
+    fn the_record_of_a_mandate_that_does_not_stand_says_why() {
         let evaluator: Arc<dyn ActionEvaluator> = Arc::new(mandated_allowance());
-        let Err(refusal) = preflight(Some(&evaluator), &env, env.issued_at_ms) else { panic!("a revoked mandate permits nothing") };
-        let record = AeEvidence::for_decision(&env, refusal.decision(), Execution::None, "gateway");
-        let json = serde_json::to_value(&record).unwrap();
-        assert!(json["errors"].to_string().contains("the appointment is revoked"), "{json}");
+        let recorded = |state: MandateState| {
+            let env = with_mandate(state, 9);
+            let Err(refusal) = preflight(Some(&evaluator), &env, env.issued_at_ms) else { panic!("it permits nothing") };
+            let record = AeEvidence::for_decision(&env, refusal.decision(), Execution::None, "gateway");
+            let json = serde_json::to_value(&record).unwrap();
+            assert_eq!(serde_json::from_value::<AeEvidence>(json.clone()).unwrap(), record);
+            (refusal, json)
+        };
+        let (refusal, json) = recorded(MandateState::Unknown("no fresh checkpoint".into()));
+        assert!(json["errors"].to_string().contains("no fresh checkpoint"), "{json}");
         assert_eq!(json["errors"], refusal.error_data()["errors"], "what the caller was told");
-        assert_eq!(serde_json::from_value::<AeEvidence>(json).unwrap(), record);
+        assert_eq!((refusal.reason(), refusal.error_data().get("detail")), ("authority_not_established", None));
+        let (refusal, json) = recorded(MandateState::Refused(MandateRefusal::Revoked { term: "t1".into() }));
+        assert!(json["reason"].as_str().is_some_and(|r| r.contains("is revoked")) && json["decision"] == "deny", "{json}");
+        assert_eq!((refusal.reason(), refusal.error_data()["detail"].as_str()), ("action_denied", Some(MANDATE_REVOKED)));
+        let env = with_mandate(MandateState::Established, 9);
         // A record with none has the bytes, and so the hash, that it had before the field existed.
         let plain = AeEvidence::for_decision(&env, &Decision::permit("ok", "rev-1"), Execution::Attempted, "gateway");
         assert!(!serde_json::to_string(&plain).unwrap().contains("\"errors\""));
@@ -3806,7 +3827,7 @@ mod tests {
         struct Sloppy;
         impl ActionEvaluator for Sloppy {
             fn evaluate(&self, _: &ActionEnvelope) -> Decision {
-                Decision { cancellable: false,
+                Decision { cancellable: false, detail: None,
                     verdict: Verdict::Permit,
                     checked: vec![],
                     reason: "allowed".into(),
