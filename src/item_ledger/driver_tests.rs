@@ -47,6 +47,7 @@ struct One {
     agent: Arc<GossipAgent>,
     driver: Option<StoreDriver<Text>>,
     shop: Arc<Shop>,
+    caller: super::caller::Caller,
 }
 
 fn id() -> NodeId {
@@ -64,13 +65,18 @@ struct Start {
     health_secs: u64,
     /// Its store starts once the advertisement of this node is there.
     after: Option<NodeId>,
+    /// A node without a store.
+    caller: bool,
     config: Box<dyn Fn(&mut DriverConfig)>,
     node: Box<dyn Fn(&mut GossipConfig)>,
 }
 
 impl Start {
     fn new(part: Part, peers: &[&NodeId]) -> Start {
-        Start { peers: peers.iter().map(|p| (*p).clone()).collect(), part, disk: None, ahead_ms: 0, health_secs: 10, after: None, config: Box::new(|_| {}), node: Box::new(|_| {}) }
+        Start { peers: peers.iter().map(|p| (*p).clone()).collect(), part, disk: None, ahead_ms: 0, health_secs: 10, after: None, caller: false, config: Box::new(|_| {}), node: Box::new(|_| {}) }
+    }
+    fn caller(self) -> Start {
+        Start { caller: true, ..self }
     }
     fn disk(self, disk: &Mem) -> Start {
         Start { disk: Some(disk.clone()), ..self }
@@ -97,7 +103,9 @@ impl One {
         config.reconnect_backoff_secs = 1;
         config.health_check_interval_secs = start.health_secs;
         (start.node)(&mut config);
-        let agent = Arc::new(GossipAgent::new(id.clone(), config));
+        // on a thread whose clock is the node's: its hybrid clock begins there
+        let me = id.clone();
+        let agent = Arc::new(runtime.block_on(runtime.spawn(async move { GossipAgent::new(me, config) })).unwrap());
         let mut store = DriverConfig::new("shop", "orders", start.part);
         store.look = LOOK;
         store.hurry = HURRY;
@@ -105,16 +113,29 @@ impl One {
         let (a, s, name) = (Arc::clone(&agent), Arc::clone(&shop) as Arc<dyn Companion<Text>>, id.to_string());
         let task = runtime.spawn(async move {
             a.start().await.unwrap();
+            if start.caller {
+                return Ok(None);
+            }
+            // what a companion does
+            let asked = Arc::clone(&a);
+            tokio::spawn(async move {
+                let mut requests = asked.service().rpc_rx("shop.orders.reach");
+                while let Some(request) = requests.recv().await {
+                    asked.service().rpc_respond(&request, bytes::Bytes::new());
+                }
+            });
             while start.after.as_ref().is_some_and(|other| !crate::agent::capability_ops::entries_of(&a.task_ctx.kv_state, "shop", |n| advert::is_of("orders", n)).iter().any(|e| e.0 == *other)) {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
-            match start.disk {
+            let driver = match start.disk {
                 Some(disk) => StoreDriver::start_with(a, store, s, move || try_open(&disk)).await,
                 None => StoreDriver::start_with(a, store, s, move || Store::open(&name, None)).await,
-            }
+            };
+            driver.map(Some)
         });
-        let driver = Some(runtime.block_on(task).unwrap().unwrap());
-        One { id: id.clone(), runtime: Some(runtime), agent, driver, shop }
+        let driver = runtime.block_on(task).unwrap().unwrap();
+        let caller = super::caller::Caller::new(Arc::clone(&agent), "shop", "orders");
+        One { id: id.clone(), runtime: Some(runtime), agent, driver, shop, caller }
     }
 
     fn store(&self) -> &Arc<Store<Text>> {
@@ -137,6 +158,12 @@ impl One {
             let _in = one.runtime.as_ref().unwrap().enter();
             one.agent.connect_peer(peer.id.clone());
         }
+    }
+
+    /// Whom a caller here is sent to, by one look.
+    fn finds(&self) -> Option<NodeId> {
+        let at = self.runtime.as_ref().unwrap().block_on(async { self.caller.search(None, Duration::ZERO).next().await });
+        at.map(|at| if let super::caller::At::There(node) = at { node } else { self.id.clone() })
     }
 
     fn status(&self) -> Status {
@@ -761,20 +788,122 @@ fn two_full_disks_do_not_pass_the_role_to_and_fro() {
     assert_eq!([&a, &b].iter().filter(|n| n.stand() == Stand::Serving).count(), 1);
 }
 
-/// One peer's clock is a day ahead, and draws every hybrid clock along. An advertisement counts while it is renewed.
+// ── one clock is wrong: past twice the drift bound a node does not take what another writes, and the two see each other one way only ──
+
+const HOUR: i64 = 3_600_000;
+
+/// In the end, and for twenty looks from then, one of `all` serves, which is `who` if that is said, and the rest mirror it; and a node without a store finds it.
+fn one_serves(what: &str, who: Option<&NodeId>, all: &[&One], caller: &One) -> NodeId {
+    let serving = || all.iter().filter(|n| n.stand() == Stand::Serving).map(|n| n.id.clone()).collect::<Vec<_>>();
+    let settled = || serving().len() == 1 && all.iter().filter(|n| n.stand() == Stand::Mirror).count() == all.len() - 1;
+    let took = wait(what, || settled() && who.is_none_or(|who| serving() == std::slice::from_ref(who)));
+    let who = serving().remove(0);
+    for _ in 0..20 {
+        assert_eq!(serving(), std::slice::from_ref(&who), "{what}");
+        std::thread::sleep(LOOK);
+    }
+    assert!(all.iter().all(|n| !n.status().blind));
+    let found = wait(&format!("a caller is there: {what}"), || caller.finds() == Some(who.clone()));
+    eprintln!("{what}: settled after {took:?}, found after {found:?}");
+    assert!(found < Duration::from_secs(5), "{what}: {found:?}");
+    who
+}
+
+/// One clock is an hour ahead, or a day: the store beside it serves, and the one that is ahead says which clock to look at.
 #[test]
 fn a_clock_far_ahead_makes_nobody_blind() {
-    let (x, y) = (id(), id());
-    let a = One::start(&x, Start { ahead_ms: 86_400_000, ..Start::new(Part::Auto, &[&y]) });
-    let b = One::start(&y, Start::new(Part::Auto, &[&x]));
-    wait("one serves and one mirrors", || {
-        let s = [a.stand(), b.stand()];
-        assert!(s != [Stand::Serving, Stand::Serving], "each took itself for alone");
-        s.contains(&Stand::Serving) && s.contains(&Stand::Mirror)
-    });
-    std::thread::sleep(LOOK * 6);
-    let status = [a.status(), b.status()];
-    assert!(status.iter().filter(|s| s.stand == Stand::Serving).count() == 1 && status.iter().all(|s| !s.blind));
+    for ahead_ms in [HOUR, 24 * HOUR] {
+        let (x, y, z) = (id(), id(), id());
+        let a = One::start(&x, Start { ahead_ms, ..Start::new(Part::Auto, &[&y]) });
+        let b = One::start(&y, Start::new(Part::Auto, &[&x]));
+        let c = One::start(&z, Start::new(Part::Auto, &[&x, &y]).caller());
+        one_serves("the right one", Some(&y), &[&a, &b], &c);
+        let (of, by) = a.status().ahead_of.expect("it says so");
+        assert!(of == y && by > ahead_ms as u64 / 2 && b.status().ahead_of.is_none());
+        assert!(a.shop.warned.lock().unwrap().iter().any(|w| matches!(w, Warning::ClockAhead { of, .. } if *of == y)));
+    }
+}
+
+/// One clock is an hour behind: that store serves, since it alone cannot see the other. Callers whose clock is right do not find it fresh, and ask it.
+#[test]
+fn a_store_whose_clock_is_behind_serves_and_is_found() {
+    let (x, y, z) = (id(), id(), id());
+    let a = One::start(&x, Start::new(Part::Auto, &[&y]));
+    let b = One::start(&y, Start { ahead_ms: -HOUR, ..Start::new(Part::Auto, &[&x]) });
+    let mut c = One::start(&z, Start::new(Part::Auto, &[&x, &y]).caller());
+    one_serves("the one that is behind", Some(&y), &[&a, &b], &c);
+    assert!(who_serves(&c.agent, "shop", "orders").is_none(), "by the clock nobody does");
+    assert!(c.caller.went_by_renewal());
+    // it dies: what it wrote last still lies there, and nobody is sent to it
+    let mut b = b;
+    b.kill();
+    wait("the other serves", || a.stand() == Stand::Serving);
+    wait("and is found", || c.finds() == Some(x.clone()));
+    c.kill();
+}
+
+/// A configured primary comes back with a clock that is an hour ahead, and its mirror is started again too. The primary leaves the role to it and
+/// tells it so, and the mirror serves, with every item.
+#[test]
+fn a_primary_that_comes_back_ahead_leaves_the_role_to_its_mirror() {
+    let (disk, mirror_disk) = (Mem::new(), Mem::new());
+    let on = mirror_disk.clone();
+    let (mut a, mut b) = pair(Start::new(Part::Primary, &[]).disk(&disk).config(empty), move |a| Start::new(Part::Mirror, &[a]).disk(&on));
+    let ids: BTreeSet<ItemId> = (0..50).map(|i| a.put(&format!("{i}"))).collect();
+    wait("the mirror has them", || b.live() == ids);
+    let (left, mirror_left) = (disk.after_a_kill(), mirror_disk.after_a_kill());
+    a.kill();
+    b.kill();
+    let (x, y) = (a.id.clone(), b.id.clone());
+    let a = One::start(&x, Start { ahead_ms: HOUR, ..Start::new(Part::Primary, &[&y]).disk(&left) });
+    let b = One::start(&y, Start::new(Part::Mirror, &[&x]).disk(&mirror_left));
+    let c = One::start(&id(), Start::new(Part::Auto, &[&x, &y]).caller());
+    one_serves("the mirror", Some(&y), &[&a, &b], &c);
+    assert_eq!((a.live(), b.live()), (ids.clone(), ids));
+}
+
+/// Where the clocks agree a caller goes by them alone, from the first time that somebody serves, and through a change of the one that does.
+#[test]
+fn a_caller_whose_clock_agrees_never_goes_by_renewal() {
+    let (mut a, b) = pair(Start::new(Part::Auto, &[]), |a| Start::new(Part::Auto, &[a]));
+    let c = One::start(&id(), Start::new(Part::Auto, &[&a.id, &b.id]).caller());
+    wait("it finds the first", || c.finds() == Some(a.id.clone()));
+    let store = a.driver.take().unwrap();
+    a.runtime.as_ref().unwrap().block_on(store.stop());
+    wait("it finds the other", || c.finds() == Some(b.id.clone()));
+    assert!(!c.caller.went_by_renewal());
+}
+
+/// Two are ahead together: the third serves, and one of the two when that one is gone.
+#[test]
+fn of_two_that_are_ahead_neither_serves_until_the_third_is_gone() {
+    let (x, y, z, w) = (id(), id(), id(), id());
+    let a = One::start(&x, Start { ahead_ms: HOUR, ..Start::new(Part::Auto, &[&y, &z]) });
+    let b = One::start(&y, Start { ahead_ms: HOUR, ..Start::new(Part::Auto, &[&x, &z]) });
+    let mut c = One::start(&z, Start::new(Part::Auto, &[&x, &y]));
+    let d = One::start(&w, Start { ahead_ms: HOUR, ..Start::new(Part::Auto, &[&x, &y, &z]).caller() });
+    one_serves("the third", Some(&z), &[&a, &b, &c], &d);
+    c.kill();
+    wait("one of the two", || [&a, &b].iter().any(|n| n.stand() == Stand::Serving));
+    one_serves("one of the two, and it stays", None, &[&a, &b], &d);
+}
+
+/// The one that is ahead alone holds the items, some out with a worker. An empty one comes that cannot see it: that one serves in the end, with every item.
+#[test]
+fn a_store_that_is_ahead_gives_all_it_holds_to_an_empty_one() {
+    for part in [Part::Auto, Part::Mirror] {
+        let (x, y, z) = (id(), id(), id());
+        let a = One::start(&x, Start { ahead_ms: HOUR, ..Start::new(Part::Auto, &[]) });
+        wait("it serves alone", || a.stand() == Stand::Serving);
+        let ids: BTreeSet<ItemId> = (0..2_000).map(|i| a.put(&format!("{i}"))).collect();
+        let out = a.take(600_000).unwrap();
+        let b = One::start(&y, Start::new(part, &[&x]));
+        let c = One::start(&z, Start::new(Part::Auto, &[&x, &y]).caller());
+        one_serves("the one that was empty", Some(&y), &[&a, &b], &c);
+        assert_eq!(b.live(), ids, "nothing is lost");
+        assert_eq!(a.live(), ids);
+        assert_ne!(b.take(1_000).unwrap().id, out.id, "what is out with a worker is not given to another");
+    }
 }
 
 /// A node without a store that plays one: it says what it is told to, and hands the test what it is asked.
@@ -998,12 +1127,12 @@ fn the_first_hearing_ends_when_somebody_is_heard_or_after_two_seconds() {
     assert!(took < 1_900, "it was heard: {took} ms");
 }
 
-/// An earlier life of the node, with a clock that was a day ahead, left its advertisement at a peer. It stands in nobody's way.
+/// An earlier life of the node, with a clock that was three minutes ahead, left its advertisement at a peer. It stands in nobody's way.
 #[test]
 fn the_advertisement_of_an_earlier_life_with_a_clock_ahead_blinds_nobody() {
     let (x, y) = (id(), id());
     let b = One::start(&y, Start::new(Part::Mirror, &[&x]).config(slow));
-    let mut a = One::start(&x, Start { ahead_ms: 86_400_000, ..Start::new(Part::Primary, &[&y]).config(slow_empty) });
+    let mut a = One::start(&x, Start { ahead_ms: 180_000, ..Start::new(Part::Primary, &[&y]).config(slow_empty) });
     wait("the mirror follows it", || b.status().follows == Some(x.clone()));
     a.kill();
     let a = One::start(&x, Start::new(Part::Primary, &[&y]).config(slow));

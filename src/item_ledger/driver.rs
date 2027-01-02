@@ -81,9 +81,14 @@ async fn ask_who_is_there(agent: Arc<GossipAgent>, mut shutdown: watch::Receiver
 /// advertisements that are fresh by the clocks of both, as every capability is resolved, and of nodes that the policy admits.
 pub fn who_serves(agent: &GossipAgent, namespace: &str, name: &str) -> Option<NodeId> {
     let fresh = |node: &NodeId, cap: &Capability| agent.capabilities().resolve(&crate::CapFilter::new(namespace, &*cap.name)).iter().any(|(n, _)| n == node);
+    which_serves(agent, namespace, name, |node, _, cap, _| fresh(node, cap))
+}
+
+/// Of those that say they serve, and that `counts` picks by node, key and stamp, the one to ask.
+pub(super) fn which_serves(agent: &GossipAgent, namespace: &str, name: &str, mut counts: impl FnMut(&NodeId, &Arc<str>, &Capability, u64) -> bool) -> Option<NodeId> {
     let serving: Vec<(NodeId, Claim)> = entries_of(&agent.task_ctx.kv_state, namespace, |n| advert::is_of(name, n))
         .into_iter()
-        .filter_map(|(node, _, cap, _)| cap.filter(|c| advert::serves(c) && fresh(&node, c)).map(|c| (node, c)))
+        .filter_map(|(node, key, cap, stamp)| cap.filter(|c| advert::serves(c) && counts(&node, &key, c, stamp)).map(|c| (node, c)))
         .filter_map(|(node, cap)| Claim::from_capability(name, &cap).map(|c| (node, c)))
         .collect();
     let serving = who_may_provide(&agent.task_ctx, namespace, &policy_name(name), true, serving, |s| &s.0);
@@ -313,7 +318,7 @@ impl<B: Stored + Send + Sync + 'static> StoreDriver<B> {
         let (stop, stopping) = watch::channel(false);
         let task = Task {
             claim: Claim::opening(false),
-            sight: Sight::new(node, look_ms),
+            sight: Sight::new(node, look_ms).drift(agent.task_ctx.config.max_clock_drift_ms),
             unread: HashSet::new(),
             policies: Vec::new(),
             old: HashMap::new(),

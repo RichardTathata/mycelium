@@ -159,6 +159,8 @@ pub struct Look {
     pub settle_ms: u64,
     /// This node finds its own advertisement, of its present life. If not, that it sees nobody says nothing.
     pub sees_itself: bool,
+    /// A store that could serve and may not see this one, whose stamps are this many milliseconds ahead of its own.
+    pub ahead_of: Option<(NodeId, u64)>,
 }
 
 /// What the driver does, in this order, before it gives the machine anything else but [`Input::Reply`] and
@@ -381,6 +383,8 @@ pub struct Machine<B> {
     doubted: Peers<(Term, u64)>,
     watch: RivalWatch,
     blind: bool,
+    /// As [`Look::ahead_of`]. **Such a store is for the others one that can take in no work**: it stands last, and leaves the role to one that can.
+    ahead_of: Option<(NodeId, u64)>,
     counters: Counters,
     since_ms: u64,
     said: Option<(Claim, Doors)>,
@@ -439,6 +443,7 @@ impl<B: Body> Machine<B> {
             lower: Peers::default(),
             watch: RivalWatch::default(),
             blind: false,
+            ahead_of: None,
             counters: Counters::default(),
             since_ms: now_ms,
             said: None,
@@ -516,7 +521,7 @@ impl<B: Body> Machine<B> {
             term: Some(here.ids.term()),
             configured: self.config.part == Part::Primary,
             logged: self.config.logged,
-            accepts: here.log_accepts,
+            accepts: self.takes_work(here),
             empty: here.ledger.is_empty(),
             held: here.ledger.live_len() as u64,
             newest: here.ledger.newest(),
@@ -580,6 +585,7 @@ impl<B: Body> Machine<B> {
             lost_at: self.lost_at.clone(),
             incomplete: self.hurt.clone(),
             log_accepts: here.log_accepts,
+            ahead_of: self.ahead_of.clone(),
             blind: self.blind,
             rivals: self.watch.stats(),
             counters: self.counters,
@@ -593,6 +599,10 @@ impl<B: Body> Machine<B> {
         self.looks += 1;
         let looks_now = self.looks;
         self.wake_up(here);
+        if let (None, Some((of, by_ms))) = (&self.ahead_of, &look.ahead_of) {
+            out.push(Effect::Warn(Warning::ClockAhead { of: of.clone(), by_ms: *by_ms }));
+        }
+        self.ahead_of = look.ahead_of.clone();
         self.view.clear();
         let silent = self.looks_in(SILENT_MS);
         self.terms.retain(|_, (_, heard)| looks_now - *heard <= silent);
@@ -877,11 +887,16 @@ impl<B: Body> Machine<B> {
         self.view.iter().filter(|(_, c)| can(c)).map(|(n, _)| n.clone()).collect()
     }
 
+    /// Its log does, and no store that could serve is blind to this one.
+    fn takes_work(&self, here: &Here<'_, B>) -> bool {
+        here.log_accepts && self.ahead_of.is_none()
+    }
+
     /// A node whose log refuses changes can take in no work. If another that lost nothing can, and holds something, the role is for
     /// that one: this node tells it at once, and is a mirror. Beside none it serves what it has, once it has waited to its limit for those that may
     /// know more.
     fn leaves_it_to_another(&mut self, here: &Here<'_, B>, out: &mut Vec<Effect<B>>) -> bool {
-        let others = if here.log_accepts { Vec::new() } else { self.that_can_serve(here) };
+        let others = if self.takes_work(here) { Vec::new() } else { self.that_can_serve(here) };
         if others.is_empty() {
             return false;
         }
@@ -965,8 +980,9 @@ impl<B: Body> Machine<B> {
         let healthy = self.view.iter().any(|(_, c)| c.stand == Stand::Serving && c.accepts);
         let heir = self.heir(term, &[]);
         let refused_looks = self.looks_in(REFUSED_MS);
+        let takes_work = self.takes_work(here);
         let Role::Serving { way, refused } = &mut self.role else { return };
-        *refused = if here.log_accepts { 0 } else { *refused + 1 };
+        *refused = if takes_work { 0 } else { *refused + 1 };
         if u64::from(*refused) >= refused_looks && !healthy && matches!(way, Way::None) && let Some((heir, life)) = heir {
             // It cannot take in work. A mirror can that holds all it holds: that one takes the role when it sees nobody serve.
             self.counters.stepped_down += 1;
@@ -1058,7 +1074,7 @@ impl<B: Body> Machine<B> {
         // passed over by `leader`: it is there, and will not serve
         let damaged = self.best(Stand::Filling).is_some();
         let never_seen = self.looks_in(NEVER_SEEN_MS) as u32;
-        let leaves_it = !here.log_accepts && !self.that_can_serve(here).is_empty();
+        let leaves_it = !self.takes_work(here) && !self.that_can_serve(here).is_empty();
         let Role::Mirror(f) = &mut self.role else { return };
         if f.drawing {
             return;

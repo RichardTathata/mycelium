@@ -56,6 +56,8 @@ pub struct Node {
     /// Set up as a mirror: it follows from the start, and takes the role only when it sees nobody.
     pub second: bool,
     pub sick: bool,
+    /// Its clock is ahead, and another that could serve may not see it ([`StoreModel::ahead`]).
+    pub ahead: bool,
     pub hung: bool,
     pub x: [u8; K],
     pub lease: [u8; K],
@@ -85,7 +87,10 @@ impl Node {
         self.x == [0; K]
     }
     fn told(&self) -> Told {
-        (self.empty(), self.sick, self.hurt)
+        (self.empty(), !self.takes_work(), self.hurt)
+    }
+    fn takes_work(&self) -> bool {
+        !self.sick && !self.ahead
     }
     /// It lost nothing and holds something.
     fn sound(&self) -> bool {
@@ -243,8 +248,9 @@ pub enum Fault {
     WholeWaits,
     LandKeeps,
     OldLog,
+    AheadStays,
 }
-pub const FAULTS: [(&str, Fault); 36] = [
+pub const FAULTS: [(&str, Fault); 37] = [
     ("donetop", Fault::DoneTop),
     ("hopup", Fault::HopUp),
     ("hopdown", Fault::HopDown),
@@ -281,6 +287,7 @@ pub const FAULTS: [(&str, Fault); 36] = [
     ("wholewaits", Fault::WholeWaits),
     ("landkeeps", Fault::LandKeeps),
     ("oldlog", Fault::OldLog),
+    ("aheadstays", Fault::AheadStays),
 ];
 #[derive(Clone)]
 pub struct StoreModel {
@@ -307,6 +314,8 @@ pub struct StoreModel {
     pub lands: bool,
     /// A node that serves may have slept: it asks its mirrors before it goes on.
     pub wakes: bool,
+    /// The clock of node 0 is ahead. 1: no other sees what it advertises; 2: one may all the same, for a while, by its messages.
+    pub ahead: u8,
 }
 pub const COVER: [&str; 22] = [
     "a late value raises a node",
@@ -506,7 +515,10 @@ impl StoreModel {
         }
     }
     /// What `i` makes of `j` when it looks: only what its own role ever asks about (the rest would only multiply states).
-    fn looks(s: &State, i: u8, j: u8) -> View {
+    fn looks(&self, s: &State, i: u8, j: u8) -> View {
+        if self.ahead == 1 && j == 0 {
+            return None;
+        }
         let w = &s.n[j as usize];
         Self::shown(s.n[i as usize].role, w.role, w.told())
     }
@@ -608,13 +620,14 @@ impl Model for StoreModel {
                 out.push(Action::Hang(i));
             }
             for j in (0..c).filter(|j| *j != i) {
-                let is = Self::looks(s, i, j);
+                let is = self.looks(s, i, j);
                 if self.stale {
                     out.extend((0..24).filter(|w| s.n[j as usize].was & 1 << w != 0).map(|w| Action::Stale(i, j, w)));
                 }
+                let blind = self.blind || self.ahead == 2 && j == 0;
                 if is != n.view[j as usize] {
                     out.push(Action::See(i, j));
-                } else if is.is_some() && self.blind {
+                } else if is.is_some() && blind {
                     out.push(Action::Blind(i, j));
                 }
             }
@@ -654,7 +667,7 @@ impl Model for StoreModel {
                 }
             }
             // calm: the settle time was long enough, so a node that decides to serve sees what there is
-            if self.calm && matches!(n.role, Candidate | Fill) && (0..c).any(|j| j != i && Self::looks(s, i, j) != n.view[j as usize]) {
+            if self.calm && matches!(n.role, Candidate | Fill) && (0..c).any(|j| j != i && self.looks(s, i, j) != n.view[j as usize]) {
                 continue;
             }
             match n.role {
@@ -711,18 +724,18 @@ impl Model for StoreModel {
                         let w = &s.n[j as usize];
                         // either log may have changed its mind since the answer that this node acts on
                         let refused = self.sick && self.log[i as usize] != 'n';
-                        let before = self.m == Fault::NoRank || self.rank(s, j, (w.empty(), false, false)) < self.rank(s, i, (n.empty(), n.sick || refused, false));
+                        let before = self.m == Fault::NoRank || self.rank(s, j, (w.empty(), false, false)) < self.rank(s, i, (n.empty(), !n.takes_work() || refused, false));
                         if (n.empty() || (n.walk.stage == 4 && n.walk.to == j)) && (w.role != Serve || before) {
                             out.push(Action::LateYes(i, j));
                         }
                     }
-                    let healthy = Self::seen(s, i, Serve).any(|j| s.n[j as usize].role == Serve && !s.n[j as usize].sick);
+                    let healthy = Self::seen(s, i, Serve).any(|j| s.n[j as usize].role == Serve && s.n[j as usize].takes_work());
                     // it may accept again by the time that its last leases are sent
-                    if (n.sick || self.lands && self.sick && self.log[i as usize] != 'n') && self.m != Fault::SickStays {
+                    if (!n.takes_work() || self.lands && self.sick && self.log[i as usize] != 'n') && self.m != Fault::SickStays {
                         out.push(Action::LateStep(i));
                     }
-                    if n.sick && self.m != Fault::SickStays && !healthy {
-                        let ready = |j: u8| s.n[j as usize].role == Follow && s.n[j as usize].full & 1 << i != 0 && !s.n[j as usize].sick && !s.n[j as usize].hung;
+                    if !n.takes_work() && self.m != Fault::SickStays && !healthy {
+                        let ready = |j: u8| s.n[j as usize].role == Follow && s.n[j as usize].full & 1 << i != 0 && s.n[j as usize].takes_work() && !s.n[j as usize].hung;
                         if Self::seen(s, i, Follow).any(ready) {
                             out.push(Action::StepDown(i));
                         }
@@ -769,7 +782,7 @@ impl Model for StoreModel {
                     }
                 }
                 Fill => {
-                    if n.sick && !n.hurt {
+                    if !n.takes_work() && !n.hurt {
                         out.push(Action::Lean(i));
                     }
                     if Self::seen(s, i, Serve).next().is_some()
@@ -927,7 +940,7 @@ impl Model for StoreModel {
                 }
                 s.n[i as usize].view[j as usize] = view;
             }
-            Action::See(i, j) => s.n[i as usize].view[j as usize] = Self::looks(s, i, j),
+            Action::See(i, j) => s.n[i as usize].view[j as usize] = self.looks(s, i, j),
             Action::Sick(i) => s.n[i as usize].sick = true,
             Action::Cure(i) => s.n[i as usize].sick = false,
             Action::Hang(i) => s.n[i as usize].hung = true,
@@ -951,6 +964,7 @@ impl Model for StoreModel {
                     second,
                     was,
                     sick: false,
+                    ahead: false,
                     hung: false,
                     x,
                     lease: [0; K],
@@ -1024,7 +1038,7 @@ impl Model for StoreModel {
                 n.role = Follow;
                 n.ended = NOBODY;
                 n.walk = Walk::default();
-                s.n[i as usize].view[j as usize] = Self::looks(s, i, j); // the answer is newer than the view, and is used once
+                s.n[i as usize].view[j as usize] = Self::shown(s.n[i as usize].role, s.n[j as usize].role, s.n[j as usize].told()); // the answer is newer than the view, and is used once
             }
             Action::Woke(i) => s.n[i as usize].role = Fill,
             Action::Lean(i) => {
@@ -1188,6 +1202,10 @@ impl Model for StoreModel {
                 n.was |= 1 << (4 * n.role as u32 + 2 * u32::from(n.sick) + u32::from(n.empty()));
             }
         }
+        if self.ahead > 0 {
+            let could = |n: &Node| !matches!(n.role, Down | Opening) && !n.sick && !n.hurt;
+            s.n[0].ahead = self.m != Fault::AheadStays && s.n[1..].iter().any(could);
+        }
         if self.m == Fault::None || !matches!(self.m, Fault::AckAny | Fault::Lww | Fault::DoneTop) {
             self.quotient(s);
         }
@@ -1227,8 +1245,8 @@ impl Model for StoreModel {
             }),
             Property::always("at rest: who serves has a log that accepts, if a mirror that compared has one", |m: &StoreModel, s: &State| {
                 let refuses = (0..s.n.len()).any(|i| {
-                    let ready = |j: &Node| j.role == Follow && j.full & 1 << i != 0 && !j.sick && !j.hung;
-                    s.n[i].role == Serve && s.n[i].sick && s.n.iter().any(ready)
+                    let ready = |j: &Node| j.role == Follow && j.full & 1 << i != 0 && j.takes_work() && !j.hung;
+                    s.n[i].role == Serve && !s.n[i].takes_work() && s.n.iter().any(ready)
                 });
                 !refuses || !m.rest(s)
             }),
@@ -1263,6 +1281,7 @@ pub fn build(args: &[String]) -> StoreModel {
         second: false,
         was: 0,
         sick: false,
+        ahead: false,
         hung: false,
         x: [a, b, 0],
         lease: [0; K],
@@ -1348,6 +1367,7 @@ pub fn build(args: &[String]) -> StoreModel {
         walk: on("walk", 1),
         lands: on("lands", 0),
         wakes: on("wakes", 0),
+        ahead: v("ahead", 0),
     }
 }
 

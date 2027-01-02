@@ -191,7 +191,7 @@ impl World {
                 lives: 0,
             })
             .collect();
-        let blank = Node { role: Role::Down, conf: false, second: false, sick: false, hung: false, x: [0; K], lease: [0; K], view: [None; N], ended: NOBODY, hurt: false, full: 0, knew: 0, walk: Walk::default(), was: 0 };
+        let blank = Node { role: Role::Down, conf: false, second: false, sick: false, ahead: false, hung: false, x: [0; K], lease: [0; K], view: [None; N], ended: NOBODY, hurt: false, full: 0, knew: 0, walk: Walk::default(), was: 0 };
         let n = setup.parts.iter().map(|p| Node { conf: *p == Part::Primary, second: *p == Part::Mirror, ..blank }).collect();
         let state = State { n, ever: [0; K], crash: setup.crashes, bad: 0 };
         let model = StoreModel {
@@ -215,6 +215,7 @@ impl World {
             walk: true,
             lands: true,
             wakes: true,
+            ahead: 0,
         };
         World { setup, nodes, net: Vec::new(), waiting: Vec::new(), tokens: HashMap::new(), next: 0, items: [None; K], now: 1_000_000, model, state, random: seed, trace: Vec::new(), seen: Default::default(), quiet: false, late: [false; N], looked: None }
     }
@@ -586,7 +587,7 @@ impl World {
         }
         let heard = !others.is_empty();
         let sees_itself = self.quiet || self.below(16) > 0;
-        self.step(i, Input::Look(Look { others, heard, alone: false, settle_ms: 2 * LOOK, sees_itself }));
+        self.step(i, Input::Look(Look { others, heard, alone: false, settle_ms: 2 * LOOK, sees_itself, ahead_of: None }));
         self.looked = Some(i);
         let saw = self.nodes[i].saw;
         Some(format!("look {i}: saw {saw:?}"))

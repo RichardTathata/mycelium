@@ -244,10 +244,10 @@ impl Net {
             .collect();
         let heard = !others.is_empty();
         if self.nodes[i].gone && !self.asleep && self.nodes[i].machine.stand() == Stand::Serving {
-            self.step(i, Input::Look(Look { others: Vec::new(), heard: true, alone: false, settle_ms: 2 * LOOK, sees_itself: true }));
+            self.step(i, Input::Look(Look { others: Vec::new(), heard: true, alone: false, settle_ms: 2 * LOOK, sees_itself: true, ahead_of: None }));
         }
         if !self.nodes[i].gone {
-            let look = Look { others, heard: heard || self.alone, alone: self.alone, settle_ms: 2 * LOOK, sees_itself: !self.blind.contains(&i) };
+            let look = Look { others, heard: heard || self.alone, alone: self.alone, settle_ms: 2 * LOOK, sees_itself: !self.blind.contains(&i), ahead_of: None };
             self.step(i, Input::Look(look));
         }
     }
@@ -1361,6 +1361,39 @@ fn an_advertisement_counts_while_it_is_renewed_whatever_its_clock_says() {
     assert_eq!(seen(sight.look(back, Some(term), false, 2 * LOOK, 9 * LOOK)).0, [n[2].clone()]);
 }
 
+/// A store is ahead from three quarters of one drift bound on, until it is less than half of it ahead; of one that could serve and that it saw write
+/// again, by the stamps of both. The other is not ahead of it, and without a bound nobody is.
+#[test]
+fn a_store_is_ahead_of_one_that_lives_and_could_serve() {
+    const DRIFT: u64 = 400_000;
+    let (n, term) = (names(2), Term::for_test(WALL, None, 1));
+    let at = |ms: u64| mycelium_core::hlc::pack(WALL + ms, 0);
+    for drift_ms in [DRIFT, 0] {
+        let mut sight = Sight::new(n[0].clone(), LOOK).drift(drift_ms);
+        let mut look = |by: u64, other: u64, claim: &dyn Fn(Claim) -> Claim, round: u64| {
+            let (mine, theirs) = (advert(&n[0], at(other + by), Serving, term), advert(&n[1], at(other), Mirrors, term));
+            let theirs = Advert { claim: claim(Claim { whole: true, ..theirs.claim }), ..theirs };
+            sight.look(vec![mine, theirs], Some(term), false, 2 * LOOK, round * LOOK).ahead_of.map(|a| a.1)
+        };
+        let plain = |c: Claim| c;
+        let on = |ms: u64| (drift_ms > 0).then_some(ms);
+        assert_eq!(look(390_000, 1, &plain, 0), None, "seen once, it may be dead");
+        assert_eq!(look(300_000, 2, &plain, 1), None);
+        assert_eq!(look(300_001, 3, &plain, 2), on(300_001));
+        assert_eq!(look(200_001, 4, &plain, 3), on(200_001), "it does not come and go");
+        assert_eq!(look(200_000, 5, &plain, 4), None);
+        assert_eq!(look(290_000, 6, &plain, 5), None);
+        assert_eq!(look(390_000, 7, &|c| Claim { accepts: false, ..c }, 6), None, "that one can take in no work");
+        assert_eq!(look(390_000, 8, &|c| Claim { whole: false, ..c }, 7), None, "nor can one that is damaged");
+        assert_eq!(look(390_000, 9, &plain, 8), on(390_000));
+    }
+    let mut behind = Sight::new(n[1].clone(), LOOK).drift(DRIFT);
+    for round in 0..3 {
+        let all = vec![advert(&n[0], at(900_000 + round), Serving, term), advert(&n[1], at(round), Mirrors, term)];
+        assert!(behind.look(all, Some(term), false, 2 * LOOK, round * LOOK).ahead_of.is_none());
+    }
+}
+
 /// What a node finds of itself from an earlier life is not itself, and nobody was heard by what was there from the start.
 #[test]
 fn a_node_does_not_take_its_last_life_for_itself() {
@@ -1480,7 +1513,7 @@ fn a_write_of_the_former_primary_that_lands_late_takes_the_end_back() {
         let here = Here { ledger: &n.ledger, ids: &n.ids, leases: &n.leases, log_accepts: true, incomplete: false, now_ms: net.now, wall_ms: WALL };
         n.machine.step(&here, input)
     };
-    let look = |of: &NodeId, term: Term| Input::Look(Look { others: vec![(of.clone(), serving(term), 1)], heard: true, alone: false, settle_ms: 1, sees_itself: true });
+    let look = |of: &NodeId, term: Term| Input::Look(Look { others: vec![(of.clone(), serving(term), 1)], heard: true, alone: false, settle_ms: 1, sees_itself: true, ahead_of: None });
     let call = |out: &[Effect<Blob>]| out.iter().rev().find_map(|e| if let Effect::Send { call, .. } = e { Some(*call) } else { None }).expect("it asks");
     let state = |term: Term| Some(Reply::State { claim: serving(term), list: Some(1) });
     // it follows one that holds nothing, and has compared
@@ -1681,7 +1714,7 @@ fn one_that_is_not_seen_by_the_other_tells_it() {
         net.now += LOOK;
         net.look(0);
         net.drain();
-        net.step(1, Input::Look(Look { others: vec![], heard: true, alone: false, settle_ms: 2 * LOOK, sees_itself: true }));
+        net.step(1, Input::Look(Look { others: vec![], heard: true, alone: false, settle_ms: 2 * LOOK, sees_itself: true, ahead_of: None }));
         net.drain();
     };
     let mut looks = 0;
@@ -2086,7 +2119,7 @@ fn a_primary_that_is_out_of_sight_and_answers_is_not_gone() {
             net.now += LOOK;
             net.look(0);
             net.drain();
-            net.step(1, Input::Look(Look { others: vec![], heard: true, alone: false, settle_ms: 2 * LOOK, sees_itself: true }));
+            net.step(1, Input::Look(Look { others: vec![], heard: true, alone: false, settle_ms: 2 * LOOK, sees_itself: true, ahead_of: None }));
             net.drain();
             assert_eq!(net.stands(), [Serving, Mirrors], "after {after}");
         }
@@ -2768,7 +2801,7 @@ fn a_node_whose_clock_was_set_back_is_believed_once_it_writes_again() {
     let id = net.nodes[1].id.clone();
     for look in 1..=SILENT_LOOKS + 1 {
         net.now += LOOK;
-        net.step(0, Input::Look(Look { others: vec![(id.clone(), lower.clone(), 7)], heard: true, alone: false, settle_ms: 2 * LOOK, sees_itself: true }));
+        net.step(0, Input::Look(Look { others: vec![(id.clone(), lower.clone(), 7)], heard: true, alone: false, settle_ms: 2 * LOOK, sees_itself: true, ahead_of: None }));
         net.queue.clear();
         assert_eq!(net.nodes[0].machine.sees().len(), usize::from(look > SILENT_LOOKS), "look {look}");
     }
@@ -3073,7 +3106,7 @@ fn a_no_to_an_earlier_question_takes_the_yes_back() {
         let over = |net: &Net| Claim { stand: Mirrors, term: Some(net.nodes[1].ids.term()), follows: Some(me.clone()), ended: Some(net.nodes[0].ids.term()), logged: false, whole: true, accepts: true, empty: false, held: 1, ..Claim::opening(false) };
         let look = |net: &mut Net| {
             net.now += LOOK;
-            let look = Look { others: vec![(mirror.clone(), over(net), 1)], heard: true, alone: false, settle_ms: 1, sees_itself: true };
+            let look = Look { others: vec![(mirror.clone(), over(net), 1)], heard: true, alone: false, settle_ms: 1, sees_itself: true, ahead_of: None };
             let out = step_alone(net, Input::Look(look));
             out.iter().rev().find_map(|e| if let Effect::Send { call, to, .. } = e { (*to == mirror).then_some(*call) } else { None }).filter(|_| net.stands()[0] == Filling)
         };
@@ -3105,7 +3138,7 @@ fn one_that_hears_of_a_primary_before_the_last_answer_does_not_open_beside_it() 
         let mut asked = None;
         for _ in 0..40 {
             net.now += LOOK;
-            let look = Look { others: vec![(mirror.clone(), mirrors(&net), 1)], heard: true, alone: false, settle_ms: 1, sees_itself: true };
+            let look = Look { others: vec![(mirror.clone(), mirrors(&net), 1)], heard: true, alone: false, settle_ms: 1, sees_itself: true, ahead_of: None };
             asked = call(&step_alone(&mut net, Input::Look(look))).filter(|_| net.stands()[0] == Filling);
             if asked.is_some() {
                 break;
@@ -3120,7 +3153,7 @@ fn one_that_hears_of_a_primary_before_the_last_answer_does_not_open_beside_it() 
         assert_eq!(out.iter().any(|e| matches!(e, Effect::Look)), !better, "it asks for a look, unless it follows already");
         assert_ne!(net.stands()[0], Serving, "empty {empty}, before it {better}");
         net.now += LOOK;
-        let look = Look { others: vec![(mirror.clone(), mirrors(&net), 2), (other.clone(), claim, 1)], heard: true, alone: false, settle_ms: 1, sees_itself: true };
+        let look = Look { others: vec![(mirror.clone(), mirrors(&net), 2), (other.clone(), claim, 1)], heard: true, alone: false, settle_ms: 1, sees_itself: true, ahead_of: None };
         step_alone(&mut net, Input::Look(look));
         assert_eq!(net.stands()[0], Mirrors);
     }

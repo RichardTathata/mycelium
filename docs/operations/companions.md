@@ -63,8 +63,26 @@ what is each one's own is below.
   100 s. Calls wait meanwhile: a change for ten `cap_refresh`, a `take` for its own timeout, and a `depth` not at all.
 - **A node that was stalled** longer than three `cap_refresh` (a paused machine, a starved runtime) asks its mirrors before it hands anything out again. What
   the mirror had not heard of when it took over can be handed out twice.
-- **When a clock is wrong** the stores still find each other: they judge an advertisement by their own clock, and by whether it is written again.
-  A client without a store reads advertisements by the cluster's clock, and may not find the primary while a clock is more than three `cap_refresh` ahead.
+- **When a clock is wrong** the stores still find each other: an advertisement counts while it is written again, whatever time it says.
+  A client without a store takes a primary that is fresh by the clock; where there is none, one that it has seen write again, once that one answers. Its first call then takes up to one
+  `cap_refresh` longer.
+- **When two clocks are more than ten minutes apart** (twice [`max_clock_drift_ms`](../reference/configuration.md#max_clock_drift_ms)) a node no longer takes
+  [what the one that is ahead writes](../features/gossip-kv.md). That one sees the other store and is not seen by it. So **the store that is ahead does not serve while another that could is there**:
+  it hands over all it holds, with what is out with workers, and mirrors. Nobody can tell from two clocks which one is right: beside one that is an hour slow, the slow one serves.
+  - **When it begins:** at the latest when the clocks are about 8 minutes 45 seconds apart. It goes by what the two write into their stamps, and the slower one's may run up to five
+    minutes before its clock. So **clocks that are six minutes apart are wrong too, and no store says so**: watch the clocks themselves.
+  - **How long it takes,** measured at the defaults on one machine: of two that start together one serves, and is found, within 24 s, about as long as any first start of a space takes.
+    Where a configured primary comes back ahead and its mirror is started again with it, the mirror serves after 6 s: the primary tells it so. Should none of these messages get
+    through, it waits 100 s, as one does that has seen no primary since its start.
+    Where an empty store joins one that is ahead and holds items, both serve side by side for about 3 s, and then the one that joined, with every item.
+  - **A store that is ahead and alone serves, and only the nodes near its own time find it.** To a client with a right clock the space is down until that clock is set **and** the node is restarted.
+  - **It is a state to end.** Set the wrong clock, and restart that node: until then its stamps stay ahead. The store that is ahead logs `ClockAhead` with the other's name and by how much
+    at least, for the clocks can be up to five minutes further apart. `Status::ahead_of` says it in Rust, for both companions, and `store.clock_ahead` in the tuple space's overview
+    **at that node**, since the others do not take what it writes. So ask each store's node for its overview when one is missing in another's. A board has no overview: read the log, or
+    `Blackboard::status()`.
+  - **A client on a node whose own clock is that far behind** finds no primary but one that is as far behind.
+  - **Where the store that is ahead may not know it:** `cap_refresh` is 75 s or longer; a clock was set back without a restart of its node; the two nodes have different values of
+    `max_clock_drift_ms`. Then only the stores' messages to each other are left to end a second primary, and no test shows that they do.
 - **What a mirror has:** every change, whatever its size, a moment after the primary accepted it. An item that no message could carry, about 10.4 MB with its stage and key or its
   attributes, is refused wherever it is put, with the limit and HTTP 413. A name or value over 65 535 bytes is refused too (HTTP 400).
 

@@ -32,6 +32,10 @@ const PINNED: &[(&str, usize)] = &[
     ("cpair crash=2 log=dw takes=0 two=0", 271_403),
     ("strangers log=ww lands=1 takes=0 two=0", 2_836_440),
     ("cpair crash=1 log=pw late=0 calm=1", 92_706),
+    ("strangers takes=0 two=0 ahead=1", 58_217),
+    ("strangers takes=0 two=0 ahead=2", 332_941),
+    ("csecond crash=1 ahead=1", 122_228),
+    ("three takes=0 two=0 blind=0 late=0 walk=0 ahead=1", 55_553),
 ];
 
 #[test]
@@ -47,7 +51,7 @@ fn every_property_holds_in_every_state() {
 /// Left alone, the protocol's own steps end, in whatever order they are taken.
 #[test]
 fn it_comes_to_rest() {
-    for configuration in ["one hops=3", "pair crash=2 hang=1", "pair crash=1 log=ww sick=1 forgood=1 takes=0 two=0", "csecond crash=2 log=ww"] {
+    for configuration in ["one hops=3", "pair crash=2 hang=1", "pair crash=1 log=ww sick=1 forgood=1 takes=0 two=0", "csecond crash=2 log=ww", "csecond crash=1 ahead=1"] {
         let (states, in_cycles) = comes_to_rest(&model(configuration));
         eprintln!("model store {configuration}: {states} states");
         assert_eq!(in_cycles, 0, "{configuration}");
@@ -90,6 +94,7 @@ fn planted_every_rule_is_needed() {
         ("landkeeps", "pair crash=1 log=ww lands=1 takes=0 two=0"),
         ("nolimit", "cpair crash=1 late=0 hang=1"),
         ("oldlog", "cpair crash=1 log=pw late=0 calm=1"),
+        ("aheadstays", "strangers takes=0 two=0 ahead=1"),
     ];
     // An ack for an item never seen is refused so that a mistyped id is not answered ok. An empty node ranks last, and a
     // configured one listens first, so that the role does not move without need: the copy comes first in any case. That a

@@ -30,6 +30,8 @@ itself: the doors, a lease from another store, a new term.
   After the withdrawal the node answers for 250 ms more, for the requests that were on their way.
 - **Who may serve is judged by a name that stays**, `{name}.store`: an advertised name has the store's life in it, and no policy can name
   that. `who_serves` and the driver's look ask the same function as `resolve` does. A node always sees its own store.
+- **A caller goes by the clock first, and by renewal where that finds nobody.** With one clock wrong, the store that serves may be fresh for no caller. `Caller::renewed` takes one whose stamp
+  it saw change, and only once it has answered `reach`; one that does not answer, or says that it does not serve, has to write again. While somebody is fresh nothing of this runs.
 - **A node that starts asks at once for the others' state.** With the failure detector on, a node asks nobody before its first health
   tick, and that waits for up to half the health interval, 5 s, so that a fleet which starts together does not storm one seed. The
   first hearing is over after 2 s. A primary that came back with an older log heard nobody in most starts, and opened with work that
