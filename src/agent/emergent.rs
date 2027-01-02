@@ -728,7 +728,7 @@ pub async fn run_explain_responder(
                     // Answered as `rpc_rx` answers it: an asker whose key is not known here yet asks again (#753). A
                     // replay is not.
                     if !e.unanswered() {
-                        super::rpc::rpc_respond_ctx(&ctx, &req, super::rpc::caller_refusal_body(&e));
+                        super::rpc::rpc_refuse_ctx(&ctx, &req, super::rpc::caller_refusal_body(&e));
                     }
                     continue;
                 }

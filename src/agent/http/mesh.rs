@@ -98,6 +98,7 @@ pub(super) fn door_outcome(dispatched: &Result<Bytes, GatewayDispatchError>) -> 
     match dispatched {
         Ok(_) => DoorOutcome::Completed,
         Err(GatewayDispatchError::Rpc(_)) => DoorOutcome::Unknown,
+        Err(GatewayDispatchError::Refused(r)) if r.may_have_run() => DoorOutcome::Unknown,
         Err(_) => DoorOutcome::Nothing,
     }
 }
@@ -485,7 +486,7 @@ async fn serve_stream_loop(
         // a stream that is not asking, when the stream next asks or closes, since nothing else turns the loop then.
         #[cfg(all(feature = "gateway", feature = "tls"))]
         for (req, _, admission) in take_lapsed(&mut ready, held, |(_, _, admission)| admission.is_lapsed()) {
-            super::rpc::rpc_respond_ctx(&agent_ctx, &req, super::served_call::cancelled_body("sdk_serve"));
+            super::rpc::rpc_refuse_ctx(&agent_ctx, &req, super::served_call::cancelled_body("sdk_serve"));
             super::provider_enforcement::count_door_stop(&agent_ctx, "sdk_serve");
             admission.release_confirmed_by_node();
         }
@@ -598,7 +599,7 @@ async fn serve_stream_loop(
                 warn!(kind = %req.kind(), sender = %req.sender(), "rpc/serve: caller context refused: {e}");
                 // Answered as `rpc_rx` answers it, so the caller learns that nothing ran, and why. A replay is not.
                 if !e.unanswered() {
-                    super::rpc::rpc_respond_ctx(&agent_ctx, &req, bytes::Bytes::from(super::rpc::caller_refusal_body(&e)));
+                    super::rpc::rpc_refuse_ctx(&agent_ctx, &req, super::rpc::caller_refusal_body(&e));
                 }
                 continue;
             }
@@ -627,7 +628,7 @@ async fn serve_stream_loop(
             // Cancelled while it waited, and never handed out: answered `cancelled`, the node's own confirmed stop —
             // by what happened, as in the queue (#806's confirm round, on L7).
             if admission.is_lapsed() {
-                super::rpc::rpc_respond_ctx(&agent_ctx, &req, super::served_call::cancelled_body("sdk_serve"));
+                super::rpc::rpc_refuse_ctx(&agent_ctx, &req, super::served_call::cancelled_body("sdk_serve"));
                 super::provider_enforcement::count_door_stop(&agent_ctx, "sdk_serve");
                 admission.release_confirmed_by_node();
                 continue;
@@ -649,7 +650,7 @@ fn refuse_served(
 ) {
     warn!(kind = %req.kind(), sender = %req.sender(), reason = %refusal.reason,
           "rpc/serve: refused by provider enforcement");
-    super::rpc::rpc_respond_ctx(agent_ctx, req, Bytes::from(refusal.rpc_body()));
+    super::rpc::rpc_refuse_ctx(agent_ctx, req, refusal.rpc_body());
 }
 
 /// `POST /gateway/rpc/respond` — send a reply to an in-flight RPC request.
@@ -795,7 +796,7 @@ fn respond(ctx: &Arc<HttpCtx>, principal: &str, body: serde_json::Value) -> axum
     let mut buf = BytesMut::with_capacity(8 + result.len());
     buf.put_u64_le(nonce);
     buf.put(result);
-    mycelium_core::ops::emit_answer(&ctx.agent_ctx, Arc::from(crate::signal::signal_kind::RPC_RESULT), sender, process, buf.freeze());
+    mycelium_core::ops::emit_reply(&ctx.agent_ctx, Arc::from(crate::signal::signal_kind::RPC_RESULT), sender, process, buf.freeze());
 
     Json(json!({ "ok": true })).into_response()
 }
@@ -923,7 +924,13 @@ pub(super) async fn gw_scatter(
             }
             Ok((nid, Err(e))) if !matches!(e, GatewayDispatchError::Rpc(_)) => {
                 all_refused_before_sending &= e.refused_before_sending();
-                refused.push(json!({ "target": nid.to_string(), "error": e.reason(), "detail": e.to_string() }));
+                let mut said = json!({ "target": nid.to_string(), "error": e.reason(), "detail": e.to_string() });
+                // What the provider said itself, and where it withdrew the call it may have run.
+                if let GatewayDispatchError::Refused(r) = &e {
+                    said["reason"] = json!(r.reason);
+                    unknown += usize::from(r.may_have_run());
+                }
+                refused.push(said);
             }
             _ => unknown += 1,
         }

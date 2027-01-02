@@ -467,7 +467,8 @@ impl CapabilitiesHandle {
     /// **explicit routing**: a node joins by calling `join_group` directly, and
     /// `SignalScope::Group(name)` then delivers only to current members.
     ///
-    /// Drop the returned [`CapabilityGroupHandle`] to retract the definition.
+    /// Drop the returned [`CapabilityGroupHandle`] to retract the definition. This node's stop, or its death, does not:
+    /// the definition stays in the fleet, and the groups' members with it.
     #[must_use]
     pub fn define_capability_group(
         &self,
@@ -483,7 +484,7 @@ impl CapabilitiesHandle {
             .or_else(|| def.provides.iter().find_map(|c| crate::capability::capability_name_problem(&c.namespace, &c.name)));
         if let Some(problem) = problem {
             warn!(group = %group, problem, "define_capability_group: refused; nothing is defined");
-            return CapabilityGroupHandle { _retract: cancel_tx, group };
+            return CapabilityGroupHandle { _kept: None, _retract: cancel_tx, group };
         }
         let shutdown_rx            = self.ctx.shutdown_tx.subscribe();
         let ctx: Arc<TaskCtx>      = Arc::clone(&self.ctx);
@@ -493,10 +494,11 @@ impl CapabilitiesHandle {
             let def = Arc::clone(&def_arc);
             Arc::new(move || def.encode())
         };
-        self.ctx.spawn_task(run_kv_persist_task(
-            Arc::clone(&ctx.core), cancel_rx, shutdown_rx, kv_key, interval, payload_fn, None,
-        ));
-        CapabilityGroupHandle { _retract: cancel_tx, group }
+        let (kept, task) = mycelium_core::kv_persist::run_kv_persist_task_kept(
+            Arc::clone(&ctx.core), cancel_rx, shutdown_rx, kv_key, interval, payload_fn,
+        );
+        self.ctx.spawn_task(task);
+        CapabilityGroupHandle { _kept: Some(kept), _retract: cancel_tx, group }
     }
 
     // ── Wiring ───────────────────────────────────────────────────────────────
@@ -782,6 +784,11 @@ impl CapabilitiesHandle {
     }
 
     /// True if `node`'s pheromone trail for `kind` records `is_opaque` within `max_age`.
+    ///
+    /// A node that stays full stamps its mark again every third of the shortest bound the library's own readers use: ten
+    /// seconds, two `health_check_interval_secs` or `signal_window_secs`, so about every 3.3 s at the defaults. A
+    /// `max_age` below that bound can read a full node as free between two renewals; the stamp is the other node's clock,
+    /// so allow for its skew too.
     pub fn is_node_opaque(&self, node: &NodeId, kind: &str, max_age: Duration) -> bool {
         use std::time::{SystemTime, UNIX_EPOCH};
         let now_ms_val = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;

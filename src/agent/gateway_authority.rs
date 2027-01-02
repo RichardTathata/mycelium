@@ -38,6 +38,7 @@
 //! and the revocation view, together. A leaf, held for a synchronous check, never across the
 //! evaluator, the evidence write or the dispatch.
 
+use crate::mandate::Moment;
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
@@ -307,17 +308,17 @@ impl AuthorityState {
         }
     }
 
-    /// Forget up to [`RECLAIM_PER_HOLD`] `call:` scopes whose window ended before `now_ms`: the window, the scope's
+    /// Forget up to [`RECLAIM_PER_HOLD`] `call:` scopes whose window has ended: the window, the scope's
     /// newest checkpoint and its revoked set. Past its window a `call:` mandate is refused out of window whatever
     /// its checkpoint says, so nothing a forgotten scope held still decides anything. Returns how many it forgot;
-    /// [`RECLAIM_PER_HOLD`] means more may be expired.
-    fn reclaim_call_windows(&mut self, now_ms: u64) -> usize {
+    /// [`RECLAIM_PER_HOLD`] means more may be expired. After a leap of the clock ([`Moment::may_forget`]) those that came after it go as they end:
+    /// the table refuses calls when it is full, and the leap is not believed for two hours.
+    fn reclaim_call_windows(&mut self, now: Moment) -> usize {
+        let least = crate::mandate::PrincipalId::new("\0").expect("not empty");
         let mut n = 0;
         while n < RECLAIM_PER_HOLD {
-            let Some(first) = self.call_expiry.first().cloned() else { break };
-            if first.0 >= now_ms {
-                break;
-            }
+            let before = self.call_expiry.first().filter(|e| e.0 < now.forget_ms);
+            let Some(first) = before.or_else(|| now.since_leap().into_iter().find_map(|(from, to)| self.call_expiry.range((from, least.clone(), String::new())..).next().filter(|e| e.0 < to))).cloned() else { break };
             self.call_expiry.remove(&first);
             self.forget_call_window(&first.1, &first.2);
             n += 1;
@@ -342,7 +343,7 @@ impl AuthorityState {
         by: &crate::mandate::PrincipalId,
         scope: &str,
         bytes: Option<&[u8]>,
-        now_ms: u64,
+        now: Moment,
         fleet: sig::FleetId,
         members: &impl MemberKeySource,
         external: &crate::knowledge::issuer::TrustedExternalIssuers,
@@ -373,7 +374,7 @@ impl AuthorityState {
         let (policy, clock) = (self.gate.freshness(), self.gate.clock());
         // Offered whatever its sequence: `offer` verifies the signature before it looks at the sequence, so a forged
         // copy at or below the held sequence is seen as forged, not skipped as old.
-        match self.revocations.offer(&signed, &policy, clock, now_ms, fleet, members, external) {
+        match self.revocations.offer(&signed, &policy, clock, now, fleet, members, external) {
             CheckpointOffer::Unverifiable(_) => {
                 tally.refused += 1;
                 return;
@@ -397,7 +398,7 @@ impl AuthorityState {
         by: &crate::mandate::PrincipalId,
         scope: &str,
         bytes: Option<&[u8]>,
-        now_ms: u64,
+        now: Moment,
         fleet: sig::FleetId,
         members: &impl MemberKeySource,
         external: &crate::knowledge::issuer::TrustedExternalIssuers,
@@ -413,7 +414,7 @@ impl AuthorityState {
             return;
         }
         let (policy, clock) = (self.gate.freshness(), self.gate.clock());
-        if matches!(self.revocations.offer(&signed, &policy, clock, now_ms, fleet, members, external), CheckpointOffer::Unverifiable(_)) {
+        if matches!(self.revocations.offer(&signed, &policy, clock, now, fleet, members, external), CheckpointOffer::Unverifiable(_)) {
             tally.refused += 1;
         }
     }
@@ -527,6 +528,9 @@ pub struct ExecutionAuthority {
     pub(crate) call_kv_reads: std::sync::atomic::AtomicU64,
     #[cfg(test)]
     pub(crate) call_rescans: std::sync::atomic::AtomicU64,
+    /// Test-only: revocations this authority was told of by their arrival, before any reader of the store.
+    #[cfg(test)]
+    pub(crate) told_on_arrival: std::sync::atomic::AtomicU64,
     /// Test-only: written keys the feeder has taken from its queue and dealt with — how a test knows it has caught up.
     #[cfg(test)]
     pub(crate) call_keys_seen: std::sync::atomic::AtomicU64,
@@ -628,15 +632,18 @@ pub(crate) fn grant_holder_from_path(agent: &str) -> Option<(String, String)> {
 /// revoke — and it travels by gossip; a verifier that has not seen it holds the grant `Unknown`. Offering is
 /// monotonic (a lower sequence is ignored), so feeding before every assessment is safe and cheap. Nothing is fed
 /// for a mandate that is not a grant.
-pub(crate) fn feed_grant_checkpoint(ctx: &super::TaskCtx, authority: &ExecutionAuthority, grant: &crate::mandate::Mandate, now_ms: u64) {
+pub(crate) fn feed_grant_checkpoint(ctx: &super::TaskCtx, authority: &ExecutionAuthority, grant: &crate::mandate::Mandate, now: Moment) {
     if !grant.is_grant() {
         return;
     }
     for key in [grant_checkpoint_key(grant), super::grant_revocations::revocation_key(&grant_base(grant))] {
         if let Some(bytes) = mycelium_core::ops::kv_get(ctx, &key)
             && let Ok(signed) = serde_json::from_slice::<crate::mandate::authority::SignedRevocationCheckpoint>(&bytes)
+            // The grant's own issuer's, for this grant: what is verified is kept.
+            && signed.checkpoint.authority == grant.established_by
+            && signed.checkpoint.scope == grant.scope
         {
-            let _ = authority.offer_checkpoint(&signed, now_ms, super::fleet_of(ctx), &super::gateway_member_keys(ctx));
+            let _ = authority.offer_checkpoint(&signed, now, super::fleet_of(ctx), &super::gateway_member_keys(ctx));
         }
     }
 }
@@ -663,7 +670,7 @@ pub(crate) fn feed_running_grants(ctx: &super::TaskCtx, authority: &ExecutionAut
     for grant in authority.running_grants() {
         // Its revocation is sequence 2, and there is no third.
         if !authority.holds_checkpoint(&grant.established_by, &grant.scope, 2) {
-            feed_grant_checkpoint(ctx, authority, &grant, ctx.hlc.decision_now_ms());
+            feed_grant_checkpoint(ctx, authority, &grant, ctx.hlc.moment());
         }
     }
 }
@@ -793,7 +800,7 @@ pub(crate) async fn feed_call_checkpoints(ctx: &std::sync::Arc<super::TaskCtx>, 
         }
         // The member keys are built once per wake, and only when a written key is one this node holds.
         let members = members.get_or_insert_with(|| super::gateway_member_keys(ctx));
-        authority.read_call_checkpoint(by, scope, ctx.hlc.decision_now_ms(), super::fleet_of(ctx), members, key, || mycelium_core::ops::kv_get(ctx, key));
+        authority.read_call_checkpoint(by, scope, ctx.hlc.moment(), super::fleet_of(ctx), members, key, || mycelium_core::ops::kv_get(ctx, key));
     };
     // The written keys queued so far, each read if this node holds its window; a yield every 64.
     macro_rules! drain {
@@ -1062,6 +1069,8 @@ impl ExecutionAuthority {
             #[cfg(test)]
             call_rescans: std::sync::atomic::AtomicU64::new(0),
             #[cfg(test)]
+            told_on_arrival: std::sync::atomic::AtomicU64::new(0),
+            #[cfg(test)]
             call_keys_seen: std::sync::atomic::AtomicU64::new(0),
         }
     }
@@ -1094,6 +1103,12 @@ impl ExecutionAuthority {
     #[cfg(all(feature = "gateway", feature = "tls"))]
     pub(crate) fn takes_grants_from(&self, request: &str, authority: &crate::mandate::PrincipalId) -> bool {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).verifier.is_entitled(&format!("{}{request}", crate::mandate::grant::GRANT_SCOPE_PREFIX), authority)
+    }
+
+    /// Is every term `c` revokes known to be revoked here?
+    #[cfg(all(feature = "gateway", feature = "tls"))]
+    pub(crate) fn knows_revoked(&self, c: &crate::mandate::authority::RevocationCheckpoint) -> bool {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).revocations.knows_revoked(c)
     }
 
     /// Does this authority already hold a checkpoint of `authority` for `scope` at or past `seq`?
@@ -1132,10 +1147,11 @@ impl ExecutionAuthority {
     /// admission, so expiry, revocation, a stale revocation view and a superseded epoch all stop work
     /// that is already running. Returns how many were cancelled by this sweep. The agent runs it
     /// every [`sweep_interval_ms`](Self::sweep_interval_ms).
-    pub fn sweep(&self, now_ms: u64) -> usize {
+    pub fn sweep(&self, now: impl Into<Moment>) -> usize {
+        let now = now.into();
         use std::sync::atomic::Ordering;
         // The single-use claims of grants whose window has passed (the marker on the WAL keeps the durable half).
-        self.used_grants.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, until| *until > now_ms);
+        self.used_grants.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, until| *until > now.forget_ms);
         // Snapshot under row 48, check under row 43, cancel under row 48: never both at once.
         let snapshot: Vec<(u64, AuthorizedWork)> = self
             .running
@@ -1152,7 +1168,7 @@ impl ExecutionAuthority {
         // The holds run one after another: `sweep` is synchronous and does not yield between them. Each is released
         // before the next is taken, so another taker of row 43 can get in between, but nothing here makes it wait
         // its turn; at the caps the whole drain was measured at 89 ms (lock-order row 43).
-        while self.state.lock().unwrap_or_else(|e| e.into_inner()).reclaim_call_windows(now_ms) == RECLAIM_PER_HOLD {}
+        while self.state.lock().unwrap_or_else(|e| e.into_inner()).reclaim_call_windows(now) == RECLAIM_PER_HOLD {}
         let denied: Vec<u64> = {
             let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             snapshot
@@ -1164,13 +1180,13 @@ impl ExecutionAuthority {
                     // unobserved because no granted handler ran longer than one sweep interval).
                     // A `call:` mandate's work the same way (identity-and-lifecycle I4): a cancel is its term revoked.
                     Some(m) if m.is_grant() || m.is_call() => {
-                        now_ms > w.not_after_ms
+                        now.ended_ms > w.not_after_ms
                             // A `call:` registration is cancellable only while its window is held, so it never
                             // outlives the mandate's own window, whatever `not_after_ms` it was registered with.
-                            || (m.is_call() && now_ms > m.valid_until_ms)
+                            || (m.is_call() && now.ended_ms > m.valid_until_ms)
                             || matches!(st.revocations.grant_standing(&m.established_by, &m.scope, &m.term), RevocationStanding::Revoked)
                     }
-                    _ => st.gate.check(w, &st.revocations, now_ms).is_err(),
+                    _ => st.gate.check(w, &st.revocations, now).is_err(),
                 })
                 .map(|(id, _)| id)
                 .collect()
@@ -1181,7 +1197,7 @@ impl ExecutionAuthority {
             if let Some(r) = running.get(&id)
                 && !r.cancelled.swap(true, Ordering::AcqRel)
             {
-                r.requested_ms.store(now_ms.max(1), Ordering::Release);
+                r.requested_ms.store(now.ended_ms.max(1), Ordering::Release);
                 r.cancel.notify_waiters();
                 n += 1;
             }
@@ -1194,6 +1210,14 @@ impl ExecutionAuthority {
     /// handler's own time to stop.
     pub fn sweep_interval_ms(&self) -> u64 {
         (self.state.lock().unwrap_or_else(|e| e.into_inner()).gate.freshness().freshness_ms / 20).clamp(100, 5_000)
+    }
+
+    /// [`sweep`](Self::sweep) at every [`sweep_interval_ms`](Self::sweep_interval_ms), for as long as it is polled.
+    pub(crate) async fn keep_sweeping<M: Into<Moment>>(&self, now: impl Fn() -> M) {
+        loop {
+            mycelium_core::sim_seam::sleep_ms("authority/sweep", self.sweep_interval_ms()).await;
+            self.sweep(now());
+        }
     }
 
     /// Stop records of cancelled work (the newest `1024`), for measuring T_drain with
@@ -1247,6 +1271,12 @@ impl ExecutionAuthority {
         let _ = self.durable.set(durable);
     }
 
+    /// Give the durable epochs' file back, if there are any ([`DurableEpochs::close`](crate::mandate::authority::DurableEpochs)).
+    #[cfg(feature = "compliance")]
+    pub(crate) fn close_durable_epochs(&self) -> Option<super::journal::Owned> {
+        self.durable.get().and_then(|d| d.close())
+    }
+
     /// Install a later epoch, **journalled first** when durable epochs are attached, so a restart
     /// cannot fall back below it. Without them, the same as [`install_epoch`](Self::install_epoch).
     pub async fn install_epoch_durably(&self, epoch: u64) -> Result<bool, crate::agent::journal::JournalError> {
@@ -1271,10 +1301,11 @@ impl ExecutionAuthority {
     pub fn offer_checkpoint(
         &self,
         signed: &SignedRevocationCheckpoint,
-        now_ms: u64,
+        now: impl Into<Moment>,
         fleet: Option<sig::FleetId>,
         members: &impl MemberKeySource,
     ) -> CheckpointOffer {
+        let now = now.into();
         let Some(fleet) = fleet else { return CheckpointOffer::Unverifiable(UnverifiableReason::NoFleet) };
         // A snapshot, taken before the state lock: the shared set's lock is never held with another (lock-order row 77).
         let external = self.external.read().clone();
@@ -1288,7 +1319,7 @@ impl ExecutionAuthority {
             return CheckpointOffer::NotHeld;
         }
         let (policy, clock) = (st.gate.freshness(), st.gate.clock());
-        st.revocations.offer(signed, &policy, clock, now_ms, fleet, members, &external)
+        st.revocations.offer(signed, &policy, clock, now, fleet, members, &external)
     }
 
     /// **Copies of a `call:` checkpoint read from this node's KV and not used** (identity-and-lifecycle I4), since
@@ -1363,10 +1394,11 @@ impl ExecutionAuthority {
         &self,
         by: &crate::mandate::PrincipalId,
         signed: &SignedRevocationCheckpoint,
-        now_ms: u64,
+        now: impl Into<Moment>,
         fleet: Option<sig::FleetId>,
         members: &impl MemberKeySource,
     ) -> CallRevocationHeld {
+        let now = now.into();
         let c = &signed.checkpoint;
         let Some(term) = c.scope.strip_prefix(crate::mandate::grant::CALL_SCOPE_PREFIX) else { return CallRevocationHeld::Malformed };
         let Some(term_id) = crate::mandate::TermId::new(term) else { return CallRevocationHeld::Malformed };
@@ -1392,7 +1424,7 @@ impl ExecutionAuthority {
             }
         }
         let (policy, clock) = (st.gate.freshness(), st.gate.clock());
-        let _ = st.revocations.offer(signed, &policy, clock, now_ms, fleet, members, &external);
+        let _ = st.revocations.offer(signed, &policy, clock, now, fleet, members, &external);
         if matches!(st.revocations.grant_standing(by, &c.scope, &term_id), RevocationStanding::Revoked) {
             return CallRevocationHeld::Held { registered: held.unwrap_or(false) };
         }
@@ -1485,7 +1517,7 @@ impl ExecutionAuthority {
         &self,
         by: &crate::mandate::PrincipalId,
         scope: &str,
-        now_ms: u64,
+        now: Moment,
         fleet: Option<sig::FleetId>,
         members: &impl MemberKeySource,
         key: &str,
@@ -1503,9 +1535,9 @@ impl ExecutionAuthority {
             self.call_kv_reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let bytes = read();
             if is_call_revocation(key) {
-                st.take_kv_revocation(by, scope, bytes.as_deref(), now_ms, fleet, members, &external, &mut tally);
+                st.take_kv_revocation(by, scope, bytes.as_deref(), now, fleet, members, &external, &mut tally);
             } else {
-                st.take_kv_copy(by, scope, bytes.as_deref(), now_ms, fleet, members, &external, &mut tally);
+                st.take_kv_copy(by, scope, bytes.as_deref(), now, fleet, members, &external, &mut tally);
             }
         }
         self.note_calls(&tally);
@@ -1576,11 +1608,12 @@ impl ExecutionAuthority {
         resource: &str,
         arguments: &serde_json::Value,
         presented: &PresentedCallMandate,
-        now_ms: u64,
+        now: impl Into<Moment>,
         fleet: Option<sig::FleetId>,
         members: &impl MemberKeySource,
         read_local: impl Fn(&str) -> Option<Option<bytes::Bytes>>,
     ) -> Assessment {
+        let now = now.into();
         let m = &presented.grant.mandate;
         let digest_hex = hex32(&m.digest());
         let unknown = |why: String| Assessment {
@@ -1622,9 +1655,9 @@ impl ExecutionAuthority {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let st = &mut *st;
             // 1. The mandate verifies, or nothing is planted.
-            match crate::mandate::grant::check_call_mandate(&presented.grant, gateway, &request, &proof, now_ms, fleet, members, &external) {
+            match crate::mandate::grant::check_call_mandate(&presented.grant, gateway, &request, &proof, now.allowing(st.gate.clock().skew_ms), fleet, members, &external) {
                 GrantVerdict::Valid => {}
-                GrantVerdict::OutOfWindow => break 'held refused(MandateRefusal::OutOfWindow { now_ms, valid_until_ms: m.valid_until_ms }),
+                GrantVerdict::OutOfWindow => break 'held refused(MandateRefusal::OutOfWindow { now_ms: now.ended_ms, valid_until_ms: m.valid_until_ms }),
                 GrantVerdict::NotEntitled => {
                     break 'held unknown(format!(
                         "a call: mandate counts only when its scope is call:{{term}}, its term is one short key segment, and its issuer and holder are the gateway that sent it ({gateway}); this one is issued by {} and held by {}",
@@ -1660,10 +1693,10 @@ impl ExecutionAuthority {
             // scope — and then the KV's copy is taken, verified against its key and that gateway's signature.
             if !st.revocations.holds(&carried.checkpoint.authority, &carried.checkpoint.scope, carried.checkpoint.seq) {
                 let (policy, clock) = (st.gate.freshness(), st.gate.clock());
-                let _ = st.revocations.offer(carried, &policy, clock, now_ms, fleet, members, &external);
+                let _ = st.revocations.offer(carried, &policy, clock, now, fleet, members, &external);
             }
-            st.take_kv_copy(&m.established_by, &m.scope, local.as_deref(), now_ms, fleet, members, &external, &mut tally);
-            st.take_kv_revocation(&m.established_by, &m.scope, at_revocation.iter().flatten().next().map(|b| &**b), now_ms, fleet, members, &external, &mut tally);
+            st.take_kv_copy(&m.established_by, &m.scope, local.as_deref(), now, fleet, members, &external, &mut tally);
+            st.take_kv_revocation(&m.established_by, &m.scope, at_revocation.iter().flatten().next().map(|b| &**b), now, fleet, members, &external, &mut tally);
             // 5. Judged as a grant's term is: no freshness, the window bounds its life. A revoked term is refused by name.
             match st.revocations.grant_standing(&m.established_by, &m.scope, &m.term) {
                 RevocationStanding::NotRevoked if at_revocation.is_some() => unknown(CALL_BARRED.into()),
@@ -1714,11 +1747,12 @@ impl ExecutionAuthority {
         resource: &str,
         arguments_digest: &[u8; 32],
         presented: Option<&PresentedMandate>,
-        now_ms: u64,
+        now: impl Into<Moment>,
         fleet: Option<sig::FleetId>,
         members: &impl MemberKeySource,
     ) -> Assessment {
-        self.assess_digest(caller, operation, resource, arguments_digest, false, presented, now_ms, fleet, members)
+        let now = now.into();
+        self.assess_digest(caller, operation, resource, arguments_digest, false, presented, now, fleet, members)
     }
 
     /// **Assess one call from its arguments** (identity-and-lifecycle I3, §9 O1): the binding and the possession proof
@@ -1733,12 +1767,13 @@ impl ExecutionAuthority {
         resource: &str,
         arguments: &serde_json::Value,
         presented: Option<&PresentedMandate>,
-        now_ms: u64,
+        now: impl Into<Moment>,
         fleet: Option<sig::FleetId>,
         members: &impl MemberKeySource,
     ) -> Assessment {
+        let now = now.into();
         let unsafe_integer = super::client_sig::holds_unsafe_integer(arguments);
-        self.assess_digest(caller, operation, resource, &arguments_digest(arguments), unsafe_integer, presented, now_ms, fleet, members)
+        self.assess_digest(caller, operation, resource, &arguments_digest(arguments), unsafe_integer, presented, now, fleet, members)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1750,7 +1785,7 @@ impl ExecutionAuthority {
         digest: &[u8; 32],
         unsafe_integer: bool,
         presented: Option<&PresentedMandate>,
-        now_ms: u64,
+        now: Moment,
         fleet: Option<sig::FleetId>,
         members: &impl MemberKeySource,
     ) -> Assessment {
@@ -1806,10 +1841,10 @@ impl ExecutionAuthority {
         let external = self.external.read().clone();
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let st = &mut *st;
-        match st.verifier.check(&p.grant, &possession_request(operation, resource, digest), Some(&proof), now_ms, fleet, members, &external) {
+        match st.verifier.check(&p.grant, &possession_request(operation, resource, digest), Some(&proof), now.allowing(st.gate.clock().skew_ms), fleet, members, &external) {
             GrantVerdict::Valid => {}
             GrantVerdict::Superseded { held } => return refused(MandateRefusal::Superseded { installed: held, presented: m.epoch }),
-            GrantVerdict::OutOfWindow => return refused(MandateRefusal::OutOfWindow { now_ms, valid_until_ms: m.valid_until_ms }),
+            GrantVerdict::OutOfWindow => return refused(MandateRefusal::OutOfWindow { now_ms: now.ended_ms, valid_until_ms: m.valid_until_ms }),
             other => return unknown(format!("grant not established: {}", why_not(&other, m.established_by.as_str()))),
         }
 
@@ -1837,7 +1872,7 @@ impl ExecutionAuthority {
         }
 
         let work = AuthorizedWork::new(mandate_operation(operation, resource), Some(m.clone()), u64::MAX);
-        match st.gate.check(&work, &st.revocations, now_ms) {
+        match st.gate.check(&work, &st.revocations, now) {
             Ok(()) => Assessment {
                 binding: Some(
                     MandateBinding::established(m.holder.clone(), m.term.clone(), m.scope.clone(), m.epoch)
@@ -1847,7 +1882,7 @@ impl ExecutionAuthority {
             },
             Err(ExecutionDenial::Refused(r)) => refused(r),
             Err(ExecutionDenial::WorkExpired) => {
-                refused(MandateRefusal::OutOfWindow { now_ms, valid_until_ms: m.valid_until_ms })
+                refused(MandateRefusal::OutOfWindow { now_ms: now.ended_ms, valid_until_ms: m.valid_until_ms })
             }
             Err(ExecutionDenial::Revoked) => unknown("the appointment is revoked".into()),
             Err(ExecutionDenial::RevocationUnknown) => {
@@ -1935,6 +1970,127 @@ pub(crate) mod tests {
         )
         .unwrap();
         ExecutionAuthority::new(gate, GrantVerifier::new(t), external(authority_key, holder))
+    }
+
+    /// **What begins may begin by the skew early, and no more**: a grant is honoured at a provider whose clock is 50 ms behind its issuer's, as soon as
+    /// it arrives. Its end is not moved by that. For a mandate and for a grant made for one call. Seen failing with no allowance.
+    #[test]
+    fn a_fresh_mandate_is_honoured_by_a_clock_that_is_a_little_behind() {
+        const T: u64 = 10_000;
+        let (key, holder) = keys();
+        for scope in ["depot", "grant:r1"] {
+            let mut table = EntitlementTable::new();
+            table.entitle(scope, PrincipalId::new("operator:acme").unwrap());
+            let gate = ExecutionGate::strict(ResourceAuthority::new("depot", 1), ResourceTier::Serialised, ClockModel { skew_ms: 100 }, FreshnessPolicy { freshness_ms: 60_000, interval_ms: 20_000, delivery_ms: 5_000 }).unwrap();
+            let p = ExecutionAuthority::new(gate, GrantVerifier::new(table), external(&key, &holder));
+            let digest = arguments_digest(&serde_json::json!({}));
+            let mut m = Mandate { scope: scope.into(), valid_from_ms: T, ..mandate(1, T + 1_000) };
+            if scope != "depot" {
+                (m.term, m.operations) = (TermId::new("r1").unwrap(), Mandate::grant_operations_on(mandate_operation(OP, RES), &crate::agent::action_evaluator::hex32(&digest), None, RES));
+            }
+            let first = RevocationCheckpoint { authority: m.established_by.clone(), scope: scope.into(), seq: 1, issued_at_ms: T, revoked: Default::default() };
+            let members = HashMap::<NodeId, MemberKeys>::new();
+            let _ = p.offer_checkpoint(&crate::mandate::test_sign::checkpoint(&key, first, FLEET), T, Some(FLEET), &members);
+            let proof = crate::mandate::test_sign::possession(&holder, &m, &possession_request(OP, RES, &digest), FLEET);
+            let presented = PresentedMandate::new(crate::mandate::test_sign::grant(&key, m, FLEET), &proof);
+            let counts = |now: u64| matches!(p.assess(CALLER, OP, RES, &digest, Some(&presented), now, Some(FLEET), &members).binding.unwrap().state, MandateState::Established);
+            assert_eq!([T - 101, T - 100, T - 50, T, T + 1_000, T + 1_001].map(counts), [false, true, true, true, true, false], "{scope}");
+        }
+    }
+
+    /// **A clock that is wrong for a moment takes no memory with it**: a grant used once stays used, after a sweep by a clock that was a day ahead.
+    /// Seen failing with the claims dropped by the time that decides ends.
+    #[test]
+    fn a_used_grant_stays_used_after_a_moment_a_day_ahead() {
+        const T: u64 = 1_800_000_000_000;
+        const DAY: u64 = 86_400_000;
+        let (key, holder) = keys();
+        let p = authority(&key, &holder);
+        let clock = mycelium_core::decision_clock::DecisionClock::new(T);
+        let claim = || p.claim_grant_use(CALLER, "grant:r1", "r1", "provider", T + 60_000);
+        assert!(claim());
+        p.sweep(clock.at(T + DAY));
+        p.sweep(clock.at(T + 1));
+        assert!(!claim(), "the use was forgotten in that moment");
+        p.sweep(clock.at(T + 60_001));
+        assert!(claim(), "and is, when the grant has ended");
+    }
+
+    /// **Work whose right ends stops within the bound its class declares**, whatever the moment between two sweeps at which the right ends, and
+    /// whether it is revoked or runs out. For two classes, whose bounds are far apart: the one that is swept seldom takes longer than the other's
+    /// bound, so neither bound holds for both. On a paused clock, as the node's own loop sweeps: a machine that stands still changes nothing here.
+    /// The work takes all the time it declared to stop and to confirm it. Seen failing with the loop waiting two intervals instead of one.
+    #[tokio::test(start_paused = true)]
+    async fn work_stops_within_its_own_classs_bound_and_not_within_anothers() {
+        use crate::mandate::authority::{drain_report, Continuation, DrainBound, StopContract};
+        use std::sync::Arc;
+        const SKEW: u64 = 10;
+        const TO_STOP: u64 = 50;
+        const TO_CONFIRM: u64 = 50;
+        let (key, holder) = keys();
+        let mut classes = Vec::new();
+        for freshness in [
+            FreshnessPolicy { freshness_ms: 2_000, interval_ms: 1_000, delivery_ms: 500 },
+            FreshnessPolicy { freshness_ms: 40_000, interval_ms: 20_000, delivery_ms: 5_000 },
+        ] {
+            let (mut longest, mut bound) = (0, 0);
+            for (revoked, phase) in (0..40u64).flat_map(|n| [(true, n), (false, n)]) {
+                let began = tokio::time::Instant::now();
+                let now = move || 1_000_000 + began.elapsed().as_millis() as u64;
+                let mut table = EntitlementTable::new();
+                table.entitle("depot", PrincipalId::new("operator:acme").unwrap());
+                let clock = ClockModel { skew_ms: SKEW };
+                let gate = ExecutionGate::strict(ResourceAuthority::new("depot", 1), ResourceTier::Serialised, clock, freshness).unwrap();
+                let p = Arc::new(ExecutionAuthority::new(gate, GrantVerifier::new(table), external(&key, &holder)));
+                let every = p.sweep_interval_ms();
+                let class = StopContract {
+                    continuation: Continuation::ReauthorizeAt { interval_ms: every },
+                    cancellation_latency_ms: Some(TO_STOP),
+                    confirmation_latency_ms: Some(TO_CONFIRM),
+                };
+                let DrainBound::Bounded(ms) = class.drain_bound(clock, 0) else { panic!("this class has a bound") };
+                bound = ms;
+                let said = |seq, terms: &[&str]| {
+                    let c = RevocationCheckpoint {
+                        authority: PrincipalId::new("operator:acme").unwrap(),
+                        scope: "depot".into(),
+                        seq,
+                        issued_at_ms: now(),
+                        revoked: terms.iter().map(|t| TermId::new(t).unwrap()).collect(),
+                    };
+                    let members = HashMap::<NodeId, MemberKeys>::new();
+                    p.offer_checkpoint(&crate::mandate::test_sign::checkpoint(&key, c, FLEET), now(), Some(FLEET), &members)
+                };
+                assert_eq!(said(1, &[]), crate::mandate::authority::CheckpointOffer::Accepted);
+                // The right ends somewhere in the fourth or the fifth interval, `phase` twentieths in: over two, so that a loop that skips
+                // every other sweep is found out.
+                let ends = now() + 3 * every + phase * every / 20 + 1;
+                let m = mandate(1, if revoked { ends + 600_000 } else { ends });
+                let guard = p.begin(AuthorizedWork::new(mandate_operation(OP, RES), Some(m), u64::MAX), Arc::new(now));
+                let work = tokio::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(0)).await;
+                    guard.stop_asked().await;
+                    tokio::time::sleep(std::time::Duration::from_millis(TO_STOP)).await;
+                    guard.cancelled().await;
+                    tokio::time::sleep(std::time::Duration::from_millis(TO_CONFIRM)).await;
+                });
+                let sweeper = tokio::spawn({ let p = Arc::clone(&p); async move { p.keep_sweeping(now).await } });
+                tokio::time::sleep(std::time::Duration::from_millis(ends - now())).await;
+                assert_eq!((p.running_count(), p.stop_records().len()), (1, 0), "it runs while its right does");
+                if revoked {
+                    assert_eq!(said(2, &["t1"]), crate::mandate::authority::CheckpointOffer::Accepted);
+                }
+                tokio::time::timeout(std::time::Duration::from_secs(60), work).await.expect("the work was stopped").unwrap();
+                sweeper.abort();
+                let report = drain_report(ends, &[], &p.stop_records());
+                let took = report.t_drain_confirmed_ms.expect("a confirmed stop");
+                assert!(took <= bound, "swept every {every} ms, revoked {revoked}, phase {phase}: stopped after {took} ms, the bound is {bound} ms");
+                longest = longest.max(took);
+            }
+            classes.push((longest, bound));
+        }
+        let [(_, often), (seldom, _)] = classes[..] else { panic!("two classes") };
+        assert!(seldom > often, "the class that is swept seldom took {seldom} ms at most, within the other's bound of {often} ms");
     }
 
     pub(crate) fn mandate(epoch: u64, until: u64) -> Mandate {
@@ -2717,7 +2873,7 @@ mod call_tests {
             }
         };
         fill(0, RECLAIM_PER_HOLD * 3 + 10, 1_000);
-        assert_eq!(p.state.lock().unwrap().reclaim_call_windows(2_000), RECLAIM_PER_HOLD, "one hold, one cap");
+        assert_eq!(p.state.lock().unwrap().reclaim_call_windows(2_000.into()), RECLAIM_PER_HOLD, "one hold, one cap");
         assert_eq!(p.view_sizes().2, RECLAIM_PER_HOLD * 2 + 10);
         p.sweep(2_000);
         assert_eq!(p.view_sizes().2, 0, "one sweep, everything expired");
@@ -2727,6 +2883,32 @@ mod call_tests {
             fill(round * 2_500, 2_500, now);
             p.sweep(now + 100);
             assert_eq!(p.view_sizes().2, 0, "round {round}: a sweep keeps up with 2 500 expired windows");
+        }
+    }
+
+    /// **A node that was silent for a day takes work at its full rate at once, and so does one whose clock leaps**: the windows of calls that end in the
+    /// two hours in which the leap is not believed make room as they end. What was there before the leap is still held: the clock may be wrong. Seen
+    /// failing with the windows reclaimed by the time that is believed alone: refused after 65,536 calls from one gateway.
+    #[test]
+    fn the_windows_make_room_while_a_leap_is_not_believed() {
+        const MIN: u64 = 60_000;
+        for (clock, from) in mycelium_core::decision_clock::after_a_silent_day_and_after_a_leap() {
+            let p = provider(false);
+            let gw = PrincipalId::new(GW).unwrap();
+            let hold = |name: String, until: u64| p.state.lock().unwrap().keep_call_window(&gw, &name, until);
+            assert!(hold("call:before".into(), from - 24 * 60 * MIN + 5 * MIN));
+            // Three times the cap in two hours, each window five minutes long.
+            let (steps, each) = (23, MAX_CALL_WINDOWS_PER_GATEWAY / 7);
+            for step in 0..steps {
+                let now = clock.at(from + step * 5 * MIN);
+                p.sweep(now);
+                let taken = (0..each).take_while(|i| hold(format!("call:{step}-{i}"), now.ended_ms + 5 * MIN)).count();
+                assert_eq!(taken, each, "refused after {} calls", step as usize * each + taken);
+            }
+            let held = |name: &str| p.state.lock().unwrap().call_windows.contains_key(&(gw.clone(), name.to_string()));
+            assert!(held("call:before") && !held("call:0-0"));
+            p.sweep(clock.at(from + 121 * MIN));
+            assert!(!held("call:before"), "the leap is believed by now");
         }
     }
 
@@ -2927,7 +3109,7 @@ mod call_tests {
         let total = Instant::now();
         loop {
             let t = Instant::now();
-            let n = p.state.lock().unwrap().reclaim_call_windows(10_001);
+            let n = p.state.lock().unwrap().reclaim_call_windows(10_001.into());
             worst = worst.max(t.elapsed());
             holds += 1;
             if n < RECLAIM_PER_HOLD {

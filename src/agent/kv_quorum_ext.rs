@@ -34,6 +34,12 @@ impl crate::GossipAgent {
     /// The origin is never queried and never counted. Nothing here claims a **destination commit**:
     /// no external system has been told anything.
     ///
+    /// # How long it takes
+    ///
+    /// It returns when every peer on this node's list has answered **persisted**, or at `timeout`. One that has just died, or
+    /// has no `[persistence]`, does not, and then the call takes the whole `timeout`, however many have answered: choose one
+    /// the caller can wait each time.
+    ///
     /// # Errors
     ///
     /// Only the local write can fail — [`ReceiptError`](crate::ReceiptError) as for any receipt-returning write. The

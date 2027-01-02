@@ -31,6 +31,7 @@ import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 
 import type { MyceliumAgent } from "./agent";
+import { parseLossless } from "./json";
 import type { ScheduleDeclaration, ScheduleRun } from "./types";
 import type { PromptSkillClient } from "./prompt_skill";
 import type { UnitHandle } from "./types";
@@ -673,7 +674,7 @@ function bigintAsString(_key: string, value: unknown): unknown {
 export async function answer(agent: EveAgent, body: string): Promise<Record<string, unknown> | null> {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(body);
+    parsed = parseLossless(body); // as `MyceliumAgent.serveTool` hands a tool its arguments
   } catch {
     return { jsonrpc: "2.0", id: null, error: { code: -32700, message: "parse error" } };
   }

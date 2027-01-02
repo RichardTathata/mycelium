@@ -240,6 +240,7 @@
 "templates/README.md" = { state = "old", fate = "kept" }
 "templates/governed-call-py/README.md" = { state = "old", fate = "kept" }
 "templates/governed-call/README.md" = { state = "old", fate = "kept" }
+"templates/lan-fleet/README.md" = { state = "old", fate = "kept" }
 "templates/two-domains/README.md" = { state = "old", fate = "kept" }
 
 # Pages still to be written, and what each is about. A page leaves this list when it exists.

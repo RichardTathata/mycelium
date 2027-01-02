@@ -712,7 +712,7 @@ async fn a_shutdown_waits_for_the_write_and_not_only_for_the_handles() {
     append.abort();
     let _ = append.await;
     // `j` is the last handle, so only the write at the disk is left to wait for.
-    let released = |j| crate::agent::lifecycle::released_within(None, vec![j], "test/released", std::time::Duration::from_millis(50));
+    let released = |j| crate::agent::lifecycle::released_within(None, vec![j], Vec::new(), "test/released", std::time::Duration::from_millis(50));
     assert!(!released(j).await, "released with a write at the disk");
     hold.store(0, SeqCst);
     // The write done and its share let go, a journal on the same file opens, and an idle one is released at once.
@@ -740,6 +740,7 @@ fn a_slow_append_tells_the_disk_from_a_process_with_no_thread_for_it() {
     rt.block_on(async {
         let hold = Arc::new(HeldSync::new(0));
         let j = Journal::open_with_held_sync(d.join("evidence.log"), "test/held-by", Arc::clone(&hold)).unwrap();
+        j.set_ack_timeout_ms(60_000); // until the case that runs out
         j.append(b"prompt".to_vec()).await.expect("acknowledged");
         let before = (j.waits().slow(LocalWait::JournalAppend), j.waits_not_the_disk());
 
@@ -863,6 +864,32 @@ async fn appends_that_wait_together_are_synced_together_and_answered_after_it() 
     assert_eq!(held.syncs(), 2, "the first append's, and one for the five behind it");
 
     assert_eq!(held.read_back().await.len(), 6);
+}
+
+/// **The frames that a journal writes together say that they are one group**, so a hole that a power loss leaves in the first of them is cut with the rest. Found by a planted
+/// fault: with the field left at 0 each test still passed, for they laid their groups out themselves, and such a hole would have refused the start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hole_in_a_group_as_the_journal_wrote_it_is_cut() {
+    let held = Held::new("group-hole").await;
+    let (path, d) = (held.j.path().to_path_buf(), held.d.clone());
+    let alone = std::fs::metadata(&path).unwrap().len() as usize;
+    let group = [held.append(vec![b'a'; 1_500]).await, held.append(vec![b'b'; 1_500]).await];
+    held.let_go();
+    for a in group {
+        a.await.unwrap().unwrap();
+    }
+    assert_eq!(held.syncs(), 2, "the two were one group");
+    let whole = std::fs::read(&path).unwrap();
+    assert_eq!(held.read_back().await.len(), 3);
+    let (holed, mut file) = (d.join("holed.journal"), whole);
+    let sector = mycelium_core::frames::SECTOR as usize;
+    let hole = alone.next_multiple_of(sector);
+    file[hole..hole + sector].fill(0);
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::write(&holed, &file).unwrap();
+    let kept = Journal::open(&holed, "test/holed").map(|j| j.truncated_at_open);
+    let _ = std::fs::remove_dir_all(&d);
+    assert_eq!(kept.unwrap(), Some(Cut { at: alone as u64, bytes: (file.len() - alone) as u64, records: 1 }));
 }
 
 /// **A group is answered after its own sync, not after the one before.** With the group's sync held, none of it is answered.
@@ -1107,7 +1134,7 @@ fn group_of(records: &[Vec<u8>]) -> Vec<u8> {
     let mut group = Vec::new();
     for r in records {
         let before = group.len() as u32;
-        group.extend(frame_in_group(r, before).unwrap());
+        group.extend(JOURNAL.frame_in_group(r, before).unwrap());
     }
     group
 }
@@ -1119,7 +1146,7 @@ fn three_groups(middle: Vec<u8>) -> (Vec<u8>, Vec<usize>, Vec<usize>) {
         groups.push(file.len());
         let records: Vec<Vec<u8>> = (0..4u8).map(|n| if n == 2 { middle.clone() } else { vec![b'a' + 4 * g + n; 1_500] }).collect();
         let group = group_of(&records);
-        frames.extend(group.windows(MARKER.len()).enumerate().filter(|(_, w)| *w == MARKER).map(|(at, _)| file.len() + at));
+        frames.extend(group.windows(JOURNAL.marker().len()).enumerate().filter(|(_, w)| *w == JOURNAL.marker()).map(|(at, _)| file.len() + at));
         file.extend(group);
     }
     assert_eq!(frames.len(), 12);
@@ -1155,7 +1182,7 @@ async fn a_hole_in_the_last_group_is_cut_and_any_other_damage_refused() {
     let d = dir("hole");
     std::fs::create_dir_all(&d).unwrap();
     let path = d.join("a.journal");
-    let sector = SECTOR as usize;
+    let sector = mycelium_core::frames::SECTOR as usize;
     let forged = [vec![b'x'; 700], frame(b"a later group, says whoever wrote this").unwrap(), vec![b'x'; 700]].concat();
     for middle in [vec![b'm'; 1_500], forged] {
         let (file, groups, frames) = three_groups(middle);
@@ -1205,7 +1232,7 @@ async fn what_a_crash_leaves_of_one_last_record_is_cut() {
     for size in [3usize, 700, 9_000] {
         let record: Vec<u8> = (0..size).map(|n| b'a' + (n % 23) as u8).collect();
         let whole = [&before[..], &frame(&record).unwrap()].concat();
-        let mut left = vec![("the header, and zeros for the body", at + HEADER..whole.len()), ("half a header", at + HEADER / 2..whole.len()), ("the marker alone", at + MARKER.len()..whole.len()), ("nothing but zeros", at..whole.len())];
+        let mut left = vec![("the header, and zeros for the body", at + HEADER..whole.len()), ("half a header", at + HEADER / 2..whole.len()), ("the marker alone", at + JOURNAL.marker().len()..whole.len()), ("nothing but zeros", at..whole.len())];
         if size > 8_192 {
             left.extend([("the first 4 KiB", 4_096..whole.len()), ("the second page's data", at..4_096)]);
         }
@@ -1231,7 +1258,7 @@ async fn a_journal_goes_on_behind_a_cut_however_long_the_hole() {
     std::fs::create_dir_all(&d).unwrap();
     let path = d.join("a.journal");
     let (mut file, groups, _) = three_groups(vec![b'm'; 1_500]);
-    let (sector, whole) = (groups[2].next_multiple_of(SECTOR as usize), file.len());
+    let (sector, whole) = (groups[2].next_multiple_of(mycelium_core::frames::SECTOR as usize), file.len());
     file[groups[2]..sector].fill(0);
     std::fs::write(&path, &file).unwrap();
     let j = Journal::open(&path, "test/journal").unwrap();
@@ -1246,7 +1273,7 @@ async fn a_journal_goes_on_behind_a_cut_however_long_the_hole() {
         assert_eq!(opened(&path, &holed), Ok(1), "{zeros} zeros");
         assert!(opened(&path, &[&holed[..], &good].concat()).is_err(), "{zeros} zeros, and a later group");
         // The rest of the same group: behind a record that never arrived, its own frames.
-        let same = frame_in_group(b"two", zeros as u32).unwrap();
+        let same = JOURNAL.frame_in_group(b"two", zeros as u32).unwrap();
         assert_eq!(opened(&path, &[&holed[..], &same].concat()), Ok(1), "{zeros} zeros, and the rest of the group");
     }
     let _ = std::fs::remove_dir_all(&d);
@@ -1268,11 +1295,19 @@ async fn what_a_start_cut_off_a_journal_is_told_in_the_audit_once() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, [&good[..], &[0; 700]].concat()).unwrap();
     }
+    // And the KV's log: one entry, and two writes behind a hole that never reached the disk.
+    let log = base.join("persist").join(format!("127.0.0.1:{port}")).join("kv").join("wal.bin");
+    std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+    let mut file = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/persistence/kv-frames-1/wal.bin")).unwrap();
+    let kept = file.len();
+    file.extend([0; 700]);
+    file.extend(mycelium_core::frames::LOG.frame_in_group(b"an entry", 700).unwrap());
+    std::fs::write(&log, &file).unwrap();
     let mut told = Vec::new();
     for _ in 0..2 {
         let n = node(opts.clone()).await;
         let cuts = || n.a.audit_stream(n.a.node_id()).iter().filter_map(|r| r.record.target.strip_prefix(crate::JOURNAL_CUT_TARGET).map(|j| (j.to_string(), r.record.detail.clone().unwrap()))).collect::<Vec<_>>();
-        until(|| cuts().len() >= 2, std::time::Duration::from_secs(10)).await;
+        until(|| cuts().len() >= 3, std::time::Duration::from_secs(10)).await;
         told.push(cuts());
         n.a.shutdown().await;
         let old = Arc::downgrade(&n.a.task_ctx);
@@ -1282,9 +1317,41 @@ async fn what_a_start_cut_off_a_journal_is_told_in_the_audit_once() {
     let _ = std::fs::remove_dir_all(&base);
     let mut first = told[0].clone();
     first.sort();
-    assert_eq!(first.iter().map(|(j, _)| j.as_str()).collect::<Vec<_>>(), ["ae/journal", "grant/uses"]);
+    assert_eq!(first.iter().map(|(j, _)| j.as_str()).collect::<Vec<_>>(), ["ae/journal", "grant/uses", "kv/wal"]);
+    let (_, of_log) = first.pop().unwrap();
+    assert!(of_log.contains(&format!(r#""at_byte":{kept}"#)) && of_log.contains(r#""records_kept":5"#) && of_log.contains(r#""whole_entries_cut":1"#), "{of_log}");
     assert!(first.iter().all(|(_, d)| d.contains(r#""bytes_cut":700"#) && d.contains(r#""records_kept":1"#)), "{first:?}");
-    assert_eq!(told[1].len(), 2, "not again at the next start");
+    assert_eq!(told[1].len(), 3, "not again at the next start");
+}
+
+/// **What a start sets aside of the KV is told in the audit**: the files, where they went, and why. Seen failing first: only the log said so.
+#[cfg(feature = "compliance")]
+#[tokio::test]
+async fn a_kv_file_set_aside_is_told_in_the_audit() {
+    use crate::agent::call_mint_tests::until;
+    let port = crate::test_util::alloc_port();
+    let d = dir(&format!("set-aside-{port}"));
+    let id = crate::NodeId::new("127.0.0.1", port).unwrap();
+    let kv = d.join(id.to_string()).join("kv");
+    std::fs::create_dir_all(&kv).unwrap();
+    std::fs::write(kv.join("snapshot.bin"), crate::test_util::damaged_snapshot()).unwrap();
+    let mut cfg = crate::GossipConfig::default();
+    cfg.bind_port = port;
+    let mut persistence = crate::PersistenceConfig::new(d.clone());
+    persistence.on_unreadable = crate::config::OnUnreadable::Quarantine;
+    cfg.persistence = Some(persistence);
+    let mut tls = crate::TlsConfig::default();
+    tls.auto_cert_dir = d.join("certs");
+    cfg.tls = Some(tls);
+    let a = crate::GossipAgent::new(id.clone(), cfg);
+    a.start().await.unwrap();
+    let told = || a.audit_stream(&id).iter().find(|r| r.record.target == crate::KV_SET_ASIDE_TARGET).and_then(|r| r.record.detail.clone());
+    until(|| told().is_some(), std::time::Duration::from_secs(10)).await;
+    let detail = told();
+    a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&d);
+    let detail = detail.expect("a record");
+    assert!(detail.contains("snapshot.bin is corrupt") && detail.contains("snapshot.bin.unreadable-1"), "{detail}");
 }
 
 /// **An open syncs the file it takes over before anything is written behind it**: a process killed between its write and its sync leaves a group
@@ -1390,4 +1457,39 @@ async fn everything_a_node_keeps_is_its_users_alone_to_read() {
         let open: Vec<_> = seen.iter().filter(|(p, mode)| mode & 0o077 != 0 && p.extension().is_none_or(|e| e != "pem" && e != "crt")).collect();
         assert!(open.is_empty(), "{open:?}");
     }
+}
+
+/// **A journal closed under a handle that is kept writes what it was given, and only then is its file free.** The record is at the
+/// disk when the journal is closed: it stays owned until that write is done, and the record is there for the next owner.
+#[cfg(feature = "compliance")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_closed_journal_finishes_its_last_write_before_the_file_is_free() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let d = dir("closed");
+    let path = d.join("evidence.log");
+    let hold = Arc::new(HeldSync::new(HELD));
+    let j = Journal::open_with_held_sync(&path, "test/closed", Arc::clone(&hold)).unwrap();
+    let last = tokio::spawn({ let j = Arc::clone(&j); async move { j.append(b"last".to_vec()).await } });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while hold.load(SeqCst) != REACHED {
+        assert!(std::time::Instant::now() < deadline, "the append never reached its sync");
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+    }
+    let lock = j.close().expect("open until now");
+    assert_eq!(j.append(b"late".to_vec()).await, Err(JournalError::Closed));
+    assert!(j.close().is_none(), "closed twice");
+    let released = |lock, ms| crate::agent::lifecycle::released_within(None, Vec::new(), vec![lock], "test/closed", std::time::Duration::from_millis(ms));
+    assert!(!released(lock, 50).await, "released with a write at the disk");
+    assert!(Journal::open(&path, "test/closed").is_err(), "a second owner under a write");
+    hold.store(0, SeqCst);
+    assert!(last.await.unwrap().is_ok(), "the last record is answered");
+    let next = Journal::open(&path, "test/closed").expect("free while the old handle is kept");
+    assert_eq!(read_journal(&path).unwrap(), vec![b"last".to_vec()]);
+    // A write under way when the wait begins: at its end the file is free at once, without another try.
+    let more = next.append_later(b"more".to_vec(), true).unwrap();
+    assert!(released(next.close().unwrap(), 5_000).await, "the write is done");
+    drop(Journal::open(&path, "test/closed").expect("free as soon as the wait has ended"));
+    assert_eq!(read_journal(&path).unwrap(), vec![b"last".to_vec(), b"more".to_vec()]);
+    drop(more);
+    let _ = std::fs::remove_dir_all(&d);
 }

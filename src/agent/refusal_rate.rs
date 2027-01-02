@@ -80,7 +80,7 @@ pub(crate) struct Now {
 
 impl Now {
     pub(crate) fn read(ctx: &super::TaskCtx) -> Self {
-        Self { mono_ms: mycelium_core::sim_seam::mono_now_ns() / 1_000_000, date_ms: ctx.hlc.decision_now_ms() }
+        Self { mono_ms: mycelium_core::sim_seam::mono_now_ns() / 1_000_000, date_ms: ctx.hlc.moment().wall_ms }
     }
 }
 

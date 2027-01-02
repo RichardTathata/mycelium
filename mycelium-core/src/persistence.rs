@@ -1,9 +1,21 @@
 //! Local KV persistence: append-only WAL + periodic snapshot.
 //!
 //! Each node writes under `{base_path}/{node_id}/kv/`:
-//! - `wal.bin`       — length-prefixed [`SyncEntry`] records
-//! - `snapshot.bin`  — last compacted full store snapshot
+//! - `wal.bin`       — the log: one frame for each [`SyncEntry`]
+//! - `snapshot.bin`  — the last compacted full store snapshot, in frames of about a mebibyte
 //! - `snapshot.tmp`  — in-progress write; atomically renamed on completion
+//!
+//! # How the two files are laid out
+//!
+//! In the frames of [`crate::frames`], which carry checksums, so a byte that was changed is refused by its place. **The first frame of each says in what form
+//! the entries behind it are** (`Beginning`): a release that lays an entry out otherwise names another, and this one then refuses the file by name
+//! in place of reading it wrongly. A file that does not begin so is of a release before 3.0, or no file of a node's: refused as well,
+//! never read, moved or emptied, also under `on_unreadable = "quarantine"` ([`of_another_release`]).
+//!
+//! **A torn tail** is what a crash left of writes that no sync had made durable: it is cut, by the snapshot that each start takes, and told. In the log a frame's *group* is all
+//! that was written since the last sync, which under `Async` is many batches, so a hole among them is a crash's too. **Anything else that is not what was written is damage**, and
+//! refuses the start, as it does for a journal. Unlike a journal's, the KV's records are held by the peers too, so here the operator can choose to go on without the
+//! file (`quarantine`): it is moved aside, and the peers give back what they have.
 //!
 //! [`WalHandle`] is stored in `TaskCtx` and cloned into `ConnContext`.
 //! `store.rs` and `framing.rs` are not modified — no circular imports.
@@ -61,13 +73,13 @@
 //! channel, where every record is already the writer's.
 
 use crate::config::SyncMode;
+use crate::frames::{self, Kind, LOG, SNAPSHOT};
 use crate::framing::SyncEntry;
 use crate::local_wait::LocalWait;
 use crate::node_id::NodeId;
 use crate::serde_fixint as codec;
 use crate::store::{apply_and_notify, lww_wins, KvState, StoreEntry};
 use ahash::AHashMap;
-use bytes::{BufMut, BytesMut};
 use serde::{Deserialize, Serialize};
 use std::{
     io::{self},
@@ -100,7 +112,8 @@ use tracing::{error, warn};
 /// cannot replay its own WAL/snapshot — key rotation is the operator's concern.
 pub trait DataAtRestCipher: Send + Sync {
     /// Encrypt a plaintext blob for storage. Called once per WAL record and once
-    /// per snapshot. The returned ciphertext is length-framed verbatim on disk.
+    /// for each frame of a snapshot, which holds about a mebibyte of entries. The returned ciphertext stands verbatim in its frame. How
+    /// many entries a snapshot has, and in what form, is not encrypted.
     fn encrypt(&self, plaintext: &[u8]) -> Vec<u8>;
     /// Decrypt a blob read from disk. Return `None` on authentication or format
     /// failure — the record is then corrupt, exactly as a garbled plaintext record
@@ -112,21 +125,105 @@ pub trait DataAtRestCipher: Send + Sync {
 /// Optional reference passed through the persistence paths.
 type Cipher<'a> = Option<&'a Arc<dyn DataAtRestCipher>>;
 
-// ── On-disk snapshot format ──────────────────────────────────────────────────
+// ── What the two files begin with ────────────────────────────────────────────
 
+/// How the two files are laid out as a whole.
+const FORMAT: u32 = 1;
+/// The form of the entries in them: a [`SyncEntry`] in the fixed-width codec, as the sync protocol carries it.
+const ENTRIES: &str = "plain-1";
+
+/// **The first record of either file**, as JSON: what a reader has to know before it reads an entry.
 #[derive(Serialize, Deserialize)]
-pub struct KvSnapshot {
-    /// HLC reading at the moment the snapshot was taken. **Informational only** —
-    /// replay does *not* use it as a filter (durability invariant 2, module doc):
-    /// a WAL record with an older HLC is a record this node accepted after the
-    /// snapshot and must be replayed through LWW. Kept for on-disk compatibility.
-    pub snapshot_hlc: u64,
-    pub entries: Vec<SyncEntry>,
+struct Beginning {
+    format: u32,
+    entries: String,
+    /// A snapshot's: how many entries follow. A snapshot is renamed into place whole, so fewer is damage and never a crash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    count: Option<u64>,
+    /// A snapshot's: the HLC when it was taken. **Informational only** — replay does *not* use it as a filter (durability invariant 2, module
+    /// doc): a WAL record with an older HLC is a record this node accepted after the snapshot and must be replayed through LWW.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hlc: Option<u64>,
 }
 
-// ── WAL record size cap ──────────────────────────────────────────────────────
+impl Beginning {
+    fn of_log() -> Self {
+        Self { format: FORMAT, entries: ENTRIES.into(), count: None, hlc: None }
+    }
 
-const MAX_RECORD_BYTES: usize = 64 * 1024 * 1024;
+    fn bytes(&self) -> io::Result<Vec<u8>> {
+        serde_json::to_vec(self).map_err(io::Error::from)
+    }
+
+    /// What `record` says, if this release reads the entries behind it.
+    fn read(record: &[u8]) -> Option<Self> {
+        serde_json::from_slice::<Self>(record).ok().filter(|b| b.format == FORMAT && b.entries == ENTRIES)
+    }
+}
+
+/// A file of the KV that another release wrote, or none of a node's: not read, and left as it is.
+#[derive(Debug)]
+struct OfAnotherRelease {
+    path: PathBuf,
+    later: bool,
+}
+
+impl std::fmt::Display for OfAnotherRelease {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let whose = if self.later { "a later release" } else { "a release before 3.0, or it is no file of a node's KV" };
+        write!(
+            f,
+            "persistence: {} is of {whose}. This release does not read it, and nothing was changed. Start the node with an empty data directory, and it gets the KV from its peers; or \
+             go back to the release that wrote the file (docs/guide/deprecations.md §303)",
+            self.path.display()
+        )
+    }
+}
+
+impl std::error::Error for OfAnotherRelease {}
+
+/// Whether `e` says that a file is of another release. **Such a file is not unreadable state to be set aside**: it is whole, and it may be the only copy of
+/// what the fleet held, so no setting lets a node start over it.
+pub fn of_another_release(e: &io::Error) -> bool {
+    e.get_ref().is_some_and(|e| e.is::<OfAnotherRelease>())
+}
+
+/// Refuse `file`, read from `path`, where its beginning says that another release wrote it. One that is empty, or whose first write a crash left unfinished, or whose beginning
+/// was damaged, is this release's: a good frame stands in it, or a part of a first one.
+fn refuse_another_release(kind: Kind, path: &std::path::Path, file: &[u8]) -> io::Result<()> {
+    let refuse = |later| Err(io::Error::new(io::ErrorKind::Unsupported, OfAnotherRelease { path: path.to_path_buf(), later }));
+    if kind.begins(file) {
+        let mut first = None;
+        kind.records(file, |_, record| {
+            first = Some(record);
+            false
+        });
+        // A first record that says no form is no beginning of any release's: damage.
+        let says = |f: &[u8]| serde_json::from_slice::<serde_json::Value>(f).is_ok_and(|v| v.get("format").is_some());
+        return if first.is_some_and(|f| says(&f) && Beginning::read(&f).is_none()) { refuse(true) } else { Ok(()) };
+    }
+    let begun = kind.marker().starts_with(file) || file.iter().take(frames::SECTOR as usize).all(|b| *b == 0);
+    if begun || kind.stands_in(file) { Ok(()) } else { refuse(false) }
+}
+
+/// What a [`replay`] read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Replayed {
+    /// The highest HLC among the entries.
+    pub max_ts: u64,
+    /// A torn tail of the log, which the start's snapshot cuts.
+    pub torn: Option<TornTail>,
+}
+
+/// What a crash left unfinished at the end of the log: `bytes` from byte `at` on, behind `entries` good ones. `gone`: how many whole entries stand behind the
+/// unfinished write and go with it. None of them was synced, so none was acknowledged as on disk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TornTail {
+    pub at: u64,
+    pub bytes: u64,
+    pub entries: u64,
+    pub gone: u64,
+}
 
 // ── Channel messages ─────────────────────────────────────────────────────────
 
@@ -967,7 +1064,10 @@ impl WalHandle {
 // ── Startup replay ───────────────────────────────────────────────────────────
 
 /// Reads `snapshot.bin` and `wal.bin` from `dir`, calls `apply_fn` for each
-/// entry, and returns the highest HLC timestamp seen.
+/// entry, and returns the highest HLC timestamp seen and the torn tail of the log, if it has one.
+///
+/// **Neither is applied before both are known to be this release's** ([`of_another_release`]): a node never starts from the one beside a file of
+/// another release, and a fault in the one does not hide the other.
 ///
 /// `apply_fn` is responsible for `intern_key` (if configured) and
 /// `apply_and_notify` — keeping `persistence.rs` free of agent-layer imports.
@@ -984,130 +1084,130 @@ pub async fn replay<F>(
     dir: &std::path::Path,
     cipher: Cipher<'_>,
     mut apply_fn: F,
-) -> io::Result<u64>
+) -> io::Result<Replayed>
 where
     F: FnMut(SyncEntry),
 {
-    let mut max_ts: u64 = 0;
-    let snapshot_path = dir.join("snapshot.bin");
-    let wal_path      = dir.join("wal.bin");
+    let (snapshot_path, wal_path) = (dir.join("snapshot.bin"), dir.join("wal.bin"));
+    let mut files = [None, None];
+    for (file, (path, kind, stream)) in files.iter_mut().zip([(&snapshot_path, SNAPSHOT, SNAP_FILE), (&wal_path, LOG, WAL_FILE)]) {
+        if path.exists() {
+            let bytes = crate::sim_seam::fs_read(path, stream).await
+                .map_err(|e| io::Error::new(e.kind(), format!("persistence: failed to read {}: {e}", path.display())))?;
+            refuse_another_release(kind, path, &bytes)?;
+            *file = Some(bytes);
+        }
+    }
+    let [snapshot, wal] = files;
+    let mut read = Replayed::default();
 
     // 1. Snapshot ─────────────────────────────────────────────────────────────
-    // The watermark is decoded for format compatibility but deliberately unused
-    // (durability invariant 2, module doc).
-    let _snapshot_hlc = if snapshot_path.exists() {
-        match crate::sim_seam::fs_read(&snapshot_path, SNAP_FILE).await {
-            Ok(raw) => {
-                // Decrypt the snapshot blob if a cipher is configured; a decrypt
-                // failure is a corrupt snapshot: an `InvalidData` error, which refuses
-                // the start (or quarantines, under `on_unreadable = "quarantine"`).
-                let decrypted = match cipher {
-                    Some(c) => c.decrypt(&raw),
-                    None    => Some(raw.to_vec()),
-                };
-                // An unreadable snapshot is an **error**, never a skip (`persist.replay`, plan §8):
-                // skipping it started the node from the WAL alone and let the next snapshot
-                // overwrite state nobody had read. The caller decides (refuse, or quarantine).
-                let Some(bytes) = decrypted else {
-                    return Err(io::Error::new(io::ErrorKind::InvalidData, format!("persistence: {} does not decrypt with the configured cipher", snapshot_path.display())));
-                };
-                match codec::from_slice::<KvSnapshot>(&bytes) {
-                    Ok(snap) => {
-                        let hlc = snap.snapshot_hlc;
-                        for entry in snap.entries {
-                            if entry.timestamp > max_ts { max_ts = entry.timestamp; }
-                            apply_fn(entry);
-                        }
-                        hlc
-                    }
-                    Err(e) => {
-                        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("persistence: {} is corrupt: {e}", snapshot_path.display())));
-                    }
-                }
-            }
-            Err(e) => return Err(io::Error::new(e.kind(), format!("persistence: failed to read {}: {e}", snapshot_path.display()))),
-        }
-    } else {
-        0
-    };
+    // An unreadable snapshot is an **error**, never a skip (`persist.replay`, plan §8):
+    // skipping it started the node from the WAL alone and let the next snapshot
+    // overwrite state nobody had read. The caller decides (refuse, or quarantine).
+    // The log is read all the same, for a caller that goes on without the files: what it holds is good, and the error is returned at the end.
+    let mut damaged: Option<String> = None;
+    if let Some(bytes) = snapshot
+        && let Err(why) = decode_snapshot(&bytes, cipher, |entry| {
+            read.max_ts = read.max_ts.max(entry.timestamp);
+            apply_fn(entry);
+        })
+    {
+        damaged = Some(format!("persistence: {} is corrupt: {why}", snapshot_path.display()));
+    }
 
     // 2. WAL ──────────────────────────────────────────────────────────────────
     // Every record is replayed — `apply_fn` is LWW, so a record older than the
     // snapshot's entry for the same key loses on its own and a record for a key the
     // snapshot lacks (a delayed remote update with an old HLC, accepted after the
     // snapshot) is restored. The former `timestamp > snapshot_hlc` watermark dropped
-    // the latter (durability invariant 2, module doc). `snapshot_hlc` stays
-    // informational only.
-    if wal_path.exists() {
-        let bytes = crate::sim_seam::fs_read(&wal_path, WAL_FILE).await
-            .map_err(|e| io::Error::new(e.kind(), format!("persistence: failed to read {}: {e}", wal_path.display())))?;
+    // the latter (durability invariant 2, module doc).
+    if let Some(bytes) = wal {
+        let mut entries = 0;
         match decode_wal_records(&bytes, cipher, |entry| {
-            if entry.timestamp > max_ts { max_ts = entry.timestamp; }
+            entries += 1;
+            read.max_ts = read.max_ts.max(entry.timestamp);
             apply_fn(entry);
         }) {
             WalEnd::Clean => {}
             WalEnd::Torn { offset } => {
-                // A crash's signature: the records before it were applied; the writer appends after it.
-                warn!("persistence: wal.bin ends inside a record at byte {offset} (a torn tail from a crash); replayed what precedes it");
+                // A crash's signature: the records before it were applied; the start's snapshot cuts it.
+                let tail = TornTail { at: offset as u64, bytes: (bytes.len() - offset) as u64, entries, gone: LOG.good_behind(&bytes, offset) };
+                if damaged.is_some() {
+                    // Nothing is cut then: under `quarantine` the log is moved aside whole, and under `refuse` the node does not start.
+                    warn!(at = tail.at, bytes = tail.bytes, read = entries, "persistence: wal.bin ends in writes that a crash left unfinished (a torn tail), beside a snapshot that does not read");
+                } else { warn!(
+                    at = tail.at, bytes = tail.bytes, kept = entries, gone = tail.gone,
+                    "persistence: wal.bin ends in writes that a crash left unfinished (a torn tail). The entries before them are kept; the unfinished one and `gone` whole ones behind it are cut. If a \
+                     crash left this, none of them was on disk when it was answered; a disk that damaged the last writes later looks the same. The peers give back those they hold"
+                ); }
+                read.torn = Some(tail);
             }
             WalEnd::Corrupt { offset } => {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, format!(
-                    "persistence: {} holds a corrupt record at byte {offset} with data after it; the records before it were replayed, nothing after it can be trusted",
-                    wal_path.display())));
+                let log = format!(
+                    "persistence: {} holds a corrupt record at byte {offset}: it is not what was written, and not what a crash leaves, or it does not decrypt with the configured cipher; the {entries} records before it were replayed, nothing after it can be trusted",
+                    wal_path.display());
+                damaged = Some(damaged.map_or(log.clone(), |snapshot| format!("{snapshot}; and {log}")));
             }
         }
     }
 
-    Ok(max_ts)
+    damaged.map_or(Ok(read), |why| Err(io::Error::new(io::ErrorKind::InvalidData, why)))
 }
 
-/// Walks the length-prefixed records of a WAL image, decrypting when a cipher is
-/// configured, and hands each decoded [`SyncEntry`] to `f` in file order. Stops at
-/// the first zero/oversized length, truncated tail, decrypt failure or decode error
-/// (a corrupt tail — the same stop rule for replay and for the snapshot merge, so
-/// the two never disagree about what the WAL holds).
-fn decode_wal_records<F: FnMut(SyncEntry)>(bytes: &[u8], cipher: Cipher<'_>, mut f: F) -> WalEnd {
-    let mut pos = 0usize;
-    while pos + 4 <= bytes.len() {
-        let len = u32::from_le_bytes([
-            bytes[pos], bytes[pos+1], bytes[pos+2], bytes[pos+3],
-        ]) as usize;
-        let record_at = pos;
-        pos += 4;
-        // A zero or oversized length prefix: a crash can leave a half-written prefix (zeros from
-        // preallocation), so this is a torn tail when nothing but that prefix follows, and
-        // corruption when data does.
-        if len == 0 || len > MAX_RECORD_BYTES {
-            return if bytes.len() > pos && bytes[pos..].iter().any(|b| *b != 0) { WalEnd::Corrupt { offset: record_at } } else { WalEnd::Torn { offset: record_at } };
+/// Hand each entry of a snapshot's bytes to `f`, in order; `Err` says why it is not read to its end.
+fn decode_snapshot(bytes: &[u8], cipher: Cipher<'_>, mut f: impl FnMut(SyncEntry)) -> Result<(), String> {
+    let (mut count, mut read, mut decrypts) = (None, 0u64, true);
+    let end = SNAPSHOT.records(bytes, |at, record| {
+        if at == 0 {
+            count = Beginning::read(&record).and_then(|b| b.count);
+            return count.is_some();
         }
-        if pos + len > bytes.len() { return WalEnd::Torn { offset: record_at }; } // the file ends inside the record
-        let record_bytes = &bytes[pos..pos + len];
-        pos += len;
-        let decrypted = match cipher {
-            Some(c) => match c.decrypt(record_bytes) {
-                Some(b) => b,
-                None    => return WalEnd::Corrupt { offset: record_at },
-            },
-            None => record_bytes.to_vec(),
+        let record = match cipher {
+            Some(c) => c.decrypt(&record),
+            None => Some(record),
         };
-        match codec::from_slice::<SyncEntry>(&decrypted) {
-            Ok(entry) => f(entry),
-            Err(_)    => return WalEnd::Corrupt { offset: record_at }, // a whole record that does not decode
+        decrypts = record.is_some();
+        let Some(entries) = record.and_then(|r| codec::from_slice::<Vec<SyncEntry>>(&r).ok()) else { return false };
+        read += entries.len() as u64;
+        entries.into_iter().for_each(&mut f);
+        true
+    });
+    match end {
+        _ if bytes.is_empty() => Err("the file is empty".into()),
+        _ if !decrypts => Err("it does not decrypt with the configured cipher".into()),
+        frames::End::Torn(at) | frames::End::Damage(at) => Err(format!("what stands at byte {at} is not what was written, or does not decode")),
+        frames::End::Clean if count != Some(read) => Err(format!("it ends after {read} of {} entries", count.unwrap_or_default())),
+        frames::End::Clean => Ok(()),
+    }
+}
+
+/// Walks the frames of a WAL image, decrypting when a cipher is
+/// configured, and hands each decoded [`SyncEntry`] to `f` in file order. Stops at
+/// the first frame that is not good — the same stop rule for replay and for the snapshot merge, so
+/// the two never disagree about what the WAL holds.
+fn decode_wal_records<F: FnMut(SyncEntry)>(bytes: &[u8], cipher: Cipher<'_>, mut f: F) -> WalEnd {
+    let end = LOG.records(bytes, |at, record| {
+        if at == 0 {
+            return Beginning::read(&record).is_some();
         }
+        let record = match cipher {
+            Some(c) => c.decrypt(&record),
+            None => Some(record),
+        };
+        record.and_then(|r| codec::from_slice::<SyncEntry>(&r).ok()).map(&mut f).is_some()
+    });
+    match end {
+        frames::End::Clean => WalEnd::Clean,
+        frames::End::Torn(offset) => WalEnd::Torn { offset },
+        frames::End::Damage(offset) => WalEnd::Corrupt { offset },
     }
-    if pos < bytes.len() {
-        // 1–3 bytes of a length prefix: a crash inside the prefix itself. Torn, so the startup
-        // snapshot removes them; reporting `Clean` left them for the writer to append behind
-        // (realignment repairs R2).
-        return WalEnd::Torn { offset: pos };
-    }
-    WalEnd::Clean
 }
 
 /// Where a walk of the WAL stopped, and why — the difference between a crash and corruption
 /// (`persist.replay`, plan §8). A torn tail is a crash's normal signature: the file ends inside the
-/// last record, and everything before it is good. A corrupt record — one that is all there and does
-/// not decrypt or decode, or a bad length prefix with data after it — is not a crash, and nothing
+/// last record, or has a hole in what no sync had made durable, and everything before it is good. A corrupt record — one that is not what was written, or does
+/// not decrypt or decode — is not a crash, and nothing
 /// after it can be trusted or compacted over.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WalEnd {
@@ -1119,22 +1219,68 @@ pub enum WalEnd {
     Corrupt { offset: usize },
 }
 
+/// The file in a node's KV directory that says: what this node promised and accepted as a voter may be lost, so it votes no more under its name.
+/// It counts by being there, whatever it holds.
+pub const VOTES_WITHHELD: &str = "votes-withheld";
+
+/// Writes [`VOTES_WITHHELD`], with `why` for a person, and returns once it is on the disk. **Before** anything is moved aside: a crash in between must
+/// leave the mark, not the move. One that is there already stays as it is, and is synced.
+pub fn withhold_votes(dir: &std::path::Path, why: &str) -> io::Result<()> {
+    use std::io::Write;
+    let path = dir.join(VOTES_WITHHELD);
+    let mut file = crate::owner_only::open(std::fs::OpenOptions::new().create(true).append(true), &path)?;
+    if file.metadata()?.len() == 0 { writeln!(file, "{why}")?; }
+    file.sync_all()?;
+    sync_dir_blocking(dir, &mut |_| {})
+}
+
+/// Why this node votes no more, if [`VOTES_WITHHELD`] is in `dir`. An error is no answer: the caller must not take it for "it may vote".
+pub fn votes_withheld(dir: &std::path::Path) -> io::Result<Option<String>> {
+    match std::fs::read(dir.join(VOTES_WITHHELD)) {
+        Ok(why) => Ok(Some(String::from_utf8_lossy(&why).trim().to_string())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 /// Move `snapshot.bin` and `wal.bin` aside as `<name>.unreadable-N` (the first free `N`), never
-/// deleting either: the files stay for a human, and the node that chose `quarantine` starts empty.
-/// Returns the paths moved. Startup-only filesystem setup.
-pub fn quarantine_unreadable(dir: &std::path::Path) -> Vec<PathBuf> {
-    let mut moved = Vec::new();
+/// deleting either: the files stay for a human, and the node that chose `quarantine` starts from what was readable.
+/// Returns the paths moved, once the directory is synced. **An error says that a file is still in its place**: a node that started all the same would
+/// write its next snapshot over it. What was moved by then is put back, or a later start under `refuse` would go through without it and not say so; the
+/// error names what could not be. Startup-only filesystem setup.
+pub fn quarantine_unreadable(dir: &std::path::Path) -> io::Result<Vec<PathBuf>> {
+    let mut moved: Vec<PathBuf> = Vec::new();
+    move_aside(dir, &mut moved).map_err(|e| {
+        let left: Vec<String> = moved.iter().rev().filter_map(|aside| {
+            let name = aside.file_name()?.to_str()?.split(".unreadable-").next()?;
+            std::fs::rename(aside, dir.join(name)).err().map(|e| format!("{} could not be put back: {e}", aside.display()))
+        }).collect();
+        if left.is_empty() { e } else { io::Error::new(e.kind(), format!("{e}; {}", left.join("; "))) }
+    })?;
+    Ok(moved)
+}
+
+/// The files set aside that lie in `dir`, by name, for a warning to name. A directory that cannot be read names none.
+pub fn files_set_aside(dir: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir).into_iter().flatten().flatten()
+        .filter_map(|f| f.file_name().into_string().ok()).filter(|n| n.contains(".unreadable-")).collect();
+    names.sort();
+    names
+}
+
+/// The names a file set aside can have: `<name>.unreadable-1` to one below this.
+const ASIDE_MAX: u32 = 10_000;
+
+fn move_aside(dir: &std::path::Path, moved: &mut Vec<PathBuf>) -> io::Result<()> {
     for name in ["snapshot.bin", "wal.bin"] {
         let src = dir.join(name);
         if !src.exists() { continue; }
-        for n in 1u32..10_000 {
-            let dst = dir.join(format!("{name}.unreadable-{n}"));
-            if dst.exists() { continue; }
-            if std::fs::rename(&src, &dst).is_ok() { moved.push(dst); }
-            break;
-        }
+        let dst = (1..ASIDE_MAX).map(|n| dir.join(format!("{name}.unreadable-{n}"))).find(|dst| !dst.exists())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::AlreadyExists, format!("{} has no free name to move to", src.display())))?;
+        std::fs::rename(&src, &dst).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", src.display())))?;
+        moved.push(dst);
     }
-    moved
+    sync_dir_blocking(dir, &mut |_| {})
 }
 
 /// Exclusive ownership of a persistence file: an OS lock on `<file>.lock`, held for this value's
@@ -1535,11 +1681,24 @@ struct WriterState {
     last_snapshot_err: Option<String>,
     /// Consecutive repeats of `last_snapshot_err`.
     repeats: u64,
+    /// How much the log holds.
+    tail: Tail,
 }
+
+/// How long the log is, and how much of it stands behind the last sync: a frame says so of itself ([`frames::HEADER`]), and so a hole that a crash leaves among
+/// writes that were never synced is told from damage.
+#[derive(Clone, Copy, Debug, Default)]
+struct Tail {
+    len: u64,
+    unsynced: u32,
+}
+
+/// With this much written since the last sync, the log is synced before more is: a frame has 31 bits to say it.
+const UNSYNCED_AT_MOST: u32 = 1 << 30;
 
 impl WriterState {
     fn new(refusing_tx: tokio::sync::watch::Sender<Option<String>>) -> Self {
-        Self { poison: None, refusing_tx, refused: 0, last_snapshot_err: None, repeats: 0 }
+        Self { poison: None, refusing_tx, refused: 0, last_snapshot_err: None, repeats: 0, tail: Tail::default() }
     }
 
     /// Enter the poisoned state and publish it.
@@ -1645,6 +1804,8 @@ async fn wal_writer_task(
     };
     let mut wal_entry_count: usize = 0;
     let mut state = WriterState::new(refusing_tx);
+    // What it holds already was synced when it was opened.
+    state.tail.len = wal_file.metadata().await.map_or(0, |m| m.len());
 
     let interval = Duration::from_secs(snapshot_interval_secs);
     // Through the timer seam (item 6): the snapshot cadence is a recorded decision.
@@ -1746,6 +1907,7 @@ async fn wal_writer_task(
                         // repairing one, tried at once.
                         let result = snapshots.around(&dropped_appends, do_snapshot(&dir, &kv_state, &node_id, &hlc, default_ttl, &mut wal_file, cipher.as_ref())).await;
                         state.note_snapshot(&result);
+                        state.tail = after_snapshot(&wal_file, state.tail, &result).await;
                         wal_entry_count = 0;
                     }
                 }
@@ -1755,6 +1917,7 @@ async fn wal_writer_task(
                     Some(Boundary::TriggerSnapshot(ack)) => {
                         let result = snapshots.around(&dropped_appends, do_snapshot(&dir, &kv_state, &node_id, &hlc, default_ttl, &mut wal_file, cipher.as_ref())).await;
                         state.note_snapshot(&result);
+                        state.tail = after_snapshot(&wal_file, state.tail, &result).await;
                         wal_entry_count = 0;
                         let _ = ack.send(result);
                     }
@@ -1771,6 +1934,7 @@ async fn wal_writer_task(
                     Some(Boundary::Shutdown) => {
                         let result = snapshots.around(&dropped_appends, do_snapshot(&dir, &kv_state, &node_id, &hlc, default_ttl, &mut wal_file, cipher.as_ref())).await;
                         state.note_snapshot(&result);
+                        state.tail = after_snapshot(&wal_file, state.tail, &result).await;
                         break;
                     }
                 }
@@ -1786,9 +1950,18 @@ async fn wal_writer_task(
                 }
                 let result = snapshots.around(&dropped_appends, do_snapshot(&dir, &kv_state, &node_id, &hlc, default_ttl, &mut wal_file, cipher.as_ref())).await;
                 state.note_snapshot(&result);
+                state.tail = after_snapshot(&wal_file, state.tail, &result).await;
                 wal_entry_count = 0;
             }
         }
+    }
+}
+
+/// How much the log holds after a snapshot: nothing, or after one that failed what the file says, for it can have failed behind the cut.
+async fn after_snapshot(file: &tfs::File, before: Tail, result: &io::Result<()>) -> Tail {
+    match (result, file.metadata().await.map_or(before.len, |m| m.len())) {
+        (Ok(()), _) | (Err(_), 0) => Tail::default(),
+        (Err(_), len) => Tail { len, ..before },
     }
 }
 
@@ -1880,7 +2053,7 @@ async fn commit_batch(
         || members.iter().any(|m| m.force_sync)
         || (sync_mode == SyncMode::Flush && !members.is_empty());
     let written = members.len();
-    match write_batch(file, &members, sync, cipher, faults, syncs_run).await {
+    match write_batch(file, &mut state.tail, &members, sync, cipher, faults, syncs_run).await {
         Ok(()) => {
             #[cfg(feature = "metrics")]
             if written > 0 {
@@ -1922,6 +2095,7 @@ async fn commit_batch(
 /// they would have been written as one at a time: the on-disk format does not know about batches.
 async fn write_batch(
     file:    &mut tfs::File,
+    tail:    &mut Tail,
     members: &[Member],
     sync:    bool,
     cipher:  Cipher<'_>,
@@ -1931,12 +2105,15 @@ async fn write_batch(
     #[cfg(not(any(test, feature = "test-support")))]
     let _ = syncs_run;
     if let Some((first, rest)) = members.split_first() {
-        // A lone member's frame is written as it is, with no copy.
-        let mut buf = wal_frame(&first.entry, cipher)?;
+        if tail.unsynced >= UNSYNCED_AT_MOST {
+            crate::sim_seam::fs_sync_data(file, WAL_FILE).await?;
+            tail.unsynced = 0;
+        }
+        let mut buf = wal_frame(&first.entry, *tail, cipher)?;
         #[cfg(test)]
         let mut ends = vec![buf.len()];
         for m in rest {
-            buf.extend_from_slice(&wal_frame(&m.entry, cipher)?);
+            buf.extend_from_slice(&wal_frame(&m.entry, tail.with(buf.len()), cipher)?);
             #[cfg(test)]
             ends.push(buf.len());
         }
@@ -1952,6 +2129,7 @@ async fn write_batch(
             return Err(io::Error::other("injected write failure after a partial frame"));
         }
         crate::sim_seam::fs_write_all(file, WAL_FILE, &buf).await?;
+        *tail = tail.with(buf.len());
     }
     if sync {
         // The sync for appends and for a `Sync`, **through the seam** (`fs_sync_data`, stream
@@ -1974,6 +2152,7 @@ async fn write_batch(
             }
         }
         crate::sim_seam::fs_sync_data(file, WAL_FILE).await?;
+        tail.unsynced = 0;
     }
     #[cfg(not(test))]
     let _ = faults;
@@ -2010,7 +2189,7 @@ const WAL_DRAIN: &str = "wal/drain";
 /// batch is, and so how long a record queued behind a batch in progress waits for its own.
 const BATCH_MAX_RECORDS: usize = 4096;
 /// The byte bound on a batch, by size as `BATCH_MAX_RECORDS` is by count. It counts each record's key and value
-/// only — not the 4-byte length prefix, the codec's fields or a cipher's expansion — and **the record that reaches it
+/// only — not the frame's header, the codec's fields or a cipher's expansion — and **the record that reaches it
 /// is included**, so a batch holds under 4 MiB of keys and values plus one whole record. The first append of a batch
 /// is always taken, however large: a record over the cap is a batch of one.
 const BATCH_MAX_BYTES: usize = 4 * 1024 * 1024;
@@ -2025,9 +2204,22 @@ const WAL_TRUNCATE: &str = "wal.bin#truncate";
 const WAL_OWNERSHIP: &str = "wal.bin#ownership";
 
 
+/// Sync what a process left in the log that was killed before its sync, for what is written behind it says that it is synced. Whether there was anything.
+fn sync_what_is_there(file: &std::fs::File) -> io::Result<bool> {
+    let any = file.metadata()?.len() > 0;
+    if any {
+        file.sync_data()?;
+    }
+    Ok(any)
+}
+
 async fn open_wal(path: &std::path::Path) -> io::Result<tfs::File> {
     let path = path.to_path_buf();
-    let opened = tokio::task::spawn_blocking(move || crate::owner_only::open(std::fs::OpenOptions::new().create(true).append(true), &path));
+    let opened = tokio::task::spawn_blocking(move || {
+        let file = crate::owner_only::open(std::fs::OpenOptions::new().create(true).append(true), &path)?;
+        sync_what_is_there(&file)?;
+        Ok::<_, io::Error>(file)
+    });
     Ok(tfs::File::from_std(opened.await.map_err(io::Error::other)??))
 }
 
@@ -2041,7 +2233,8 @@ async fn wal_append(
     sync:   bool,
     cipher: Cipher<'_>,
 ) -> io::Result<()> {
-    let buf = wal_frame(entry, cipher)?;
+    let tail = Tail { len: file.metadata().await?.len(), unsynced: 0 };
+    let buf = wal_frame(entry, tail, cipher)?;
 
     // Routed through the replay seams (item 6 PR 3). The *order* of these two is the durability
     // property — a record is durable only once the sync returns — so both are kernel effects and a
@@ -2053,18 +2246,25 @@ async fn wal_append(
     Ok(())
 }
 
-/// One on-disk frame: `[u32 LE length][payload]`, the payload encrypted when a cipher is
-/// configured. The length prefix frames whatever lands on disk (ciphertext under a cipher).
-fn wal_frame(entry: &SyncEntry, cipher: Cipher<'_>) -> io::Result<BytesMut> {
+impl Tail {
+    /// With `more` bytes written behind it.
+    fn with(self, more: usize) -> Self {
+        let more = u32::try_from(more).unwrap_or(u32::MAX);
+        Self { len: self.len + u64::from(more), unsynced: self.unsynced.saturating_add(more) }
+    }
+}
+
+/// One entry's frame, to stand behind `tail`, the entry encrypted when a cipher is configured. In an empty log the file's [`Beginning`] stands before it, in the same
+/// write.
+fn wal_frame(entry: &SyncEntry, tail: Tail, cipher: Cipher<'_>) -> io::Result<Vec<u8>> {
+    let beginning = if tail.len == 0 { LOG.frame(&Beginning::of_log().bytes()?)? } else { Vec::new() };
     let mut payload: Vec<u8> = codec::to_vec(entry)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     if let Some(c) = cipher {
         payload = c.encrypt(&payload);
     }
-    let mut buf = BytesMut::with_capacity(payload.len() + 4);
-    buf.put_u32_le(payload.len() as u32);
-    buf.extend_from_slice(&payload);
-    Ok(buf)
+    let frame = LOG.frame_in_group(&payload, tail.with(beginning.len()).unsynced)?;
+    Ok(if beginning.is_empty() { frame } else { [beginning, frame].concat() })
 }
 
 // ── Snapshot ─────────────────────────────────────────────────────────────────
@@ -2092,7 +2292,7 @@ async fn fsync_dir(dir: &std::path::Path) -> io::Result<()> {
 
 /// `lww_wins` over two WAL/snapshot records — the store's exact conflict rule, so
 /// the snapshot merge and a later replay agree.
-fn sync_entry_wins(incoming: &SyncEntry, current: &SyncEntry) -> bool {
+pub fn sync_entry_wins(incoming: &SyncEntry, current: &SyncEntry) -> bool {
     let inc_val = if incoming.is_tombstone { None } else { Some(incoming.value.clone()) };
     let cur = StoreEntry {
         data:      if current.is_tombstone { None } else { Some(current.value.clone()) },
@@ -2198,6 +2398,7 @@ async fn do_snapshot(
     // replay diverged at `wall now_ms()` where the recording had the snapshot write, and the sweep
     // measured nothing (the adversarial review's follow-up on #584).
     crate::sim_seam::after_a_timeout().await;
+    if result.is_ok() { hlc.snapshot_done(); }
     let lower_upd = match &result {
         Ok(()) => crate::framing::make_gossip_update(
             node_id, default_ttl, opacity_key, bytes::Bytes::new(), true, hlc,
@@ -2210,6 +2411,27 @@ async fn do_snapshot(
     crate::ops::count_local_write(true);
 
     result
+}
+
+/// About how many bytes of entries stand in one frame of a snapshot.
+const SNAPSHOT_FRAME_BYTES: usize = 1024 * 1024;
+
+/// A snapshot as the file holds it: its [`Beginning`], and the entries in frames of about [`SNAPSHOT_FRAME_BYTES`].
+fn encode_snapshot(hlc: u64, entries: &[SyncEntry], cipher: Cipher<'_>) -> io::Result<Vec<u8>> {
+    let mut file = SNAPSHOT.frame(&Beginning { count: Some(entries.len() as u64), hlc: Some(hlc), ..Beginning::of_log() }.bytes()?)?;
+    let mut left = entries;
+    while !left.is_empty() {
+        let mut bytes = 0;
+        let fit = left.iter().take_while(|e| { let room = bytes < SNAPSHOT_FRAME_BYTES; bytes += batch_bytes(e); room }).count();
+        let (these, rest) = left.split_at(fit);
+        let plain = codec::to_vec(&these).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        file.extend(SNAPSHOT.frame(&match cipher {
+            Some(c) => c.encrypt(&plain),
+            None => plain,
+        })?);
+        left = rest;
+    }
+    Ok(file)
 }
 
 /// Steps 2–4 of [`do_snapshot`]: scan, merge the WAL tail, install the snapshot, truncate the WAL.
@@ -2270,7 +2492,10 @@ async fn snapshot_body(
     // `wal_merge_removed()` is the item 6 PR 4 witness and is `false` in every shipped build.
     if !wal_bytes.is_empty() && !wal_merge_removed() {
         let mut tail: AHashMap<Arc<str>, SyncEntry> = AHashMap::new();
+        // What the start dated again is in the store under its new stamp; the log still has it under the old one.
+        let old = hlc.dated_again_past();
         let end = decode_wal_records(&wal_bytes, cipher, |rec| {
+            if old.is_some_and(|ms| crate::hlc::beyond_drift_bound(rec.timestamp, ms)) { return; }
             match tail.get(&rec.key) {
                 Some(cur) if !sync_entry_wins(&rec, cur) => {}
                 _ => { tail.insert(Arc::clone(&rec.key), rec); }
@@ -2306,15 +2531,7 @@ async fn snapshot_body(
     // Sorting by key makes the file a function of the state it represents. Nothing reads a snapshot
     // positionally — replay folds it into the store under LWW — so this is free.
     entries.sort_unstable_by(|a, b| a.key.cmp(&b.key));
-    let snap = KvSnapshot { snapshot_hlc, entries };
-    let encoded = {
-        let buf = codec::to_vec(&snap)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        match cipher {
-            Some(c) => c.encrypt(&buf),
-            None    => buf,
-        }
-    };
+    let encoded = encode_snapshot(snapshot_hlc, &entries, cipher)?;
     // The snapshot install, as five ordered kernel effects (item 6 PR 3): write the temp file, sync
     // its bytes, rename it into place, sync the *directory* so the rename survives a power loss
     // (3b below), and only then truncate the WAL. The order is the whole property — v2.4.4 exists
@@ -2490,6 +2707,24 @@ mod persist_tests {
 #[cfg(test)]
 mod durability_tests {
     use super::*;
+
+    /// **A file that cannot be moved aside leaves the other in its place too**: else a start under `refuse` afterwards would go through without what was in the
+    /// one that was moved. The log here has no free name to move to.
+    #[test]
+    fn a_move_aside_that_fails_puts_the_first_file_back() {
+        let dir = std::env::temp_dir().join(format!("mycelium-move-back-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in ["snapshot.bin", "wal.bin"] { std::fs::write(dir.join(f), f).unwrap(); }
+        for n in 1..ASIDE_MAX { std::fs::write(dir.join(format!("wal.bin.unreadable-{n}")), b"").unwrap(); }
+        let e = quarantine_unreadable(&dir).expect_err("the log cannot be moved").to_string();
+        let there: Vec<_> = ["snapshot.bin", "wal.bin"].map(|f| std::fs::read(dir.join(f)).ok()).into();
+        let aside = dir.join("snapshot.bin.unreadable-1").exists();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(e.contains("wal.bin"), "{e}");
+        assert_eq!(there, [Some(b"snapshot.bin".to_vec()), Some(b"wal.bin".to_vec())], "LEFT: one file is aside and the other is not");
+        assert!(!aside);
+    }
     use crate::framing::{make_gossip_update, sync_entry_from, GossipUpdate};
     use crate::store::KvState;
     use bytes::Bytes;
@@ -3238,9 +3473,9 @@ mod durability_tests {
     }
 
     /// **A batch's bytes are the bytes its records would have been written as one at a time** — the
-    /// on-disk format is unchanged, so the golden fixtures and every reader need nothing new. Fifty
+    /// on-disk format does not know of batches, only of what was written since the last sync. Fifty
     /// records of different sizes, tombstones among them, are committed as one batch through the
-    /// writer, and the same records are written one by one with `wal_append`; the files are equal.
+    /// writer, and the same records are written one by one with the same two syncs; the files are equal.
     #[tokio::test]
     async fn a_batch_writes_the_same_bytes_as_its_records_written_one_by_one() {
         let (dir, _state, handle, faults) = faulted_writer("bytes-batched", SyncMode::Async);
@@ -3262,7 +3497,11 @@ mod durability_tests {
 
         let serial = unique_dir("bytes-serial");
         let mut file = open_wal(&serial.join("wal.bin")).await.unwrap();
-        for r in &records { wal_append(&mut file, r, false, None).await.unwrap(); }
+        let (mut tail, syncs) = (Tail::default(), SyncsRun::default());
+        for (i, r) in records.iter().enumerate() {
+            let one = Member { entry: r.clone(), ack: None, force_sync: false, _lead: None };
+            write_batch(&mut file, &mut tail, &[one], i == 0, None, &None, &syncs).await.unwrap();
+        }
         drop(file);
         assert_eq!(std::fs::read(dir.join("wal.bin")).unwrap(), std::fs::read(serial.join("wal.bin")).unwrap(),
             "a batch is the concatenation of its records' frames");
@@ -3649,19 +3888,20 @@ mod durability_tests {
         let mut file = open_wal(&dir.join("wal.bin")).await.unwrap();
         for i in 0..3u64 { wal_append(&mut file, &entry(&format!("t/{i}"), b"ok", 10 + i, false), true, None).await.unwrap(); }
         // torn tail: a plausible length, then only 3 bytes of payload
-        file.write_all(&[200u8, 0, 0, 0, 1, 2, 3]).await.unwrap();
+        file.write_all(&LOG.frame(&[1; 200]).unwrap()[..frames::HEADER + 3]).await.unwrap();
         file.sync_data().await.unwrap();
         let restored = replay_into_fresh_store(&dir).await;
         for i in 0..3 { assert_eq!(live_value(&restored, &format!("t/{i}")).as_deref(), Some(&b"ok"[..])); }
         assert_eq!(restored.store.pin().len(), 3, "the torn record must not produce an entry");
-        // absurd length prefix (> MAX_RECORD_BYTES) with data after it: since 2026-10-03 that is
+        // a header that says a length it has no sum for: that is
         // **corruption**, not a torn tail — the record before it is handed over, then an error naming
         // the byte (never a panic, never a silent stop a snapshot could compact over).
         let dir2 = unique_dir("absurd");
         let mut f2 = open_wal(&dir2.join("wal.bin")).await.unwrap();
         wal_append(&mut f2, &entry("a/0", b"ok", 1, false), true, None).await.unwrap();
-        f2.write_all(&u32::MAX.to_le_bytes()).await.unwrap();
-        f2.write_all(b"garbage").await.unwrap();
+        let mut absurd = LOG.frame(b"garbage").unwrap();
+        absurd[8..12].fill(0xff);
+        f2.write_all(&absurd).await.unwrap();
         f2.sync_data().await.unwrap();
         let mut seen = Vec::new();
         let r2 = replay(&dir2, None, |e| seen.push(e.key.to_string())).await;
@@ -3875,8 +4115,9 @@ mod durability_tests {
         let b = snapshot_bytes("canon-b", &["mid", "zeta", "alpha"]).await;
 
         let keys_of = |bytes: &[u8]| -> Vec<String> {
-            let snap: KvSnapshot = codec::from_slice(bytes).unwrap();
-            snap.entries.iter().map(|e| e.key.to_string()).collect()
+            let mut keys = Vec::new();
+            decode_snapshot(bytes, None, |e| keys.push(e.key.to_string())).unwrap();
+            keys
         };
         let ka = keys_of(&a);
         let kb = keys_of(&b);
@@ -4230,7 +4471,7 @@ mod durability_tests {
     #[tokio::test]
     async fn an_unreadable_snapshot_is_a_replay_error_not_a_skip() {
         let dir = unique_dir("corrupt-snapshot");
-        std::fs::write(dir.join("snapshot.bin"), b"this is not a snapshot").unwrap();
+        std::fs::write(dir.join("snapshot.bin"), &encode_snapshot(7, &[entry("k", b"v", 1, false)], None).unwrap()[..100]).unwrap();
         let r = replay(&dir, None, |_| {}).await;
         assert!(r.is_err(), "a corrupt snapshot must be an error: {r:?}");
         assert!(r.unwrap_err().to_string().contains("snapshot.bin"));
@@ -4251,8 +4492,7 @@ mod durability_tests {
         {
             use std::io::Write;
             let mut f = std::fs::OpenOptions::new().append(true).open(dir.join("wal.bin")).unwrap();
-            f.write_all(&8u32.to_le_bytes()).unwrap();
-            f.write_all(&[0xFF; 8]).unwrap(); // a full-length record that does not decode
+            f.write_all(&LOG.frame(&[0xFF; 8]).unwrap()).unwrap(); // a whole record that does not decode
         }
         {
             let mut file = open_wal(&dir.join("wal.bin")).await.unwrap();
@@ -4272,8 +4512,7 @@ mod durability_tests {
         {
             use std::io::Write;
             let mut f = std::fs::OpenOptions::new().append(true).open(torn.join("wal.bin")).unwrap();
-            f.write_all(&50u32.to_le_bytes()).unwrap();
-            f.write_all(&[1, 2, 3]).unwrap(); // the file ends inside the record
+            f.write_all(&LOG.frame(&[1; 50]).unwrap()[..frames::HEADER + 3]).unwrap(); // the file ends inside the record
         }
         let mut seen = Vec::new();
         let r = replay(&torn, None, |e| seen.push(e.key.to_string())).await;
@@ -4283,21 +4522,18 @@ mod durability_tests {
         std::fs::remove_dir_all(&torn).ok();
     }
 
-    /// A crash can land inside the 4-byte length prefix. Those 1–3 bytes are a torn tail, not a
+    /// A crash can land inside a frame's header. Those bytes are a torn tail, not a
     /// clean end: the walk used to loop `while pos + 4 <= len` and report `Clean` with bytes left
     /// over, so the startup snapshot saw nothing to repair and the writer appended behind them
     /// (realignment repairs R2; the review's F01).
     #[test]
-    fn a_partial_length_prefix_is_a_torn_tail_not_a_clean_end() {
-        let payload = codec::to_vec(&entry("k1", b"v1", 1, false)).unwrap();
-        let mut bytes = Vec::new();
-        bytes.extend_from_slice(&(payload.len() as u32).to_le_bytes());
-        bytes.extend_from_slice(&payload);
+    fn a_part_of_a_header_is_a_torn_tail_not_a_clean_end() {
+        let mut bytes = wal_frame(&entry("k1", b"v1", 1, false), Tail::default(), None).unwrap();
         let good_end = bytes.len();
-        bytes.extend_from_slice(&[7, 0]); // two bytes of a length prefix
+        bytes.extend_from_slice(&LOG.marker()[..2]); // two bytes of a header
         let mut seen = Vec::new();
         let end = decode_wal_records(&bytes, None, |e| seen.push(e.key.to_string()));
-        assert_eq!(end, WalEnd::Torn { offset: good_end }, "two stray bytes are a torn tail");
+        assert_eq!(end, WalEnd::Torn { offset: good_end }, "two bytes of a header are a torn tail");
         assert_eq!(seen, ["k1"], "the complete record before them is handed over");
         assert_eq!(decode_wal_records(&bytes[..good_end], None, |_| {}), WalEnd::Clean, "and without them the end is clean");
     }
@@ -4317,10 +4553,8 @@ mod durability_tests {
         {
             use std::io::Write;
             let mut f = std::fs::OpenOptions::new().append(true).open(dir.join("wal.bin")).unwrap();
-            f.write_all(&8u32.to_le_bytes()).unwrap();
-            f.write_all(&[0xFF; 8]).unwrap();
-            f.write_all(&8u32.to_le_bytes()).unwrap();
-            f.write_all(&[0xEE; 8]).unwrap(); // data after the corruption
+            f.write_all(&LOG.frame(&[0xFF; 8]).unwrap()).unwrap();
+            f.write_all(&LOG.frame(&[0xEE; 8]).unwrap()).unwrap(); // data after the corruption
         }
         let before = std::fs::metadata(dir.join("wal.bin")).unwrap().len();
         let mut scratch = open_wal(&dir.join("scratch.log")).await.unwrap();
@@ -4431,8 +4665,7 @@ mod durability_tests {
         // `snapshot_hlc`, accepted and WAL-appended after the snapshot, was dropped
         // by the `timestamp > snapshot_hlc` filter — even for a key the snapshot lacks.
         let dir = unique_dir("watermark");
-        let snapshot = KvSnapshot { snapshot_hlc: 100, entries: vec![] };
-        tfs::write(dir.join("snapshot.bin"), codec::to_vec(&snapshot).unwrap()).await.unwrap();
+        tfs::write(dir.join("snapshot.bin"), encode_snapshot(100, &[], None).unwrap()).await.unwrap();
         let mut file = open_wal(&dir.join("wal.bin")).await.unwrap();
         wal_append(&mut file, &entry("user/key", b"durable", 50, false), true, None).await.unwrap();
 
@@ -4467,14 +4700,14 @@ mod durability_tests {
         )
     }
 
-    /// Regenerate `tests/fixtures/persistence/fixint-v1` with the *current* writer. Run by hand
-    /// (`cargo test -p mycelium-core regenerate_golden_fixture_fixint_v1 -- --ignored`) only when
+    /// Regenerate `tests/fixtures/persistence/kv-frames-1` with the *current* writer. Run by hand
+    /// (`cargo test -p mycelium-core regenerate_golden_fixture_kv_frames_1 -- --ignored`) only when
     /// the format that directory names is the one this code writes; a format change adds a new
     /// directory instead. Never in CI.
     #[tokio::test]
     #[ignore]
-    async fn regenerate_golden_fixture_fixint_v1() {
-        let dir = golden_fixture_root().join("fixint-v1");
+    async fn regenerate_golden_fixture_kv_frames_1() {
+        let dir = golden_fixture_root().join("kv-frames-1");
         std::fs::create_dir_all(&dir).unwrap();
         for f in ["wal.bin", "snapshot.bin", "snapshot.tmp"] { let _ = std::fs::remove_file(dir.join(f)); }
         let node  = NodeId::new("127.0.0.1", 7).unwrap();
@@ -4509,7 +4742,7 @@ mod durability_tests {
         ] { wal_append(&mut file, &e, true, None).await.unwrap(); }
         drop(file);
         let (live, tombs) = golden_expected();
-        let mut json = String::from("{\n  \"format\": \"fixint-v1\",\n  \"since\": \"v1.0.0\",\n  \"live\": {\n");
+        let mut json = String::from("{\n  \"format\": \"kv-frames-1\",\n  \"since\": \"v3.0.0\",\n  \"live\": {\n");
         for (i, (k, v)) in live.iter().enumerate() {
             json.push_str(&format!("    \"{k}\": \"{}\"{}\n", std::str::from_utf8(v).unwrap(), if i + 1 < live.len() { "," } else { "" }));
         }
@@ -4519,11 +4752,14 @@ mod durability_tests {
         std::fs::write(dir.join("expected.json"), json).unwrap();
     }
 
-    /// V2 gate: every committed fixture directory replays through the production `replay` + LWW
+    /// The layouts of 2.x, which a 3.0 node refuses by name (deprecations §303). Their files stay, as what the refusal is shown on.
+    const REFUSED: [&str; 1] = ["fixint-v1"];
+
+    /// V2 gate: every committed fixture directory of this major replays through the production `replay` + LWW
     /// apply path and matches its `expected.json`. A format change that breaks an old file fails
     /// here; a new format adds a directory rather than editing one.
     #[tokio::test]
-    async fn golden_fixture_replays_every_released_on_disk_format() {
+    async fn golden_fixture_replays_every_on_disk_format_of_this_major() {
         let root = golden_fixture_root();
         let mut dirs: Vec<_> = std::fs::read_dir(&root)
             .unwrap_or_else(|e| panic!("fixture root {} missing: {e}", root.display()))
@@ -4531,7 +4767,7 @@ mod durability_tests {
             // PR 2a), excluded by name and pinned by their own tests in the root crate — so an unexpected directory, or a
             // KV format laid out differently, fails here rather than being skipped (#805's confirm round N4).
             .filter_map(|d| d.ok()).map(|d| d.path())
-            .filter(|p| p.is_dir() && !p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("identity-journal-")))
+            .filter(|p| p.is_dir() && !p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("identity-journal-") || REFUSED.contains(&n)))
             .collect();
         dirs.sort();
         assert!(!dirs.is_empty(), "no fixture directories under {}", root.display());
@@ -4550,13 +4786,194 @@ mod durability_tests {
         }
     }
 
+    fn copied(from: &std::path::Path, files: &[&str], to: &str) -> std::path::PathBuf {
+        let dir = unique_dir(to);
+        for f in files {
+            std::fs::copy(from.join(f), dir.join(f)).unwrap();
+        }
+        dir
+    }
+
+    /// **A file of another release is refused by name, and neither is read nor changed**: a 2.x log, a 2.x snapshot, either beside one of this
+    /// release, and one whose entries a later release laid out otherwise. Nothing of the other file is applied. A file of this release whose
+    /// beginning was damaged is no such file. Seen failing first: the 2.x files were read.
+    #[tokio::test]
+    async fn a_file_of_another_release_is_refused_and_left_as_it_is() {
+        let (old, new) = (golden_fixture_root().join("fixint-v1"), golden_fixture_root().join("kv-frames-1"));
+        let mixed = |of_new: &str, of_old: &str| {
+            let dir = copied(&new, &[of_new], "mixed");
+            std::fs::copy(old.join(of_old), dir.join(of_old)).unwrap();
+            dir
+        };
+        let later = copied(&new, &["snapshot.bin"], "later");
+        let signed = Beginning { entries: "signed-1".into(), ..Beginning::of_log() };
+        std::fs::write(later.join("wal.bin"), LOG.frame(&signed.bytes().unwrap()).unwrap()).unwrap();
+        let cases = [
+            ("before 3.0", "wal.bin", copied(&old, &["wal.bin"], "old-log")),
+            ("before 3.0", "snapshot.bin", copied(&old, &["snapshot.bin"], "old-snapshot")),
+            ("before 3.0", "wal.bin", mixed("snapshot.bin", "wal.bin")),
+            ("before 3.0", "snapshot.bin", mixed("wal.bin", "snapshot.bin")),
+            ("a later release", "wal.bin", later),
+        ];
+        for (whose, file, dir) in cases {
+            let held = |dir: &std::path::Path| {
+                let mut files: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().map(|e| (e.file_name(), std::fs::read(e.path()).unwrap())).collect();
+                files.sort();
+                files
+            };
+            let before = held(&dir);
+            let mut applied = 0;
+            let e = replay(&dir, None, |_| applied += 1).await.unwrap_err();
+            assert!(of_another_release(&e) && e.to_string().contains(whose) && e.to_string().contains(file), "{e}");
+            assert_eq!(applied, 0, "{file}: nothing is applied");
+            assert!(before == held(&dir), "{file}: nothing is changed");
+            std::fs::remove_dir_all(&dir).ok();
+        }
+        let damaged = copied(&new, &["wal.bin", "snapshot.bin"], "damaged-beginning");
+        for file in ["wal.bin", "snapshot.bin"] {
+            let mut bytes = std::fs::read(damaged.join(file)).unwrap();
+            bytes[3] ^= 1;
+            std::fs::write(damaged.join(file), &bytes).unwrap();
+            let e = replay(&damaged, None, |_| {}).await.unwrap_err();
+            assert!(!of_another_release(&e) && e.to_string().contains(file), "{e}");
+            bytes[3] ^= 1;
+            std::fs::write(damaged.join(file), &bytes).unwrap();
+        }
+        std::fs::remove_dir_all(&damaged).ok();
+    }
+
+    /// **Every byte of either file is checked**: changed, it is refused, and what precedes it is good; and a snapshot that lost its end is refused, for it was
+    /// renamed into place whole. Seen failing first: a changed value was read as it stood.
+    #[tokio::test]
+    async fn a_changed_byte_is_refused_wherever_it_stands() {
+        let new = golden_fixture_root().join("kv-frames-1");
+        for (file, kind) in [("wal.bin", LOG), ("snapshot.bin", SNAPSHOT)] {
+            let good = std::fs::read(new.join(file)).unwrap();
+            let read = |bytes: &[u8]| if kind == LOG { decode_wal_records(bytes, None, |_| {}) == WalEnd::Clean } else { decode_snapshot(bytes, None, |_| {}).is_ok() };
+            assert!(read(&good), "{file}");
+            for at in 0..good.len() {
+                let mut bytes = good.clone();
+                bytes[at] ^= 0x10;
+                if kind == LOG {
+                    assert!(matches!(decode_wal_records(&bytes, None, |_| {}), WalEnd::Corrupt { .. }), "{file}, byte {at}");
+                } else {
+                    assert!(!read(&bytes), "{file}, byte {at}");
+                }
+                assert!(kind == LOG || !read(&good[..at]), "{file}, cut at {at}");
+            }
+        }
+    }
+
+    /// **A hole among writes that no sync had made durable is a crash's, and is cut; one before a sync is damage.** Under `Async` many batches stand behind
+    /// the last sync, and a power loss can leave the second of them and not the first. Seen failing first, with each batch a group of its own: such a log refused the start.
+    #[tokio::test]
+    async fn a_hole_behind_the_last_sync_is_cut_and_one_before_it_is_damage() {
+        for synced_behind in [false, true] {
+            let dir = unique_dir("hole");
+            let mut file = open_wal(&dir.join("wal.bin")).await.unwrap();
+            let (mut tail, syncs) = (Tail::default(), SyncsRun::default());
+            let member = |k: &str| Member { entry: entry(k, &[7; 1_500], 1, false), ack: None, force_sync: false, _lead: None };
+            let mut starts = Vec::new();
+            for (k, sync) in [("synced", true), ("hole", false), ("behind", synced_behind), ("last", false)] {
+                starts.push(tail.len as usize);
+                write_batch(&mut file, &mut tail, &[member(k)], sync, None, &None, &syncs).await.unwrap();
+            }
+            drop(file);
+            let mut bytes = std::fs::read(dir.join("wal.bin")).unwrap();
+            let sector = frames::SECTOR as usize;
+            let hole = (starts[1] / sector + 1) * sector;
+            bytes[hole..hole + sector].fill(0);
+            let mut keys = Vec::new();
+            let end = decode_wal_records(&bytes, None, |e| keys.push(e.key.to_string()));
+            assert_eq!(keys, ["synced"], "synced behind the hole: {synced_behind}");
+            std::fs::write(dir.join("wal.bin"), &bytes).unwrap();
+            let replayed = replay(&dir, None, |_| {}).await;
+            if synced_behind {
+                replayed.unwrap_err();
+            } else {
+                let tail = TornTail { at: starts[1] as u64, bytes: (bytes.len() - starts[1]) as u64, entries: 1, gone: 2 };
+                assert_eq!(replayed.unwrap().torn, Some(tail), "what is kept, and what goes with the hole");
+            }
+            let expected = if synced_behind { WalEnd::Corrupt { offset: starts[1] } } else { WalEnd::Torn { offset: starts[1] } };
+            assert_eq!(end, expected, "synced behind the hole: {synced_behind}");
+            std::fs::remove_dir_all(&dir).ok();
+        }
+    }
+
+    /// **After a snapshot that failed, the log's length is what the file says**: failed behind the cut, the next write begins the file again with its first frame;
+    /// failed before it, the log goes on. And what a log holds when it is taken over is synced. Found by planted faults that no test caught.
+    #[tokio::test]
+    async fn the_log_goes_on_after_a_failed_snapshot_as_the_file_stands() {
+        let dir = unique_dir("after-failed-snapshot");
+        let path = dir.join("wal.bin");
+        let mut file = open_wal(&path).await.unwrap();
+        assert!(!sync_what_is_there(&std::fs::File::open(&path).unwrap()).unwrap(), "nothing is there");
+        wal_append(&mut file, &entry("k1", b"v", 1, false), false, None).await.unwrap();
+        file.flush().await.unwrap();
+        assert!(sync_what_is_there(&std::fs::File::open(&path).unwrap()).unwrap());
+        let held = Tail { len: file.metadata().await.unwrap().len(), unsynced: 7 };
+        let failed: io::Result<()> = Err(io::Error::other("the disk"));
+        let after = after_snapshot(&file, held, &failed).await;
+        assert_eq!((after.len, after.unsynced), (held.len, 7), "nothing was cut");
+        file.set_len(0).await.unwrap();
+        let mut tail = after_snapshot(&file, held, &failed).await;
+        let one = Member { entry: entry("k2", b"v", 2, false), ack: None, force_sync: false, _lead: None };
+        write_batch(&mut file, &mut tail, &[one], true, None, &None, &SyncsRun::default()).await.unwrap();
+        let mut keys = Vec::new();
+        assert_eq!(decode_wal_records(&std::fs::read(&path).unwrap(), None, |e| keys.push(e.key.to_string())), WalEnd::Clean);
+        assert_eq!(keys, ["k2"]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// **An empty or zero-filled log is a crash's**, before or after the first write's length reached the disk, and the node starts from the snapshot; an empty or zero-filled
+    /// snapshot is damage, for none is renamed into place so.
+    #[tokio::test]
+    async fn an_empty_or_zeroed_log_is_a_crash_and_such_a_snapshot_is_damage() {
+        let new = golden_fixture_root().join("kv-frames-1");
+        for zeros in [0usize, 7, 300, 5_000] {
+            let dir = copied(&new, &["snapshot.bin"], "zeros");
+            std::fs::write(dir.join("wal.bin"), vec![0; zeros]).unwrap();
+            let mut applied = 0;
+            let read = replay(&dir, None, |_| applied += 1).await.unwrap();
+            assert!(applied > 0, "the snapshot's entries");
+            assert_eq!(read.torn.map(|t| (t.at, t.bytes, t.gone)), (zeros > 0).then_some((0, zeros as u64, 0)), "{zeros}");
+            std::fs::write(dir.join("snapshot.bin"), vec![0; zeros]).unwrap();
+            let e = replay(&dir, None, |_| {}).await.unwrap_err();
+            assert!(!of_another_release(&e) && e.to_string().contains("snapshot.bin is corrupt"), "{e}");
+            std::fs::remove_dir_all(&dir).ok();
+        }
+    }
+
+    /// A snapshot of more than one frame is read whole, with a cipher and without; a frame missing from its middle shows by the count.
+    #[test]
+    fn a_large_snapshot_is_read_whole_and_a_missing_part_shows() {
+        assert_eq!(decode_snapshot(&[], None, |_| {}).unwrap_err(), "the file is empty");
+        struct Flip;
+        impl DataAtRestCipher for Flip {
+            fn encrypt(&self, p: &[u8]) -> Vec<u8> { p.iter().map(|b| b ^ 0x5a).collect() }
+            fn decrypt(&self, c: &[u8]) -> Option<Vec<u8>> { Some(self.encrypt(c)) }
+        }
+        let flip: Arc<dyn DataAtRestCipher> = Arc::new(Flip);
+        let entries: Vec<SyncEntry> = (0..50).map(|i| entry(&format!("k{i:02}"), &[1; 100_000], i, i % 7 == 0)).collect();
+        for cipher in [None, Some(&flip)] {
+            let file = encode_snapshot(9, &entries, cipher).unwrap();
+            let mut read = Vec::new();
+            decode_snapshot(&file, cipher, |e| read.push((e.key, e.timestamp, e.is_tombstone))).unwrap();
+            assert_eq!(read, entries.iter().map(|e| (Arc::clone(&e.key), e.timestamp, e.is_tombstone)).collect::<Vec<_>>());
+            let mut places = Vec::new();
+            SNAPSHOT.records(&file, |at, _| { places.push(at); true });
+            assert!(places.len() > 3, "{places:?}");
+            let without = [&file[..places[2]], &file[places[3]..]].concat();
+            assert!(decode_snapshot(&without, cipher, |_| {}).unwrap_err().contains("of 50 entries"));
+        }
+    }
+
     #[tokio::test]
     async fn replay_without_watermark_still_lets_snapshot_win_same_key() {
         // Dropping the filter must not let an older WAL record clobber the snapshot's
         // newer value for the same key — LWW in `apply_fn` decides.
         let dir = unique_dir("lww-replay");
-        let snapshot = KvSnapshot { snapshot_hlc: 100, entries: vec![entry("k", b"newer", 90, false)] };
-        tfs::write(dir.join("snapshot.bin"), codec::to_vec(&snapshot).unwrap()).await.unwrap();
+        tfs::write(dir.join("snapshot.bin"), encode_snapshot(100, &[entry("k", b"newer", 90, false)], None).unwrap()).await.unwrap();
         let mut file = open_wal(&dir.join("wal.bin")).await.unwrap();
         wal_append(&mut file, &entry("k", b"older", 40, false), true, None).await.unwrap();
         let restored = replay_into_fresh_store(&dir).await;

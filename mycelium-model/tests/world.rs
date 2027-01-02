@@ -86,28 +86,27 @@ fn three_nodes() {
 /// others: here a machine that takes "it has taken in all" for "it has given all" opens beside one that holds more.
 #[test]
 fn seeds_that_found_something() {
-    let one = |name: &str, setup: Setup, seed: u64| one(name, Setup { stops: false, ..setup }, seed);
     for seed in [9_003_470, 20_011_025, 30_025_289, 40_006_290, 61_039_514, 83_006_038] {
-        one("three", three(seed), seed);
+        one("three", Setup { stops: false, ..three(seed) }, seed);
     }
     // One more draw of the dice, in the world or in a machine, and a seed is another run. So each says that it still gets there.
     let gets_there = |name: &str, setup: Setup, seed: u64| {
         let seen = one(name, setup, seed).seen;
         assert!(seen.contains_key("a mirror took all and holds more"), "{name}, seed {seed}: it shows nothing any more; find another");
     };
-    for seed in [44_424, 200_065_602] {
-        gets_there("three", three(seed), seed);
-    }
-    for seed in [94_484, 200_065_548] {
-        gets_there("configured", random(&[Primary, Mirror], seed), seed);
-    }
-    gets_there("two configured", random(&[Primary, Primary], 69_708), 69_708);
+    gets_there("three", three(1_073_643), 1_073_643);
+    gets_there("configured", random(&[Primary, Mirror], 94_484), 94_484);
+    gets_there("two configured", random(&[Primary, Primary], 1_033_488), 1_033_488);
 }
 
-/// The same, with stores that are stopped: a node was told to stop while it filled, and opened when the last answer came.
+/// The same, with stores that may be stopped. The first three: a node was told to stop while it filled, and opened when the last answer came.
 #[test]
 fn seeds_that_found_something_about_a_stop() {
     one("two configured", random(&[Primary, Primary], 700_019_084), 700_019_084);
     one("configured", random(&[Primary, Mirror], 700_039_857), 700_039_857);
     one("three", three(700_033_500), 700_033_500);
+    // one that filled heard that another serves, and then the last answer that it had waited for
+    one("three", three(5_313_457_493_709_135), 5_313_457_493_709_135);
+    // one that filled had two questions under way: the yes came first, and then that the pass was not over any more
+    one("configured", random(&[Primary, Mirror], 1_028_605), 1_028_605);
 }

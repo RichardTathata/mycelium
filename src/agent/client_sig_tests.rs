@@ -349,6 +349,28 @@ async fn the_instance_cap_is_answered_and_the_eviction_floor_refuses_at_or_below
     assert_eq!(refused, 1);
 }
 
+/// **A key's instances make room as their calls grow old, also while a leap of the clock is not believed**, and one from before the leap is still known.
+/// Seen failing with them pruned by the time that is believed alone: `client_instances_exhausted` for the rest of two hours.
+#[test]
+fn a_keys_instances_make_room_while_a_leap_is_not_believed() {
+    use super::client_sig::{ClientReplay, ClientReplayWindows, ClientSigned, CLIENT_INSTANCES_PER_KEY};
+    const MIN: u64 = 60_000;
+    for (clock, from) in mycelium_core::decision_clock::after_a_silent_day_and_after_a_leap() {
+        let (w, key) = (ClientReplayWindows::default(), [9u8; 32]);
+        let day_before = from - 24 * 60 * MIN;
+        let old = ClientSigned { key, issued_at_ms: day_before, instance: 1, counter: 0 };
+        assert_eq!(w.admit("p", &old, Some(key), day_before - 10 * MIN), Ok(()));
+        for step in 0..11u64 {
+            let now = clock.at(from + step * 11 * MIN);
+            for i in 0..CLIENT_INSTANCES_PER_KEY as u64 / 2 {
+                let signed = ClientSigned { key, issued_at_ms: now.wall_ms, instance: 2 + step * 10_000 + i, counter: 0 };
+                assert_eq!(w.admit("p", &signed, Some(key), now.back(10 * MIN)), Ok(()), "{step}-{i}");
+            }
+            assert_eq!(w.admit("p", &old, Some(key), now.back(10 * MIN)), Err(ClientReplay::Replayed));
+        }
+    }
+}
+
 /// **A superseded key's windows go when its successor signs** (#742's review, item 7): a principal holds only its
 /// current key's windows (and a racing predecessor's), so `by_principal` is bounded by the principals, not by every key
 /// they ever held. Seen failing first: both keys' windows stayed.

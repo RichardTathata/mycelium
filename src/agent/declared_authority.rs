@@ -142,7 +142,7 @@ fn check_writable(what: &str, path: &std::path::Path) -> Result<(), GossipError>
 
 /// The policy revision: the unit's principal and its rules as parsed, hashed — a changed rule is a new revision, so a
 /// grant bound to the old one is not admitted under the new rules; a comment or a reordered key in the file is not.
-fn revision(bytes: &[u8]) -> String {
+pub(super) fn revision(bytes: &[u8]) -> String {
     use sha2::Digest;
     let d = sha2::Sha256::digest(bytes);
     let hex: String = d.iter().take(8).map(|b| format!("{b:02x}")).collect();

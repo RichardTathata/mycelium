@@ -19,7 +19,7 @@ pub fn view_counts_ms(look_ms: u64) -> u64 {
 #[derive(Clone, Debug)]
 pub struct Advert {
     pub node: NodeId,
-    /// The entry's timestamp. Only whether it changed is asked, never what time it says.
+    /// The entry's timestamp. Whether it changed says that its node lives; the time it says, only which of two nodes is ahead.
     pub stamp: u64,
     pub claim: Claim,
 }
@@ -54,11 +54,41 @@ pub struct Sight {
     writes: HashMap<NodeId, u64>,
     looked: bool,
     heard: bool,
+    /// `max_clock_drift_ms`; 0: no node refuses a stamp.
+    drift_ms: u64,
+    /// It was ahead at the last look.
+    ahead: bool,
 }
 
 impl Sight {
     pub fn new(node: NodeId, look_ms: u64) -> Sight {
-        Sight { node, look_ms, seen: Vec::new(), writes: HashMap::new(), looked: false, heard: false }
+        Sight { node, look_ms, seen: Vec::new(), writes: HashMap::new(), looked: false, heard: false, drift_ms: 0, ahead: false }
+    }
+
+    /// Its node's `max_clock_drift_ms`.
+    pub fn drift(self, drift_ms: u64) -> Sight {
+        Sight { drift_ms, ..self }
+    }
+
+    /// The store that this one is ahead of, the furthest, and by how much: what this node writes may be refused there as stamped too far ahead
+    /// ([`Hlc::admit`](mycelium_core::hlc::Hlc::admit)), and then that store cannot know of this one, while this one sees it. Only a store that could
+    /// serve counts, and only one that was seen to write again.
+    ///
+    /// By the stamps of both, since those are what is refused; they stay ahead when a clock is set right. A stamp is refused from twice
+    /// the drift bound on, and the other's may itself be one bound ahead of its clock, drawn along. So it begins below one bound; and ends well
+    /// below that, so that it does not come and go.
+    fn ahead_of(&mut self, adverts: &[Advert], term: Option<Term>, others: &[(NodeId, Claim, u64)]) -> Option<(NodeId, u64)> {
+        let wall = |stamp: u64| mycelium_core::hlc::physical_ms(stamp);
+        let mine = adverts.iter().find(|a| a.node == self.node && a.claim.term == term).map(|a| wall(a.stamp));
+        let from = self.drift_ms / 4 * if self.ahead { 2 } else { 3 };
+        let could = others.iter().filter(|(_, c, writes)| *writes > 1 && c.accepts && c.whole);
+        let by = could.filter_map(|(n, c, _)| {
+            let theirs = adverts.iter().find(|a| a.node == *n && a.claim.term == c.term)?;
+            Some((n.clone(), mine?.saturating_sub(wall(theirs.stamp))))
+        });
+        let furthest = by.max_by_key(|b| b.1).filter(|b| from > 0 && b.1 > from);
+        self.ahead = furthest.is_some();
+        furthest
     }
 
     /// One look. `term`: this node's present life, `None` while it reads its log. `alone`: there is nobody to hear.
@@ -93,6 +123,7 @@ impl Sight {
             others.push((node.clone(), of_last.map_or(claim, |a| &a.claim).clone(), writes));
         }
         self.looked = true;
-        Look { others, heard: self.heard || alone, alone, settle_ms, sees_itself }
+        let ahead_of = self.ahead_of(&adverts, term, &others);
+        Look { others, heard: self.heard || alone, alone, settle_ms, sees_itself, ahead_of }
     }
 }

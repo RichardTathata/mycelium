@@ -19,6 +19,9 @@ documentation, `mycelium-model/src/lib.rs` — this page does not repeat those t
 | The lease's wall-clock end under a skew bound δ | no holder granted while another is inside its own deadline less δ (`slot::GRANT_OUTSIDE_SKEW`, `slot::ONE_HOLDER`) | `SlotModel::{lease, lease_edge}` | a ballot is one step; each clock, each record learned and each release its own |
 | The electorate migration | the two groups decide one value (`migration::ONE_VALUE_ACROSS`); a visible completion proves the retirement decided and the carry done (`COMPLETION_PROVES`); and the row's sentence, nothing decided by a successor before the predecessor's retirement is visible, as guard assertions (`RETIREMENT_FIRST`, `COMPLETION_FIRST` — see below) | `mycelium-model/src/migration.rs`, `MigrationModel::{rolling, stalled_carry, contended, overlap, overlap_shared_carrier}`, each with a `Recording` (who records where an acceptance was made) | the predecessor's ballots message by message; the successor's one step each; genesis, retirement and completion each a certificate of votes |
 
+**When phase 1 stops** is not in the shared functions. The engine may hear more than the first quorum, until a quorum's clocks agree with the proposer's. `SlotModel::with_hearing_more` lets
+it stop at any point from the first quorum on, which holds for every rule of stopping.
+
 The bound of each configuration is its constructor; the number of states it explores is pinned in
 `mycelium-model/tests/model.rs`, beside the reachability properties the run must carry; both are restated in
 the ledger row.

@@ -61,22 +61,35 @@ async fn a_clients_call_behind_the_gateways_full_writer_waits_for_room_and_runs_
     let (g, p, cert_dir) = pair(Opts { mint: true, ..Opts::default() }).await;
     let g = Arc::new(g);
     let provider = p.a.node_id().clone();
+    // The call lies behind a thousand records, which a loaded machine needs more than twenty seconds to read.
+    let me = g.a.node_id().to_string();
+    super::http::TEST_DISPATCH_TIMEOUT_MS.pin().insert(me.clone(), 180_000);
     let held = hold_and_fill(&g, &provider).await;
     let g2 = Arc::clone(&g);
     let answered = tokio::spawn(async move { g2.client_call("slow").await });
     let waited = until(|| waiting_toward(&provider) == 1, Duration::from_secs(10)).await;
     held.1.release();
-    let registered = until(|| p.authority.running_count() == 1 && p.started.load(Ordering::SeqCst) == 1, Duration::from_secs(20)).await;
+    let runs = || p.authority.running_count() == 1 && p.started.load(Ordering::SeqCst) == 1;
+    let registered = until(|| runs() || answered.is_finished(), Duration::from_secs(150)).await && runs();
+    // On a miss, say why: the client's answer, if it has one, what the gateway still has to write or lost, and how much of its gossip, which the
+    // call waits behind, the provider has read.
+    let answer = if !registered && answered.is_finished() { Some(answered.await) } else { answered.abort(); None };
+    let held_of = |n: &super::call_mint_tests::N| n.a.kv().scan_prefix("flood/").len();
+    let behind = format!(
+        "{} of {} gossip records at the provider; the gateway's frames: {} unsent, {} dropped, {} of unknown fate",
+        held_of(&p), held_of(&g), g.ctx().gossip_txs.unsent().get(), g.ctx().kv_state.dropped_frames.load(Ordering::Relaxed),
+        g.ctx().transport_bounds.frames_fate_unknown.load(Ordering::Relaxed),
+    );
     let s = &g.ctx().request_sends;
     let (room_waits, not_sent) = (s.room_waits.load(Ordering::Relaxed), s.not_sent.load(Ordering::Relaxed));
     let started = p.started.load(Ordering::SeqCst);
     drop(held);
-    answered.abort();
+    super::http::TEST_DISPATCH_TIMEOUT_MS.pin().remove(&me);
     g.a.shutdown().await;
     p.a.shutdown().await;
     let _ = std::fs::remove_dir_all(&cert_dir);
     assert!(waited, "DROPPED: the client's request never waited for room behind the gateway's full writer");
-    assert!(registered, "the provider never registered the call (running {}, started {started})", p.authority.running_count());
+    assert!(registered, "the provider never registered the call (running {}, started {started}); the client was answered {answer:?}; {behind}", p.authority.running_count());
     assert_eq!(started, 1, "run exactly once");
     assert_eq!((room_waits, not_sent), (1, 0));
 }

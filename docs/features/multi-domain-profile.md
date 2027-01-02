@@ -65,7 +65,7 @@ rendering of the family is `doctor_prints_the_federation_family_under_the_multi_
 
 - **Required, on this node:** [`fed.domain_enforced`](../reference/guarantee-catalogue.md#fed.domain_enforced), [`fed.pinned`](../reference/guarantee-catalogue.md#fed.pinned), [`fed.body_bound`](../reference/guarantee-catalogue.md#fed.body_bound), [`fed.partner_slots`](../reference/guarantee-catalogue.md#fed.partner_slots),
   [`fed.caller_named`](../reference/guarantee-catalogue.md#fed.caller_named), [`fed.catalogue_signed`](../reference/guarantee-catalogue.md#fed.catalogue_signed) and [`fed.partner_egress`](../reference/guarantee-catalogue.md#fed.partner_egress),
-  with the twenty-seven of `secure-single-domain` rev 8 — among them the five SR3 added and `host.install_namespaced`
+  with the twenty-eight of `secure-single-domain` rev 9 — among them the five SR3 added and `host.install_namespaced`
   (#1076), which a node that hosts no component and runs no activation reads `not_applicable`.
 - **Listed, never counted:** [`fed.partner_posture`](../reference/guarantee-catalogue.md#fed.partner_posture), [`fed.non_merger`](../reference/guarantee-catalogue.md#fed.non_merger) and [`fed.clock_agreement`](../reference/guarantee-catalogue.md#fed.clock_agreement).
   Nothing this node checks makes the partner honest.

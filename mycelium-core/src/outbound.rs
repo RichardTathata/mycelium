@@ -162,6 +162,11 @@ impl Held {
     pub fn release(&mut self) {
         self.unsent.sub(std::mem::take(&mut self.n));
     }
+
+    /// Release one frame, handed on.
+    pub(crate) fn release_one(&mut self) {
+        if self.n > 0 { self.n -= 1; self.unsent.sub(1); }
+    }
 }
 
 impl Drop for Held {
@@ -229,6 +234,156 @@ impl<T> Drop for CountedRx<T> {
         }
         self.unsent.sub(left);
     }
+}
+
+/// The links a node opens to call peers outside its forwarding set: to whom, and how many.
+#[derive(Clone, Debug)]
+pub struct Calls {
+    known: Known,
+    /// Who has called this node from the address it names, and when: a node that has just joined can call before its membership
+    /// is known here.
+    callers: Arc<papaya::HashMap<crate::node_id::NodeId, u64>>,
+    /// The peers outside the forwarding set this node has opened a link to, to call them, and when it last did.
+    pub(crate) links: Arc<papaya::HashMap<crate::node_id::NodeId, u64>>,
+    /// The peers this process has had a connection to ([`first_contact`](Self::first_contact)). At most [`MET_MAX`].
+    met: Arc<papaya::HashMap<crate::node_id::NodeId, ()>>,
+    /// The shards that take what a writer gives up, and this node.
+    shards: GossipTxs,
+    me: crate::node_id::NodeId,
+}
+
+/// How many peers a node remembers having connected to. Past it every peer counts as one it has.
+const MET_MAX: usize = 4096;
+
+/// How many links a node keeps to peers outside its forwarding set (a few more for an instant, when several shards open one).
+pub const CALLED_LINKS: usize = 64;
+/// How long a caller that is no member counts as known, for the reply to it; and how many are kept.
+const CALLER_FOR: std::time::Duration = std::time::Duration::from_secs(10);
+const CALLERS_MAX: usize = 1024;
+/// A link used within this time is in use, and not closed to make room for another.
+const IN_USE: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The addresses a call may open a link to: those of nodes this one has reason to know.
+///
+/// **Not every target a call names.** A client of the gateway names the target of its call, and a request's `sender` is what its
+/// sender wrote. A link to any address would let a client learn, by the time an answer takes, what listens where this node can
+/// reach. So: a member now; one that was a member in this process, since a node that was away is declared dead and is none for a
+/// moment when it is back; and what the configuration or the application pinned (`bootstrap_peers`, `connect_peer`). Never a
+/// removed member. A call for any other goes by relay.
+#[derive(Clone, Debug, Default)]
+pub struct Known {
+    pub members:   Arc<papaya::HashMap<crate::node_id::NodeId, std::time::Instant>>,
+    pub removed:   Arc<crate::removal::RemovedSet>,
+    /// Holds the former members ([`SwimHealth::was_member`](crate::swim_health::SwimHealth::was_member)).
+    pub life:      Arc<crate::swim_health::SwimHealth>,
+    pub bootstrap: Arc<[crate::node_id::NodeId]>,
+    pub pinned:    Arc<papaya::HashMap<crate::node_id::NodeId, ()>>,
+}
+
+impl Known {
+    /// Whether `peer` is one of them, removed or not.
+    fn contains(&self, peer: &crate::node_id::NodeId) -> bool {
+        self.members.pin().contains_key(peer) || self.pinned.pin().contains_key(peer) || self.bootstrap.contains(peer) || self.life.was_member(peer)
+    }
+}
+
+impl Calls {
+    /// For the node `me`, whose shards are `shards`, which has reason to know `known`.
+    pub fn new(me: crate::node_id::NodeId, shards: GossipTxs, known: Known) -> Self {
+        Self { known, callers: Arc::default(), links: Arc::default(), met: Arc::default(), shards, me }
+    }
+
+    /// Whether `peer` is a member that is called from outside the forwarding set, and another member may reach it. **What this node
+    /// cannot send it goes by relay, always**: a call to such a peer that finds no link floods, so relays are as good a road as
+    /// this node's own, and nothing about the peer is concluded from a dial that fails. A peer that no member has told of may
+    /// not have started yet; its calls wait for the next dial.
+    pub fn is_outside(&self, peer: &crate::node_id::NodeId) -> bool {
+        let members = self.known.members.pin();
+        self.links.pin().contains_key(peer) && members.contains_key(peer) && members.keys().any(|m| m != peer)
+    }
+
+    /// Whether relays may be the only road to `peer`, whose host answers no dial at all, so that its calls go to them: this process
+    /// has never had a connection to it, and another member may reach it. For a peer in the set, too; one that refuses may only
+    /// not have started yet, as every node of a small fleet at its start.
+    pub fn is_silent_stranger(&self, peer: &crate::node_id::NodeId) -> bool {
+        let met = self.met.pin();
+        met.len() < MET_MAX && !met.contains_key(peer) && self.known.members.pin().keys().any(|m| m != peer)
+    }
+
+    /// A connection to `peer` was made.
+    pub(crate) fn met(&self, peer: &crate::node_id::NodeId) {
+        let met = self.met.pin();
+        if met.len() < MET_MAX && !met.contains_key(peer) { met.insert(peer.clone(), ()); }
+    }
+
+    /// Whether an encoded frame is this node's own signal to one node **and names its process**: only such a one may be given to relays
+    /// ([`process`](crate::process)).
+    pub(crate) fn may_be_relayed(&self, frame: &[u8]) -> bool {
+        crate::framing::individual_frame(frame) && crate::framing::signal_is_for(frame) != 0 && crate::framing::sent_by(frame) == Some(self.me.as_str().as_bytes())
+    }
+
+    /// Whether what this node sends `peer` next may have to go to relays from its writer's queue, so that it must name its process there: no
+    /// connection stands, and the peer is [outside](Self::is_outside) the set or [was never met](Self::is_silent_stranger).
+    pub fn may_need_relays(&self, peer: &crate::node_id::NodeId, connected: bool) -> bool {
+        !connected && (self.is_outside(peer) || self.is_silent_stranger(peer))
+    }
+
+    /// Gives `frame`, for `peer`, to the relays. The writer has taken it from its queue and never written it, so there is one
+    /// copy. `false`: the shard had no room, and it is lost.
+    pub(crate) fn give_to_relays(&self, frame: Bytes, peer: &crate::node_id::NodeId) -> bool {
+        let shard = peer.id_hash() as usize % self.shards.len().max(1);
+        matches!(self.shards.try_send_counted(shard, "writer/first-contact", (frame, self.me.id_hash(), ForwardHint::Relays(peer.clone()))), ChanVerdict::Sent)
+    }
+
+    /// Whether a call may open a link to `peer`, which is outside the forwarding set and has no writer. It is one this
+    /// node [knows](Known), or, for a **reply**, one that has just called from there ([`called_by`](Self::called_by)). And there is room, if need be in the place of the link idle longest. `false`: the call goes by relay.
+    pub fn may_open(&self, peer: &crate::node_id::NodeId, reply: bool, writers: &papaya::HashMap<crate::node_id::NodeId, crate::writer::WriterEntry>) -> bool {
+        let called = |p| self.callers.pin().get(p).is_some_and(|at| crate::sim_seam::mono_since(*at) < CALLER_FOR);
+        if self.known.removed.is_node_removed(peer) || !self.known.contains(peer) && !(reply && called(peer)) { return false; }
+        let links = self.links.pin();
+        if links.len() >= CALLED_LINKS {
+            let w = writers.pin();
+            let ended: Vec<_> = links.iter().filter(|(p, _)| !w.get(*p).is_some_and(|e| e.is_live() && e.link.is_called())).map(|(p, _)| p.clone()).collect();
+            for p in ended { links.remove(&p); }
+        }
+        if links.len() < CALLED_LINKS { return true; }
+        let idlest = links.iter().map(|(p, at)| (*at, p.clone())).min_by_key(|(at, _)| *at);
+        match idlest {
+            Some((at, p)) if crate::sim_seam::mono_since(at) > IN_USE => {
+                links.remove(&p);
+                crate::writer::retire_peer_writer(writers, &p, std::time::Duration::from_secs(5));
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// A call for this node named `sender`, and came on a connection that `is_its_own`: under TLS its certificate names `sender`,
+    /// in plaintext it comes from the address `sender` names, which says the host and not the port. The reply may open a link
+    /// to it: whoever sent the call is there, so it is no third party's address. A relayed call comes on another's connection,
+    /// and so, in plaintext, does one from behind a translated address; its reply goes by relay unless its sender is known.
+    pub fn called_by(&self, sender: &crate::node_id::NodeId, is_its_own: bool) {
+        if !is_its_own || self.known.contains(sender) { return; }
+        let map = self.callers.pin();
+        if map.len() >= CALLERS_MAX && !map.contains_key(sender) {
+            let past: Vec<_> = map.iter().filter(|(_, at)| crate::sim_seam::mono_since(**at) >= CALLER_FOR).map(|(p, _)| p.clone()).collect();
+            for p in past { map.remove(&p); }
+            if map.len() >= CALLERS_MAX { return; }
+        }
+        map.insert(sender.clone(), crate::sim_seam::mono_now_ns());
+    }
+
+    /// `peer` is in the forwarding set, or has a route of its own: its link is not one opened for calls, or is one no longer.
+    pub fn in_the_set(&self, peer: &crate::node_id::NodeId) {
+        let links = self.links.pin();
+        if links.contains_key(peer) { links.remove(peer); }
+    }
+
+    /// A call goes to `peer` on a link opened for calls. Said before the call is given to the writer, whose first dial asks.
+    pub fn used(&self, peer: &crate::node_id::NodeId) {
+        self.links.pin().insert(peer.clone(), crate::sim_seam::mono_now_ns());
+    }
+
 }
 
 /// The gossip shard queues, with the count every send through them raises.

@@ -116,6 +116,9 @@ fn a_loaded_runner_at_shutdown_replays_because_the_replay_waits_at_the_fence() {
     assert_eq!(report.classes[0].state, ClassState::Passed, "{}", report.render());
 }
 
+/// The waits of these nodes that are longer than their run.
+const NEVER_COMPLETED: [&str; 0] = [];
+
 /// One node recorded (or replayed) for `settle_ms`, then shut down `shutdowns` times at once. Past 5,000 ms the
 /// heartbeat's grace (no peer) has ended and its ticker runs. Every wait goes through the timer seam,
 /// so the replay takes them on the paused clock.
@@ -138,6 +141,7 @@ async fn one_node(kernel: mycelium_sim::Kernel, port: u16, replaying: bool, sett
         mycelium::sim_seam::resume_clock_after_replay();
     }
     let ctx = take().expect("the kernel this thread ran under");
+    if replaying { assert_eq!(mycelium::sim_seam::waits_not_recorded(), NEVER_COMPLETED, "a wait the recording does not have"); }
     (ctx.kernel.trace().clone(), ctx.kernel.is_exhausted())
 }
 

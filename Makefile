@@ -216,6 +216,7 @@ doc-check-companions:
 ## wasmtime). Run it before every push.
 check:
 	cargo clippy --lib --tests -- -D warnings
+	cargo clippy --lib --no-default-features --features cli,gateway,consensus -- -D warnings  # the defaults without tls: an item live only under `tls` is dead here
 	cargo clippy --lib --tests --features test-frame-filter -- -D warnings
 	cargo clippy --lib --tests --features tls,metrics,a2a,llm -- -D warnings
 	$(PROVISIONAL_OIDS) cargo clippy --lib --bins --tests --features tls,metrics,a2a,llm,compliance,provisional-consent-grade,provisional-ca-generation -- -D warnings  # the consent tests (I7)
@@ -311,7 +312,7 @@ check-full: check doc-check-companions
 	cargo test  --features tls,a2a --doc                 # the crate's doctests (cargo will not mix --doc with other targets)
 	cargo test  -p mycelium-wasm-host --features stem,gateway,llm,compliance   # rule_catalogue, signed-entry gateway, provisioner gateway, [[serve]]
 	cargo test  -p mycelium-effects --features tuple-space,envelope --test '*'
-	python3 -m pytest -q langgraph-checkpoint-mycelium/tests mycelium-py/tests strands-session-mycelium/tests   # the live suites skip without a node
+	python3 -m pytest -q --rootdir=. -o asyncio_mode=auto langgraph-checkpoint-mycelium/tests mycelium-py/tests strands-session-mycelium/tests   # the live suites skip without a node
 
 	cargo test  --lib --no-default-features --features gateway
 	cargo test  -p mycelium-gateway-free-tests   # the one test build of `mycelium` without `gateway` (R8)

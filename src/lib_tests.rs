@@ -7,6 +7,8 @@
 //! they can keep using `pub(crate)` items like `ConnContext`, `KvState`,
 //! `GossipUpdate`, etc.
 
+#[allow(unused_imports)] // by the features of the build
+use crate::agent::rpc::Said;
 use super::*;
 use crate::connection::ConnContext;
 use crate::framing::{
@@ -172,6 +174,8 @@ fn spawn_handler_on(
             grp_generation:    Arc::new(AtomicU64::new(0)),
             prefix_watchers:           Arc::new(papaya::HashMap::new()),
             prefix_predicate_watchers: Arc::new(papaya::HashMap::new()),
+            arrival_observers:         Arc::new(papaya::HashMap::new()),
+            arrivals_missed:           Arc::new(AtomicU64::new(0)),
             next_pred_watcher_id:      Arc::new(AtomicU64::new(0)),
             peer_localities:           Arc::new(papaya::HashMap::new()),
         },
@@ -180,6 +184,7 @@ fn spawn_handler_on(
     let (shutdown_tx_inner, _) = tokio::sync::watch::channel(false);
     let core_ctx = Arc::new(CoreCtx {
             names: Arc::default(),
+            busy: Arc::default(),
         #[cfg(feature = "tls")]
         sig_keys: Default::default(),
         node_id: node_id.clone(),
@@ -225,6 +230,7 @@ fn spawn_handler_on(
         config: Arc::new(opts.config),
     });
     let task_ctx = Arc::new(TaskCtx {
+        loops: Default::default(),
         #[cfg(feature = "consensus")]
         consensus_accepted: Arc::new(papaya::HashMap::new()),
         #[cfg(feature = "consensus")]
@@ -252,6 +258,7 @@ fn spawn_handler_on(
         electorate_refused: Arc::new(papaya::HashSet::new()),
         #[cfg(feature = "consensus")]
         electorate_fences: Arc::new(papaya::HashMap::new()),
+        votes_withheld: std::sync::OnceLock::new(),
         #[cfg(feature = "consensus")]
         acceptor_withheld: Arc::new(papaya::HashSet::new()),
         #[cfg(feature = "consensus")]
@@ -353,6 +360,8 @@ fn spawn_handler_on(
         #[cfg(feature = "tls")]
         client_key_sinks: papaya::HashMap::new(),
         caller_replay: Default::default(),
+        unnamed_gateways: Default::default(),
+        caller_refusals: Default::default(),
         request_sends: Default::default(),
         #[cfg(feature = "gateway")]
         passed_over: Default::default(),
@@ -372,6 +381,10 @@ fn spawn_handler_on(
         grant_refusals_unverified: Default::default(),
         #[cfg(all(feature = "gateway", feature = "tls"))]
         grant_refusal_verdicts: Default::default(),
+        #[cfg(all(feature = "gateway", feature = "tls"))]
+        grant_requests_unverified: Default::default(),
+        #[cfg(all(feature = "gateway", feature = "tls"))]
+        grant_request_verdicts: Default::default(),
         #[cfg(all(feature = "gateway", feature = "tls"))]
         grant_decision_refusals: Default::default(),
         #[cfg(all(feature = "gateway", feature = "tls"))]
@@ -444,6 +457,7 @@ fn spawn_handler_on(
         socket,
         "127.0.0.1:0".parse().unwrap(),
         ctx,
+        Arc::new(mycelium_core::bounds::InboundLinks::default()).opened(8, 8),
     ));
     (shutdown_tx, handle)
 }
@@ -1903,7 +1917,7 @@ async fn the_origins_own_echo_is_not_counted() {
 
 /// A TLS identity for a handler test, generated into its own directory.
 #[cfg(feature = "tls")]
-fn test_tls_identity(tag: &str, node: &NodeId) -> (Arc<crate::tls::NodeTls>, std::path::PathBuf) {
+pub(crate) fn test_tls_identity(tag: &str, node: &NodeId) -> (Arc<crate::tls::NodeTls>, std::path::PathBuf) {
     let dir = std::env::temp_dir().join(format!("myc-{tag}-{}-{}", node.to_socket_addr().port(), std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let mut cfg = crate::config::TlsConfig::default();
@@ -2380,7 +2394,10 @@ async fn only_a_self_authenticating_sealed_identity_is_exempt_from_the_refusal()
     let known_sk = SigningKey::from_bytes(&[78u8; 32]);
     let other_sk = SigningKey::from_bytes(&[79u8; 32]);
     let (tls, dir) = test_tls_identity("identity-exempt", &me);
-    let opts = HandlerOpts { tls: Some(tls), peer_keys: vec![(known.clone(), vec![known_sk.verifying_key().to_bytes()])], ..Default::default() };
+    let health = Arc::new(mycelium_core::swim_health::SwimHealth::new());
+    let far_senders = [7480, 7481].map(|port| NodeId::new("127.0.0.1", port).unwrap());
+    health.sync_watch(&[fresh.id_hash(), known.id_hash(), far_senders[0].id_hash(), far_senders[1].id_hash()]);
+    let opts = HandlerOpts { tls: Some(tls), swim_health: Arc::clone(&health), peer_keys: vec![(known.clone(), vec![known_sk.verifying_key().to_bytes()])], ..Default::default() };
     let bounds = Arc::clone(&opts.bounds);
     let _ = spawn_handler_with(reader, Arc::clone(&store), Arc::new(papaya::HashMap::new()), tx,
                                Arc::new(ShardedSeen::new(N_GOSSIP_SHARDS)), GossipConfig::default().default_ttl, opts);
@@ -2423,6 +2440,20 @@ async fn only_a_self_authenticating_sealed_identity_is_exempt_from_the_refusal()
     }
     assert_eq!(bounds.kv_unsigned_refused.load(Ordering::Relaxed), 5, "garbage, bare, proof, tombstone and the unchained record");
     assert_eq!(bounds.kv_identity_exempt.load(Ordering::Relaxed), 2, "and the two exempt frames are counted");
+    // Such a record says nothing of who sent the frame, or when: two of them from two made-up senders, stamped a year ahead, are refused and are no sign that
+    // this node's clock is behind. Seen failing first: it said so.
+    for (i, seed) in [80u8, 81].into_iter().enumerate() {
+        let (sk, node) = (SigningKey::from_bytes(&[seed; 32]), far_senders[i].clone());
+        let mut far = send(format!("sys/identity-signed/{node}"), sealed_record(&[sk.verifying_key().to_bytes()], &sk), false, &node);
+        let WireMessage::Data(u) = &mut far else { unreachable!() };
+        u.timestamp = crate::hlc::pack(mycelium_core::sim_seam::wall_now_ms() + 365 * 86_400_000, 0);
+        send_wire(&mut writer, &far).await;
+    }
+    poll_until(|| bounds.kv_stamps_refused() == 2, 1000).await;
+    assert_eq!((bounds.kv_stamps_refused(), bounds.clock_behind()), (2, false), "made-up senders say nothing about this node's clock");
+    // Nor that the node it names is alive: whoever keeps the record of a dead node can send it. Seen failing first: all four were heard.
+    let heard: Vec<_> = [&fresh, &known, &far_senders[0], &far_senders[1]].into_iter().filter(|n| health.last_heard(n.id_hash()).is_some()).collect();
+    assert!(heard.is_empty(), "taken for alive by a record that anybody can send: {heard:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -2443,6 +2474,12 @@ async fn three_signed_nodes_with(tag: &str, proofs: bool, tweak_b: impl Fn(&mut 
 /// [`three_signed_nodes_with`], with C's configuration adjusted by `tweak_c` too.
 #[cfg(feature = "tls")]
 async fn three_signed_nodes_tweaked(tag: &str, proofs: bool, tweak_b: impl Fn(&mut GossipConfig, &NodeId), tweak_c: impl Fn(&mut GossipConfig, &NodeId)) -> (GossipAgent, GossipAgent, GossipAgent, NodeId, NodeId, std::path::PathBuf) {
+    three_signed_nodes_all(tag, proofs, |_| {}, tweak_b, tweak_c).await
+}
+
+/// [`three_signed_nodes_tweaked`], with every node's configuration adjusted by `all` first.
+#[cfg(feature = "tls")]
+async fn three_signed_nodes_all(tag: &str, proofs: bool, all: impl Fn(&mut GossipConfig), tweak_b: impl Fn(&mut GossipConfig, &NodeId), tweak_c: impl Fn(&mut GossipConfig, &NodeId)) -> (GossipAgent, GossipAgent, GossipAgent, NodeId, NodeId, std::path::PathBuf) {
     use crate::config::TlsConfig;
     let ports = (alloc_port(), alloc_port(), alloc_port());
     let (na, nb, nc) = (NodeId::new("127.0.0.1", ports.0).unwrap(), NodeId::new("127.0.0.1", ports.1).unwrap(), NodeId::new("127.0.0.1", ports.2).unwrap());
@@ -2454,12 +2491,18 @@ async fn three_signed_nodes_tweaked(tag: &str, proofs: bool, tweak_b: impl Fn(&m
         cfg.bootstrap_peers = boots;
         cfg.reconnect_backoff_secs = 1;
         cfg.health_check_interval_secs = 60;
+        // Without SWIM a node greets its bootstrap peer after this, half the interval unless it is set.
+        cfg.health_check_max_jitter_ms = 50;
+        // With SWIM, A forwards to B once it holds B's certificate and its next probe period has come. What C writes before that reaches B by a tick's
+        // pull alone, here a minute away. A Ping makes B a peer of A at once.
+        cfg.swim_failure_detector = false;
         cfg.require_identity_proofs = proofs;
         cfg.tls = Some({
             let mut tls = TlsConfig::default();
             tls.auto_cert_dir = cert_dir.clone();
             tls
         });
+        all(&mut cfg);
         GossipAgent::new(node.clone(), cfg)
     };
     let a = mk(&na, vec![]);
@@ -2473,7 +2516,13 @@ async fn three_signed_nodes_tweaked(tag: &str, proofs: bool, tweak_b: impl Fn(&m
         tweak_c(&mut cfg, &nc);
         GossipAgent::new(nc.clone(), cfg)
     };
-    a.start().await.unwrap(); b.start().await.unwrap(); c.start().await.unwrap();
+    a.start().await.unwrap(); b.start().await.unwrap();
+    // C's records leave it as it starts, and A hands them on to whom it forwards to by then: B has to be one of them.
+    for _ in 0..600 {
+        if a.peers().contains(&nb) && b.peers().contains(&na) { break; }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    c.start().await.unwrap();
     // A node whose certificate does not name it ([`legacy_certificate_for`]) is never trusted: held is all it can be.
     let unnamed = c.config.tls.as_ref().is_some_and(|t| t.cert_pem.is_some());
     let knows = |x: &GossipAgent, n: &NodeId| x.task_ctx.peer_keys.pin().get(n).is_some_and(|k| !k.is_empty())
@@ -2591,7 +2640,8 @@ async fn poison_identity(a: &GossipAgent, b: &GossipAgent, c: &GossipAgent, nc: 
         if stored { break; }
     }
     assert!(stored, "A's bare identity record for C never reached B's store (A's losses: {})", a_loss_counts(a));
-    let held = eventually(|| b.task_ctx.peer_keys.pin().get(nc).is_some_and(|k| k.contains(&ka))).await;
+    // Short: most tests ask that it does not happen. The one that asks for it waits on.
+    let held = within_3s(|| b.task_ctx.peer_keys.pin().get(nc).is_some_and(|k| k.contains(&ka))).await;
     (a_sk, held)
 }
 
@@ -2601,14 +2651,22 @@ fn proofs_by_default(cfg: &mut GossipConfig, _: &NodeId) {
     cfg.require_identity_proofs = GossipConfig::default().require_identity_proofs;
 }
 
+/// Every member refuses a record of a node whose certificate does not name it, so none is passed on: B learns C's key by a link of its own to C, which it
+/// makes once it knows C. SWIM told it of C before it took only nodes whose certificate is held; now A's Ping does, at a tick.
+#[cfg(feature = "tls")]
+fn a_tick_a_second(cfg: &mut GossipConfig) {
+    cfg.health_check_interval_secs = 1;
+}
+
 /// **A node whose certificate does not name it is trusted for nothing** (3.0; the legacy class is closed for every CA).
 /// C runs on a certificate that names its host alone. Before, B trusted C's retained key set, which a member could write
 /// into: with `require_identity_proofs` off, a key A put into C's identity signed as C. Now no key signs as C at B,
 /// neither A's nor C's own. Seen failing first with the legacy class open under a first CA: B trusted C's own key.
-#[cfg(feature = "tls")]
+/// The forgery is sent until B's reader has judged it: one that was lost on the way does not land either (#1117).
+#[cfg(all(feature = "tls", feature = "test-frame-filter"))]
 #[tokio::test]
 async fn a_node_whose_certificate_does_not_name_it_is_trusted_for_nothing() {
-    let (a, b, c, _nb, nc, dir) = three_signed_nodes_tweaked("s-legacy", false, proofs_by_default, |cfg, n| {
+    let (a, b, c, _nb, nc, dir) = three_signed_nodes_all("s-legacy", false, a_tick_a_second, proofs_by_default, |cfg, n| {
         proofs_by_default(cfg, n);
         legacy_certificate_for(cfg, n);
     }).await;
@@ -2616,14 +2674,12 @@ async fn a_node_whose_certificate_does_not_name_it_is_trusted_for_nothing() {
     let anchored = b.task_ctx.key_standing.get(&nc).is_some_and(|s| s.anchored.is_some());
     let (a_sk, held) = poison_identity(&a, &b, &c, &nc).await;
     let ka = a_sk.verifying_key().to_bytes();
-    send_signed_as(&a, &nc, &a_sk, "poison/legacy-as-c", b"by-ka");
-    let plant = plant_lands(&a, &b, "poison/legacy-plant").await;
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    let (trusted, landed) = (b.task_ctx.trusted_keys(&nc), b.kv().get("poison/legacy-as-c").is_some());
+    let received = forgery_is_read(&a, &b, &nc, &a_sk, "poison/legacy-as-c", b"by-ka").await;
+    let (trusted, landed, a_losses) = (b.task_ctx.trusted_keys(&nc), b.kv().get("poison/legacy-as-c").is_some(), a_loss_counts(&a));
     let in_history = b.task_ctx.history_keys(&nc).contains(&ka);
     a.shutdown().await; b.shutdown().await; c.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(plant, "plant: A's own writes arrive at B");
+    assert!(received, "a copy of the forgery reached B's reader (A's losses: {a_losses})");
     assert!(!anchored && trusted.is_empty(), "TRUSTED: {trusted:?}");
     assert!(!landed, "IMPERSONATION: a key A wrote into C's identity signs as C at B");
     assert!(!held && !in_history, "nor does A's key enter C's held or history set");
@@ -2705,16 +2761,16 @@ async fn rotation_does_not_launder_a_poisoned_bare_identity_into_the_history() {
 #[cfg(feature = "tls")]
 #[tokio::test]
 async fn a_double_rotation_keeps_the_original_key_in_the_published_history() {
-    let (a, b, c, _nb, nc, dir) = three_signed_nodes_tweaked("s-dblrot", false, proofs_by_default, |cfg, n| {
+    let (a, b, c, _nb, nc, dir) = three_signed_nodes_all("s-dblrot", false, a_tick_a_second, proofs_by_default, |cfg, n| {
         proofs_by_default(cfg, n);
         legacy_certificate_for(cfg, n);
     }).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     let k0 = c.identity_public_key().unwrap();
     let k1 = c.rotate_identity(Duration::from_millis(500)).await.unwrap();
-    let _ = eventually(|| b.task_ctx.peer_keys.pin().get(&nc).is_some_and(|k| k.contains(&k1))).await;
+    let _ = within_3s(|| b.task_ctx.peer_keys.pin().get(&nc).is_some_and(|k| k.contains(&k1))).await;
     let k2 = c.rotate_identity(Duration::from_millis(500)).await.unwrap();
-    let _ = eventually(|| b.task_ctx.peer_keys.pin().get(&nc).is_some_and(|k| k.contains(&k2))).await;
+    let _ = within_3s(|| b.task_ctx.peer_keys.pin().get(&nc).is_some_and(|k| k.contains(&k2))).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     let sealed = c.kv().get(&format!("sys/identity-signed/{nc}")).unwrap();
     let hist = crate::agent::helpers::parse_sealed_identity(&sealed).map(|(h, _)| crate::agent::helpers::parse_identity_keys(h)).unwrap_or_default();
@@ -2724,8 +2780,10 @@ async fn a_double_rotation_keeps_the_original_key_in_the_published_history() {
     let mut cfg = GossipConfig::default();
     cfg.bind_port = pd; cfg.bootstrap_peers = vec![a.node_id.clone()]; cfg.reconnect_backoff_secs = 1;
     // A short health interval so anti-entropy — the only way a joiner gets records gossiped before it
-    // arrived — runs within the test's bound.
+    // arrived — runs within the test's bound. Without SWIM the first pull goes with the greeting.
     cfg.health_check_interval_secs = 1;
+    cfg.health_check_max_jitter_ms = 50;
+    cfg.swim_failure_detector = false;
     cfg.tls = Some({
         let mut tls = crate::config::TlsConfig::default();
         tls.auto_cert_dir = dir.clone();
@@ -2757,7 +2815,8 @@ async fn an_explicit_false_still_opts_out_of_identity_proofs() {
     };
     let (a, b, c, _nb, nc, dir) = three_signed_nodes_tweaked("s-optout", false, opt_out, opt_out).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
-    let (a_sk, held) = poison_identity(&a, &b, &c, &nc).await;
+    let (a_sk, _) = poison_identity(&a, &b, &c, &nc).await;
+    let held = eventually(|| b.task_ctx.peer_keys.pin().get(&nc).is_some_and(|k| k.contains(&a_sk.verifying_key().to_bytes()))).await;
     let in_history = b.task_ctx.history_keys(&nc).contains(&a_sk.verifying_key().to_bytes());
     a.shutdown().await; b.shutdown().await; c.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
@@ -2769,12 +2828,16 @@ async fn an_explicit_false_still_opts_out_of_identity_proofs() {
 /// cut, or signed by any member as itself — made B's identity watcher drop C's keys, after which C's
 /// signed writes were dropped at B as from an unknown signer. A tombstone no longer removes keys: they
 /// leave only by membership removal or a verified rotation. Seen failing first on 59d86368: "DOS: an
-/// unsigned forged tombstone erased C's key at B", with proofs off and with proofs on.
+/// unsigned forged tombstone erased C's key at B", with proofs off and with proofs on. And once with SWIM, where first contact rests on a tick's pull.
 #[cfg(feature = "tls")]
 #[tokio::test]
 async fn an_identity_tombstone_does_not_erase_a_members_keys() {
-    for proofs in [false, true] {
-        let (a, b, c, _nb, nc, dir) = three_signed_nodes(if proofs { "forge-tomb-p" } else { "forge-tomb" }, proofs).await;
+    for (proofs, swim) in [(false, false), (true, false), (true, true)] {
+        let all = |cfg: &mut GossipConfig| if swim {
+            cfg.swim_failure_detector = true;
+            cfg.health_check_interval_secs = 2;
+        };
+        let (a, b, c, _nb, nc, dir) = three_signed_nodes_all(&format!("forge-tomb-{proofs}-{swim}"), proofs, all, |_, _| {}, |_, _| {}).await;
         let bare = format!("sys/identity/{nc}");
         let received = unsigned_forgery_reaches(&a, &b, &nc, &bare, Bytes::new(), true).await;
         // And the same tombstone signed by A as itself — a member's own write, signer == sender. B holds it.
@@ -2987,8 +3050,11 @@ async fn a_key_revoked_long_ago_stays_refused_at_the_handshake_past_the_anchor_c
     let k1 = c.rotate_identity_on_compromise(Duration::from_millis(300), just_now()).await.unwrap();
     let seen = revocation_seen(&b, &nc, k0, k1).await;
     let mut newest = k1;
-    for _ in 0..16 {
+    // Each key's certificate goes out in a frame under the key before it. B drops a frame whose key it does not trust yet, and has it back
+    // only with the next state pull, a minute here: so B trusts each key before the next one comes.
+    for i in 2..18 {
         newest = c.rotate_identity(Duration::from_millis(100)).await.unwrap();
+        assert!(eventually(|| b.task_ctx.trusted_keys(&nc).contains(&newest)).await, "setup: B holds the certificate of C's key {i}");
     }
     let k0_dropped = eventually(|| b.task_ctx.key_standing.get(&nc).is_some_and(|s| {
         s.anchored.as_ref().is_some_and(|a| a.contains(&newest) && !a.contains(&k0))
@@ -3051,15 +3117,14 @@ async fn a_sealed_record_signed_by_a_revoked_key_is_not_exempt() {
     let key = format!("sys/identity-signed/{nc}");
     let forged = sealed_record(&[ka, k1, k0], &k0_sk);
     let refused_before = b.task_ctx.transport_bounds.kv_revoked_key_refused.load(Ordering::Relaxed);
-    forge_unsigned_as(&a, &nc, key.clone(), Bytes::from(forged.clone()), false);
-    let _ = c.kv().set("exempt/plant", b"by-k1".to_vec());
-    let plant = eventually(|| b.kv().get("exempt/plant").is_some()).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    let received = unsigned_forgery_reaches(&a, &b, &nc, &key, Bytes::from(forged.clone()), false).await;
+    let a_losses = a_loss_counts(&a);
     let exempt = b.kv().get(&key).is_some_and(|v| v.as_ref() == forged.as_slice());
     let refused = b.task_ctx.transport_bounds.kv_revoked_key_refused.load(Ordering::Relaxed) > refused_before;
     a.shutdown().await; b.shutdown().await; c.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(seen && plant, "B saw the revocation, and C's write under its new key arrived");
+    assert!(seen, "B saw the revocation");
+    assert!(received, "a copy of the forgery reached B's reader (A's losses: {a_losses})");
     assert!(!exempt, "REVOKED KEY: a sealed record signed by C's revoked key was exempt at B");
     assert!(refused, "and it was counted as signed by a revoked key (kv_revoked_key_refused)");
 }
@@ -3256,6 +3321,24 @@ async fn forgery_reaches(a: &GossipAgent, b: &GossipAgent, as_node: &NodeId, sk:
     for _ in 0..20 {
         let nonce = send_signed_as(a, as_node, sk, key, value);
         if within_3s(|| b.task_ctx.seen.contains(nonce)).await { return true; }
+    }
+    false
+}
+
+/// As [`forgery_reaches`], for a signer `b` trusts no key of: such a frame is never marked as seen, so what `b`'s reader takes off the wire
+/// is counted. Two copies: one key is one way, in order, and a reader that has the second has judged the first.
+#[cfg(all(feature = "tls", feature = "test-frame-filter"))]
+async fn forgery_is_read(a: &GossipAgent, b: &GossipAgent, as_node: &NodeId, sk: &ed25519_dalek::SigningKey, key: &'static str, value: &'static [u8]) -> bool {
+    use crate::store::FrameView;
+    let read = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = Arc::clone(&read);
+    b.task_ctx.kv_state.frame_filter.pin().insert(1117, Arc::new(move |v: &FrameView<'_>| {
+        if let FrameView::Kv { key: k, .. } = v && *k == key { count.fetch_add(1, Ordering::SeqCst); }
+        false
+    }));
+    for _ in 0..20 {
+        let _ = send_signed_as(a, as_node, sk, key, value);
+        if within_3s(|| read.load(Ordering::SeqCst) >= 2).await { return true; }
     }
     false
 }
@@ -4192,6 +4275,347 @@ async fn two_compromise_rotations_learned_out_of_order_leave_the_oldest_key_revo
     assert!(!k0_trusted, "ORDER: k0 is trusted after both revocations");
 }
 
+// ── A revocation stands by its own proof, and a write is marked as seen only once it is proven ────
+
+/// The gate for `x`'s receiver: what `held` names is not let through, until [`let_through`].
+#[cfg(all(feature = "tls", feature = "test-frame-filter"))]
+fn hold_back(x: &GossipAgent, held: Vec<String>) {
+    use crate::store::FrameView;
+    x.task_ctx.kv_state.frame_filter.pin().insert(77, Arc::new(move |v: &FrameView<'_>| match v {
+        FrameView::Kv { key, .. } => held.iter().any(|h| key.starts_with(h.as_str())),
+        _ => false,
+    }));
+}
+
+#[cfg(all(feature = "tls", feature = "test-frame-filter"))]
+fn let_through(x: &GossipAgent) {
+    x.task_ctx.kv_state.frame_filter.pin().remove(&77);
+}
+
+/// `a` sends `frame` on to its peers, as one it relays.
+#[cfg(feature = "tls")]
+fn pass_on(a: &GossipAgent, frame: WireMessage) {
+    crate::framing::dispatch_gossip_try_send(&a.task_ctx.gossip_txs, frame, a.node_id.id_hash(), crate::framing::ForwardHint::All, &a.task_ctx.kv_state.dropped_frames);
+}
+
+/// A write of `as_node` under `sk`, as its frame.
+#[cfg(feature = "tls")]
+fn signed_write(x: &GossipAgent, as_node: &NodeId, sk: &ed25519_dalek::SigningKey, key: &str, value: Vec<u8>, tomb: bool) -> WireMessage {
+    let mut u = crate::framing::make_gossip_update(as_node, 3, Arc::from(key), Bytes::from(value), tomb, &x.task_ctx.hlc);
+    u.sender = as_node.id_hash();
+    let message = crate::framing::kv_signing_message(&crate::framing::canonical_sign_bytes(&u));
+    signed_data_over(u, as_node.id_hash(), sk, &message)
+}
+
+/// **A node's old key ends at a peer that never had the new key's certificate**, retired and called stolen, and the peer then takes what the node
+/// signs with the new one. The peer's next state pull is three minutes away. Seen failing first: B trusted C's old key after the whole wait.
+#[cfg(all(feature = "tls", feature = "test-frame-filter"))]
+#[tokio::test]
+async fn a_revocation_counts_at_a_peer_without_the_new_keys_certificate() {
+    let (a, b, c, _nb, nc, dir) = three_signed_nodes("own-proof-lost", false).await;
+    let tls = Arc::clone(c.task_ctx.tls.get().unwrap());
+    let (k0, k0_record) = (tls.verifying_key_bytes(), tls.node_record());
+    let before = b.task_ctx.trusted_keys(&nc).contains(&k0);
+    hold_back(&b, vec![format!("sys/identity-cert/{nc}/")]);
+    let k1 = c.rotate_identity(Duration::from_millis(300)).await.unwrap();
+    let ended = within_3s(|| !b.task_ctx.trusted_keys(&nc).contains(&k0) && b.task_ctx.trusted_keys(&nc).contains(&k1)).await;
+    let (path, stolen) = crate::test_util::revocation_by(&nc, tls.fleet(), (&tls.identity_pair(), &tls.node_record()), (k0, &k0_record), crate::RevocationKind::Stolen, c.task_ctx.hlc.tick());
+    let _ = c.kv().set(path, stolen);
+    let called = within_3s(|| b.task_ctx.key_standing.end_of(&nc, &k0).is_some_and(|e| e.stolen.is_some())).await;
+    let _ = c.kv().set("after/new-key", b"v".to_vec());
+    let after = within_3s(|| b.kv().get("after/new-key").is_some()).await;
+    let held = b.kv().get(&crate::agent::revocation::cert_record_key(&nc, &k1)).is_some();
+    a.shutdown().await; b.shutdown().await; c.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(before && !held, "setup: B trusted C's key and never had the new certificate ({before}, {held})");
+    assert!(ended, "STOLEN KEY: B still trusts the key C replaced");
+    assert!(called && after, "B reads the theft ({called}) and C's next write ({after})");
+}
+
+/// **A write that came before its key's certificate is taken when it comes again**: B knows C, has not the certificate of C's new key, and drops what
+/// C signs with it. The certificate comes late, and then the same frame by another path. Seen failing first: dropped as a copy.
+#[cfg(all(feature = "tls", feature = "test-frame-filter"))]
+#[tokio::test]
+async fn a_write_dropped_before_its_keys_certificate_is_taken_when_it_comes_again() {
+    let (a, b, c, _nb, nc, dir) = three_signed_nodes("own-proof-late", false).await;
+    hold_back(&b, vec!["sys/".into()]);
+    let k1 = c.rotate_identity(Duration::from_millis(300)).await.unwrap();
+    let sk = c.task_ctx.tls.get().unwrap().signing_key();
+    let write = signed_write(&c, &nc, &sk, "late/x", b"v".to_vec(), false);
+    let WireMessage::SignedData { update, .. } = &write else { unreachable!() };
+    let nonce = update.nonce;
+    pass_on(&c, write.clone());
+    let read = eventually(|| b.task_ctx.seen.contains(nonce) || b.kv().get("late/x").is_some()).await;
+    let early = b.kv().get("late/x").is_some();
+    let_through(&b);
+    let path = crate::agent::revocation::cert_record_key(&nc, &k1);
+    let record = c.kv().get(&path).unwrap();
+    let mut u = crate::framing::make_gossip_update(&nc, 1, Arc::from(path.as_str()), record, false, &c.task_ctx.hlc);
+    u.sender = nc.id_hash();
+    pass_on(&a, WireMessage::Data(u));
+    let trusted = eventually(|| b.task_ctx.trusted_keys(&nc).contains(&k1)).await;
+    pass_on(&a, write);
+    let taken = within_3s(|| b.kv().get("late/x").is_some()).await;
+    a.shutdown().await; b.shutdown().await; c.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(read && !early && trusted, "setup: read {read}, taken early {early}, certificate there {trusted}");
+    assert!(taken, "DROPPED: the same write by another path was dropped as a copy");
+}
+
+/// **What comes right behind a revocation is taken too**: the record brings the new key's certificate, and B judges it before it reads on. A sends B both
+/// frames in a row, on one connection. B has nothing else of C's new key. Seen failing with the judging left to the watcher: the write was dropped.
+#[cfg(all(feature = "tls", feature = "test-frame-filter"))]
+#[tokio::test]
+async fn a_write_right_behind_a_revocation_is_taken_with_it() {
+    let (a, b, c, nb, nc, dir) = three_signed_nodes("own-proof-behind", false).await;
+    hold_back(&b, vec!["sys/".into()]);
+    let k1 = c.rotate_identity(Duration::from_millis(300)).await.unwrap();
+    let sk = c.task_ctx.tls.get().unwrap().signing_key();
+    let (path, record) = c.kv().scan_prefix(&format!("sys/revocation/{nc}/")).pop().expect("C's record");
+    let unknown = !b.task_ctx.trusted_keys(&nc).contains(&k1);
+    let linked = eventually(|| a.peer_writers.pin().get(&nb).is_some_and(|w| w.connected.load(Ordering::SeqCst))).await;
+    let_through(&b);
+    for (key, value) in [(&*path, record.to_vec()), ("behind/x", b"v".to_vec())] {
+        let frame = mycelium_core::codec::wire_to_bytes(&signed_write(&c, &nc, &sk, key, value, false));
+        let _ = a.peer_writers.pin().get(&nb).expect("A's writer").tx.try_send_counted("test", frame);
+    }
+    let taken = within_3s(|| b.kv().get("behind/x").is_some()).await;
+    let trusted = b.task_ctx.trusted_keys(&nc) == vec![k1];
+    a.shutdown().await; b.shutdown().await; c.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(unknown && linked, "setup: {unknown} {linked}");
+    assert!(taken && trusted, "DROPPED: the write behind the revocation taken {taken}, only the new key trusted {trusted}");
+}
+
+/// **No other frame takes a write's place.** Whoever passes a write on reads its nonce. A sends a frame of its own under it first: a write in C's name
+/// with a bad signature, one signed with C's ended key, an unsigned one, a signal; **and frames that are good themselves**: a write of A's own, C's certificate
+/// record, and C's revocation under a signature that is not good, also under that of the very write. C's write comes after it, and is taken. Seen failing first for each.
+#[cfg(feature = "tls")]
+#[tokio::test]
+async fn a_frame_under_a_writes_nonce_does_not_take_its_place() {
+    let (a, b, c, _nb, nc, dir) = three_signed_nodes("own-proof-nonce", false).await;
+    let old = c.task_ctx.tls.get().unwrap().signing_key();
+    let k1 = c.rotate_identity(Duration::from_millis(500)).await.unwrap();
+    let turned = eventually(|| b.task_ctx.trusted_keys(&nc) == vec![k1]).await;
+    let sk = c.task_ctx.tls.get().unwrap().signing_key();
+    let stranger = ed25519_dalek::SigningKey::from_bytes(&[0x61; 32]);
+    let its_own = a.task_ctx.tls.get().unwrap().signing_key();
+    let (revocation, revoked) = c.kv().scan_prefix(&format!("sys/revocation/{nc}/")).pop().expect("C's record");
+    let certificate = crate::agent::revocation::cert_record_key(&nc, &k1);
+    let certified = c.kv().get(&certificate).expect("C's certificate record");
+    let mut out = Vec::new();
+    for shape in ["bad signature", "ended key", "unsigned", "signal", "its own write", "certificate", "revocation", "revocation and signature"] {
+        let key = format!("genuine/{}", shape.replace(' ', "-"));
+        let genuine = signed_write(&c, &nc, &sk, &key, b"genuine".to_vec(), false);
+        let WireMessage::SignedData { update: of, signature: good, .. } = &genuine else { unreachable!() };
+        let mut u = GossipUpdate { value: Bytes::from_static(b"other"), ..of.clone() };
+        u.key = Arc::from("other/x");
+        let over = |u: GossipUpdate, sk| { let m = crate::framing::kv_signing_message(&crate::framing::canonical_sign_bytes(&u)); signed_data_over(u, nc.id_hash(), sk, &m) };
+        let nonce = of.nonce;
+        let first = match shape {
+            "bad signature" => over(u, &stranger),
+            "ended key" => over(u, &old),
+            "unsigned" => WireMessage::Data(u),
+            "its own write" => {
+                let u = GossipUpdate { sender: a.node_id.id_hash(), key: Arc::from("its/own"), ..u };
+                let m = crate::framing::kv_signing_message(&crate::framing::canonical_sign_bytes(&u));
+                signed_data_over(u, a.node_id.id_hash(), &its_own, &m)
+            }
+            "certificate" => WireMessage::Data(GossipUpdate { key: Arc::from(certificate.as_str()), value: certified.clone(), ..u }),
+            "revocation" => over(GossipUpdate { key: Arc::from(&*revocation), value: revoked.clone(), ..u }, &stranger),
+            "revocation and signature" => WireMessage::SignedData { update: GossipUpdate { key: Arc::from(&*revocation), value: revoked.clone(), ..u }, signer: nc.id_hash(), signature: *good },
+            _ => WireMessage::Signal {
+                ttl: 3, nonce, from: a.task_ctx.names.mine(), to: 0, sender: a.node_id.clone(), scope: crate::signal::SignalScope::Cluster,
+                kind: Arc::from("other.kind"), payload: Bytes::new(), hlc_seq: None,
+            },
+        };
+        pass_on(&a, first);
+        let read = eventually(|| b.task_ctx.seen.contains(nonce)).await;
+        pass_on(&a, genuine);
+        out.push((shape, read, within_3s(|| b.kv().get(&key).is_some()).await));
+    }
+    let other = b.kv().get("other/x").is_some() || b.kv().get("its/own").is_none();
+    a.shutdown().await; b.shutdown().await; c.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(turned && !other && out.iter().all(|(_, read, _)| *read), "setup: {turned} {other} {out:?}");
+    assert!(out.iter().all(|(_, _, taken)| *taken), "SUPPRESSED: (first frame, read, C's write taken) {out:?}");
+}
+
+/// **The same write by two roads counts once**, whatever it was taken for: an ordinary write, a revocation in a good frame, and one that came first under a bad
+/// signature and then under its own. C and A each send B the frame, with different hops left.
+#[cfg(all(feature = "tls", feature = "test-frame-filter"))]
+#[tokio::test]
+async fn the_same_write_by_two_roads_counts_once() {
+    use crate::store::FrameView;
+    let (a, b, c, nb, nc, dir) = three_signed_nodes("own-proof-once", false).await;
+    let tls = Arc::clone(c.task_ctx.tls.get().unwrap());
+    let (k0, k0_record) = (tls.verifying_key_bytes(), tls.node_record());
+    let k1 = c.rotate_identity(Duration::from_millis(500)).await.unwrap();
+    let linked = |x: &GossipAgent| x.peer_writers.pin().get(&nb).is_some_and(|w| w.connected.load(Ordering::SeqCst));
+    let ready = eventually(|| b.task_ctx.trusted_keys(&nc) == vec![k1] && linked(&a) && linked(&c)).await;
+    let (sk, stranger) = (tls.signing_key(), ed25519_dalek::SigningKey::from_bytes(&[0x64; 32]));
+    let ending = || crate::test_util::revocation_by(&nc, tls.fleet(), (&tls.identity_pair(), &tls.node_record()), (k0, &k0_record), crate::RevocationKind::Stolen, c.task_ctx.hlc.tick());
+    let mut out = Vec::new();
+    for (what, (key, value), by_proof_first) in [("a write", ("twice/x".to_string(), b"v".to_vec()), false), ("a revocation", ending(), false), ("by its own proof first", ending(), true)] {
+        let read = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (n, of) = (Arc::clone(&read), key.clone());
+        b.task_ctx.kv_state.frame_filter.pin().insert(78, Arc::new(move |v: &FrameView<'_>| {
+            if let FrameView::Kv { key, .. } = v && **key == *of { n.fetch_add(1, Ordering::SeqCst); }
+            false
+        }));
+        let of: Arc<str> = Arc::from(key.as_str());
+        let mut took = mycelium_core::arrivals::observe(&b.task_ctx.kv_state, mycelium_core::arrivals::Wanted { stream: "t.twice", prefix: of, wants: Arc::new(|_, _| true), largest: 1 << 20, queue: 64 });
+        let good = signed_write(&c, &nc, &sk, &key, value, false);
+        let WireMessage::SignedData { update, signer, signature } = good else { unreachable!() };
+        let first = if by_proof_first { mycelium_core::unenveloped::sign_kv_update(&stranger, &update) } else { signature };
+        for (x, ttl, signature) in [(&a, 1, first), (&c, 2, signature), (&a, 1, signature)] {
+            let was = read.load(Ordering::SeqCst);
+            let frame = WireMessage::SignedData { update: GossipUpdate { ttl, ..update.clone() }, signer, signature };
+            let _ = x.peer_writers.pin().get(&nb).expect("a writer").tx.try_send_counted("test", mycelium_core::codec::wire_to_bytes(&frame));
+            let _ = eventually(|| read.load(Ordering::SeqCst) > was).await;
+        }
+        let _ = c.kv().set(format!("after/{what}"), b"v".to_vec());
+        let _ = eventually(|| b.kv().get(&format!("after/{what}")).is_some()).await;
+        b.task_ctx.kv_state.frame_filter.pin().remove(&78);
+        let mut applied = 0;
+        while took.try_next().is_some() { applied += 1; }
+        out.push((what, read.load(Ordering::SeqCst) >= 3, applied));
+    }
+    a.shutdown().await; b.shutdown().await; c.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(ready && out.iter().all(|(_, read, _)| *read), "setup: {ready} {out:?}");
+    assert!(out.iter().all(|(_, _, applied)| *applied == 1), "TWICE: (what, three frames read, applied) {out:?}");
+}
+
+/// **What is remembered of a proven write goes in its time**, as every nonce does, by the same clock: a signed write, a certificate record and a revocation taken by its own proof.
+/// Seen failing with the wall clock for the certificate record's time: that one never went.
+#[cfg(feature = "tls")]
+#[tokio::test]
+async fn what_is_remembered_of_a_proven_write_goes_in_its_time() {
+    let (a, b, c, _nb, nc, dir) = three_signed_nodes("own-proof-cleared", false).await;
+    let k1 = c.rotate_identity(Duration::from_millis(500)).await.unwrap();
+    let turned = eventually(|| b.task_ctx.trusted_keys(&nc) == vec![k1]).await;
+    let (sk, stranger) = (c.task_ctx.tls.get().unwrap().signing_key(), ed25519_dalek::SigningKey::from_bytes(&[0x65; 32]));
+    let certificate = crate::agent::revocation::cert_record_key(&nc, &k1);
+    let (revocation, revoked) = c.kv().scan_prefix(&format!("sys/revocation/{nc}/")).pop().expect("C's record");
+    let seen = &b.task_ctx.seen;
+    let write = signed_write(&c, &nc, &sk, "cleared/x", b"v".to_vec(), false);
+    let WireMessage::SignedData { update: u, signer, signature } = &write else { unreachable!() };
+    let signed = seen.signed_entry(u.nonce, *signer, signature);
+    let by_proof = signed_write(&c, &nc, &stranger, &revocation, revoked.to_vec(), false);
+    let WireMessage::SignedData { update: u, .. } = &by_proof else { unreachable!() };
+    let proven = seen.record_entry(u);
+    let mut u = crate::framing::make_gossip_update(&nc, 1, Arc::from(certificate.as_str()), c.kv().get(&certificate).unwrap(), false, &c.task_ctx.hlc);
+    u.sender = nc.id_hash();
+    let certified = seen.record_entry(&u);
+    let entries = [signed, proven, certified];
+    for frame in [write, by_proof, WireMessage::Data(u)] { pass_on(&a, frame); }
+    let there = eventually(|| entries.iter().all(|e| seen.contains(*e))).await;
+    seen.collect(mycelium_core::seen::now_ms() + 2 * mycelium_core::seen::AT_LEAST_MS, usize::MAX, 0);
+    let left = entries.map(|e| seen.contains(e));
+    a.shutdown().await; b.shutdown().await; c.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(turned && there, "setup: {turned} {there}");
+    assert_eq!(left, [false; 3], "KEPT FOR EVER: (a signed write, a revocation by its own proof, a certificate record)");
+}
+
+/// **Only a genuine revocation is taken from a frame nobody vouches for**: signature, both certificates, rank, path and sender are each held against
+/// it, and the same bytes anywhere else are an ordinary write with a bad signature. C's own record is taken last, so the channel works.
+#[cfg(feature = "tls")]
+#[tokio::test]
+async fn a_revocation_that_does_not_prove_itself_is_refused_like_any_other_write() {
+    use crate::agent::revocation_record::SignedRevocation;
+    let (a, b, c, nb, nc, dir) = three_signed_nodes("own-proof-junk", false).await;
+    let tls = Arc::clone(c.task_ctx.tls.get().unwrap());
+    let (k0, k0_record, k0_pair) = (tls.verifying_key_bytes(), tls.node_record(), tls.identity_pair());
+    let k1 = c.rotate_identity(Duration::from_millis(500)).await.unwrap();
+    let turned = eventually(|| b.task_ctx.trusted_keys(&nc) == vec![k1]).await;
+    let (k1_record, k1_pair) = (tls.node_record(), tls.identity_pair());
+    let now = || c.task_ctx.hlc.tick();
+    let by = |signer: (&mycelium_core::sig::SecretKey, &[u8]), ended: ([u8; 32], &[u8])| crate::test_util::revocation_by(&nc, tls.fleet(), signer, ended, crate::RevocationKind::Stolen, now());
+    let (path, genuine) = by((&k1_pair, &k1_record), (k0, &k0_record));
+    let altered = |f: &dyn Fn(&mut SignedRevocation)| { let mut r = SignedRevocation::decode(&genuine).unwrap(); f(&mut r); r.encode().to_vec() };
+    let foreign = std::env::temp_dir().join(format!("myc-own-proof-foreign-{}", alloc_port()));
+    let strange = ed25519_dalek::SigningKey::from_bytes(&[0x62; 32]);
+    crate::mint_ca(&foreign).unwrap();
+    let other_ca = crate::test_util::certified(&foreign, &nc, strange.verifying_key().to_bytes());
+    let rows: Vec<(&str, String, Vec<u8>, NodeId, bool)> = vec![
+        ("altered", path.clone(), altered(&|r| r.revocation.reason = Some("x".into())), nc.clone(), false),
+        ("signature", path.clone(), altered(&|r| { let n = r.signature.len() - 1; r.signature[n] ^= 1 }), nc.clone(), false),
+        ("old key over new", by((&k0_pair, &k0_record), (k1, &k1_record)).0, by((&k0_pair, &k0_record), (k1, &k1_record)).1, nc.clone(), false),
+        ("another CA's", by((&crate::test_util::secret_pair(&strange), &other_ca), (k0, &k0_record)).0, by((&crate::test_util::secret_pair(&strange), &other_ca), (k0, &k0_record)).1, nc.clone(), false),
+        ("another path", path.replace("/stolen", "/retired"), genuine.clone(), nc.clone(), false),
+        ("another node's path", path.replace(&nc.to_string(), &nb.to_string()), genuine.clone(), nc.clone(), false),
+        ("another sender", path.clone(), genuine.clone(), a.node_id.clone(), false),
+        ("a delete marker", path.clone(), Vec::new(), nc.clone(), true),
+        ("another kind of record", format!("sys/identity-signed/{nc}"), genuine.clone(), nc.clone(), false),
+        ("an application's key", "app/x".into(), genuine.clone(), nc.clone(), false),
+    ];
+    let mut out = Vec::new();
+    for (what, at, bytes, sender, tomb) in rows {
+        let held = b.kv().get(&at);
+        let frame = signed_write(&c, &sender, &strange, &at, bytes, tomb);
+        let WireMessage::SignedData { update, .. } = &frame else { unreachable!() };
+        let nonce = update.nonce;
+        pass_on(&a, frame);
+        let read = eventually(|| b.task_ctx.seen.contains(nonce)).await;
+        out.push((what, read, b.kv().get(&at) == held));
+    }
+    let called = || b.task_ctx.key_standing.end_of(&nc, &k0).is_some_and(|e| e.stolen.is_some());
+    let none = !called() && b.task_ctx.trusted_keys(&nc) == vec![k1];
+    pass_on(&a, signed_write(&c, &nc, &strange, &path, genuine, false));
+    let taken = within_3s(called).await;
+    a.shutdown().await; b.shutdown().await; c.shutdown().await;
+    let _ = (std::fs::remove_dir_all(&dir), std::fs::remove_dir_all(&foreign));
+    assert!(turned && out.iter().all(|(_, read, _)| *read), "setup: {turned} {out:?}");
+    assert!(none && out.iter().all(|(_, _, refused)| *refused), "TAKEN: (what, read, refused) {out:?}");
+    assert!(taken, "and the genuine record is taken from such a frame");
+}
+
+/// **Junk in the shape of revocations buys a bounded number of checks, and holds up no genuine one.** A sends B five hundred, each with C's real
+/// certificates; C's own, on C's connection, counts within the time it always has. It says nothing of the base it was written on, which takes no record by
+/// its own proof and fails in the setup. Seen failing with the bound taken out.
+#[cfg(all(feature = "tls", feature = "test-frame-filter"))]
+#[tokio::test]
+async fn junk_revocations_cost_a_bounded_number_of_checks_and_hold_up_no_genuine_one() {
+    use crate::agent::revocation_record::SignedRevocation;
+    let (a, b, c, nb, nc, dir) = three_signed_nodes("own-proof-flood", false).await;
+    // **C has a connection of its own to B: that is the condition under which the promise holds.** The checks are counted for each connection. Where a record of C's comes by A alone, a flood by A delays it
+    // until B's next pull of the state, as is meant: an honest relay passes on only what it could prove, so who fills a connection with junk is the peer on it, who could as well drop the record.
+    c.connect_peer(nb.clone());
+    let linked = || c.peer_writers.pin().get(&nb).is_some_and(|w| w.connected.load(Ordering::SeqCst));
+    let _ = c.kv().set("own-proof-flood/hello", b"v".to_vec());
+    let own = eventually(linked).await;
+    let tls = Arc::clone(c.task_ctx.tls.get().unwrap());
+    let k0 = tls.verifying_key_bytes();
+    hold_back(&b, vec![format!("sys/identity-cert/{nc}/")]);
+    let strange = ed25519_dalek::SigningKey::from_bytes(&[0x63; 32]);
+    let k1 = c.rotate_identity(Duration::from_millis(300)).await.unwrap();
+    let ended = within_3s(|| !b.task_ctx.trusted_keys(&nc).contains(&k0)).await;
+    let path = c.kv().scan_prefix(&format!("sys/revocation/{nc}/")).pop().expect("C's record");
+    let read = SignedRevocation::decode(&path.1).unwrap();
+    let checked = || b.task_ctx.identity_ledger.revocations_checked.load(Ordering::Relaxed);
+    let (before, started) = (checked(), std::time::Instant::now());
+    let mut last = 0;
+    for i in 0..500 {
+        let mut r = read.clone();
+        r.revocation.reason = Some(format!("junk {i}"));
+        let frame = signed_write(&c, &nc, &strange, &path.0, r.encode().to_vec(), false);
+        if let WireMessage::SignedData { update, .. } = &frame { last = update.nonce; }
+        pass_on(&a, frame);
+        if i % 16 == 15 { tokio::time::sleep(Duration::from_millis(1)).await; }
+    }
+    let k2 = c.rotate_identity(Duration::from_millis(300)).await.unwrap();
+    let next = within_3s(|| !b.task_ctx.trusted_keys(&nc).contains(&k1) && b.task_ctx.trusted_keys(&nc).contains(&k2)).await;
+    let through = eventually(|| b.task_ctx.seen.contains(last)).await;
+    let (n, most) = (checked() - before, 64 + started.elapsed().as_millis() / 250 + 8);
+    a.shutdown().await; b.shutdown().await; c.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(own && ended && through, "setup: {own} {ended} {through}");
+    assert!(next, "HELD UP: C's next key change did not reach B through the junk");
+    assert!((64..=most).contains(&u128::from(n)), "{n} checks, at most {most}");
+}
+
 // ── Row Q, the audit safety net's review: H1, M1, L1 ───────────────────────────────────────────
 
 /// A persisted, gateway-fronted single node for the audit tests: `(id, cfg, base, http_port)`.
@@ -4647,7 +5071,8 @@ async fn advert_kept_after_shutdown_with(tag: &str, before: impl FnOnce(&GossipA
     let t = std::time::Instant::now();
     a.shutdown().await;
     eprintln!("{tag}: shutdown took {:?}", t.elapsed());
-    for _ in 0..80 { if !live() { break; } tokio::time::sleep(Duration::from_millis(25)).await; }
+    // Nothing else takes it away: a tombstone that was lost stays lost, and one that is late is not.
+    for _ in 0..800 { if !live() { break; } tokio::time::sleep(Duration::from_millis(25)).await; }
     let kept = live();
     after(&node_b);
     b.shutdown().await;
@@ -5157,7 +5582,7 @@ async fn the_built_in_llm_provider_fails_closed_with_no_evaluator_like_every_oth
         let a = Arc::clone(&a);
         async move {
             let framed = crate::agent::gateway_caller::frame_with_context(&a.task_ctx, a.node_id(), kind, "oidc:idp/alice", &[], bytes::Bytes::from_static(app)).unwrap();
-            let reply = crate::agent::rpc::rpc_call_framed(&a.task_ctx, a.node_id().clone(), Arc::from(kind), framed, Duration::from_secs(10)).await.expect("a reply");
+            let reply = crate::agent::rpc::rpc_call_framed(&a.task_ctx, a.node_id().clone(), Arc::from(kind), framed, Duration::from_secs(10)).await.said().expect("a reply");
             String::from_utf8_lossy(&reply).into_owned()
         }
     };
@@ -5245,7 +5670,7 @@ async fn every_receive_boundary_drops_a_replay_unanswered() {
         async move {
             let framed = crate::agent::gateway_caller::frame_with_context(&a.task_ctx, a.node_id(), kind, "oidc:idp/alice", &[], bytes::Bytes::from_static(b"go")).unwrap();
             let unsigned = crate::agent::gateway_caller::without_envelope_fields(&framed, &["sig"]);
-            let answer = crate::agent::rpc::rpc_call_framed(&a.task_ctx, a.node_id().clone(), Arc::from(kind), unsigned, Duration::from_secs(5)).await;
+            let answer = crate::agent::rpc::rpc_call_framed(&a.task_ctx, a.node_id().clone(), Arc::from(kind), unsigned, Duration::from_secs(5)).await.said();
             let answer: serde_json::Value = answer.map(|b| serde_json::from_slice(&b).unwrap()).unwrap_or_default();
             answer["reason"].as_str().map(str::to_string)
         }
@@ -5578,6 +6003,8 @@ fn ttl960_relayed(rx: &mut mpsc::Receiver<(Bytes, u64, crate::framing::ForwardHi
             ForwardHint::Group(g) => format!("group:{g}"),
             ForwardHint::Individual(n) => format!("individual:{n}"),
             ForwardHint::Own(n, ..) => format!("own:{n}"),
+            ForwardHint::Reply(n) => format!("reply:{n}"),
+            ForwardHint::Relays(n) => format!("relays:{n}"),
         };
         if let Ok(WireMessage::Signal { nonce, ttl, .. }) = decode_wire(&frame) { out.push((nonce, ttl, hint)); }
     }
@@ -5867,6 +6294,8 @@ async fn test_subscribe_notified_via_gossip() {
                 grp_generation:    Arc::new(AtomicU64::new(0)),
                 prefix_watchers:           Arc::new(papaya::HashMap::new()),
                 prefix_predicate_watchers: Arc::new(papaya::HashMap::new()),
+                arrival_observers:         Arc::new(papaya::HashMap::new()),
+                arrivals_missed:           Arc::new(AtomicU64::new(0)),
                 next_pred_watcher_id:      Arc::new(AtomicU64::new(0)),
                 peer_localities:           Arc::new(papaya::HashMap::new()),
             },
@@ -5875,6 +6304,7 @@ async fn test_subscribe_notified_via_gossip() {
         let (shutdown_tx_inner2, _) = tokio::sync::watch::channel(false);
         let core_ctx = Arc::new(CoreCtx {
             names: Arc::default(),
+            busy: Arc::default(),
             #[cfg(feature = "tls")]
             sig_keys: Default::default(),
             node_id: node_id.clone(),
@@ -5911,6 +6341,7 @@ async fn test_subscribe_notified_via_gossip() {
             hot: Arc::new(mycelium_core::context::HotConfig::from_config(&crate::config::GossipConfig::default())),
         });
         let task_ctx = Arc::new(TaskCtx {
+        loops: Default::default(),
         #[cfg(feature = "consensus")]
         consensus_accepted: Arc::new(papaya::HashMap::new()),
         #[cfg(feature = "consensus")]
@@ -5938,6 +6369,7 @@ async fn test_subscribe_notified_via_gossip() {
             electorate_refused: Arc::new(papaya::HashSet::new()),
             #[cfg(feature = "consensus")]
             electorate_fences: Arc::new(papaya::HashMap::new()),
+            votes_withheld: std::sync::OnceLock::new(),
             #[cfg(feature = "consensus")]
             acceptor_withheld: Arc::new(papaya::HashSet::new()),
             #[cfg(feature = "consensus")]
@@ -6039,6 +6471,8 @@ async fn test_subscribe_notified_via_gossip() {
         #[cfg(feature = "tls")]
         client_key_sinks: papaya::HashMap::new(),
         caller_replay: Default::default(),
+        unnamed_gateways: Default::default(),
+        caller_refusals: Default::default(),
         request_sends: Default::default(),
         #[cfg(feature = "gateway")]
         passed_over: Default::default(),
@@ -6058,6 +6492,10 @@ async fn test_subscribe_notified_via_gossip() {
         grant_refusals_unverified: Default::default(),
         #[cfg(all(feature = "gateway", feature = "tls"))]
         grant_refusal_verdicts: Default::default(),
+        #[cfg(all(feature = "gateway", feature = "tls"))]
+        grant_requests_unverified: Default::default(),
+        #[cfg(all(feature = "gateway", feature = "tls"))]
+        grant_request_verdicts: Default::default(),
         #[cfg(all(feature = "gateway", feature = "tls"))]
         grant_decision_refusals: Default::default(),
         #[cfg(all(feature = "gateway", feature = "tls"))]
@@ -6127,7 +6565,7 @@ async fn test_subscribe_notified_via_gossip() {
             peer_list_tx: tokio::sync::watch::channel(std::sync::Arc::from(Vec::<NodeId>::new())).0,
         };
         use crate::connection::handle_connection;
-        tokio::spawn(handle_connection(crate::stream::GossipStream::Plain(reader), "127.0.0.1:0".parse().unwrap(), ctx));
+        tokio::spawn(handle_connection(crate::stream::GossipStream::Plain(reader), "127.0.0.1:0".parse().unwrap(), ctx, Arc::new(mycelium_core::bounds::InboundLinks::default()).opened(8, 8)));
     }
 
     send_wire(&mut writer, &WireMessage::Data(data_update("gossip_key", b"gossip_val", 42, false))).await;
@@ -7153,6 +7591,86 @@ async fn a_signal_admission_record_carries_its_catalogued_revision() {
     let records = sink.snapshot();
     assert!(records.iter().any(|r| r.rule == "signal.admission" && r.reason == "scope_not_admitted"), "{records:?}");
     crate::rules::assert_catalogued_revisions(&records, &["signal.admission"]);
+}
+
+/// The trace of a node that turned down what another sent (#1250): it held only refusals of the node's own signals, so a
+/// node that ignored a peer said nothing. Seen failing first, with the receive path's two calls taken out.
+#[tokio::test]
+async fn a_group_signal_from_another_node_that_is_refused_is_in_the_trace() {
+    let (port_a, port_b) = (alloc_port(), alloc_port());
+    let id_a = NodeId::new("127.0.0.1", port_a).unwrap();
+    let start = |port, contacts: Vec<NodeId>| {
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = port;
+        cfg.bootstrap_peers = contacts;
+        cfg.health_check_interval_secs = 1;
+        cfg.health_check_max_jitter_ms = 50;
+        GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg)
+    };
+    let (a, b) = (start(port_a, vec![]), start(port_b, vec![id_a]));
+    let sink = Arc::new(mycelium_core::decision::DecisionSink::default());
+    b.with_decision_trace(Arc::clone(&sink));
+    a.start().await.unwrap();
+    b.start().await.unwrap();
+    let recorded = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            // Again until the path is up: a signal sent before is lost.
+            let _ = a.mesh().emit("grid/charge", SignalScope::Group(Arc::from("batteries")), b"now".to_vec());
+            if let Some(r) = sink.snapshot().into_iter().find(|r| r.rule == "signal.admission") { break r; }
+            time::sleep(Duration::from_millis(50)).await;
+        }
+    }).await.expect("the refusal is recorded");
+    assert_eq!((recorded.reason.as_str(), recorded.target.as_deref()), ("scope_not_admitted", Some("grid/charge")));
+    assert_eq!(recorded.inputs.iter().map(|i| i.value.as_str()).collect::<Vec<_>>(), ["Group(batteries)"], "the scope, and no fill: nobody read one");
+    crate::rules::assert_catalogued_revisions(&[recorded], &["signal.admission"]);
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// What a peer can cause as often as it likes leaves one record with a count (#1250): ten thousand refused signals push out
+/// nothing, one for another node is no refusal, one shed on arrival is recorded as shed, and delivery is as before. Seen
+/// failing first, with the receive path's two calls taken out.
+#[tokio::test]
+async fn ten_thousand_refused_signals_leave_one_record_and_change_no_delivery() {
+    use mycelium_core::decision::{DecisionRecord, DecisionSink, OutcomeKind};
+    let port = alloc_port();
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = port;
+    let node = GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg);
+    let sink = Arc::new(DecisionSink::default());
+    sink.record(DecisionRecord::new("prov.self_election", 1, "round 1", OutcomeKind::Action, "elected")).unwrap();
+    node.with_decision_trace(Arc::clone(&sink));
+    let mut told = node.mesh().signal_rx("told");
+    let _full = node.mesh().signal_rx_with_capacity("work", 4);
+    node.start().await.unwrap();
+
+    let mut sock = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let sender = NodeId::new("127.0.0.1", 1).unwrap();
+    let signal = |kind: &str, scope: SignalScope| WireMessage::Signal {
+        ttl: 1, nonce: fastrand::u64(1..), from: 1, to: 0, sender: sender.clone(), scope,
+        kind: Arc::from(kind), payload: Bytes::from_static(b"x"), hlc_seq: None,
+    };
+    for _ in 0..10_000 {
+        send_wire(&mut sock, &signal("task", SignalScope::Group(Arc::from("not-mine")))).await;
+    }
+    send_wire(&mut sock, &signal("task", SignalScope::Individual(NodeId::new("127.0.0.1", 2).unwrap()))).await;
+    // The queue takes four and nobody reads it: from then on every one is shed.
+    for _ in 0..40 {
+        send_wire(&mut sock, &signal("work", SignalScope::Cluster)).await;
+    }
+    // One connection is read in order: when this has come, all of the above have been.
+    send_wire(&mut sock, &signal("told", SignalScope::Cluster)).await;
+    let last = tokio::time::timeout(Duration::from_secs(60), told.recv()).await.expect("delivered as before").unwrap();
+    assert_eq!(&*last.kind, "told");
+
+    let records = sink.snapshot();
+    let said: Vec<(&str, &str)> = records.iter().map(|r| (r.rule.as_str(), r.reason.as_str())).collect();
+    assert_eq!(said, [("prov.self_election", "elected"), ("signal.admission", "scope_not_admitted"), ("signal.admission", "shed_under_load")]);
+    let of = |reason: &str| sink.repeats().into_iter().find(|r| r.reason == reason).map_or(0, |r| r.followed);
+    assert_eq!(of("scope_not_admitted"), 9_999, "the signal for another node is not among them");
+    assert!(of("shed_under_load") >= 30, "{}", of("shed_under_load"));
+    assert_eq!(sink.dropped(), 0);
+    node.shutdown().await;
 }
 
 #[tokio::test]
@@ -11065,7 +11583,7 @@ async fn a_node_refuses_to_start_over_an_unreadable_snapshot_unless_told_to_quar
     let _ = std::fs::remove_dir_all(&base);
     let dir = base.join(id.to_string()).join("kv");
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("snapshot.bin"), b"this is not a snapshot").unwrap();
+    std::fs::write(dir.join("snapshot.bin"), crate::test_util::damaged_snapshot()).unwrap();
     let mut cfg = GossipConfig::auto();
     cfg.bind_port = port;
     cfg.persistence = Some({
@@ -11085,15 +11603,55 @@ async fn a_node_refuses_to_start_over_an_unreadable_snapshot_unless_told_to_quar
     let b = GossipAgent::new(id, cfg);
     b.start().await.expect("quarantine moves the file aside and starts");
     assert!(dir.join("snapshot.bin.unreadable-1").exists(), "moved aside, never deleted: {:?}", std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect::<Vec<_>>());
-    assert_eq!(std::fs::read(dir.join("snapshot.bin.unreadable-1")).unwrap(), b"this is not a snapshot", "the unreadable bytes are kept as they were");
+    assert_eq!(std::fs::read(dir.join("snapshot.bin.unreadable-1")).unwrap(), crate::test_util::damaged_snapshot(), "the unreadable bytes are kept as they were");
     if let Ok(now) = std::fs::read(dir.join("snapshot.bin")) {
-        assert_ne!(now, b"this is not a snapshot", "a snapshot written since is a fresh one, not the unreadable file");
+        assert_ne!(now, crate::test_util::damaged_snapshot(), "a snapshot written since is a fresh one, not the unreadable file");
     }
     let report = b.guarantee_report();
     let st = report.entries.iter().find(|e| e.id == "persist.unreadable_refused").map(|e| format!("{:?}", e.resolution)).unwrap_or_default();
     assert!(st.contains("NotConfigured"), "quarantine is not the refusing setting: {st}");
     b.shutdown().await;
     let _ = std::fs::remove_dir_all(&base);
+}
+
+/// **No setting starts a node over a file of a 2.x release**: it is refused by name, under `quarantine` too, and neither file is moved or emptied, also where the
+/// other is one of this release, or is a 2.x log that its last snapshot emptied. Seen failing first: under `quarantine` the 2.x file was moved aside, and by default both were read.
+#[tokio::test]
+async fn a_2_x_log_or_snapshot_refuses_the_start_whatever_is_configured() {
+    use crate::config::{OnUnreadable, PersistenceConfig};
+    let of = |release: &str, file: &str| std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/persistence").join(release).join(file)).unwrap();
+    let cases = [
+        ("wal.bin", of("fixint-v1", "wal.bin"), of("kv-frames-1", "snapshot.bin")),
+        ("snapshot.bin", of("kv-frames-1", "wal.bin"), of("fixint-v1", "snapshot.bin")),
+        ("snapshot.bin", Vec::new(), of("fixint-v1", "snapshot.bin")),
+    ];
+    for (named, wal, snapshot) in cases {
+        for on_unreadable in [OnUnreadable::Refuse, OnUnreadable::Quarantine] {
+            let port = alloc_port();
+            let id = NodeId::new("127.0.0.1", port).unwrap();
+            let base = std::env::temp_dir().join(format!("mycelium-2x-{}-{port}", std::process::id()));
+            let dir = base.join(id.to_string()).join("kv");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("wal.bin"), &wal).unwrap();
+            std::fs::write(dir.join("snapshot.bin"), &snapshot).unwrap();
+            let mut cfg = GossipConfig::auto();
+            cfg.bind_port = port;
+            cfg.persistence = Some({
+                let mut persistence = PersistenceConfig::new(base.clone());
+                persistence.on_unreadable = on_unreadable;
+                persistence
+            });
+            let a = GossipAgent::new(id, cfg);
+            let refused = a.start().await.map_err(|e| e.to_string());
+            a.shutdown().await;
+            let same = (std::fs::read(dir.join("wal.bin")).ok() == Some(wal.clone()), std::fs::read(dir.join("snapshot.bin")).ok() == Some(snapshot.clone()));
+            let held = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).filter(|f| !f.ends_with(".lock")).count();
+            let _ = std::fs::remove_dir_all(&base);
+            let e = refused.expect_err("a 2.x file refuses the start");
+            assert!(e.contains(named) && e.contains("before 3.0") && e.contains("empty data directory") && !e.contains("on_unreadable"), "{e}");
+            assert_eq!((same, held), ((true, true), 2), "{named}, {on_unreadable:?}: both stand as they were");
+        }
+    }
 }
 
 /// A persistence config pointing at `base`, Flush mode, with the realignment-repairs R2 witnesses'
@@ -11126,8 +11684,8 @@ async fn a_torn_wal_tail_is_repaired_at_start_before_the_first_acknowledged_appe
     let _ = std::fs::remove_dir_all(&base);
     let dir = base.join(id.to_string()).join("kv");
     std::fs::create_dir_all(&dir).unwrap();
-    // A length prefix claiming 50 bytes, three present: the file a crash mid-append leaves.
-    std::fs::write(dir.join("wal.bin"), [50u8, 0, 0, 0, 1, 2, 3]).unwrap();
+    // A header that says 50 bytes, three present: the file a crash mid-append leaves.
+    std::fs::write(dir.join("wal.bin"), crate::test_util::torn_log()).unwrap();
     let mut cfg = GossipConfig::auto();
     cfg.bind_port = port;
     cfg.persistence = Some(r2_persistence(&base));
@@ -11148,7 +11706,7 @@ async fn a_torn_wal_tail_is_repaired_at_start_before_the_first_acknowledged_appe
         .expect("the crashed files replay");
     assert!(replayed.iter().any(|k| k == "r2/after-torn"), "the acknowledged append is reachable after a crash: {replayed:?}");
     let wal = std::fs::read(crash.join("wal.bin")).unwrap();
-    assert!(!wal.starts_with(&[50, 0, 0, 0]), "the torn frame was removed before the append landed");
+    assert!(!wal.starts_with(&crate::test_util::torn_log()), "the torn frame was removed before the append landed");
     a.shutdown().await;
 
     let b = GossipAgent::new(id, cfg);
@@ -11412,7 +11970,7 @@ async fn a_failing_startup_snapshot_refuses_the_start_instead_of_appending_behin
     let _ = std::fs::remove_dir_all(&base);
     let dir = base.join(id.to_string()).join("kv");
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("wal.bin"), [50u8, 0, 0, 0, 1, 2, 3]).unwrap();
+    std::fs::write(dir.join("wal.bin"), crate::test_util::torn_log()).unwrap();
     // The ownership lock file exists already, so the read-only directory stops only the snapshot.
     std::fs::write(dir.join("wal.bin.lock"), b"").unwrap();
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
@@ -16328,7 +16886,7 @@ mod identity_proof_default {
         let ack = |value: Vec<u8>| ConsensusMsg::PrepareAckTerm {
             slot: Arc::from("leader/g"), ballot: 2, voter: victim.clone(),
             accepted_ballot: 1, accepted_digest: Some([0u8; 32]),
-            accepted: Some(Bytes::from(value)), accepted_is_envelope: true, committed_digest: None, asked_by: 0,
+            accepted: Some(Bytes::from(value)), accepted_is_envelope: true, committed_digest: None, asked_by: 0, at_ms: 0,
         };
         // Where the value lands in the encoding, found with a marker rather than assumed.
         let marker = vec![0xABu8; 64];
@@ -16511,9 +17069,10 @@ mod federation_gateway_verbs {
         // it has seen (item 7). Here they are the same node, so both are local.
         let cap_keys: Vec<String> = skills.iter().map(|s| format!("cap/{}/{s}", a.node_id())).collect();
         let marker = format!("sys/caller-context/{}", a.node_id());
+        // A node alone writes its marker five seconds after its start. Only readiness, so the limit is for a hang.
         poll_until(
             || cap_keys.iter().all(|k| a.kv().get(k).is_some()) && a.kv().get(&marker).is_some(),
-            10_000,
+            60_000,
         )
         .await;
         await_gateway(http_port).await;
@@ -17760,6 +18319,7 @@ async fn test_boundary_h_a1_gateway_establishes_mandates_end_to_end() {
     cfg.gateway_identity_issuer = Some("gw".into());
     cfg.gateway_named_tokens =
         vec![GatewayNamedToken::new("agent-1", "s3cret", vec!["*".into()])];
+    cfg.persistence.get_or_insert_with(crate::test_util::memory);
     let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg).with_a2a());
     let me = agent.node_id().clone();
     let resource = format!("skill:depot/dispatch@{me}");
@@ -17962,6 +18522,7 @@ async fn a2a_a_grant_is_given_back_when_the_gateway_refused_before_sending() {
     });
     cfg.gateway_identity_issuer = Some("gw".into());
     cfg.gateway_named_tokens = vec![GatewayNamedToken::new("agent-1", "s3cret", vec!["*".into()])];
+    cfg.persistence.get_or_insert_with(crate::test_util::memory);
     let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg).with_a2a());
     let me = agent.node_id().clone();
     let elsewhere = NodeId::new("127.0.0.1", 9).unwrap();
@@ -18168,6 +18729,7 @@ async fn federation_a_grant_is_given_back_when_the_gateway_refused_before_sendin
         1,
         Duration::from_secs(60),
     ).unwrap());
+    cfg.persistence.get_or_insert_with(crate::test_util::memory);
     let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg).with_federation_clients([client]));
     let resource = "export:demo/x@b.example";
     agent.with_action_evaluator(Arc::new(
@@ -18280,6 +18842,7 @@ async fn raw_doors_give_a_grant_back_when_the_gateway_refused_before_sending() {
     });
     cfg.gateway_identity_issuer = Some("gw".into());
     cfg.gateway_named_tokens = vec![GatewayNamedToken::new("agent-1", "s3cret", vec!["*".into()])];
+    cfg.persistence.get_or_insert_with(crate::test_util::memory);
     let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg));
     let me = agent.node_id().to_string();
     let elsewhere = NodeId::new("127.0.0.1", 9).unwrap().to_string();
@@ -18457,6 +19020,7 @@ impl GrantNode {
         });
         cfg.gateway_identity_issuer = Some("gw".into());
         cfg.gateway_named_tokens = vec![GatewayNamedToken::new("agent-1", "s3cret", vec!["*".into()])];
+        cfg.persistence.get_or_insert_with(crate::test_util::memory);
         let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg));
         let mut evaluator = ReferenceEvaluator::new("rev-grant-node").with_catalogue("cat-grant-node", "1");
         for (op, resource) in rules {
@@ -18662,6 +19226,7 @@ async fn test_c3_provider_enforcement_decides_direct_member_calls() {
         tls
     });
     cfg.protected_rpc_kinds = vec!["depot.custom".into()];
+    cfg.persistence.get_or_insert_with(crate::test_util::memory);
     let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg));
     let me = agent.node_id().clone();
     let tool = format!("tool:count@{me}");
@@ -18741,7 +19306,7 @@ async fn test_c3_provider_enforcement_decides_direct_member_calls() {
     let reply = |b: bytes::Bytes| serde_json::from_slice::<serde_json::Value>(&b).unwrap();
 
     // 1. Direct, no grant: refused at the provider, the tool never runs.
-    let r = reply(agent.service().rpc_call(me.clone(), "mcp.invoke", payload.clone(), Duration::from_secs(5)).await.unwrap());
+    let r = reply(agent.service().rpc_call(me.clone(), "mcp.invoke", payload.clone(), Duration::from_secs(5)).await.said().unwrap());
     assert_eq!(r["error"]["data"]["reason"], "authority_not_established", "{r}");
     assert_eq!(ran.load(Ordering::SeqCst), 0, "the tool never ran");
 
@@ -18765,7 +19330,7 @@ async fn test_c3_provider_enforcement_decides_direct_member_calls() {
         .expect("a tls identity");
     let presented = serde_json::to_value(PresentedMandate::new(grant, &proof))
     .unwrap();
-    let r = reply(agent.service().rpc_call_with_mandate(me.clone(), "mcp.invoke", payload.clone(), &presented, &tool, Duration::from_secs(5)).await.unwrap());
+    let r = reply(agent.service().rpc_call_with_mandate(me.clone(), "mcp.invoke", payload.clone(), &presented, &tool, Duration::from_secs(5)).await.said().unwrap());
     assert!(r.get("error").is_none(), "an established mandate is admitted at the provider: {r}");
     assert_eq!(ran.load(Ordering::SeqCst), 1);
     assert_eq!(seen_calls.lock().unwrap().as_slice(), &[(holder.clone(), true)],
@@ -18773,21 +19338,21 @@ async fn test_c3_provider_enforcement_decides_direct_member_calls() {
 
     // 3. Revoked: refused again.
     agent.offer_revocation_checkpoint(&checkpoint(2, &["t1"])).unwrap();
-    let r = reply(agent.service().rpc_call_with_mandate(me.clone(), "mcp.invoke", payload.clone(), &presented, &tool, Duration::from_secs(5)).await.unwrap());
+    let r = reply(agent.service().rpc_call_with_mandate(me.clone(), "mcp.invoke", payload.clone(), &presented, &tool, Duration::from_secs(5)).await.said().unwrap());
     assert!(r.get("error").is_some(), "a revoked appointment is refused at the provider: {r}");
     assert_eq!(ran.load(Ordering::SeqCst), 1);
 
     // 4. A skill claim naming another node, or a skill not served here: refused on the claim.
     let other = "skill:depot/dispatch@10.9.9.9:1".to_string();
-    let r = reply(agent.service().rpc_call_with_mandate(me.clone(), "skill.invoke", b"go".to_vec(), &presented, &other, Duration::from_secs(5)).await.unwrap());
+    let r = reply(agent.service().rpc_call_with_mandate(me.clone(), "skill.invoke", b"go".to_vec(), &presented, &other, Duration::from_secs(5)).await.said().unwrap());
     assert_eq!(r["reason"], "resource_not_here", "{r}");
     let unserved = format!("skill:depot/unknown@{me}");
-    let r = reply(agent.service().rpc_call_with_mandate(me.clone(), "skill.invoke", b"go".to_vec(), &presented, &unserved, Duration::from_secs(5)).await.unwrap());
+    let r = reply(agent.service().rpc_call_with_mandate(me.clone(), "skill.invoke", b"go".to_vec(), &presented, &unserved, Duration::from_secs(5)).await.said().unwrap());
     assert_eq!(r["reason"], "resource_not_served", "{r}");
     assert_eq!(skill_seen.load(Ordering::SeqCst), 0, "the skill loop never saw either");
 
     // 5. An operator-listed protected kind: refused at `rpc_rx`, the serve loop never sees it.
-    let r = reply(agent.service().rpc_call(me.clone(), "depot.custom", b"x".to_vec(), Duration::from_secs(5)).await.unwrap());
+    let r = reply(agent.service().rpc_call(me.clone(), "depot.custom", b"x".to_vec(), Duration::from_secs(5)).await.said().unwrap());
     assert_eq!(r["reason"], "resource_unnamed", "{r}");
     assert_eq!(custom_seen.load(Ordering::SeqCst), 0, "the serve loop never saw the refused call");
 
@@ -18828,6 +19393,7 @@ async fn test_c10_running_work_stops_when_its_authority_lapses() {
         tls.auto_cert_dir = cert_dir.clone();
         tls
     });
+    cfg.persistence.get_or_insert_with(crate::test_util::memory);
     let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg));
     let me = agent.node_id().clone();
     let tool = format!("tool:slow@{me}");
@@ -18940,9 +19506,8 @@ async fn test_c10_running_work_stops_when_its_authority_lapses() {
     assert_eq!(authority.sweep(wall_ms()), 2);
     let tool_reply: serde_json::Value = serde_json::from_slice(&tool_task.await.unwrap().expect("answered")).unwrap();
     assert!(tool_reply["error"]["message"].as_str().unwrap_or("").contains("authority lapsed"), "{tool_reply}");
-    let skill_reply = skill_task.await.unwrap().expect("answered");
-    let skill_reply: serde_json::Value = serde_json::from_slice(&skill_reply).unwrap();
-    assert_eq!(skill_reply["reason"], "cancelled", "the node's word, not the skill's text: {skill_reply}");
+    let skill_reply = skill_task.await.unwrap();
+    assert!(matches!(&skill_reply, Err(crate::RpcError::Refused(r)) if r.may_have_run()), "the node's word, not the skill's text: {skill_reply:?}");
 
     // 3. Both stops recorded, requested before confirmed.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
@@ -19002,6 +19567,7 @@ async fn test_c11_a_quiet_gateway_still_sees_a_mandate_expire() {
     cfg.gateway_identity_issuer = Some("gw".into());
     cfg.gateway_named_tokens =
         vec![GatewayNamedToken::new("agent-1", "s3cret", vec!["*".into()])];
+    cfg.persistence.get_or_insert_with(crate::test_util::memory);
     let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg).with_a2a());
     let me = agent.node_id().clone();
     let resource = format!("skill:depot/dispatch@{me}");
@@ -19266,6 +19832,7 @@ async fn c7_node(federation: bool) -> C7Node {
         vec![GatewayNamedToken::new("agent-1", "s3cret", vec!["*".into()])];
     cfg.protected_rpc_kinds = vec!["depot.custom".into()];
     let me = NodeId::new("127.0.0.1", gossip_port).unwrap();
+    cfg.persistence.get_or_insert_with(crate::test_util::memory);
     let mut agent = GossipAgent::new(me.clone(), cfg).with_a2a();
     if federation {
         use crate::federation::client::{FederationClient, GatewayEndpoint};
@@ -19500,7 +20067,7 @@ async fn c7_bypass_matrix_arm(arm: C7Arm) {
         }
     };
     let (tool_args, skill_args, custom_args, member_mandate) = (&tool_args, &skill_args, &custom_args, &member_mandate);
-    let as_text = |r: Result<Bytes, crate::agent::RpcError>| match r {
+    let as_text = |r: Result<Bytes, crate::agent::RpcError>| match r.said() {
         Ok(b) => String::from_utf8_lossy(&b).into_owned(),
         Err(e) => format!("rpc error: {e}"),
     };
@@ -20119,6 +20686,417 @@ async fn an_exposed_gateway_starts_with_a_credential_on_loopback_or_with_the_opt
     }
 }
 
+/// **A mesh that reaches beyond this host without `[tls]` refuses to start**, whether by the address it listens on or by
+/// a peer it would dial, and the refusal names what reaches out, how to mend it and the opt-in. With the opt-in, and on
+/// loopback with loopback peers, it starts.
+#[tokio::test]
+async fn a_plaintext_mesh_beyond_this_host_refuses_to_start_unless_it_is_named() {
+    use crate::agent::guarantee::{mesh_exposure, MeshExposure};
+    for (bind, peer, out) in [
+        ("0.0.0.0", None, "`0.0.0.0`"),
+        ("::", None, "`::`"),
+        ("192.0.2.7", None, "`192.0.2.7`"),
+        ("127.0.0.1", Some("192.0.2.9"), "`192.0.2.9:7946`"),
+        ("127.0.0.1", Some("::ffff:192.0.2.9"), "192.0.2.9"),
+    ] {
+        let port = alloc_port();
+        let mut cfg = GossipConfig::default();
+        cfg.bind_address = bind.into();
+        cfg.bind_port = port;
+        // A loopback peer first, so the one that reaches out is found wherever it stands.
+        cfg.bootstrap_peers = vec![NodeId::new("127.0.0.1", alloc_port()).unwrap()];
+        cfg.bootstrap_peers.extend(peer.map(|p| NodeId::new(p, 7946).unwrap()));
+        // Its name: its own address where it has one.
+        let name = if bind == "127.0.0.1" { bind } else { "192.0.2.7" };
+        let id = NodeId::new(name, port).unwrap();
+        match GossipAgent::new(id.clone(), cfg.clone()).preflight() {
+            Err(GossipError::InvalidField { field: "tls", reason }) => {
+                for named in [out, "allow_plaintext_mesh", "[tls]", "GOSSIP_ALLOW_PLAINTEXT_MESH"] {
+                    assert!(reason.contains(named), "{bind} {peer:?}: the refusal names `{named}`: {reason}");
+                }
+            }
+            other => panic!("{bind} {peer:?} without [tls] must be refused, got {other:?}"),
+        }
+        cfg.allow_plaintext_mesh = true;
+        // On loopback it has no name for the others to dial: to say one is refused (`a_node_bound_to…`).
+        cfg.advertise_address = (bind != "127.0.0.1").then(|| name.into());
+        assert!(matches!(mesh_exposure(&cfg), MeshExposure::Waived(_)), "{bind} {peer:?}");
+        GossipAgent::new(id, cfg.clone()).preflight().unwrap_or_else(|e| panic!("{bind} {peer:?} named: {e}"));
+        cfg.allow_plaintext_mesh = false;
+        cfg.tls = Some(Default::default());
+        assert_eq!(mesh_exposure(&cfg), MeshExposure::Tls, "{bind} {peer:?}");
+    }
+    // `start()` itself: refused, then started on every address with the opt-in.
+    let port = alloc_port();
+    let mut cfg = GossipConfig::default();
+    cfg.bind_address = "0.0.0.0".into();
+    cfg.bind_port = port;
+    let id = NodeId::new("192.0.2.7", port).unwrap();
+    let err = GossipAgent::new(id.clone(), cfg.clone()).start().await.expect_err("refused");
+    assert!(matches!(err, GossipError::InvalidField { field: "tls", .. }), "{err}");
+    cfg.allow_plaintext_mesh = true;
+    cfg.advertise_address = Some("192.0.2.7".into());
+    let agent = GossipAgent::new(id, cfg);
+    agent.start().await.expect("named, it starts");
+    agent.shutdown_with_timeout(Duration::from_secs(5)).await;
+    // It listens on loopback, and has the others reach it elsewhere, through something that forwards.
+    let mut cfg = GossipConfig::default();
+    cfg.advertise_address = Some("10.0.0.5".into());
+    let a = GossipAgent::new(cfg.node_id().unwrap(), cfg);
+    match a.preflight() {
+        Err(GossipError::InvalidField { field: "tls", reason }) => assert!(reason.contains("10.0.0.5"), "{reason}"),
+        other => panic!("known elsewhere, it reaches out: {other:?}"),
+    }
+    // Loopback, and peers on loopback: nothing to name.
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = alloc_port();
+    cfg.bootstrap_peers = vec![NodeId::new("127.0.0.2", 7946).unwrap(), NodeId::new("::1", 7946).unwrap()];
+    assert_eq!(mesh_exposure(&cfg), MeshExposure::Loopback);
+}
+
+/// **A node of another fleet is no peer, though SWIM hears it**: it dials ours, answers their probes and is probed, and is neither
+/// counted for a quorum nor sent anything, while two nodes of one fleet find each other. Seen failing first: each side
+/// counted the other's nodes.
+#[cfg(all(feature = "tls", feature = "consensus"))]
+#[tokio::test]
+async fn a_node_of_another_fleet_is_no_peer_though_swim_hears_it() {
+    let root = std::env::temp_dir().join(format!("other-fleet-{}", alloc_port()));
+    let ports = [alloc_port(), alloc_port(), alloc_port()];
+    let node = |i: usize, fleet: &str| {
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = ports[i];
+        cfg.swim_failure_detector = true;
+        cfg.swim_probe_interval_ms = 100;
+        cfg.reconnect_backoff_secs = 1;
+        cfg.bootstrap_peers = ports.iter().filter(|p| **p != ports[i]).map(|p| NodeId::new("127.0.0.1", *p).unwrap()).collect();
+        let mut tls = crate::config::TlsConfig::default();
+        tls.auto_cert_dir = root.join(fleet);
+        cfg.tls = Some(tls);
+        GossipAgent::new(NodeId::new("127.0.0.1", ports[i]).unwrap(), cfg)
+    };
+    let (a, b, stranger) = (node(0, "ours"), node(1, "ours"), node(2, "theirs"));
+    for n in [&a, &b, &stranger] {
+        n.start().await.unwrap();
+    }
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while a.peers().len() != 1 || b.peers().len() != 1 {
+        assert!(std::time::Instant::now() < deadline, "a {:?}, b {:?}", a.peers(), b.peers());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // Thirty periods more: everybody has been probed, and nobody who should not be is taken in.
+    for _ in 0..30 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!((a.peers(), b.peers()), (vec![b.node_id().clone()], vec![a.node_id().clone()]));
+        assert!(stranger.peers().is_empty(), "{:?}", stranger.peers());
+    }
+    for n in [&a, &b, &stranger] {
+        n.shutdown_with_timeout(Duration::from_secs(5)).await;
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// **Until a peer's certificate record has come, the certificate it shows on this node's own connection to it serves**, where that names the peer and holds. So a node that joins lists its
+/// bootstrap peer at once, though no tick comes for minutes and nobody dials it. Another member that answers at an address is not listed under that name; nor is a peer whose
+/// certificate has ended, whose key is ended, or who was removed, also when that comes while the connection stands. Seen failing first: nobody was listed.
+#[cfg(feature = "tls")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_a_connection_shows_has_to_name_the_peer_and_to_hold() {
+    use mycelium_core::swim::Standing;
+    let root = std::env::temp_dir().join(format!("shown-{}", alloc_port()));
+    let node = |port: u16, peer: Option<u16>| {
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = port;
+        cfg.swim_failure_detector = true;
+        cfg.health_check_interval_secs = 600;
+        cfg.bootstrap_peers = peer.map(|p| NodeId::new("127.0.0.1", p).unwrap()).into_iter().collect();
+        let mut tls = crate::config::TlsConfig::default();
+        tls.auto_cert_dir = root.clone();
+        cfg.tls = Some(tls);
+        GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg)
+    };
+    let (pa, pb) = (alloc_port(), alloc_port());
+    let (a, b) = (node(pa, Some(pb)), node(pb, None));
+    b.start().await.unwrap();
+    // B's record is on its way for the whole of this test: something newer stands at its key, which is no record.
+    let at = crate::agent::revocation::cert_record_key(b.node_id(), &b.identity_public_key().unwrap());
+    let ahead = crate::hlc::pack(mycelium_core::sim_seam::wall_now_ms() + 3_600_000, 0);
+    let none = crate::framing::make_gossip_update_stamped(a.node_id(), 3, Arc::from(at.as_str()), Bytes::from_static(b"~"), false, ahead);
+    crate::store::apply_and_notify(&a.task_ctx.kv_state, &none);
+    a.start().await.unwrap();
+    let began = std::time::Instant::now();
+    let (bid, now) = (b.node_id().clone(), mycelium_core::sim_seam::wall_now_ms);
+    let says = |n: &NodeId, at: u64| a.task_ctx.standing_of(n, at);
+    poll_until(|| a.peers().contains(&bid), 10_000).await;
+    println!("MEASURED a joiner lists its bootstrap peer after {:?}, by {:?}", began.elapsed(), says(&bid, now()));
+    assert!(a.peers().contains(&bid), "listed for the connection: {:?}", says(&bid, now()));
+    assert_eq!(says(&bid, now()), Standing::Linked, "its record is not here");
+    assert_eq!(says(&bid, now() + 200 * 365 * 86_400_000), Standing::Refused, "its certificate has ended");
+    // The same node at an address that has another name.
+    let front = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let other = NodeId::new("127.0.0.1", front.local_addr().unwrap().port()).unwrap();
+    let through = tokio::spawn(async move {
+        while let Ok((mut s, _)) = front.accept().await {
+            tokio::spawn(async move {
+                if let Ok(mut to) = TcpStream::connect(("127.0.0.1", pb)).await { let _ = tokio::io::copy_bidirectional(&mut s, &mut to).await; }
+            });
+        }
+    });
+    a.connect_peer(other.clone());
+    poll_until(|| says(&other, now()) != Standing::Stranger, 10_000).await;
+    assert_eq!(says(&other, now()), Standing::Refused, "the certificate names another");
+    assert!(!a.peers().contains(&other));
+    // A revocation of its key came, and the connection stands.
+    let (standing, key) = (&a.task_ctx.key_standing, b.identity_public_key().unwrap());
+    let ended = mycelium_core::removal::NodeStanding { anchored: None, ended: [(key, mycelium_core::removal::KeyEnd::stolen(1))].into() };
+    standing.set(&bid, ended);
+    assert_eq!(says(&bid, now()), Standing::Refused, "a key that its node has ended");
+    standing.set(&bid, mycelium_core::removal::NodeStanding { anchored: None, ended: Default::default() });
+    assert_eq!(says(&bid, now()), Standing::Linked);
+    // It is a removed member's key now.
+    a.task_ctx.removed.remove(&NodeId::new("127.0.0.1", 1).unwrap(), [b.identity_public_key().unwrap()]);
+    assert_eq!(says(&bid, now()), Standing::Refused);
+    poll_until(|| !a.peers().contains(&bid), 10_000).await;
+    assert!(!a.peers().contains(&bid), "listed for a key that was removed");
+    through.abort();
+    for n in [&a, &b] { n.shutdown_with_timeout(Duration::from_secs(5)).await; }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// **A joiner becomes a peer of every member under `[tls]` and SWIM**, though it names the seed alone: the others learn of it from
+/// SWIM's datagrams, and take it in when its certificate record has reached them, as it does them.
+#[cfg(feature = "tls")]
+#[tokio::test]
+async fn a_joiner_that_names_the_seed_alone_becomes_a_peer_of_all() {
+    let root = std::env::temp_dir().join(format!("joiner-{}", alloc_port()));
+    let ports: Vec<u16> = (0..5).map(|_| alloc_port()).collect();
+    let node = |i: usize| {
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = ports[i];
+        cfg.swim_failure_detector = true;
+        if i > 0 { cfg.bootstrap_peers = vec![NodeId::new("127.0.0.1", ports[0]).unwrap()]; }
+        let mut tls = crate::config::TlsConfig::default();
+        tls.auto_cert_dir = root.clone();
+        cfg.tls = Some(tls);
+        GossipAgent::new(NodeId::new("127.0.0.1", ports[i]).unwrap(), cfg)
+    };
+    let mut fleet = Vec::new();
+    // Four at once, then the joiner. Each time everybody lists everybody; the event is waited for, and the time is a bound alone.
+    for more in [4, 1] {
+        for _ in 0..more {
+            let n = node(fleet.len());
+            n.start().await.unwrap();
+            fleet.push(n);
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while fleet.iter().any(|n| n.peers().len() != fleet.len() - 1) {
+            assert!(std::time::Instant::now() < deadline, "{:?}", fleet.iter().map(|n| n.peers().len()).collect::<Vec<_>>());
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+    for n in &fleet {
+        n.shutdown_with_timeout(Duration::from_secs(5)).await;
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// **A node with `[tls]` and one without are no members to each other, and each says so of the other** when it is dialled,
+/// whichever of them that is. Seen failing first: the one logged a corrupt message, the other a frame of 369 MB.
+#[cfg(feature = "tls")]
+#[tokio::test]
+async fn a_node_with_tls_and_one_without_say_so_of_each_other() {
+    let dir = std::env::temp_dir().join(format!("other-mode-{}", alloc_port()));
+    let node = |port: u16, peer: u16, tls: bool| {
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = port;
+        cfg.bootstrap_peers = vec![NodeId::new("127.0.0.1", peer).unwrap()];
+        cfg.reconnect_backoff_secs = 1;
+        cfg.health_check_interval_secs = 1;
+        cfg.tls = tls.then(|| {
+            let mut t = crate::config::TlsConfig::default();
+            t.auto_cert_dir = dir.clone();
+            t
+        });
+        GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg)
+    };
+    let (p, q) = (alloc_port(), alloc_port());
+    let (with, without) = (node(p, q, true), node(q, p, false));
+    with.start().await.unwrap();
+    without.start().await.unwrap();
+    let said = |a: &GossipAgent| a.task_ctx.transport_bounds.other_mode();
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while said(&with) == 0 || said(&without) == 0 {
+        assert!(std::time::Instant::now() < deadline, "with TLS {}, without {}", said(&with), said(&without));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(with.kv().set("from-tls", "1") && without.kv().set("from-plain", "1"));
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(without.kv().get("from-tls").is_none() && with.kv().get("from-plain").is_none(), "neither takes the other's writes");
+    for a in [&with, &without] {
+        a.shutdown_with_timeout(Duration::from_secs(5)).await;
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A token that may do everything, beside an evaluator, is named to the operator of a node without `[persistence]`, and not refused; one that says `grant:issue` is refused.
+#[cfg(feature = "compliance")]
+#[test]
+fn a_token_that_may_issue_grants_is_warned_about_and_one_that_says_so_refused() {
+    use crate::agent::guarantee::{may_need_memory, needs_memory};
+    let node = |scope: &str, evaluator: bool, remembers: bool| {
+        let mut cfg = GossipConfig::default();
+        cfg.gateway_named_tokens = vec![crate::config::GatewayNamedToken::new("ops", "t", vec![scope.into()])];
+        cfg.persistence = remembers.then(crate::test_util::memory);
+        let a = GossipAgent::new(cfg.node_id().unwrap(), cfg);
+        if evaluator { a.with_action_evaluator(Arc::new(crate::ReferenceEvaluator::new("rev-issue"))); }
+        (needs_memory(&a.task_ctx).is_some(), may_need_memory(&a.task_ctx).is_some())
+    };
+    assert_eq!(node("grant:issue", true, false), (true, false));
+    assert_eq!(node("*", true, false), (false, true));
+    for (scope, evaluator, remembers) in [("*", true, true), ("grant:issue", true, true), ("*", false, false), ("grant:issue", false, false), ("kv:read", true, false)] {
+        assert_eq!(node(scope, evaluator, remembers), (false, false), "{scope} {evaluator} {remembers}");
+    }
+}
+
+/// **Call mandates asked for on a node without an identity are refused**: nothing would be minted, and the operator would believe that calls can
+/// be cancelled. Seen failing first: the node started, and minted none.
+#[cfg(all(feature = "gateway", feature = "tls"))]
+#[tokio::test]
+async fn call_mandates_without_an_identity_refuse_to_start() {
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = alloc_port();
+    cfg.gateway_mint_call_mandates = true;
+    cfg.persistence = Some(crate::test_util::memory());
+    let a = GossipAgent::new(NodeId::new("127.0.0.1", cfg.bind_port).unwrap(), cfg);
+    match a.start().await {
+        Err(GossipError::InvalidField { field: "gateway_mint_call_mandates", reason }) => assert!(reason.contains("[tls]"), "{reason}"),
+        other => panic!("refused, got {other:?}"),
+    }
+}
+
+/// **`0.0.0.0` is no node's name.** A node that binds every interface starts only when it is told the address the others reach it at, and is
+/// known by that; a name that is another than the configuration gives is refused. Seen failing first: it started as `0.0.0.0:<port>`, as
+/// every other container of its image.
+#[tokio::test]
+async fn a_node_bound_to_every_interface_needs_a_name_of_its_own() {
+    let node = |bind: &str, advertise: Option<&str>, id: &str| {
+        let mut cfg = GossipConfig::default();
+        cfg.bind_address = bind.into();
+        cfg.bind_port = alloc_port();
+        cfg.allow_plaintext_mesh = true;
+        cfg.advertise_address = advertise.map(String::from);
+        let named = cfg.node_id().map(|n| n.to_string()).ok();
+        (GossipAgent::new(NodeId::new(id, cfg.bind_port).unwrap(), cfg), named)
+    };
+    for (bind, advertise, id) in [("0.0.0.0", None, "0.0.0.0"), ("::", None, "::"), ("0.0.0.0", Some("::"), "0.0.0.0"), ("127.0.0.1", Some("0.0.0.0"), "127.0.0.1")] {
+        let (a, named) = node(bind, advertise, id);
+        assert_eq!(named, None, "{bind} {advertise:?}");
+        match a.start().await {
+            Err(GossipError::InvalidField { field: "advertise_address", reason }) => assert!(reason.contains("GOSSIP_ADVERTISE_ADDRESS"), "{reason}"),
+            other => panic!("{bind} {advertise:?} names no machine, got {other:?}"),
+        }
+    }
+    let (a, _) = node("0.0.0.0", Some("192.0.2.7"), "0.0.0.0");
+    assert!(matches!(a.start().await, Err(GossipError::NodeIdMismatch { .. })), "the name is the configuration's");
+    let (a, _) = node("0.0.0.0", Some("127.0.0.1"), "127.0.0.1");
+    match a.start().await {
+        Err(GossipError::InvalidField { field: "advertise_address", reason }) => assert!(reason.contains("loopback"), "{reason}"),
+        other => panic!("on other machines that name is their own, got {other:?}"),
+    }
+    let (a, named) = node("0.0.0.0", Some("192.0.2.7"), "192.0.2.7");
+    assert_eq!(named.as_deref(), Some(a.node_id().as_str()));
+    a.start().await.expect("named, it starts");
+    a.shutdown_with_timeout(Duration::from_secs(5)).await;
+}
+
+/// **A node whose word others act on after its restart does not start without `[persistence]`**: one that is told which
+/// electorate it votes in, one that issues call mandates, one that decides grants, one whose policy counts across the fleet.
+/// The refusal says which and gives the line that mends it. One whose policy counts for itself alone starts.
+#[cfg(all(feature = "gateway", feature = "tls"))]
+#[tokio::test]
+async fn a_node_that_decides_for_others_does_not_start_without_persistence() {
+    use crate::agent::gateway_authority::tests::{authority, keys};
+    use crate::{HistoryScope, ReferenceEvaluator, Rule};
+    type Tune = fn(&mut GossipConfig);
+    type Attach = fn(&GossipAgent);
+    fn limited(a: &GossipAgent, scope: HistoryScope) {
+        let rule = Rule::new("*", "tools/call", "*").at_most(3, 60_000);
+        let rule = if scope == HistoryScope::EnforcementPoint { rule } else { rule.scoped(scope, "calls") };
+        a.with_action_evaluator(Arc::new(ReferenceEvaluator::new("rev-memory").allow(rule)));
+    }
+    let cases: &[(&str, Tune, Attach, Option<&str>)] = &[
+        ("issues grants", |c| {
+            c.http_port = Some(alloc_port());
+            c.gateway_identity_issuer = Some("gw".into());
+            c.gateway_consent_principals = vec![crate::config::GatewayConsentPrincipal::new("decider", "tty")];
+        }, |_| {}, Some("gateway_consent_principals")),
+        // A build without `consensus` refuses the setting itself.
+        #[cfg(feature = "consensus")]
+        ("electorate", |c| c.consensus_electorate = Some("council".into()), |_| {}, Some("consensus_electorate")),
+        ("mandates", |c| {
+            c.gateway_mint_call_mandates = true;
+            let mut tls = crate::config::TlsConfig::default();
+            tls.auto_cert_dir = std::env::temp_dir().join("mycelium-no-certificates-here");
+            c.tls = Some(tls);
+        }, |_| {}, Some("gateway_mint_call_mandates")),
+        ("grants", |_| {}, |a| { let (ak, hk) = keys(); a.with_execution_authority(Arc::new(authority(&ak, &hk))) }, Some("with_execution_authority")),
+        ("seats", |_| {}, |a| limited(a, HistoryScope::FleetConsensus), Some("across the fleet")),
+        ("tally", |_| {}, |a| limited(a, HistoryScope::FleetTally), Some("across the fleet")),
+        ("own count", |_| {}, |a| limited(a, HistoryScope::EnforcementPoint), None),
+    ];
+    for &(name, tune, attach, says) in cases {
+        for remembers in [false, true] {
+            let mut cfg = GossipConfig::default();
+            cfg.bind_port = alloc_port();
+            tune(&mut cfg);
+            if remembers { cfg.persistence = Some(crate::test_util::memory()); }
+            let a = GossipAgent::new(NodeId::new("127.0.0.1", cfg.bind_port).unwrap(), cfg);
+            attach(&a);
+            match (a.preflight(), says) {
+                (Err(GossipError::InvalidField { field: "persistence", reason }), Some(says)) if !remembers => {
+                    assert!(reason.contains(says) && reason.contains("base_path = "), "{name}: {reason}");
+                }
+                (Ok(()), None) => {}
+                (Ok(()), Some(_)) if remembers => {}
+                (other, _) => panic!("{name}, remembers {remembers}: {other:?}"),
+            }
+        }
+    }
+}
+
+/// **`/a2a` beyond loopback with no action evaluator refuses to start**: no credential closes that route, so a token does
+/// not let it through; an evaluator does, and so does the open gateway's opt-in.
+#[cfg(feature = "a2a")]
+#[tokio::test]
+async fn a2a_beyond_loopback_with_no_evaluator_refuses_to_start() {
+    let node = |addr: &str, token: bool, waived: bool| {
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = alloc_port();
+        cfg.http_port = Some(alloc_port());
+        cfg.http_addr = addr.into();
+        cfg.gateway_auth_token = token.then(|| "s3cret".into());
+        cfg.gateway_allow_unauthenticated = waived;
+        GossipAgent::new(NodeId::new("127.0.0.1", cfg.bind_port).unwrap(), cfg).with_a2a()
+    };
+    for addr in ["0.0.0.0", "::", "192.0.2.7"] {
+        match node(addr, true, false).start().await {
+            Err(GossipError::InvalidField { field: "gateway_a2a", reason }) => {
+                for named in [addr, "with_action_evaluator", "gateway_allow_unauthenticated"] {
+                    assert!(reason.contains(named), "the refusal names `{named}`: {reason}");
+                }
+            }
+            other => panic!("/a2a on {addr} with a token and no evaluator must be refused, got {other:?}"),
+        }
+    }
+    node("0.0.0.0", true, true).preflight().expect("the opt-in lets it through");
+    node("127.0.0.1", false, false).preflight().expect("loopback is warned about, not refused");
+    #[cfg(feature = "tls")]
+    {
+        let judged = node("0.0.0.0", true, false);
+        judged.with_action_evaluator(Arc::new(crate::ReferenceEvaluator::new("rev-door")));
+        judged.preflight().expect("an evaluator closes the door");
+    }
+}
+
 // A `[tls]` or `[gateway_tls]` table in a build without `tls` refusing to start: `mycelium-tls-free-tests`, the one
 // test build of `mycelium` without `tls` (this crate's dev-dependencies turn it on, so a test here never ran).
 
@@ -20434,8 +21412,10 @@ async fn a_node_providing_every_requirement_starts_under_the_secure_profile() {
     });
     // Rev 3 requires `cons.safety_profile`: an exclusive outcome is decided only by an electorate group.
     cfg.consensus_require_electorate = true;
+    cfg.gateways = Some(vec![]);
     cfg.profile = Some("secure-single-domain".into());
 
+    cfg.persistence.get_or_insert_with(crate::test_util::memory);
     let a = GossipAgent::new(id, cfg).with_a2a();
     let me = a.node_id().clone();
     let resource = format!("skill:depot/dispatch@{me}");
@@ -20470,7 +21450,7 @@ async fn a_node_providing_every_requirement_starts_under_the_secure_profile() {
     a.start().await.expect("and so the profile admits the node");
     let r = a.guarantee_report();
     assert!(r.started && r.node_requirements_satisfied(), "required unmet: {:?}", r.required_unmet());
-    assert_eq!(r.profile.as_ref().map(|p| (p.name, p.revision, p.selected)), Some(("secure-single-domain", 8, true)));
+    assert_eq!(r.profile.as_ref().map(|p| (p.name, p.revision, p.selected)), Some(("secure-single-domain", 9, true)));
     // Rev 5's requirement (row F2), met by `[tls]` alone: no new setting is needed to start.
     assert_eq!(r.entry("mesh.signed_writes").unwrap().resolution.state(), "enforced");
     assert!(!cert_dir.join("ca-key.pem").exists(), "start() minted no CA key on the node");
@@ -20579,10 +21559,12 @@ async fn secure_node_under(profile: &str, tag: &str, federated: bool) -> (Gossip
         persistence
     });
     cfg.consensus_require_electorate = true;
+    cfg.gateways = Some(vec![]);
     cfg.profile = Some(profile.into());
     cfg.domain_profile = crate::config::DomainProfile::Enforced;
     cfg.swim_failure_detector = false;
 
+    cfg.persistence.get_or_insert_with(crate::test_util::memory);
     let mut a = GossipAgent::new(id, cfg).with_a2a();
     let me = a.node_id().clone();
     let resource = format!("skill:depot/dispatch@{me}");
@@ -20633,7 +21615,7 @@ async fn secure_node_under(profile: &str, tag: &str, federated: bool) -> (Gossip
 }
 
 /// Y7 review finding 6: the profile can be met. A node providing every requirement, with an edge
-/// and a client set as the runbook says, starts `Ok` under `secure-multi-domain` rev 4, every `fed.*`
+/// and a client set as the runbook says, starts `Ok` under `secure-multi-domain` rev 5, every `fed.*`
 /// node fact enforced and the three partner-side ones listed as unresolved. Seen failing first: with
 /// the edge's `max_in_flight_per_partner` planted to 0 the start was refused naming `fed.partner_slots`.
 #[cfg(all(feature = "compliance", feature = "a2a"))]
@@ -20645,7 +21627,7 @@ async fn a_node_providing_every_requirement_starts_under_the_multi_domain_profil
     a.start().await.expect("and so the profile admits the node");
     let r = a.guarantee_report();
     assert!(r.started && r.node_requirements_satisfied(), "required unmet: {:?}", r.required_unmet());
-    assert_eq!(r.profile.as_ref().map(|p| (p.name, p.revision, p.selected)), Some(("secure-multi-domain", 4, true)));
+    assert_eq!(r.profile.as_ref().map(|p| (p.name, p.revision, p.selected)), Some(("secure-multi-domain", 5, true)));
     for id in ["fed.domain_enforced", "fed.pinned", "fed.body_bound", "fed.partner_slots", "fed.caller_named", "fed.catalogue_signed", "fed.partner_egress"] {
         assert_eq!(r.entry(id).unwrap().resolution.state(), "enforced", "{id}");
     }
@@ -21128,7 +22110,7 @@ async fn votes_from_outside_the_electorate_are_not_counted() {
             for ballot in 1..=8u64 {
                 for msg in [
                     ConsensusMsg::PrepareAckTerm { slot: Arc::from("work/w"), ballot, voter: dctx.node_id.clone(),
-                        accepted_ballot: 0, accepted_digest: None, accepted: None, accepted_is_envelope: false, committed_digest: None, asked_by },
+                        accepted_ballot: 0, accepted_digest: None, accepted: None, accepted_is_envelope: false, committed_digest: None, asked_by, at_ms: mycelium_core::sim_seam::wall_now_ms() },
                     ConsensusMsg::VoteForValue { slot: Arc::from("work/w"), ballot, voter: dctx.node_id.clone(),
                         value_digest: value_digest(&v), locality: None, asked_by },
                 ] {
@@ -21858,6 +22840,249 @@ async fn a_forgotten_promise_withholds_the_slot_so_a_second_value_is_not_decided
     assert_eq!(a.consensus().consensus_get("work/x").as_deref(), Some(b"v1".as_slice()));
     assert_eq!(a.system_stats().commit_conflicts, 0, "one value was decided");
     for n in &agents { n.shutdown_with_timeout(Duration::from_secs(5)).await; }
+}
+
+/// **A node that set its files aside takes part in no vote, so the slot gets no second value** (#1246; `acceptor_guard`, detection 4). {A, B, C} are an
+/// electorate; A and B decide `work/x` = v1, which C never hears. B's snapshot is damaged and B starts again under `quarantine`; nobody tells it
+/// the decision, nor what it had said itself, so nothing else can hold it back. C proposes v2.
+///
+/// B answers nothing, proposes nothing, founds, retires, completes and reports nothing, and is the same after one more start under `refuse`, with
+/// the moved files cleaned up; it still serves the KV. Once C hears A again, v1 stands. Seen failing first: C's v2 was `Committed`.
+#[cfg(all(feature = "consensus", feature = "test-frame-filter"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_that_set_its_files_aside_takes_part_in_no_vote() {
+    use crate::config::OnUnreadable;
+    use crate::store::FrameView;
+    let (mut agents, mut listeners, _serial) = electorate_mesh(3, |_| {}).await;
+    for n in &agents { n.mesh().join_group("council"); }
+    roster_converges(&agents, "council", &[&agents[0], &agents[1], &agents[2]]).await;
+    declare(&agents[0], "council", false).await.expect("a genesis of three");
+    epoch_converges(&agents, "council", 1).await;
+    let (a_id, b_id, c_id) = (agents[0].node_id().clone(), agents[1].node_id().clone(), agents[2].node_id().clone());
+    let names_slot = |key: &str| key.contains("work/x") || key.contains("work%2Fx");
+    let ballot_key = format!("{}work/x", crate::consensus::consensus_ns::BALLOT);
+    let a_hash = a_id.id_hash();
+    agents[2].task_ctx.kv_state.frame_filter.pin().insert(1, Arc::new(move |v: &FrameView<'_>| match v {
+        FrameView::Kv { key, .. } => *key != ballot_key && names_slot(key),
+        FrameView::Signal { sender, .. } => *sender == a_hash,
+    }));
+    drop(listeners.remove(2));
+    let cfg = ConsensusConfig { phase1_timeout: Duration::from_millis(1500), max_ballots: 2, ..ConsensusConfig::default() };
+    let r = agents[0].consensus().group_propose("council", "work/x", Bytes::from_static(b"v1"), commit_cfg()).await;
+    assert!(matches!(r, ConsensusResult::Committed { .. }), "v1 decided by {{A, B}}: {r:?}");
+    poll_until(|| agents[1].task_ctx.consensus_accepted.pin().get("work/x").is_some_and(|s| s.accepted.is_some()), 20_000).await;
+    assert!(agents[1].task_ctx.consensus_accepted.pin().get("work/x").is_some_and(|s| s.accepted.is_some()), "precondition: B accepted v1");
+    listeners.push(agents[2].consensus().start_consensus_listener(ConsensusConfig::default()));
+
+    let kv = std::env::temp_dir().join(format!("mycelium-electorate-{}", b_id.to_socket_addr().port())).join(b_id.to_string()).join("kv");
+    drop(listeners.remove(1));
+    agents.remove(1).shutdown_with_timeout(Duration::from_secs(5)).await;
+    std::fs::write(kv.join("snapshot.bin"), crate::test_util::damaged_snapshot()).unwrap();
+    let start_b = async |on_unreadable: OnUnreadable| {
+        let mut cfg = electorate_cfg(b_id.to_socket_addr().port(), vec![a_id.clone(), c_id.clone()], false);
+        cfg.persistence.as_mut().unwrap().on_unreadable = on_unreadable;
+        let b = GossipAgent::new(b_id.clone(), cfg);
+        b.task_ctx.kv_state.frame_filter.pin().insert(2, Arc::new(move |v: &FrameView<'_>| matches!(v, FrameView::Kv { key, .. } if names_slot(key))));
+        b.start().await.unwrap();
+        b.mesh().join_group("council");
+        b
+    };
+    for (round, setting) in [OnUnreadable::Quarantine, OnUnreadable::Refuse].into_iter().enumerate() {
+        let b = start_b(setting).await;
+        let lb = b.consensus().start_consensus_listener(ConsensusConfig::default());
+        agents.push(b);
+        let (a, c, b) = (&agents[0], &agents[1], &agents[2]);
+        roster_converges(&agents, "council", &[a, b, c]).await;
+        epoch_converges(std::slice::from_ref(b), "council", 1).await;
+        // C's second value, on the electorate; then a cluster's vote and a plain group's, where B alone would complete the quorum of two.
+        let r = c.consensus().group_propose("council", "work/x", Bytes::from_static(b"v2"), cfg.clone()).await;
+        assert!(!matches!(r, ConsensusResult::Committed { .. }), "TWICE: round {round}, a second value was decided with B's vote: {r:?}");
+        assert!(b.votes_withheld().is_some_and(|why| why.contains("snapshot.bin")), "round {round}: {:?}", b.votes_withheld());
+        // What the next start names: nothing, once people have cleaned up.
+        let aside = crate::persistence::files_set_aside(&kv);
+        assert_eq!(aside.iter().any(|f| f == "snapshot.bin.unreadable-1"), round == 0, "round {round}: {aside:?}");
+        assert!(b.task_ctx.consensus_accepted.pin().get("work/x").is_none(), "round {round}: B answered");
+        // B's own proposals, for every scope: no promise and no acceptance of its own.
+        let own = |slot: &str| b.task_ctx.consensus_accepted.pin().get(slot).is_some_and(|s| s.promised > 0 || s.accepted.is_some());
+        let r = b.consensus().cluster_propose("own/cluster", Bytes::from_static(b"x"), cfg.clone()).await;
+        assert!(matches!(r, ConsensusResult::Timeout { ballots_tried: 0, .. }) && !own("own/cluster"), "round {round}: {r:?}");
+        let r = b.consensus().group_propose("council", "own/group", Bytes::from_static(b"x"), cfg.clone()).await;
+        assert!(matches!(r, ConsensusResult::Timeout { ballots_tried: 0, .. }) && !own("own/group"), "round {round}: {r:?}");
+        // The electorate's own steps, refused by name before anything is sent.
+        let refused = |r: Result<(), crate::ElectorateError>, what: &str| assert!(matches!(&r, Err(crate::ElectorateError::Refused(w)) if w.contains("no vote")), "round {round}, {what}: {r:?}");
+        b.mesh().join_group("founding");
+        poll_until(|| !crate::agent::helpers::group_members_ctx(&b.task_ctx, "founding").is_empty(), 10_000).await;
+        refused(crate::agent::electorate::declare_outcome(&b.task_ctx, "founding", false, &Default::default()).await.map(|_| ()), "declare");
+        refused(crate::agent::electorate::retire_outcome(&b.task_ctx, "council", "next").await.map(|_| ()), "retire");
+        refused(crate::agent::electorate::drop_outcome(&b.task_ctx, "council", "before", false).await.map(|_| ()), "drop");
+        refused(crate::agent::migration::complete_outcome(&b.task_ctx, "council").await.map(|_| ()), "complete");
+        let engine = crate::agent::electorate::engine(&b.task_ctx);
+        assert!(!engine.close_for_carry(&b.electorate("council").unwrap()).await, "round {round}: B would report a manifest");
+        // It serves the rest.
+        let _ = a.kv().set(format!("served/{round}"), b"v".to_vec());
+        poll_until(|| b.kv().get(&format!("served/{round}")).is_some(), 30_000).await;
+        assert!(b.kv().get(&format!("served/{round}")).is_some(), "round {round}: B serves the KV");
+        drop(lb);
+        agents.remove(2).shutdown_with_timeout(Duration::from_secs(5)).await;
+        // People clean the moved files up; the mark is another file.
+        for f in std::fs::read_dir(&kv).unwrap().flatten() {
+            if f.file_name().to_string_lossy().contains(".unreadable-") { std::fs::remove_file(f.path()).unwrap(); }
+        }
+    }
+    let (a, c) = (&agents[0], &agents[1]);
+    c.task_ctx.kv_state.frame_filter.pin().remove(&1);
+    let _ = c.consensus().group_propose("council", "work/x", Bytes::from_static(b"v2"), commit_cfg()).await;
+    poll_until(|| c.consensus().consensus_get("work/x").as_deref() == Some(b"v1".as_slice()), 60_000).await;
+    assert_eq!(c.consensus().consensus_get("work/x").as_deref(), Some(b"v1".as_slice()), "v1 kept");
+    assert_eq!(a.system_stats().commit_conflicts, 0, "one value was decided");
+    for n in &agents { n.shutdown_with_timeout(Duration::from_secs(5)).await; }
+}
+
+/// **A mark that cannot be read or written refuses the start**, and nothing is moved then. A folder stands where the mark's file would be.
+#[tokio::test]
+async fn a_start_that_cannot_tell_whether_it_may_vote_is_refused() {
+    let port = alloc_port();
+    let id = NodeId::new("127.0.0.1", port).unwrap();
+    let base = std::env::temp_dir().join(format!("mycelium-no-vote-{port}"));
+    let _ = std::fs::remove_dir_all(&base);
+    let dir = base.join(id.to_string()).join("kv");
+    std::fs::create_dir_all(dir.join(crate::persistence::VOTES_WITHHELD)).unwrap();
+    let mut cfg = GossipConfig::auto();
+    cfg.bind_port = port;
+    cfg.persistence = Some(crate::config::PersistenceConfig::new(base.clone()));
+    for damaged in [false, true] {
+        if damaged { std::fs::write(dir.join("snapshot.bin"), crate::test_util::damaged_snapshot()).unwrap(); }
+        cfg.persistence.as_mut().unwrap().on_unreadable = crate::config::OnUnreadable::Quarantine;
+        let a = GossipAgent::new(id.clone(), cfg.clone());
+        let e = a.start().await.expect_err("it cannot be told whether the node may vote");
+        assert!(e.to_string().contains(crate::persistence::VOTES_WITHHELD), "{e}");
+        assert!(!damaged || dir.join("snapshot.bin").exists(), "nothing was moved");
+        a.shutdown().await;
+    }
+    assert!(crate::persistence::withhold_votes(&dir, "why").is_err(), "nor can it be written");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// **A start that sets files aside keeps what it could read, of both files**, and goes on from the highest stamp among it, so that what the node writes next is
+/// newer than what it wrote before, its clock set back or not. Seen failing first: with a damaged snapshot the log was not opened, however whole it was, and
+/// with a damaged log the clock went on from the wall's.
+#[tokio::test]
+async fn a_start_over_damaged_files_keeps_what_it_read_of_both_and_the_highest_stamp() {
+    use crate::config::{OnUnreadable, PersistenceConfig, SyncMode};
+    use std::io::Write as _;
+    for damaged in ["snapshot.bin", "wal.bin"] {
+        let port = alloc_port();
+        let id = NodeId::new("127.0.0.1", port).unwrap();
+        let base = std::env::temp_dir().join(format!("mycelium-stamp-{port}"));
+        let _ = std::fs::remove_dir_all(&base);
+        let mut cfg = GossipConfig::auto();
+        cfg.bind_port = port;
+        cfg.persistence = Some(PersistenceConfig::new(base.clone()));
+        cfg.persistence.as_mut().unwrap().sync_mode = SyncMode::Flush;
+        let a = GossipAgent::new(id.clone(), cfg.clone());
+        a.start().await.unwrap();
+        // A minute ahead, as a clock that is set back a minute afterwards would leave it. In the log alone: taken before the stop writes its snapshot.
+        let written = crate::hlc::pack(a.task_ctx.hlc.decision_now_ms() + 60_000, 0);
+        let entry = crate::framing::SyncEntry { key: "stamp/x".into(), value: Bytes::from_static(b"v"), timestamp: written, is_tombstone: false };
+        a.task_ctx.wal.get().unwrap().append_sync(entry).await.unwrap();
+        let kv = base.join(id.to_string()).join("kv");
+        let log = std::fs::read(kv.join("wal.bin")).unwrap();
+        a.shutdown().await;
+        std::fs::write(kv.join("wal.bin"), &log).unwrap();
+        if damaged == "wal.bin" {
+            let mut wal = std::fs::OpenOptions::new().append(true).open(kv.join("wal.bin")).unwrap();
+            wal.write_all(&mycelium_core::frames::LOG.frame(&[0xFF; 8]).unwrap()).unwrap();
+        } else {
+            std::fs::write(kv.join("snapshot.bin"), crate::test_util::damaged_snapshot()).unwrap();
+        }
+        cfg.persistence.as_mut().unwrap().on_unreadable = OnUnreadable::Quarantine;
+        let b = GossipAgent::new(id, cfg);
+        b.start().await.expect("the damaged files are set aside");
+        let (next, why, kept) = (b.task_ctx.hlc.tick(), b.votes_withheld().map(str::to_owned), b.kv().get("stamp/x"));
+        b.shutdown().await;
+        let _ = std::fs::remove_dir_all(&base);
+        assert!(why.as_deref().is_some_and(|w| w.contains(damaged)), "precondition, {damaged}: {why:?}");
+        assert_eq!(kept.as_deref(), Some(&b"v"[..]), "LOST: an entry of a log that reads, {damaged} damaged");
+        assert!(next > written, "BACK: what the node writes next is stamped {next}, before what it wrote, {written}; {damaged} damaged");
+    }
+}
+
+/// **A startup snapshot that fails under `quarantine` leaves a node that votes no more**, whether its log is whole or torn: what it voted now could be lost with
+/// the next start. A folder stands where the snapshot would be written.
+#[cfg(feature = "consensus")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_without_its_snapshot_takes_part_in_no_vote() {
+    use crate::config::{OnUnreadable, PersistenceConfig, SyncMode};
+    for torn in [false, true] {
+        let port = alloc_port();
+        let id = NodeId::new("127.0.0.1", port).unwrap();
+        let base = std::env::temp_dir().join(format!("mycelium-no-snapshot-{port}"));
+        let kv = base.join(id.to_string()).join("kv");
+        let _ = std::fs::remove_dir_all(&base);
+        let mut cfg = GossipConfig::auto();
+        cfg.bind_port = port;
+        cfg.persistence = Some(PersistenceConfig::new(base.clone()));
+        cfg.persistence.as_mut().unwrap().sync_mode = SyncMode::Flush;
+        let a = GossipAgent::new(id.clone(), cfg.clone());
+        a.start().await.unwrap();
+        a.shutdown().await;
+        if torn {
+            let whole = mycelium_core::frames::LOG.frame(&[1; 64]).unwrap();
+            std::fs::write(kv.join("wal.bin"), [std::fs::read(kv.join("wal.bin")).unwrap(), whole[..whole.len() / 2].to_vec()].concat()).unwrap();
+        }
+        let _ = std::fs::remove_file(kv.join("snapshot.tmp"));
+        std::fs::create_dir(kv.join("snapshot.tmp")).unwrap();
+        cfg.persistence.as_mut().unwrap().on_unreadable = OnUnreadable::Quarantine;
+        let b = GossipAgent::new(id, cfg);
+        b.start().await.expect("it starts without the repair");
+        let (said, marked) = (b.votes_withheld().map(str::to_owned), crate::persistence::votes_withheld(&kv).unwrap());
+        let quick = ConsensusConfig { max_ballots: 1, phase1_timeout: Duration::from_millis(300), ..ConsensusConfig::default() };
+        let r = b.consensus().cluster_propose("own/slot", Bytes::from_static(b"x"), quick).await;
+        b.shutdown().await;
+        let _ = std::fs::remove_dir_all(&base);
+        assert!(said.is_some() && marked.is_some(), "VOTES: torn {torn}: {said:?}, in the directory {marked:?}");
+        assert!(matches!(r, ConsensusResult::Timeout { ballots_tried: 0, .. }), "VOTES: torn {torn}: {r:?}");
+    }
+}
+
+/// **Files that cannot be moved aside refuse the start, and nothing is written over them.** The folder takes no change (`0500`), but the mark and the lock
+/// are there already. Seen failing first: the failed move was passed over, and the node started.
+#[cfg(unix)]
+#[tokio::test]
+async fn files_that_cannot_be_set_aside_refuse_the_start() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let port = alloc_port();
+    let id = NodeId::new("127.0.0.1", port).unwrap();
+    let base = std::env::temp_dir().join(format!("mycelium-not-moved-{port}"));
+    let _ = std::fs::remove_dir_all(&base);
+    let dir = base.join(id.to_string()).join("kv");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("snapshot.bin"), crate::test_util::damaged_snapshot()).unwrap();
+    std::fs::write(dir.join("wal.bin.lock"), b"").unwrap();
+    crate::persistence::withhold_votes(&dir, "before").unwrap();
+    let mode = |m: u32| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o500);
+    if std::fs::write(dir.join("probe"), b"").is_ok() {
+        println!("SKIPPED: this user writes into a folder that forbids it (root)");
+        mode(0o700);
+        let _ = std::fs::remove_dir_all(&base);
+        return;
+    }
+    let mut cfg = GossipConfig::auto();
+    cfg.bind_port = port;
+    cfg.persistence = Some(crate::config::PersistenceConfig::new(base.clone()));
+    cfg.persistence.as_mut().unwrap().on_unreadable = crate::config::OnUnreadable::Quarantine;
+    let a = GossipAgent::new(id, cfg);
+    let started = a.start().await;
+    a.shutdown().await;
+    mode(0o700);
+    let kept = std::fs::read(dir.join("snapshot.bin")).ok();
+    let marked = crate::persistence::votes_withheld(&dir).unwrap();
+    let _ = std::fs::remove_dir_all(&base);
+    let e = started.expect_err("the damaged snapshot is still in its place").to_string();
+    assert!(e.contains("snapshot.bin") && e.contains("aside"), "{e}");
+    assert_eq!(kept, Some(crate::test_util::damaged_snapshot()), "OVERWRITTEN: the damaged file");
+    assert_eq!(marked.as_deref(), Some("before"), "the mark stays");
 }
 
 /// **A forgotten promise repairs the disk, not only the slot** (#605's review, finding 1). B decided `work/x` alone and
@@ -22762,7 +23987,7 @@ async fn a_drop_needs_a_retirement_elsewhere_and_a_forced_drop_that_races_a_reti
 
 /// **Members that elect a leader at the same moment learn who leads** (#877; #882's second shape). Three and then five
 /// members call `elect_leader` together, 20 rounds each. Nobody names another leader, and nobody is told `Timeout` in a round
-/// somebody won. A round nobody won is still possible: 9 of 480 with five members when measured, and 153 of 1600 with eight such
+/// somebody won, unless the news took longer than a call waits for it. A round nobody won is still possible: 9 of 480 with five members when measured, and 153 of 1600 with eight such
 /// meshes at once on a machine under a load of 65. So what is held is a bound, 10 of 40.
 /// Before proposers stood back for one another it was a third of the rounds with three and over half with five.
 /// `MYCELIUM_ELECT_ROUNDS` runs more, to measure.
@@ -22770,12 +23995,12 @@ async fn a_drop_needs_a_retirement_elsewhere_and_a_forced_drop_that_races_a_reti
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn members_that_elect_at_once_learn_who_leads() {
     let rounds = std::env::var("MYCELIUM_ELECT_ROUNDS").ok().and_then(|r| r.parse().ok()).unwrap_or(20);
-    let (mut told_timeout, mut no_leader) = (0, 0);
+    let (mut told_early, mut no_leader) = (0, 0);
     for members in [3, 5] {
         let (t, n) = elect_at_once(members, members, rounds, false).await;
-        (told_timeout, no_leader) = (told_timeout + t, no_leader + n);
+        (told_early, no_leader) = (told_early + t, no_leader + n);
     }
-    assert_eq!(told_timeout, no_leader, "a member was told Timeout in a round somebody won");
+    assert_eq!(told_early, 0, "rounds somebody won in which a member was told Timeout, and could have known or had not waited");
     assert!(no_leader * 4 <= rounds * 2, "{no_leader} of {} rounds had no leader", rounds * 2);
 }
 
@@ -22809,23 +24034,34 @@ async fn elect_at_once(members: usize, callers: usize, rounds: usize, dead_rival
         }
         let calls: Vec<_> = agents.iter().take(callers).map(|a| {
             let (consensus, group) = (a.consensus(), group.clone());
-            tokio::spawn(async move { let t = std::time::Instant::now(); (consensus.elect_leader_receipt(&group).await, t.elapsed()) })
+            let kv = Arc::clone(&a.task_ctx.kv_state);
+            tokio::spawn(async move {
+                let t = std::time::Instant::now();
+                let (said, took) = (consensus.elect_leader_receipt(&group).await, t.elapsed());
+                // What its own store showed at the answer: a decision there and a `Timeout` told is the fault.
+                let decided = crate::consensus::live_committed_value(&kv, &format!("leader/{group}")).is_some();
+                (said, took, decided)
+            })
         }).collect();
         let mut told = Vec::new();
         for call in calls { told.push(call.await.unwrap()); }
-        took.extend(told.iter().map(|(_, t)| t.as_millis()));
-        let leaders: std::collections::BTreeSet<_> = told.iter().filter_map(|(said, _)| said.as_ref().ok().map(|l| l.leader.to_string())).collect();
-        let timeouts = told.iter().filter(|(said, _)| matches!(said, Err(crate::ConsistencyError::Timeout { .. }))).count();
+        took.extend(told.iter().map(|(_, t, _)| t.as_millis()));
+        let leaders: std::collections::BTreeSet<_> = told.iter().filter_map(|(said, _, _)| said.as_ref().ok().map(|l| l.leader.to_string())).collect();
+        let timed_out = |said: &Result<_, _>| matches!(said, Err(crate::ConsistencyError::Timeout { .. }));
+        let timeouts = told.iter().filter(|(said, _, _)| timed_out(said)).count();
+        // Told too early: the leader was there to be read, or the call had not waited as long for the news as it may.
+        let waits = crate::consensus::ConsensusConfig::default().phase1_timeout;
+        let early = told.iter().filter(|(said, took, decided)| timed_out(said) && timeouts < callers && (*decided || *took < waits)).count();
         // Everything a reader needs to tell two leaders from one who was told late: each answer, and the slot as each member has it.
         let all = || agents.iter().enumerate().map(|(i, n)| format!("\n  {}: told {:?}; reads {:?}", n.node_id(), told.get(i),
             crate::consensus_life::read_slot(&n.task_ctx.kv_state, &format!("leader/{group}"), mycelium_core::sim_seam::wall_now_ms()))).collect::<String>();
         assert!(leaders.len() <= 1, "round {round}: TWO LEADERS: {leaders:?}{}", all());
-        assert!(told.iter().all(|(said, _)| matches!(said, Ok(_) | Err(crate::ConsistencyError::Timeout { .. }))), "round {round}: neither a leader nor Timeout{}", all());
-        with_timeout += usize::from(timeouts > 0);
+        assert!(told.iter().all(|(said, _, _)| matches!(said, Ok(_) | Err(crate::ConsistencyError::Timeout { .. }))), "round {round}: neither a leader nor Timeout{}", all());
+        with_timeout += usize::from(if dead_rival { timeouts } else { early } > 0);
         with_no_leader += usize::from(timeouts == callers);
     }
     took.sort_unstable();
-    println!("ELECT {callers} of {members} members{}: {with_timeout} of {rounds} rounds had a Timeout, {with_no_leader} no leader; a call took {} ms at the median, {} at p95, {} at most",
+    println!("ELECT {callers} of {members} members{}: {with_timeout} of {rounds} rounds had a Timeout nobody should have been told, {with_no_leader} no leader; a call took {} ms at the median, {} at p95, {} at most",
         if dead_rival { ", a promised rival dead" } else { "" }, took[took.len() / 2], took[took.len() * 95 / 100], took[took.len() - 1]);
     for n in &agents { n.shutdown_with_timeout(Duration::from_secs(5)).await; }
     (with_timeout, with_no_leader)
@@ -23946,13 +25182,10 @@ fn a_companion_kind_maps_to_its_familys_scope_and_an_unknown_verb_to_write() {
         ("blackboard.board.post", Some("board:write")), ("blackboard.board.claim", Some("board:write")),
         ("blackboard.board.replicate", Some("board:write")), ("blackboard.board.read", Some("board:read")),
         ("blackboard.board.depth", Some("board:read")), ("blackboard.board.new_verb", Some("board:write")),
-        // The replica-sync reads (#714's review, round 2): a snapshot is every fact on the board, a WAL page the space's
-        // items — reads, whatever the companion uses them for.
-        ("blackboard.board.snapshot", Some("board:read")), ("tuple.work.wal_replay", Some("tuple:read")),
+        ("blackboard.board.reach", Some("board:read")), ("tuple.work.reach", Some("tuple:read")),
         ("blackboard.board", Some("board:write")), ("blackboard.a.b.read", Some("board:read")),
         ("tuple.work.put", Some("tuple:write")), ("tuple.work.take_by_key", Some("tuple:write")),
-        ("tuple.work.heartbeat", Some("tuple:write")), ("tuple.work.depth", Some("tuple:read")),
-        ("tuple.work.replicate", Some("tuple:write")), ("blackboard.board.replicate", Some("board:write")),
+        ("tuple.work.new_verb", Some("tuple:write")), ("tuple.work.depth", Some("tuple:read")),
         ("wiki.council.ingest", Some("wiki:write")), ("wiki.council.access", Some("wiki:read")),
         ("mcp.invoke", None), ("echo", None), ("blackboardx.a.post", None), ("", None),
     ] {
@@ -23997,8 +25230,7 @@ async fn a_bulk_call_after_rotate_and_revoke_presents_the_new_certificate() {
 }
 
 // ── CR13, step 1: an inbound entry stamped beyond the drift bound is counted ─────────────────────
-// (external-critique plan, `docs/plans/external-critique-2026-11-12.md`). Detection only: every
-// test here also holds the store and the forward to what they were before the counter existed.
+// and one beyond twice the bound is not applied (`docs/plans/external-critique-2026-11-12.md`).
 
 /// The wall clock the future-stamp tests hold their node at, and the default drift bound.
 #[cfg(not(feature = "sim"))]
@@ -24134,49 +25366,49 @@ impl StampDoors {
     }
 }
 
-/// **An entry stamped beyond the drift bound is counted once at the door it came through, and is
-/// still applied and still forwarded** (CR13, step 1). Through each of the three doors: `u64::MAX`,
-/// one millisecond past the bound, and a tombstone one millisecond past it. The clock is held still,
-/// so "one millisecond past" is exact. Seen failing first with each door's count removed in turn
-/// (that door: 0 of 3), and with the `Data` door made to skip an entry it counted (the store did
-/// not hold it). The forward, per door (#782's review, F5), seen failing first with the `Data`
-/// arm's forward skipped for a `u64::MAX` stamp, and with the `SignedData` arm forwarding a
-/// lowered stamp.
+/// **An entry stamped more than twice the drift bound ahead is not applied, at any door, and is still passed on** at its own stamp; one between the
+/// bound and twice the bound is counted and applied. Through each of the three doors: `u64::MAX`, one millisecond past twice the bound, a tombstone there
+/// over a key the store holds, and the last millisecond that is taken. The clock is held still, so the edge is exact, and a refused stamp moves no clock.
+/// Seen failing first before the rule: every entry was applied, and the tombstone deleted the key.
 #[cfg(not(feature = "sim"))]
 #[tokio::test]
-async fn an_entry_stamped_beyond_the_drift_bound_is_counted_at_its_door_and_still_applied() {
+async fn an_entry_beyond_twice_the_drift_bound_is_not_applied_and_still_forwarded() {
     use mycelium_core::bounds::StampDoor;
-    use mycelium_core::hlc::pack;
+    use mycelium_core::hlc::{pack, LOGICAL_MASK};
     let _wall = PinnedWall::at(FS_WALL);
     let mut d = StampDoors::open(FS_BOUND).await;
-    let past = pack(FS_WALL + FS_BOUND + 1, 0);
+    let (last, past) = (pack(FS_WALL + 2 * FS_BOUND, LOGICAL_MASK), pack(FS_WALL + 2 * FS_BOUND + 1, 0));
 
     for &door in StampDoor::ALL {
         let n = door.name();
+        d.send(door, &format!("fs/{n}/held"), 7, false).await;
         d.send(door, &format!("fs/{n}/max"), u64::MAX, false).await;
         d.send(door, &format!("fs/{n}/past"), past, false).await;
-        d.send(door, &format!("fs/{n}/tomb"), past, true).await;
+        d.send(door, &format!("fs/{n}/held"), past, true).await;
+        d.send(door, &format!("fs/{n}/last"), last, false).await;
     }
     d.drained("beyond").await;
 
     for &door in StampDoor::ALL {
         let n = door.name();
-        assert_eq!(d.counted(door), 3, "{n}: u64::MAX, bound+1 and a tombstone at bound+1, once each");
-        assert_eq!(d.held(&format!("fs/{n}/max")), Some((u64::MAX, true)), "{n}: the u64::MAX entry is applied, at its own stamp");
-        assert_eq!(d.held(&format!("fs/{n}/past")), Some((past, true)), "{n}: the bound+1 entry is applied");
-        assert_eq!(d.held(&format!("fs/{n}/tomb")), Some((past, false)), "{n}: the tombstone is applied");
+        assert_eq!((d.counted(door), d.bounds.kv_stamps_refused_at(door)), (4, 3), "{n}: all four are beyond the bound, three beyond twice that");
+        assert_eq!(d.held(&format!("fs/{n}/max")), None, "{n}: u64::MAX is not applied");
+        assert_eq!(d.held(&format!("fs/{n}/past")), None, "{n}: nor a millisecond past twice the bound");
+        assert_eq!(d.held(&format!("fs/{n}/held")), Some((7, true)), "{n}: a deletion from there leaves the key as it was");
+        assert_eq!(d.held(&format!("fs/{n}/last")), Some((last, true)), "{n}: on twice the bound an entry is applied, at its own stamp");
     }
-    assert_eq!(d.bounds.kv_future_stamps(), 9, "the total is the three doors'");
-    // Each live door's three frames went on to the shards, each with the stamp it arrived with (a
-    // counted frame is not forwarded clamped) and one hop spent; an anti-entropy entry never does.
+    assert_eq!((d.bounds.kv_future_stamps(), d.bounds.kv_stamps_refused()), (12, 9));
+    // Each live door's frames went on to the shards, applied or not, each with the stamp it arrived with and one hop spent; an
+    // anti-entropy entry never does.
     let forwarded = d.forwarded();
     for door in [StampDoor::Data, StampDoor::SignedData] {
         let n = door.name();
         let mine: Vec<_> = forwarded.iter().filter(|f| f.0 == door).map(|f| (f.1.clone(), f.2, f.3)).collect();
-        assert_eq!(mine, vec![(format!("fs/{n}/max"), u64::MAX, 2), (format!("fs/{n}/past"), past, 2), (format!("fs/{n}/tomb"), past, 2)],
-                   "{n}: every counted frame is still forwarded, at its own stamp");
+        let key = |k: &str| format!("fs/{n}/{k}");
+        assert_eq!(mine, vec![(key("held"), 7, 2), (key("max"), u64::MAX, 2), (key("past"), past, 2), (key("held"), past, 2), (key("last"), last, 2)],
+                   "{n}: every frame is still forwarded, at its own stamp");
     }
-    assert_eq!(forwarded.len(), 6, "and nothing else: no anti-entropy entry is forwarded");
+    assert_eq!(forwarded.len(), 10, "and nothing else: no anti-entropy entry is forwarded");
 }
 
 /// **An entry on the bound, or inside it, is not counted** — on it with the logical counter full,
@@ -24228,52 +25460,49 @@ async fn with_no_drift_bound_no_stamp_is_counted() {
     }
     d.drained("unbounded").await;
 
-    assert_eq!(d.bounds.kv_future_stamps(), 0, "no bound, nothing counted");
+    assert_eq!((d.bounds.kv_future_stamps(), d.bounds.kv_stamps_refused()), (0, 0), "no bound, nothing counted and nothing refused");
     for &door in StampDoor::ALL {
         assert_eq!(d.held(&format!("fs/{}/past", door.name())), Some((past, true)), "{}", door.name());
         assert_eq!(d.held(&format!("fs/{}/max", door.name())), Some((u64::MAX, true)), "{}", door.name());
     }
 }
 
-/// **The slow-clock receiver, as an observation** (the evidence CR13's second step waits for): a node
-/// whose own clock is more than the bound behind — booted before NTP — counts the fleet's *ordinary*
-/// entries, every one, at every door, and applies them; once its clock is corrected the same entries
-/// are not counted. So the counter rises for a far-future sender *and* for a slow receiver, and a
-/// refusal built on it would have this node refuse the whole fleet until its clock was fixed. The
-/// clock is driven through the seam; nothing sleeps.
+/// **A node whose clock is more than twice the bound behind takes nothing that the fleet writes now, says that its clock is behind, and takes it all once the
+/// clock is right.** The same entries come in again by anti-entropy; a minute less than that behind, it takes them. One sender alone does not tell
+/// whose clock is wrong, and then it is not said.
 #[cfg(not(feature = "sim"))]
 #[tokio::test]
-async fn a_node_whose_clock_is_behind_counts_the_fleets_ordinary_entries() {
+async fn a_node_whose_clock_is_far_behind_takes_nothing_until_it_is_right() {
     use mycelium_core::bounds::StampDoor;
     use mycelium_core::hlc::pack;
-    // The fleet is at FS_WALL. This node is a minute more than the bound behind it.
-    let wall = PinnedWall::at(FS_WALL - FS_BOUND - 60_000);
+    // The fleet is at FS_WALL. This node is a minute more than twice the bound behind it.
+    let wall = PinnedWall::at(FS_WALL - 2 * FS_BOUND - 60_000);
     let mut d = StampDoors::open(FS_BOUND).await;
-    for (i, door) in StampDoor::ALL.iter().copied().enumerate() {
-        d.send(door, &format!("fs/{}/slow", door.name()), pack(FS_WALL, i as u64), false).await;
-    }
+    let slow = |door: StampDoor| format!("fs/{}/slow", door.name());
+    for &door in StampDoor::ALL { d.send(door, &slow(door), pack(FS_WALL, 1), false).await; }
     d.drained("slow").await;
-    for &door in StampDoor::ALL {
-        assert_eq!(d.counted(door), 1, "{}: a slow node counts an entry stamped at the fleet's present", door.name());
-        assert!(d.held(&format!("fs/{}/slow", door.name())).is_some_and(|(_, live)| live), "{}: and applies it", door.name());
-    }
+    for &door in StampDoor::ALL { assert_eq!((d.held(&slow(door)), d.bounds.kv_stamps_refused_at(door)), (None, 1), "{}", door.name()); }
+    assert!(!d.bounds.clock_behind(), "one sender: it can be the other clock");
+    d.bounds.count_refused_stamp(StampDoor::Data, Some(99));
+    assert!(d.bounds.clock_behind(), "two senders, and nothing taken between them");
 
-    // NTP corrects the clock: the fleet's entries are ordinary again.
+    // A minute inside it: taken, and counted as before.
+    drop(wall);
+    let wall = PinnedWall::at(FS_WALL - 2 * FS_BOUND + 60_000);
+    d.send(StampDoor::Data, "fs/near", pack(FS_WALL, 2), false).await;
+    d.drained("near").await;
+    assert!(d.held("fs/near").is_some() && !d.bounds.clock_behind(), "a live entry was taken: the clocks agree well enough");
+
     drop(wall);
     let _wall = PinnedWall::at(FS_WALL);
-    for (i, door) in StampDoor::ALL.iter().copied().enumerate() {
-        d.send(door, &format!("fs/{}/synced", door.name()), pack(FS_WALL + 1_000, i as u64), false).await;
-    }
+    for &door in StampDoor::ALL { d.send(StampDoor::AntiEntropy, &slow(door), pack(FS_WALL, 1), false).await; }
     d.drained("synced").await;
-    assert_eq!(d.bounds.kv_future_stamps(), 3, "nothing more is counted once the clock is right");
-    for &door in StampDoor::ALL {
-        assert!(d.held(&format!("fs/{}/synced", door.name())).is_some(), "{}", door.name());
-    }
+    for &door in StampDoor::ALL { assert_eq!(d.held(&slow(door)), Some((pack(FS_WALL, 1), true)), "{}", door.name()); }
 }
 
 /// **The counter is on `GET /stats`, on `SystemStats` and in the metrics export**, from a frame on a
-/// running node's gossip port: a `Data` frame stamped `u64::MAX` is applied, `kv_future_stamps` and
-/// its `data` door read 1, the other doors 0, and (under `metrics`) the series
+/// running node's gossip port: a `Data` frame stamped `u64::MAX` is refused, `kv_future_stamps`, `kv_stamps_refused` and
+/// the `data` door of each read 1, the other doors 0, and (under `metrics`) the series
 /// `mycelium_kv_future_stamps_total{door="data"}` is exported. Seen failing first with the `/stats`
 /// field removed, and with the metric's line removed.
 #[cfg(feature = "gateway")]
@@ -24290,13 +25519,15 @@ async fn the_future_stamp_counter_is_on_stats_and_in_the_metrics_export() {
     let mut far = data_update("fs/stats/max", b"v", 74_900, false);
     far.timestamp = u64::MAX;
     send_wire(&mut writer, &WireMessage::Data(far)).await;
-    poll_until(|| a.kv().get("fs/stats/max").is_some(), 10_000).await;
-    assert_eq!(a.system_stats().kv_future_stamps, 1, "counted on SystemStats, and applied");
+    poll_until(|| a.system_stats().kv_future_stamps == 1, 10_000).await;
+    assert!(a.kv().get("fs/stats/max").is_none(), "counted on SystemStats, and not applied");
 
     let client = reqwest::Client::new();
     let stats: serde_json::Value = client.get(format!("http://127.0.0.1:{http_port}/stats")).send().await.unwrap().json().await.unwrap();
     assert_eq!(stats["kv_future_stamps"], 1, "{stats}");
     assert_eq!(stats["kv_future_stamps_by_door"], serde_json::json!({ "anti_entropy": 0, "data": 1, "signed_data": 0 }), "{stats}");
+    assert_eq!((&stats["kv_stamps_refused"], &stats["kv_stamps_refused_by_door"]["data"]), (&serde_json::json!(1), &serde_json::json!(1)), "{stats}");
+    assert_eq!((&stats["clock_behind_fleet"], &stats["kv_dated_again"]), (&serde_json::json!(false), &serde_json::json!(0)), "{stats}");
 
     // The recorder is process-wide, so another test's count may be in the series: at least this one.
     #[cfg(feature = "metrics")]
@@ -24339,19 +25570,27 @@ async fn an_honest_write_after_a_stamp_on_the_bound_is_counted_at_a_same_clock_p
     d.send(StampDoor::Data, "fs/f1/honest", honest_write, false).await;
     d.drained("f1-honest").await;
     assert_eq!(d.counted(StampDoor::Data), 1, "an honest write from a good clock is counted");
-    assert_eq!(d.held("fs/f1/honest"), Some((honest_write, true)), "and applied");
+    assert_eq!((d.held("fs/f1/honest"), d.bounds.kv_stamps_refused()), (Some((honest_write, true)), 0), "and applied");
+
+    // Nor can any member's stamp bring an honest writer to where it is refused: the worst one there is leaves it a millisecond past the bound, so a
+    // receiver may be almost a whole bound behind it.
+    let _ = honest.observe_reporting(u64::MAX);
+    let (worst, slow) = (honest.tick(), Hlc::with_max_drift(FS_BOUND));
+    drop(_wall);
+    let _wall = PinnedWall::at(FS_WALL - FS_BOUND + 1);
+    assert!(slow.admit(worst).is_some(), "a receiver a bound behind less a millisecond takes it");
+    drop(_wall);
+    let _wall = PinnedWall::at(FS_WALL - FS_BOUND);
+    assert!(slow.admit(worst).is_none(), "the edge: one a whole bound behind does not");
 }
 
-/// **A counted entry is appended to the WAL as before, and replay does not count it** (#782's
-/// review, F5): a `Data` frame stamped `u64::MAX` reaches a node with `[persistence]`, and its
+/// **A refused entry reaches no file, and a counted one is appended to the WAL as any other, and replay does not count it** (#782's
+/// review, F5): a `Data` frame stamped `u64::MAX` and one a little past the bound reach a node with `[persistence]`, and only the second one's
 /// record is read back from the node's WAL on disk **while the node runs** — no snapshot has been
-/// taken since it arrived, so only the append can have put it there (a shutdown's snapshot would
-/// persist it from the store whatever the append did). Then the node is stopped and started over the
-/// same directory: the entry is back at its own stamp, and the restarted node's counter is 0 —
-/// replay is not one of the three doors. Seen failing first with the append skipped for a
-/// `u64::MAX` stamp (the WAL never held the record).
+/// taken since it arrived, so only the append can have put it there. Then the node is stopped and started over the
+/// same directory: the entry is back at its own stamp, and the restarted node's counter is 0.
 #[tokio::test]
-async fn a_counted_entry_is_persisted_as_before_and_replay_does_not_count_it() {
+async fn a_counted_entry_is_persisted_and_a_refused_one_is_not() {
     use crate::config::{PersistenceConfig, SyncMode};
     let port = alloc_port();
     let base = std::env::temp_dir().join(format!("myc-fs-wal-{}-{port}", std::process::id()));
@@ -24370,10 +25609,14 @@ async fn a_counted_entry_is_persisted_as_before_and_replay_does_not_count_it() {
     a.start().await.unwrap();
 
     let mut writer = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-    let mut far = data_update("fs/wal/max", b"v", 74_950, false);
+    let mut far = data_update("fs/wal/max", b"v", 74_949, false);
     far.timestamp = u64::MAX;
     send_wire(&mut writer, &WireMessage::Data(far)).await;
-    poll_until(|| a.kv().get("fs/wal/max").is_some(), 10_000).await;
+    let mut far = data_update("fs/wal/past", b"v", 74_950, false);
+    let past = mycelium_core::hlc::pack(mycelium_core::sim_seam::wall_now_ms() + mycelium_core::hlc::DEFAULT_MAX_CLOCK_DRIFT_MS + 60_000, 0);
+    far.timestamp = past;
+    send_wire(&mut writer, &WireMessage::Data(far)).await;
+    poll_until(|| a.kv().get("fs/wal/past").is_some(), 10_000).await;
     let counted = a.system_stats().kv_future_stamps;
     // The WAL on disk, read as replay reads it, until the record is there (`SyncMode::Flush`).
     let kv_dir = base.join(node.to_string()).join("kv");
@@ -24381,7 +25624,7 @@ async fn a_counted_entry_is_persisted_as_before_and_replay_does_not_count_it() {
     for _ in 0..400 {
         let mut found = None;
         let _ = mycelium_core::persistence::replay(&kv_dir, None, |e| {
-            if &*e.key == "fs/wal/max" { found = Some((e.timestamp, e.is_tombstone)); }
+            if e.key.starts_with("fs/wal/") { assert_eq!(&*e.key, "fs/wal/past", "the refused entry is in no file"); found = Some((e.timestamp, e.is_tombstone)); }
         }).await;
         if found.is_some() { in_wal = found; break; }
         tokio::time::sleep(Duration::from_millis(25)).await;
@@ -24392,13 +25635,13 @@ async fn a_counted_entry_is_persisted_as_before_and_replay_does_not_count_it() {
 
     let a = GossipAgent::new(node, cfg);
     a.start().await.unwrap();
-    let held = a.task_ctx.kv_state.store.pin().get("fs/wal/max").map(|e| (e.timestamp, e.data.is_some()));
+    let held = a.task_ctx.kv_state.store.pin().get("fs/wal/past").map(|e| (e.timestamp, e.data.is_some()));
     let after_replay = a.system_stats().kv_future_stamps;
     a.shutdown().await;
     let _ = std::fs::remove_dir_all(&base);
-    assert_eq!(counted, 1, "counted when it arrived");
-    assert_eq!(in_wal, Some((u64::MAX, false)), "the counted entry's record is in the WAL, at its own stamp, before any snapshot");
-    assert_eq!(held, Some((u64::MAX, true)), "the counted entry was persisted and is replayed at its own stamp");
+    assert_eq!(counted, 2, "both counted when they arrived");
+    assert_eq!(in_wal, Some((past, false)), "the counted entry's record is in the WAL, at its own stamp, before any snapshot");
+    assert_eq!(held, Some((past, true)), "the counted entry was persisted and is replayed at its own stamp");
     assert_eq!(after_replay, 0, "and replay counts nothing");
 }
 
@@ -25886,11 +27129,13 @@ async fn the_records_not_offered_are_named_by_range() {
     node.again(false).await;
     let restarted = ranges(log.take());
     node.seal(1);
-    node.offered_are(2).await;
-    let offered = node.offered();
+    node.offered_are(3).await;
+    let offered: Vec<_> = node.got.lock().unwrap().iter().map(|r| (r.record.seq, r.record.target.clone())).collect();
     node.down().await;
     assert_eq!((swapped, restarted), (vec!["from=1 to=4".to_string()], vec!["from=1 to=500".to_string()]));
-    assert_eq!(offered, [0, 501]);
+    // The append that failed left a part of a frame behind, which the start cut off and told: a record of its own, before the next one sealed.
+    let cut = format!("{}audit/head", crate::agent::audit::JOURNAL_CUT_TARGET);
+    assert_eq!(offered, [(0, "t".to_string()), (501, cut), (502, "t".to_string())]);
     assert!(while_down <= 2, "{while_down} warnings for 500 records");
 }
 
@@ -25928,6 +27173,32 @@ async fn a_head_journal_that_does_not_answer_is_not_started_anew() {
     let head = read_head_journal(&path).unwrap().map(|(seq, _)| seq);
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(head, Some(4));
+}
+
+/// **The head journal's fresh start replays**: what it reads and waits for is recorded, and the replay comes to the same end with no
+/// choice left over.
+#[cfg(all(feature = "sim", feature = "compliance"))]
+#[tokio::test]
+async fn the_head_journals_fresh_start_replays() {
+    use crate::agent::audit::HeadJournal;
+    use mycelium_sim::{Kernel, Sources};
+    let path = std::env::temp_dir().join(format!("myc-head-replay-{}", alloc_port())).join("head.journal");
+    let (mut kernel, mut read) = (Kernel::recording(), Vec::new());
+    for run in ["recorded", "replayed"] {
+        crate::sim_seam::install(crate::sim_seam::SimContext {
+            kernel, sources: Sources::seeded(9, 1_789_000_000_000), node: "n1".into(), offsets: Default::default(),
+        });
+        let mut j = HeadJournal::open(&path, None).unwrap();
+        let anew = j.start_anew().await;
+        read.push((anew, crate::sim_seam::mono_now_ns())); // the reading the drain makes of each record while the journal is down
+        let done = crate::sim_seam::take().expect("installed above").kernel;
+        drop(j);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        assert!(!done.trace().entries().is_empty(), "nothing was recorded");
+        assert!(run == "recorded" || done.is_exhausted(), "the replay stopped at {} of {}", done.position(), done.trace().entries().len());
+        kernel = Kernel::replaying(done.trace().clone());
+    }
+    assert!(read[0].0.is_ok() && read[0] == read[1], "{read:?}");
 }
 
 /// **#1088: while the disk is still bad, the journal is tried again and not given up.** Something that cannot be replaced lies

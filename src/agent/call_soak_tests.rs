@@ -222,7 +222,9 @@ async fn soak_node(port: u16, http_port: u16, o: NodeOpts<'_>) -> Node {
     // The gateway's own records are collected one second past their window + 2·skew (D-5's floor).
     cfg.max_drain_secs = 1;
     cfg.gateway_identity_issuer = Some("gw".into());
+    cfg.gateways = Some(vec![o.gateway.clone()]);
     cfg.gateway_named_tokens = vec![crate::config::GatewayNamedToken::new("alice", "alice-secret", vec!["mcp:invoke".into()])];
+    cfg.persistence.get_or_insert_with(crate::test_util::memory);
     let a = Arc::new(GossipAgent::new(id.clone(), cfg).with_a2a());
     // `Lenient` (#926): these tests are of cancellation, not of evidence durability, and none reads the journal. Under
     // `Strict` an append the disk does not acknowledge within the journal's 5 s refuses the call as
@@ -533,7 +535,12 @@ async fn soak(s: Soak) -> Report {
                         let caller = ResolvedPrincipal { principal: g.principal(), scopes: vec![], subject_token: None };
                         let dispatch = gateway_rpc_call_with_mandate(g.ctx(), Some(&caller), p.a.node_id().clone(), Arc::from(SKILL), Bytes::from(i.to_string()), Duration::from_secs(120), Some(&grant), Some(&resource), None);
                         let out = CALL_SINK.scope(sink, dispatch).await;
-                        (out.map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_else(|e| format!("dispatch refused: {e:?}")), Instant::now(), g.now())
+                        let said = match out {
+                            Ok(b) => String::from_utf8_lossy(&b).into_owned(),
+                            Err(super::gateway_caller::GatewayDispatchError::Refused(r)) => String::from_utf8_lossy(&r.body()).into_owned(),
+                            Err(e) => format!("dispatch refused: {e:?}"),
+                        };
+                        (said, Instant::now(), g.now())
                     })
                 }
             });

@@ -56,6 +56,9 @@ one:
 | `mycelium skills list\|get <name> --format json` | `mycelium.skills/1` | [`skills-list.json`](../../tests/fixtures/cli/skills-list.json), [`skills-get.json`](../../tests/fixtures/cli/skills-get.json) |
 | `mycelium dev consent approve\|revoke …` (always JSON on stdout; the prompt goes to the terminal) | `mycelium.dev.consent/1`, one line per request | none; its fields are [`Answer::line`](../../src/dev_consent.rs)'s, asserted by [`tests/dev_consent_cli.rs`](../../tests/dev_consent_cli.rs) |
 
+`tls issue --node --force` adds `replaced_key` where it writes over a node's certificate: the public key it replaces, as
+`mycelium identity revoke --key` takes it.
+
 The `explain`, `declare` and `tls` rows are identity-and-lifecycle N3, and `skills` its N5. Their goldens are checked by
 [`tests/cli_json.rs`](../../tests/cli_json.rs), which runs the built binary: every object's keys, every array's length
 and every value must equal the golden's. A value that differs between runs is written in the golden with the run's own

@@ -4,7 +4,7 @@
 
 Mycelium's security model has three layers that compose independently:
 
-1. **Transport security** — mTLS on every gossip TCP connection (`--features tls`)
+1. **Transport security** — mTLS on every gossip TCP connection, required beyond one machine
 2. **Node identity** — a key pair per node, and a certificate from the fleet's CA that names the node; the certificate is gossiped
 3. **Data integrity** — Ed25519-signed KV writes at the wire level (v10+)
 
@@ -37,9 +37,11 @@ graph LR
 
 **What the clock does, and what it does not.** Of two writes to one key the later one counts. A node's clock follows the times it
 receives, so what it writes after seeing a value is later than that value, also where the clocks of two machines differ a little.
-That orders honest writes. **It does not protect against a false time:** an entry that is dated far ahead, by a member or by a machine
-with a wrong clock, holds its key until that date. It is applied, and counted as `kv_future_stamps` on `/stats`
-([what is proven](../operations/what-is-proven.md#far-future-stamp-holds-its-key)).
+That orders honest writes. **Against a false time it protects in part:** an entry dated more than twice `max_clock_drift_ms` ahead, ten minutes by
+default, is applied by no node, whoever sent it, and is counted as `kv_stamps_refused` on `/stats`. An entry less far ahead is applied. So a
+member can hold any key against its owner for as long as it goes on writing it, and for ten minutes after
+([what is proven](../operations/what-is-proven.md#far-future-stamp-holds-its-key)). Who may write a key at all is another question:
+any member may.
 
 **Audit trail.** Every SkillRunner invocation writes an audit record. Under the
 `compliance` feature this is a signed, hash-chained record at
@@ -58,18 +60,13 @@ any node without querying a central service — directly relevant to HIPAA
 
 ## Enabling transport security
 
-The `tls` feature is opt-in and compiles completely away without it:
+The `tls` feature is a default one. Without it in the build, or without `[tls]` in the configuration, a node starts only
+where its mesh stays on one machine: it listens on loopback and every bootstrap peer is there. Elsewhere it refuses, unless
+`allow_plaintext_mesh = true` says that the network itself is the boundary. `mycelium init <dir> --template lan-fleet`
+writes a fleet with its CA and certificates.
 
-```toml
-# Cargo.toml
-mycelium = { version = "0.1", features = ["tls"] }
-```
-
-```bash
-cargo build --lib --features tls
-```
-
-With `tls` enabled, configure TLS in `GossipConfig`:
+Configure TLS in `GossipConfig`, in the `[tls]` table of a file, or with `GOSSIP_TLS_AUTO_CERT_DIR`,
+`GOSSIP_TLS_CA_CERT_PEM`, `GOSSIP_TLS_CERT_PEM` and `GOSSIP_TLS_KEY_PEM`:
 
 ```rust
 use mycelium::{GossipConfig, TlsConfig};
@@ -253,7 +250,7 @@ there for one release with a warning; **since 2.18.2 it is refused** — `403 {"
 `/gateway/signal/sse/{kind}`) answer the same `403` for a protected kind since 2.32.0 — a `mesh:read`
 token cannot observe protected work, which would be every such request's frame, mandate included. The same `403`
 answers **the substrate's own kinds** at every door that takes a kind — `consensus.propose`, `consensus.vote`,
-`consensus.commit`, `consensus.nack`, `sys.explain`, `sys.replica-sync.v1`, `sys.call-cancel.v1`, `sys.process-ask.v1`, `sys.process-is.v1`, `invoke.bulk`, and anything starting
+`consensus.commit`, `consensus.nack`, `sys.explain`, `sys.replica-sync.v1`, `sys.call-cancel.v1`, `sys.process-ask.v1`, `sys.process-is.v1`, `sys.call-busy.v1`, `sys.call-refused.v1`, `invoke.bulk`, and anything starting
 `consensus.` or `sys.` — the RPC reply kinds (`rpc.result`, `bulk.result`) on the send routes, and a hosted
 capability's `cap.invoke/…` on the streams and the send routes, whose door is `/mcp`
 ([deprecations.md §103](deprecations.md)). A tap on `consensus.propose` read every proposed value in scope; an
@@ -404,7 +401,7 @@ of where a node reads secrets are in
 | Control | Framework | Mycelium mechanism |
 |---------|-----------|-------------------|
 | Audit Controls | HIPAA §164.312(b) | Skill invocations sealed into a signed, hash-chained per-node trail (`compliance`); HLC-ordered and replicated to all nodes |
-| Transmission Security | HIPAA §164.312(e) | mTLS on all gossip TCP connections (`--features tls`) |
+| Transmission Security | HIPAA §164.312(e) | mTLS on all gossip TCP connections |
 | Integrity | HIPAA §164.312(c)(1) | Hash-chained, Ed25519-signed audit records verifiable via `audit_verify` / `GET /gateway/audit` (`compliance`); gossip-replicated to all nodes |
 | Authentication | HIPAA §164.312(d) | A certificate from the fleet's CA for each node, with the node's key and name |
 | Anomaly Detection | SOC 2 CC7.2 | Audit trail queryable from any node; no central log aggregator |

@@ -935,7 +935,7 @@ keys come from the node's one OIDC verifier, which its gateway uses for bearers 
 arriving while none is held is refused, retriable. **Lesson from #759's review:** a check and the window that remembers
 its result must read **one instant** — the token's `exp` was read against the system clock and its window pruned
 against the HLC, which a peer can push ahead, so a token in its last moments was forgotten as it was admitted and
-admitted again. `verify_received` now reads `decision_now_ms` once and passes it to every comparison. Since I5's PR 2 the **gateway** obtains the token: for an OIDC user's action it exchanges the user's own bearer
+admitted again. `verify_received` reads one `Moment` (`Hlc::moment`) and passes it to every comparison; no peer moves it since 3.0. Since I5's PR 2 the **gateway** obtains the token: for an OIDC user's action it exchanges the user's own bearer
 at the IdP (RFC 8693) under its client credential, with a DPoP proof under its node key (`src/agent/oidc_exchange.rs`),
 and an exchange that yields no token refuses the call; the run against Keycloak 26.8.2 is CI's `oidc-exchange-live`.
 
@@ -1260,8 +1260,8 @@ substrate prevents (the guest is foreign code in the node's process — `myceliu
   needs the companion's family scope as well as the door's own, decided in the auth layer
   (`authz::companion_kind_gate`, with the credential's whole scope set; `companion_kind_scope` and
   `companion_kind_family` in `src/agent/mod.rs`, ungated): in a raw route's body, the kind's own verb's scope
-  (`read`/`depth`/`snapshot`, `depth`/`wal_replay`, `access` → `:read` — the replica-sync reads included, which
-  #714's second round found under `:write`; every other verb → `:write`); in a signal stream's or the mailbox
+  (`read`/`depth`/`reach`, `depth`/`reach`, `access` → `:read`; every other verb → `:write`; what one replica says to another, `.store`, is refused as the
+  substrate's own, since #714's second round found a write-only token reading a board through it); in a signal stream's or the mailbox
   stream's path, the family's `:read` (a tap receives every frame; a mailbox hands on what a `:write`-gated delivery
   put there); in the serve stream's path, the family's `:write` (serving is answering). A new
   door that carries a kind, in the body or the path, must ask this gate too — `RAW_KIND_ROUTES` and

@@ -133,8 +133,8 @@ Rust tests and both SDKs.
 **Which clock.** A1's decisions need a clock that moves when nothing else does. The gateway read
 `Hlc::current()`, the last value the clock *ticked* to. A node with no event traffic stops ticking, so a check
 against `current` sees time stand still: a mandate never expires and a checkpoint never goes stale, which fails
-**open**. An external review found it on 2026-09-25, and the fix, `Hlc::decision_now_ms()` (the later of the wall
-clock and the HLC's physical time, advancing nothing), lands separately in #405 (`fix/preflight-reads-a-live-clock`),
+**open**. An external review found it on 2026-09-25, and the fix, `Hlc::decision_now_ms()` (then the later of the wall
+clock and the HLC's physical time; since 3.0.0 the highest wall time this node has read, [§312](../guide/deprecations.md#312-a-node-decides-by-its-own-clock-300)), lands separately in #405 (`fix/preflight-reads-a-live-clock`),
 covering `ae_preflight`, the caller envelope's `issued_at_ms` and `offer_revocation_checkpoint`. The clock model's
 *s* is therefore a bound on the **host wall clock's** error (NTP or equivalent), which a deployment must provide.
 The wiki store's `ExecutionGateAuthority` takes the deployment's clock as a closure, and the same rule applies to
@@ -142,7 +142,9 @@ it: a wall clock, never a value that advances only on events.
 
 **The audit (closure plan C11).** Every remaining read of `Hlc::current()` was classified. The nonce seen-set's
 TTL (seven sites) is a decision that **fails closed** on a frozen clock: entries age slower, so nonces are
-remembered longer, never shorter. It stays on the atomic load because it is the per-message hot path. The rest are
+remembered longer, never shorter. It stays on the atomic load because it is the per-message hot path. *(Corrected
+2027-01-01: it failed open. The eviction's cutoff came from the wall clock, so a nonce marked on a quiet node was old already, and
+a flood could have it forgotten at once. The seen-set has a monotonic clock now, `seen::now_ms`.)* The rest are
 stamps. `consensus::causal_now_ms` now calls `decision_now_ms`. `scripts/check-hlc-current.sh` (in CI) fails on a
 new read that is not classified. The node's confinement report states `clock_sync: Unverified`, since a node
 cannot vouch for its own clock. Gate: `test_c11_a_quiet_gateway_still_sees_a_mandate_expire`, where the HLC is

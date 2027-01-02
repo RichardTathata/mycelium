@@ -853,7 +853,7 @@ mod node {
         if !active(ctx) {
             return;
         }
-        let now_ms = ctx.hlc.decision_now_ms();
+        let now_ms = ctx.hlc.moment().wall_ms;
         let Some(bytes) = summary_bytes(ctx, now_ms, true) else { return };
         let _ = mycelium_core::ops::kv_set(ctx, Arc::from(summary_key(&ctx.node_id.to_string()).as_str()), Bytes::from(bytes));
     }
@@ -864,7 +864,7 @@ mod node {
         if !active(ctx) {
             return;
         }
-        let now = ctx.hlc.decision_now_ms();
+        let now = ctx.hlc.moment().wall_ms;
         if let Some(bytes) = summary_bytes(ctx, now, false) {
             mycelium_core::ops::kv_write_local(ctx, Arc::from(summary_key(&ctx.node_id.to_string()).as_str()), Some(Bytes::from(bytes)));
         }

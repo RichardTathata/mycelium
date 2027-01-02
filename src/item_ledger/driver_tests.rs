@@ -3,7 +3,7 @@
 
 use super::driver::*;
 use super::log_tests::{Fault, Left, Mem, Text, try_open};
-use super::role::{Claim, Doors, Part, Stand, Status, Warning, advert};
+use super::role::{Claim, Doors, Part, Reply, Request, Stand, Status, Warning, advert};
 use super::*;
 use crate::{GossipAgent, GossipConfig, NodeId};
 use std::collections::BTreeSet;
@@ -30,7 +30,7 @@ impl Companion<Text> for Shop {
         *self.lane.lock().unwrap() = lane;
         self.doors.lock().unwrap().push(doors.clone());
     }
-    fn arrived(&self, tickets: Vec<Ticket>) {
+    fn arrived(&self, _: &Store<Text>, tickets: Vec<Ticket>, _: Vec<ItemId>) {
         self.lane.lock().unwrap().join(tickets);
     }
     fn conflicts(&self, conflicts: Vec<Conflict>) {
@@ -47,6 +47,7 @@ struct One {
     agent: Arc<GossipAgent>,
     driver: Option<StoreDriver<Text>>,
     shop: Arc<Shop>,
+    caller: super::caller::Caller,
 }
 
 fn id() -> NodeId {
@@ -62,12 +63,20 @@ struct Start {
     ahead_ms: i64,
     /// Its node's health interval. Of itself it asks nobody for state for up to half of it.
     health_secs: u64,
+    /// Its store starts once the advertisement of this node is there.
+    after: Option<NodeId>,
+    /// A node without a store.
+    caller: bool,
     config: Box<dyn Fn(&mut DriverConfig)>,
+    node: Box<dyn Fn(&mut GossipConfig)>,
 }
 
 impl Start {
     fn new(part: Part, peers: &[&NodeId]) -> Start {
-        Start { peers: peers.iter().map(|p| (*p).clone()).collect(), part, disk: None, ahead_ms: 0, health_secs: 10, config: Box::new(|_| {}) }
+        Start { peers: peers.iter().map(|p| (*p).clone()).collect(), part, disk: None, ahead_ms: 0, health_secs: 10, after: None, caller: false, config: Box::new(|_| {}), node: Box::new(|_| {}) }
+    }
+    fn caller(self) -> Start {
+        Start { caller: true, ..self }
     }
     fn disk(self, disk: &Mem) -> Start {
         Start { disk: Some(disk.clone()), ..self }
@@ -93,7 +102,10 @@ impl One {
         config.bootstrap_peers = start.peers;
         config.reconnect_backoff_secs = 1;
         config.health_check_interval_secs = start.health_secs;
-        let agent = Arc::new(GossipAgent::new(id.clone(), config));
+        (start.node)(&mut config);
+        // on a thread whose clock is the node's: its hybrid clock begins there
+        let me = id.clone();
+        let agent = Arc::new(runtime.block_on(runtime.spawn(async move { GossipAgent::new(me, config) })).unwrap());
         let mut store = DriverConfig::new("shop", "orders", start.part);
         store.look = LOOK;
         store.hurry = HURRY;
@@ -101,13 +113,29 @@ impl One {
         let (a, s, name) = (Arc::clone(&agent), Arc::clone(&shop) as Arc<dyn Companion<Text>>, id.to_string());
         let task = runtime.spawn(async move {
             a.start().await.unwrap();
-            match start.disk {
+            if start.caller {
+                return Ok(None);
+            }
+            // what a companion does
+            let asked = Arc::clone(&a);
+            tokio::spawn(async move {
+                let mut requests = asked.service().rpc_rx("shop.orders.reach");
+                while let Some(request) = requests.recv().await {
+                    asked.service().rpc_respond(&request, bytes::Bytes::new());
+                }
+            });
+            while start.after.as_ref().is_some_and(|other| !crate::agent::capability_ops::entries_of(&a.task_ctx.kv_state, "shop", |n| advert::is_of("orders", n)).iter().any(|e| e.0 == *other)) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let driver = match start.disk {
                 Some(disk) => StoreDriver::start_with(a, store, s, move || try_open(&disk)).await,
                 None => StoreDriver::start_with(a, store, s, move || Store::open(&name, None)).await,
-            }
+            };
+            driver.map(Some)
         });
-        let driver = Some(runtime.block_on(task).unwrap().unwrap());
-        One { id: id.clone(), runtime: Some(runtime), agent, driver, shop }
+        let driver = runtime.block_on(task).unwrap().unwrap();
+        let caller = super::caller::Caller::new(Arc::clone(&agent), "shop", "orders");
+        One { id: id.clone(), runtime: Some(runtime), agent, driver, shop, caller }
     }
 
     fn store(&self) -> &Arc<Store<Text>> {
@@ -130,6 +158,12 @@ impl One {
             let _in = one.runtime.as_ref().unwrap().enter();
             one.agent.connect_peer(peer.id.clone());
         }
+    }
+
+    /// Whom a caller here is sent to, by one look.
+    fn finds(&self) -> Option<NodeId> {
+        let at = self.runtime.as_ref().unwrap().block_on(async { self.caller.search(None, Duration::ZERO).next().await });
+        at.map(|at| if let super::caller::At::There(node) = at { node } else { self.id.clone() })
     }
 
     fn status(&self) -> Status {
@@ -754,20 +788,387 @@ fn two_full_disks_do_not_pass_the_role_to_and_fro() {
     assert_eq!([&a, &b].iter().filter(|n| n.stand() == Stand::Serving).count(), 1);
 }
 
-/// One peer's clock is a day ahead, and draws every hybrid clock along. An advertisement counts while it is renewed.
+// ── one clock is wrong: past twice the drift bound a node does not take what another writes, and the two see each other one way only ──
+
+const HOUR: i64 = 3_600_000;
+
+/// In the end, and for twenty looks from then, one of `all` serves, which is `who` if that is said, and the rest mirror it; and a node without a store finds it.
+fn one_serves(what: &str, who: Option<&NodeId>, all: &[&One], caller: &One) -> NodeId {
+    let serving = || all.iter().filter(|n| n.stand() == Stand::Serving).map(|n| n.id.clone()).collect::<Vec<_>>();
+    let settled = || serving().len() == 1 && all.iter().filter(|n| n.stand() == Stand::Mirror).count() == all.len() - 1;
+    let took = wait(what, || settled() && who.is_none_or(|who| serving() == std::slice::from_ref(who)));
+    let who = serving().remove(0);
+    for _ in 0..20 {
+        assert_eq!(serving(), std::slice::from_ref(&who), "{what}");
+        std::thread::sleep(LOOK);
+    }
+    assert!(all.iter().all(|n| !n.status().blind));
+    let found = wait(&format!("a caller is there: {what}"), || caller.finds() == Some(who.clone()));
+    eprintln!("{what}: settled after {took:?}, found after {found:?}");
+    assert!(found < Duration::from_secs(5), "{what}: {found:?}");
+    who
+}
+
+/// One clock is an hour ahead, or a day: the store beside it serves, and the one that is ahead says which clock to look at.
 #[test]
 fn a_clock_far_ahead_makes_nobody_blind() {
-    let (x, y) = (id(), id());
-    let a = One::start(&x, Start { ahead_ms: 86_400_000, ..Start::new(Part::Auto, &[&y]) });
-    let b = One::start(&y, Start::new(Part::Auto, &[&x]));
-    wait("one serves and one mirrors", || {
-        let s = [a.stand(), b.stand()];
-        assert!(s != [Stand::Serving, Stand::Serving], "each took itself for alone");
-        s.contains(&Stand::Serving) && s.contains(&Stand::Mirror)
-    });
-    std::thread::sleep(LOOK * 6);
-    let status = [a.status(), b.status()];
-    assert!(status.iter().filter(|s| s.stand == Stand::Serving).count() == 1 && status.iter().all(|s| !s.blind));
+    for ahead_ms in [HOUR, 24 * HOUR] {
+        let (x, y, z) = (id(), id(), id());
+        let a = One::start(&x, Start { ahead_ms, ..Start::new(Part::Auto, &[&y]) });
+        let b = One::start(&y, Start::new(Part::Auto, &[&x]));
+        let c = One::start(&z, Start::new(Part::Auto, &[&x, &y]).caller());
+        one_serves("the right one", Some(&y), &[&a, &b], &c);
+        let (of, by) = a.status().ahead_of.expect("it says so");
+        assert!(of == y && by > ahead_ms as u64 / 2 && b.status().ahead_of.is_none());
+        assert!(a.shop.warned.lock().unwrap().iter().any(|w| matches!(w, Warning::ClockAhead { of, .. } if *of == y)));
+    }
+}
+
+/// One clock is an hour behind: that store serves, since it alone cannot see the other. Callers whose clock is right do not find it fresh, and ask it.
+#[test]
+fn a_store_whose_clock_is_behind_serves_and_is_found() {
+    let (x, y, z) = (id(), id(), id());
+    let a = One::start(&x, Start::new(Part::Auto, &[&y]));
+    let b = One::start(&y, Start { ahead_ms: -HOUR, ..Start::new(Part::Auto, &[&x]) });
+    let mut c = One::start(&z, Start::new(Part::Auto, &[&x, &y]).caller());
+    one_serves("the one that is behind", Some(&y), &[&a, &b], &c);
+    assert!(who_serves(&c.agent, "shop", "orders").is_none(), "by the clock nobody does");
+    assert!(c.caller.went_by_renewal());
+    // it dies: what it wrote last still lies there, and nobody is sent to it
+    let mut b = b;
+    b.kill();
+    wait("the other serves", || a.stand() == Stand::Serving);
+    wait("and is found", || c.finds() == Some(x.clone()));
+    c.kill();
+}
+
+/// A configured primary comes back with a clock that is an hour ahead, and its mirror is started again too. The primary leaves the role to it and
+/// tells it so, and the mirror serves, with every item.
+#[test]
+fn a_primary_that_comes_back_ahead_leaves_the_role_to_its_mirror() {
+    let (disk, mirror_disk) = (Mem::new(), Mem::new());
+    let on = mirror_disk.clone();
+    let (mut a, mut b) = pair(Start::new(Part::Primary, &[]).disk(&disk).config(empty), move |a| Start::new(Part::Mirror, &[a]).disk(&on));
+    let ids: BTreeSet<ItemId> = (0..50).map(|i| a.put(&format!("{i}"))).collect();
+    wait("the mirror has them", || b.live() == ids);
+    let (left, mirror_left) = (disk.after_a_kill(), mirror_disk.after_a_kill());
+    a.kill();
+    b.kill();
+    let (x, y) = (a.id.clone(), b.id.clone());
+    let a = One::start(&x, Start { ahead_ms: HOUR, ..Start::new(Part::Primary, &[&y]).disk(&left) });
+    let b = One::start(&y, Start::new(Part::Mirror, &[&x]).disk(&mirror_left));
+    let c = One::start(&id(), Start::new(Part::Auto, &[&x, &y]).caller());
+    one_serves("the mirror", Some(&y), &[&a, &b], &c);
+    assert_eq!((a.live(), b.live()), (ids.clone(), ids));
+}
+
+/// What a store's node has, next to its clock: `[tls]` with the fleet's certificates, and an HTTP port, as one that serves a companion's gateway.
+#[cfg(feature = "gateway")]
+fn on_a_node_with(certs: Option<std::path::PathBuf>, port: bool, start: Start) -> Start {
+    let node = move |config: &mut GossipConfig| {
+        #[cfg(feature = "tls")]
+        if let Some(certs) = &certs {
+            let mut tls = crate::TlsConfig::default();
+            tls.auto_cert_dir = certs.clone();
+            config.tls = Some(tls);
+        }
+        #[cfg(not(feature = "tls"))]
+        let _ = &certs;
+        if port {
+            config.http_port = Some(crate::test_util::alloc_port());
+        }
+    };
+    Start { node: Box::new(node), ..start }
+}
+
+/// A place for the certificates of one scene, if it has any.
+#[cfg(feature = "gateway")]
+fn certs_for(scene: &str, tls: bool) -> Option<std::path::PathBuf> {
+    let dir = std::env::temp_dir().join(format!("ledger-apart-{scene}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    (tls && cfg!(feature = "tls")).then_some(dir)
+}
+
+/// **Where two stores an hour apart can hand over, and where not** (`docs/operations/companions.md`, "When a clock is wrong"). A store with items serves, and an empty one
+/// joins it. A node with an HTTP port dates its calls, and the other refuses them: beside a slow store both serve, and a fast one is no copy. In each the one that is ahead
+/// says so, and a caller finds the one that has the items or has been given them.
+#[cfg(feature = "gateway")]
+fn stores_an_hour_apart(tls: bool, port: bool, hands_over: bool) {
+    for off in [-HOUR, HOUR] {
+        let what = format!("{off} ms, tls {tls}, port {port}");
+        let certs = certs_for(&format!("joins-{tls}-{port}-{off}"), tls);
+        let on = |start: Start| on_a_node_with(certs.clone(), port, start);
+        let (x, y, z) = (id(), id(), id());
+        let a = One::start(&x, on(Start::new(Part::Auto, &[])));
+        wait("it serves alone", || a.stand() == Stand::Serving);
+        let ids: BTreeSet<ItemId> = (0..500).map(|i| a.put(&format!("{i}"))).collect();
+        let b = One::start(&y, on(Start { ahead_ms: off, ..Start::new(Part::Auto, &[&x]) }));
+        let c = One::start(&z, on(Start::new(Part::Auto, &[&x, &y]).caller()));
+        let (behind, ahead) = if off < 0 { (&b, &a) } else { (&a, &b) };
+        if hands_over {
+            one_serves(&what, Some(&behind.id), &[&a, &b], &c);
+            wait("both hold everything", || a.live() == ids && b.live() == ids);
+            let more = behind.put("one more");
+            wait("the other hears of it", || ahead.live().contains(&more));
+        } else {
+            let stands = if off < 0 { [Stand::Serving, Stand::Serving] } else { [Stand::Serving, Stand::Mirror] };
+            wait(&format!("the two stand so: {what}"), || [a.stand(), b.stand()] == stands && ahead.status().ahead_of.is_some());
+            wait("the one that is behind refuses the other's calls", || behind.agent.task_ctx.caller_refusals.to_json().as_object().is_some_and(|by| !by.is_empty()));
+            for _ in 0..20 {
+                assert_eq!([a.stand(), b.stand()], stands, "{what}");
+                assert!(a.live() == ids && b.live().is_empty(), "{what}");
+                std::thread::sleep(LOOK);
+            }
+            wait("a caller finds the one with the items", || c.finds() == Some(x.clone()));
+        }
+        assert!(ahead.status().ahead_of.is_some_and(|(of, _)| of == behind.id) && behind.status().ahead_of.is_none(), "{what}");
+        assert!(ahead.shop.warned.lock().unwrap().iter().any(|w| matches!(w, Warning::ClockAhead { .. })), "{what}");
+        if let Some(certs) = certs {
+            let _ = std::fs::remove_dir_all(certs);
+        }
+    }
+}
+
+#[cfg(all(feature = "gateway", feature = "tls"))]
+#[test]
+fn stores_an_hour_apart_under_tls_keep_every_item_and_one_serves() {
+    stores_an_hour_apart(true, false, true);
+}
+
+#[cfg(feature = "gateway")]
+#[test]
+fn stores_an_hour_apart_on_nodes_with_an_http_port_do_not_hand_over() {
+    stores_an_hour_apart(false, true, false);
+}
+
+#[cfg(all(feature = "gateway", feature = "tls"))]
+#[test]
+fn stores_an_hour_apart_under_tls_with_an_http_port_do_not_hand_over() {
+    stores_an_hour_apart(true, true, false);
+}
+
+/// Two stores with logs that both served, since one clock was wrong, become one when that clock is right and its node has been started again. Each item that either took
+/// is there, and what one of the two finished is done in both, though the other had handed it out as well.
+#[cfg(feature = "gateway")]
+fn two_that_both_served_become_one(tls: bool, off: i64) {
+    let what = format!("{off} ms, tls {tls}");
+    let certs = certs_for(&format!("again-{tls}-{off}"), tls);
+    let on = |start: Start| on_a_node_with(certs.clone(), true, start);
+    let (x, y, z) = (id(), id(), id());
+    let (disk, other_disk) = (Mem::new(), Mem::new());
+    let mut a = One::start(&x, on(Start::new(Part::Auto, &[]).disk(&disk)));
+    wait("the first serves", || a.stand() == Stand::Serving);
+    let mut b = One::start(&y, on(Start::new(Part::Auto, &[&x]).disk(&other_disk)));
+    let both: Vec<ItemId> = (0..20).map(|i| a.put(&format!("{i}"))).collect();
+    wait("the second has them", || b.stand() == Stand::Mirror && b.live().len() == both.len());
+    // both are started again, and the clock of one is wrong now. The one that is behind does not see the other, and serves beside it or alone
+    let (left, other_left) = (disk.after_a_kill(), other_disk.after_a_kill());
+    a.kill();
+    b.kill();
+    let a = One::start(&x, on(Start::new(Part::Auto, &[&y]).disk(&left)));
+    wait("the right one serves", || a.stand() == Stand::Serving);
+    let mut b = One::start(&y, on(Start { ahead_ms: off, ..Start::new(Part::Auto, &[&x]).disk(&other_left) }));
+    let mut all: BTreeSet<ItemId> = both.iter().copied().collect();
+    if off < 0 {
+        wait(&format!("both serve: {what}"), || a.stand() == Stand::Serving && b.stand() == Stand::Serving);
+        let (one, same) = (a.take(600_000).unwrap(), b.take(600_000).unwrap());
+        assert_eq!(one.id, same.id, "handed out twice");
+        a.store().finish(one).unwrap();
+        all.remove(&one.id);
+        all.insert(b.put("only there"));
+    } else {
+        wait(&format!("the fast one mirrors: {what}"), || b.stand() == Stand::Mirror && b.status().ahead_of.is_some());
+    }
+    all.insert(a.put("only here"));
+    std::thread::sleep(LOOK * 20);
+    assert!(a.live() != b.live(), "neither has heard of the other's: {what}");
+    let again = other_left.after_a_kill();
+    b.kill();
+    let b = One::start(&y, on(Start::new(Part::Auto, &[&x]).disk(&again)));
+    let c = One::start(&z, on(Start::new(Part::Auto, &[&x, &y]).caller()));
+    one_serves(&format!("the clock is right again: {what}"), None, &[&a, &b], &c);
+    wait(&format!("both hold the items of both: {what}"), || a.live() == all && b.live() == all);
+    if let Some(certs) = certs {
+        let _ = std::fs::remove_dir_all(certs);
+    }
+}
+
+#[cfg(feature = "gateway")]
+#[test]
+fn two_that_both_served_become_one_once_the_clock_is_right() {
+    for off in [-HOUR, HOUR] {
+        two_that_both_served_become_one(false, off);
+    }
+}
+
+#[cfg(all(feature = "gateway", feature = "tls"))]
+#[test]
+fn two_that_both_served_under_tls_become_one_once_the_clock_is_right() {
+    for off in [-HOUR, HOUR] {
+        two_that_both_served_become_one(true, off);
+    }
+}
+
+/// Where the clocks agree a caller goes by them alone, from the first time that somebody serves, and through a change of the one that does.
+#[test]
+fn a_caller_whose_clock_agrees_never_goes_by_renewal() {
+    let (mut a, b) = pair(Start::new(Part::Auto, &[]), |a| Start::new(Part::Auto, &[a]));
+    let c = One::start(&id(), Start::new(Part::Auto, &[&a.id, &b.id]).caller());
+    wait("it finds the first", || c.finds() == Some(a.id.clone()));
+    let store = a.driver.take().unwrap();
+    a.runtime.as_ref().unwrap().block_on(store.stop());
+    wait("it finds the other", || c.finds() == Some(b.id.clone()));
+    assert!(!c.caller.went_by_renewal());
+}
+
+/// Two are ahead together: the third serves, and one of the two when that one is gone.
+#[test]
+fn of_two_that_are_ahead_neither_serves_until_the_third_is_gone() {
+    let (x, y, z, w) = (id(), id(), id(), id());
+    let a = One::start(&x, Start { ahead_ms: HOUR, ..Start::new(Part::Auto, &[&y, &z]) });
+    let b = One::start(&y, Start { ahead_ms: HOUR, ..Start::new(Part::Auto, &[&x, &z]) });
+    let mut c = One::start(&z, Start::new(Part::Auto, &[&x, &y]));
+    let d = One::start(&w, Start { ahead_ms: HOUR, ..Start::new(Part::Auto, &[&x, &y, &z]).caller() });
+    one_serves("the third", Some(&z), &[&a, &b, &c], &d);
+    c.kill();
+    wait("one of the two", || [&a, &b].iter().any(|n| n.stand() == Stand::Serving));
+    one_serves("one of the two, and it stays", None, &[&a, &b], &d);
+}
+
+/// The one that is ahead alone holds the items, some out with a worker. An empty one comes that cannot see it: that one serves in the end, with every item.
+#[test]
+fn a_store_that_is_ahead_gives_all_it_holds_to_an_empty_one() {
+    for part in [Part::Auto, Part::Mirror] {
+        let (x, y, z) = (id(), id(), id());
+        let a = One::start(&x, Start { ahead_ms: HOUR, ..Start::new(Part::Auto, &[]) });
+        wait("it serves alone", || a.stand() == Stand::Serving);
+        let ids: BTreeSet<ItemId> = (0..2_000).map(|i| a.put(&format!("{i}"))).collect();
+        let out = a.take(600_000).unwrap();
+        let b = One::start(&y, Start::new(part, &[&x]));
+        let c = One::start(&z, Start::new(Part::Auto, &[&x, &y]).caller());
+        one_serves("the one that was empty", Some(&y), &[&a, &b], &c);
+        assert_eq!(b.live(), ids, "nothing is lost");
+        assert_eq!(a.live(), ids);
+        assert_ne!(b.take(1_000).unwrap().id, out.id, "what is out with a worker is not given to another");
+    }
+}
+
+/// A node without a store that plays one: it says what it is told to, and hands the test what it is asked.
+struct Played {
+    id: NodeId,
+    runtime: Runtime,
+    agent: Arc<GossipAgent>,
+    asked: std::sync::mpsc::Receiver<crate::RpcRequest>,
+    claim: Claim,
+}
+
+impl Played {
+    fn start(claim: Claim, peers: &[&NodeId]) -> Played {
+        let id = id();
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        let mut config = GossipConfig::default();
+        config.bind_address = "127.0.0.1".into();
+        config.bind_port = id.to_socket_addr().port();
+        config.bootstrap_peers = peers.iter().map(|p| (*p).clone()).collect();
+        config.reconnect_backoff_secs = 1;
+        let agent = Arc::new(GossipAgent::new(id.clone(), config));
+        let (tell, asked) = std::sync::mpsc::channel();
+        let a = Arc::clone(&agent);
+        runtime.block_on(async move {
+            a.start().await.unwrap();
+            let mut requests = a.service().rpc_rx("shop.orders.store");
+            tokio::spawn(async move {
+                while let Some(request) = requests.recv().await {
+                    let _ = tell.send(request);
+                }
+            });
+        });
+        Played { id, runtime, agent, asked, claim }
+    }
+
+    fn advertise(&self) {
+        let entry = crate::capability::CapEntry { capability: self.claim.to_capability("shop", "orders"), refresh_interval_ms: 60_000 };
+        let key = format!("cap/{}/shop/{}", self.id, advert::name_of("orders", self.claim.term));
+        let _in = self.runtime.enter();
+        let _ = self.agent.kv().set(key, entry.encode());
+    }
+
+    /// Tell `to` what this one is.
+    fn tell(&self, to: &NodeId) {
+        let message = wire::request::<Text>(&Request::State { claim: self.claim.clone(), list: false }).unwrap();
+        let (agent, to) = (Arc::clone(&self.agent), to.clone());
+        self.runtime.spawn(async move { agent.service().rpc_call(to, "shop.orders.store", message, Duration::from_secs(5)).await });
+    }
+
+    /// The next question what this one is, in less than half a look of the store that asks.
+    fn is_asked(&self, what: &str) -> crate::RpcRequest {
+        let by = Instant::now() + RARE / 2;
+        loop {
+            let request = self.asked.recv_timeout(by.saturating_duration_since(Instant::now())).unwrap_or_else(|_| panic!("not before the next regular look: {what}"));
+            if let Some(Request::State { .. }) = wire::read_request::<Text>(&request.payload()) {
+                return request;
+            }
+        }
+    }
+
+    fn answer(&self, request: &crate::RpcRequest) {
+        let reply = wire::reply::<Text>(&Reply::State { claim: self.claim.clone(), list: None }).unwrap();
+        self.agent.service().rpc_respond(request, reply);
+    }
+}
+
+/// Between two regular looks there is time for everything else.
+const RARE: Duration = Duration::from_secs(20);
+
+/// A store with a history that fills beside a played mirror, which has ended its pass: the last question to that one is out.
+fn asks_for_the_last_yes() -> (One, Played, crate::RpcRequest) {
+    let disk = Mem::new();
+    try_open(&disk).unwrap().0.put(Text("kept".into())).unwrap();
+    let holds = Claim { stand: Stand::Mirror, term: Some(Term::for_test(1_000, None, 1)), accepts: true, empty: false, held: 1, whole: true, ..Claim::opening(false) };
+    let mut mirror = Played::start(holds, &[]);
+    mirror.advertise();
+    let start = Start::new(Part::Primary, &[&mirror.id]).disk(&disk.after_a_kill()).config(|c| c.look = RARE);
+    let a = One::start(&id(), Start { after: Some(mirror.id.clone()), ..start });
+    // as a mirror does, this one learns from the advertisement that the store fills
+    wait("it fills", || a.sees(&a.id).is_some_and(|c| c.stand == Stand::Filling));
+    (mirror.claim.follows, mirror.claim.ended) = (Some(a.id.clone()), Some(a.store().read(|_, ids| ids.term())));
+    mirror.advertise();
+    wait("it is seen", || a.sees(&mirror.id).is_some_and(|c| c.ended.is_some()));
+    // what it was asked before is no last question: the store may have asked as it began to fill
+    while let Ok(earlier) = mirror.asked.recv_timeout(LOOK) {
+        mirror.answer(&earlier);
+    }
+    mirror.tell(&a.id);
+    let last = mirror.is_asked("whether it is still so");
+    (a, mirror, last)
+}
+
+/// The machine asks for a look as the last yes comes, and the driver looks then, and not when the next look is due.
+#[test]
+fn a_store_that_fills_opens_at_the_last_yes_and_not_at_the_next_regular_look() {
+    let (a, mirror, last) = asks_for_the_last_yes();
+    assert_eq!(a.stand(), Stand::Filling);
+    let begun = Instant::now();
+    mirror.answer(&last);
+    wait("it serves", || a.stand() == Stand::Serving);
+    assert!(begun.elapsed() < RARE / 2, "{:?}", begun.elapsed());
+}
+
+/// As the last yes comes, a message lies there unread: another serves, which this node sees no advertisement of. It reads that first, and follows.
+#[test]
+fn what_lies_unread_is_read_before_a_store_opens() {
+    let (a, mirror, last) = asks_for_the_last_yes();
+    let serves = Claim { stand: Stand::Serving, term: Some(Term::for_test(2_000, None, 2)), accepts: true, whole: true, ..Claim::opening(false) };
+    let other = Played::start(serves, &[&a.id]);
+    wait("they have met", || !other.agent.peers().is_empty());
+    let held = a.driver.as_ref().unwrap().hold();
+    other.tell(&a.id);
+    std::thread::sleep(Duration::from_millis(500));
+    mirror.answer(&last);
+    std::thread::sleep(Duration::from_millis(500));
+    drop(held);
+    wait("it follows the other", || a.status().follows == Some(other.id.clone()));
+    assert!(!a.shop.doors.lock().unwrap().contains(&Doors::Open), "it opened beside one that serves");
 }
 
 /// A stop is not a death: what was accepted last goes to the mirror first, and the advertisement is withdrawn.
@@ -873,12 +1274,12 @@ fn the_first_hearing_ends_when_somebody_is_heard_or_after_two_seconds() {
     assert!(took < 1_900, "it was heard: {took} ms");
 }
 
-/// An earlier life of the node, with a clock that was a day ahead, left its advertisement at a peer. It stands in nobody's way.
+/// An earlier life of the node, with a clock that was three minutes ahead, left its advertisement at a peer. It stands in nobody's way.
 #[test]
 fn the_advertisement_of_an_earlier_life_with_a_clock_ahead_blinds_nobody() {
     let (x, y) = (id(), id());
     let b = One::start(&y, Start::new(Part::Mirror, &[&x]).config(slow));
-    let mut a = One::start(&x, Start { ahead_ms: 86_400_000, ..Start::new(Part::Primary, &[&y]).config(slow_empty) });
+    let mut a = One::start(&x, Start { ahead_ms: 180_000, ..Start::new(Part::Primary, &[&y]).config(slow_empty) });
     wait("the mirror follows it", || b.status().follows == Some(x.clone()));
     a.kill();
     let a = One::start(&x, Start::new(Part::Primary, &[&y]).config(slow));
@@ -960,7 +1361,7 @@ fn a_client_cannot_advertise_the_state_of_a_store() {
 #[test]
 fn what_dead_lives_said_does_not_pile_up() {
     let y = id();
-    let (mut a, b) = {
+    let (mut a, mut b) = {
         let a = One::start(&id(), Start::new(Part::Primary, &[&y]).config(empty));
         wait("it serves", || a.stand() == Stand::Serving);
         let b = One::start(&y, Start::new(Part::Mirror, &[&a.id]));
@@ -978,6 +1379,10 @@ fn what_dead_lives_said_does_not_pile_up() {
     let of_a = |n: &One| n.adverts().iter().filter(|x| x.0 == a.id).count();
     wait("one is left at each", || of_a(&a) == 1 && of_a(&b) == 1);
     wait("one serves and the other has compared", || [&a, &b].iter().filter(|n| n.stand() == Stand::Serving).count() == 1 && same(&a, &b));
+    // what another node said is not this one's to remove, however long ago
+    b.kill();
+    std::thread::sleep(10 * LOOK);
+    assert_eq!(a.adverts().iter().filter(|x| x.0 == b.id).count(), 1);
 }
 
 /// A store of one name has one driver on a node. The second is refused by name, and when the first is gone it may start.
@@ -1001,4 +1406,72 @@ fn a_second_driver_of_one_store_is_refused() {
     let (agent, shop) = (Arc::clone(&a.agent), Arc::clone(&a.shop) as Arc<dyn Companion<Text>>);
     let again = a.runtime.as_ref().unwrap().block_on(async move { StoreDriver::start_with(agent, config, shop, || Store::open("a", None)).await });
     assert!(again.is_ok(), "{:?}", again.err());
+}
+
+/// A policy on `{name}.store`, signed by an authority that the nodes list, says who may serve. A store of a node without the role is asked by
+/// nobody and followed by nobody. What any member writes there changes nothing, whether a signed policy stands or none.
+#[cfg(all(feature = "compliance", feature = "tls"))]
+#[test]
+fn a_policy_on_the_stores_name_says_who_may_serve() {
+    use crate::test_util::{authority_line, policy_by};
+    let certs = std::env::temp_dir().join(format!("ledger-policy-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&certs);
+    let listed = |start: Start| {
+        let certs = certs.clone();
+        let node = move |config: &mut GossipConfig| {
+            let mut tls = crate::TlsConfig::default();
+            tls.auto_cert_dir = certs.clone();
+            config.tls = Some(tls);
+            config.capability_authorities = vec![authority_line(7)];
+        };
+        Start { node: Box::new(node), ..start }
+    };
+    let (a, b) = pair(listed(Start::new(Part::Auto, &[])), |a| listed(Start::new(Part::Auto, &[a])));
+    let policy = |name: &str, roles: &[&str], ms: u64| {
+        let _in = b.runtime.as_ref().unwrap().enter();
+        let record = policy_by(7, b.agent.fleet_id().unwrap(), ("shop", name), roles, ms);
+        assert!(b.agent.carry_standing_record(&record.to_text()).unwrap().in_force);
+    };
+    let asked = |n: &One| who_serves(&n.agent, "shop", "orders");
+    let one_again = || (a.stand() == Stand::Serving) != (b.stand() == Stand::Serving) && asked(&a).is_some() && asked(&a) == asked(&b);
+    wait("the mirror's node knows whom to ask", || asked(&b) == Some(a.id.clone()));
+    // what any member may write, and no listed authority signed
+    let junk = |name: &str| {
+        let _in = b.runtime.as_ref().unwrap().enter();
+        let key = format!("{}shop/{name}/x", mycelium_core::tls::standing::CAPABILITY_POLICY_PREFIX);
+        assert!(b.agent.kv().set(key.clone(), bytes::Bytes::from_static(b"anything")));
+        wait("it is there", || a.agent.kv().get(&key).is_some());
+    };
+    junk("orders.store");
+    junk("orders.primary");
+    for _ in 0..6 {
+        std::thread::sleep(LOOK);
+        assert_eq!((a.stand(), b.stand(), asked(&b)), (Stand::Serving, Stand::Mirror, Some(a.id.clone())), "no member shuts a store out");
+    }
+    assert!([&a, &b].iter().all(|n| n.shop.warned.lock().unwrap().iter().all(|w| !matches!(w, Warning::MayNotServe | Warning::OldPolicy { .. }))));
+    // A listed authority signed this one, and dated it ahead: until then, or until it signs another, nobody may serve, and each serves its own callers
+    let early = policy_by(7, b.agent.fleet_id().unwrap(), ("shop", "orders.store"), &[], mycelium_core::sim_seam::wall_now_ms() + 3_600_000);
+    {
+        let _in = b.runtime.as_ref().unwrap().enter();
+        assert!(b.agent.kv().set(early.path(), early.encode()));
+    }
+    wait("each takes the role for itself", || asked(&a).is_none() && asked(&b).is_none() && a.stand() == Stand::Serving && b.stand() == Stand::Serving);
+    policy("orders.store", &[], 500);
+    wait("one again, by a policy in force", one_again);
+    policy("orders.store", &["operator"], 1_000);
+    wait("one that may not serve is not asked", || asked(&b).is_none());
+    wait("nor followed", || b.stand() == Stand::Serving);
+    assert!(!may_serve(&b.agent, "shop", "orders"));
+    wait("each says so of itself", || [&a, &b].iter().all(|n| n.shop.warned.lock().unwrap().contains(&Warning::MayNotServe)));
+    policy("orders.store", &[], 2_000);
+    wait("one again", one_again);
+    // one of 2.x, on a name that nobody advertises now
+    policy("orders.primary", &["operator"], 1_000);
+    let old = Warning::OldPolicy { on: "orders.primary".into() };
+    wait("it is named", || [&a, &b].iter().all(|n| n.shop.warned.lock().unwrap().contains(&old)));
+    assert!(asked(&b).is_some(), "and decides nothing");
+    junk("orders.store");
+    std::thread::sleep(6 * LOOK);
+    wait("still one", one_again);
+    let _ = std::fs::remove_dir_all(&certs);
 }

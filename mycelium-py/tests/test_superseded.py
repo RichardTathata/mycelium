@@ -16,7 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import httpx
 import pytest
 
-from mycelium import CalleeRestartedError, MyceliumAgent, SupersededError
+from mycelium import CalleeBusyError, CalleeRefusedError, ExpiredBeforeGrantError, CalleeRestartedError, MyceliumAgent, SupersededError
 
 
 class _Stub(BaseHTTPRequestHandler):
@@ -79,6 +79,14 @@ def test_other_refusals_stay_http_errors(agent, verb):
     assert not isinstance(e.value, SupersededError)
 
 
+@pytest.mark.parametrize("verb", ["distributed_lock", "elect_leader"])
+def test_a_lock_won_too_late_is_not_superseded(agent, verb):
+    _Stub.status, _Stub.reply = 409, {"ok": False, "error": "expired_before_grant"}
+    with pytest.raises(ExpiredBeforeGrantError, match="longer lease") as e:
+        CALLS[verb](agent)
+    assert isinstance(e.value, httpx.HTTPStatusError) and not isinstance(e.value, SupersededError)
+
+
 def test_a_call_whose_target_restarted_is_a_timeout_with_a_type_of_its_own(agent):
     _Stub.status, _Stub.reply = 504, {"ok": False, "error": "callee_restarted"}
     with pytest.raises(TimeoutError) as e:
@@ -88,3 +96,28 @@ def test_a_call_whose_target_restarted_is_a_timeout_with_a_type_of_its_own(agent
     with pytest.raises(TimeoutError) as e:
         agent.rpc_call("127.0.0.1:1", "echo", b"x")
     assert not isinstance(e.value, CalleeRestartedError)
+
+
+def test_a_call_a_node_refused_says_why_and_whether_it_may_have_run(agent):
+    said = {"ok": False, "error": "refused_by_provider", "reason": "not_a_named_gateway", "detail": "add it to `gateways`", "data": {"x": 1}}
+    for call in (lambda: agent.rpc_call("127.0.0.1:1", "echo", b"x"), lambda: agent.emit_reliable("127.0.0.1:1", "echo", b"x")):
+        _Stub.status, _Stub.reply = 403, said
+        with pytest.raises(CalleeRefusedError) as e:
+            call()
+        assert (e.value.reason, e.value.detail, e.value.data, e.value.may_have_run) == ("not_a_named_gateway", "add it to `gateways`", {"x": 1}, False)
+        _Stub.status, _Stub.reply = 409, {**said, "reason": "cancelled"}
+        with pytest.raises(CalleeRefusedError) as e:
+            call()
+        assert e.value.may_have_run
+        _Stub.status, _Stub.reply = 403, {"error": "missing scope", "required_scope": "mesh:write"}
+        with pytest.raises(httpx.HTTPStatusError):
+            call()
+
+
+def test_a_call_a_full_node_did_not_run_has_a_type_of_its_own(agent):
+    _Stub.status, _Stub.reply = 503, {"ok": False, "error": "busy"}
+    with pytest.raises(CalleeBusyError):
+        agent.rpc_call("127.0.0.1:1", "echo", b"x")
+    _Stub.reply = {"ok": False, "error": "not_sent"}
+    with pytest.raises(httpx.HTTPStatusError):
+        agent.rpc_call("127.0.0.1:1", "echo", b"x")

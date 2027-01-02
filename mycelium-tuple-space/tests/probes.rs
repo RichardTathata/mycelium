@@ -6,7 +6,7 @@
 
 use bytes::Bytes;
 use mycelium::{GossipAgent, GossipConfig, NodeId};
-use mycelium_tuple_space::{TupleConfig, TupleRole, TupleSpace};
+use mycelium_tuple_space::{ItemRef, TupleConfig, TupleRole, TupleSpace};
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
@@ -16,7 +16,7 @@ async fn shutdown_flushes_wal_and_restart_recovers() {
     // One port per generation, each from the allocator (#904): the restart binds a fresh one.
     let (port, port2) = (mycelium::test_util::alloc_port(), mycelium::test_util::alloc_port());
     let wal = std::env::temp_dir().join(format!("mts-probe-{}.wal", std::process::id()));
-    let _ = std::fs::remove_file(&wal);
+    let _ = std::fs::remove_dir_all(&wal);
 
     let ts_cfg = |role| {
         let mut tuples = TupleConfig::default();
@@ -31,7 +31,7 @@ async fn shutdown_flushes_wal_and_restart_recovers() {
     };
 
     // ── Generation 1: traffic, then shutdown with items in every state ──────
-    let mut expected_live: HashSet<u64> = HashSet::new();
+    let mut expected_live: HashSet<ItemRef> = HashSet::new();
     {
         let agent = Arc::new(GossipAgent::new(
             NodeId::new("127.0.0.1", port).expect("node id"),
@@ -110,5 +110,5 @@ async fn shutdown_flushes_wal_and_restart_recovers() {
         ts.shutdown().await;
         agent.shutdown().await;
     }
-    let _ = std::fs::remove_file(&wal);
+    let _ = std::fs::remove_dir_all(&wal);
 }

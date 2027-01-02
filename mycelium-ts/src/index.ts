@@ -1,4 +1,7 @@
 export {
+  CalleeBusyError,
+  CalleeRefusedError,
+  ExpiredBeforeGrantError,
   CalleeRestartedError,
   CancelNotReceivedError,
   MyceliumAgent,
@@ -17,10 +20,12 @@ export {
   ToolProvideRefusedError,
   UnknownToolCallError,
   UnservedRunError,
+  auditStands,
   provideRefusal,
   scheduleToml,
   tomlBasicString,
 } from "./agent";
+export type { AuditAnswer, AuditRecord, AuditStanding, AuditStream, IssuedGrant } from "./agent";
 export {
   CapabilityHandle,
   UnitHandle,
@@ -66,7 +71,7 @@ export {
   TupleNotFoundError,
   StageDepth,
 } from "./tuple";
-export { Blackboard, BlackboardNotFoundError, Fact } from "./blackboard";
+export { Blackboard, BlackboardNotFoundError, Claimed, Fact } from "./blackboard";
 export { Wiki, Page, Section, SectionRef, ProposeArgs } from "./wiki";
 export {
   Federation,
@@ -76,6 +81,7 @@ export {
   DomainInfo,
   CatalogView,
 } from "./federation";
+export { API, IncompatibleNodeError, VERSION } from "./version";
 export { Artifacts, ArtifactError, PublishReceipt } from "./artifacts";
 export { TOKEN_ENV, DEFAULT_TIMEOUT_MS, resolveToken, authHeaders, baseUrl, type AuthOptions, type ClientOptions, type Scheme } from "./auth";
 export { sseStream, SseOverflowError, type SseOptions } from "./sse";

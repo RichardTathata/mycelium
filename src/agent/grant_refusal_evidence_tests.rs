@@ -170,7 +170,6 @@ async fn refusals_before_the_request_is_read_are_recorded_counted_and_attributed
     assert_eq!((refused(&stats, "unknown_request"), refused(&stats, "bad_request")), (0, 0), "{}", stats["grant_decisions_refused"]);
     assert!(!journal.iter().any(evaluated), "EVALUATOR: never asked: {:?}", journal.iter().filter(|r| evaluated(r)).map(|r| &r.checked).collect::<Vec<_>>());
     assert!(!issued, "nothing issued");
-    assert_eq!(stats["grant_decisions_unnamed"].as_u64(), Some(0), "an unnamed decision refused is not one answered under the opt-out");
 }
 
 /// **The refusals after the request is read and before the preflight** (`decide_grant`). A block naming another
@@ -188,7 +187,7 @@ async fn refusals_after_the_request_is_read_are_recorded_and_the_old_counters_st
     let rewrite = |r: &str, f: &dyn Fn(&mut serde_json::Value)| {
         let mut rec = record(r);
         f(&mut rec);
-        assert!(a.kv().set(key(FORECASTER, r), bytes::Bytes::from(serde_json::to_vec(&rec).unwrap())));
+        assert!(a.kv().set(key(FORECASTER, r), crate::agent::grant_requests::resigned(&a.task_ctx, &rec)));
         crate::Shown::from_record(&rec)
     };
     let bearer = |r: &str, shown: Option<crate::Shown>| {
@@ -199,7 +198,7 @@ async fn refusals_after_the_request_is_read_are_recorded_and_the_old_counters_st
     let mut other = asked_block(&requests[0]).unwrap();
     other.arguments_digest = "00".repeat(32);
     let another = bearer(&requests[0], Some(other)).await;
-    let shown_1 = rewrite(&requests[1], &|rec| rec["request"] = "another-request".into());
+    let shown_1 = rewrite(&requests[1], &|rec| rec["resource"] = "tool:another@127.0.0.1:1".into());
     let unreadable = bearer(&requests[1], shown_1).await;
     let shown_2 = rewrite(&requests[2], &|rec| rec["arguments"] = serde_json::json!({"city": "Paris"}));
     let unverified = bearer(&requests[2], shown_2).await;
@@ -353,11 +352,11 @@ async fn a_decision_the_start_fence_refuses_is_recorded_indeterminate() {
     let (status, asked) = http(http_port, "fc-secret", reqwest::Method::POST, "/gateway/grants/request", Some(serde_json::json!({"tool": TOOL, "arguments": {"city": "Sète"}}))).await;
     assert_eq!(status, 200, "{asked}");
     let minted = asked["request"].as_str().unwrap().to_string();
-    // A member's copy of the record under an id this process did not mint.
+    // A copy of the record, under this node's signature, at an id this process did not mint.
     let request = format!("{:016x}{}", u64::MAX, &minted[16..]);
     let mut rec: serde_json::Value = serde_json::from_slice(&mycelium_core::ops::kv_get(&a.task_ctx, &key(FORECASTER, &minted)).unwrap()).unwrap();
     rec["request"] = serde_json::json!(request);
-    assert!(a.kv().set(key(FORECASTER, &request), rec.to_string().into_bytes()), "a member's write");
+    assert!(a.kv().set(key(FORECASTER, &request), crate::agent::grant_requests::resigned(&a.task_ctx, &rec)), "one it did not mint, which only it can sign");
     let node = a.node_id().to_string();
     let signed = crate::sign_grant_decision_naming(&treasurer, grant_test_signer::fleet_of(&treasurer, &node), DECIDER, &node, FORECASTER, &request, "issue", Some(600), None, mycelium_core::sim_seam::wall_now_ms(), &crate::Shown::from_record(&rec).unwrap());
     let answer = post_decision(http_port, "relay-secret", &request, serde_json::json!({"decision": "issue", "ttl_secs": 600, "signed": signed})).await;

@@ -71,6 +71,7 @@ pub(crate) fn receipt_from(proposed: crate::consensus::Proposed) -> Result<crate
         ConsensusResult::ElectorateNotGoverned { slot, group } => Err(CommitError::ElectorateNotGoverned { slot, group }),
         ConsensusResult::ElectorateStale { slot, group, epoch, seen_epoch } => Err(CommitError::ElectorateStale { slot, group, epoch, seen_epoch }),
         ConsensusResult::ElectorateMismatch { slot, group, detail } => Err(CommitError::ElectorateMismatch { slot, group, detail }),
+        ConsensusResult::ClockApart { slot, detail } => Err(CommitError::ClockApart { slot, detail }),
         // ER29: a slot already decided for this value is, to the receipt path, a slot this call did not win.
         ConsensusResult::Superseded { slot, ballot } | ConsensusResult::AlreadyDecided { slot, ballot } =>
             Err(CommitError::Superseded { slot, ballot }),
@@ -90,6 +91,9 @@ pub(crate) struct NotAcquired {
     /// A `Timeout` that ran out of ballots to other proposers, so another try may win; never one that nobody answered.
     pub(crate) contended: bool,
 }
+
+/// A node that is not free lets others go ahead: a proposal of its own waits up to twice this, by how full it is. So does one that is not the suggested leader, once this.
+const SELF_DEFER_MS: u64 = 50;
 
 impl ConsensusHandle {
     // ── Signal window helper ─────────────────────────────────────────────────
@@ -234,13 +238,13 @@ impl ConsensusHandle {
     ) -> Proposed {
         let local_opacity = effective_opacity_ctx(&self.ctx, consensus_kind::PROPOSE);
         if local_opacity > 0.0 && config.ballot_retry_jitter_ms > 0 {
-            let defer_ms = (local_opacity * config.ballot_retry_jitter_ms as f32 * 2.0) as u64;
+            let defer_ms = (local_opacity * config.ballot_retry_jitter_ms.min(SELF_DEFER_MS) as f32 * 2.0) as u64;
             mycelium_core::sim_seam::sleep_ms("consensus/defer", defer_ms).await;
         }
         if config.use_suggest_leader && config.ballot_retry_jitter_ms > 0 {
             let suggested = suggest_leader_ctx(&self.ctx, group, consensus_kind::PROPOSE, self.signal_window());
             if suggested != self.ctx.node_id {
-                mycelium_core::sim_seam::sleep_ms("consensus/suggest-defer", config.ballot_retry_jitter_ms).await;
+                mycelium_core::sim_seam::sleep_ms("consensus/suggest-defer", config.ballot_retry_jitter_ms.min(SELF_DEFER_MS)).await;
             }
         }
         let roster_ttl = Duration::from_secs(self.ctx.config.health_check_interval_secs);
@@ -359,7 +363,7 @@ impl ConsensusHandle {
     ) -> Proposed {
         let local_opacity = effective_opacity_ctx(&self.ctx, consensus_kind::PROPOSE);
         if local_opacity > 0.0 && config.ballot_retry_jitter_ms > 0 {
-            let defer_ms = (local_opacity * config.ballot_retry_jitter_ms as f32 * 2.0) as u64;
+            let defer_ms = (local_opacity * config.ballot_retry_jitter_ms.min(SELF_DEFER_MS) as f32 * 2.0) as u64;
             mycelium_core::sim_seam::sleep_ms("consensus/defer", defer_ms).await;
         }
         if config.use_suggest_leader && config.ballot_retry_jitter_ms > 0 {
@@ -369,7 +373,7 @@ impl ConsensusHandle {
                 .filter(|(_, k, _)| k.as_ref() == consensus_kind::PROPOSE)
                 .all(|(_, _, s)| s.fill_ratio >= my_fill);
             if !is_lightest {
-                mycelium_core::sim_seam::sleep_ms("consensus/suggest-defer", config.ballot_retry_jitter_ms).await;
+                mycelium_core::sim_seam::sleep_ms("consensus/suggest-defer", config.ballot_retry_jitter_ms.min(SELF_DEFER_MS)).await;
             }
         }
         let n_nodes = (self.ctx.peers.len() + 1).max(1);
@@ -535,6 +539,7 @@ impl ConsensusHandle {
             ConsensusResult::ElectorateNotGoverned { group, .. } => Err(ConsistencyError::ElectorateNotGoverned { group }),
             ConsensusResult::ElectorateStale { group, epoch, seen_epoch, .. } => Err(ConsistencyError::ElectorateStale { group, epoch, seen_epoch }),
             ConsensusResult::ElectorateMismatch { group, detail, .. } => Err(ConsistencyError::ElectorateMismatch { group, detail }),
+            ConsensusResult::ClockApart { detail, .. } => Err(ConsistencyError::ClockApart { detail }),
         }
     }
 
@@ -602,10 +607,10 @@ impl ConsensusHandle {
     /// Coarse-grained by design (a consensus round per acquire, ~1 s to let the commit converge) —
     /// suited to leader election, shard/config ownership, not high-rate fine-grained locking.
     ///
-    /// One try. While others try for the same free lock it lets the one that is ahead finish, for at most 1 s in all.
+    /// One try. While others try for the same free lock it lets the one that is ahead finish, for at most 1 s in all, and pauses up to 0.25 s before each of its two further ballots.
     ///
     /// Returns [`ConsistencyError::Superseded`] if another holder won the lock (or a live lease is
-    /// held elsewhere). #164: the pre-2026-07-10 implementation returned on the *local* optimistic
+    /// held elsewhere), and [`ConsistencyError::ExpiredBeforeGrant`] if this call won it after `ttl` had already passed. #164: the pre-2026-07-10 implementation returned on the *local* optimistic
     /// commit (no mutual exclusion under a race) and its release tombstoned the wrong key (locks
     /// were permanently unreleasable) — both fixed here via the converged-holder discipline (#151).
     #[tracing::instrument(level = "debug", skip(self), fields(node = %self.ctx.node_id))]
@@ -683,6 +688,7 @@ impl ConsensusHandle {
             ConsensusResult::ElectorateNotGoverned { group, .. } => Err(ConsistencyError::ElectorateNotGoverned { group }),
             ConsensusResult::ElectorateStale { group, epoch, seen_epoch, .. } => Err(ConsistencyError::ElectorateStale { group, epoch, seen_epoch }),
             ConsensusResult::ElectorateMismatch { group, detail, .. } => Err(ConsistencyError::ElectorateMismatch { group, detail }),
+            ConsensusResult::ClockApart { detail, .. } => Err(ConsistencyError::ClockApart { detail }),
         };
         acquired.map_err(|error| NotAcquired { contended: matches!(error, ConsistencyError::Timeout { .. }) && watch.contended(), error })
     }
@@ -790,6 +796,7 @@ impl ConsensusHandle {
                     Some(l) if l.leader == self.ctx.node_id => Ok(Leadership { basis: LeadershipBasis::Decided, ..l }),
                     // Someone else's did: we are reporting what we see, not what we decided.
                     Some(l) => Ok(l),
+                    None if crate::consensus::won_too_late(&self.ctx, &slot, &value) => Err(ConsistencyError::ExpiredBeforeGrant),
                     None => Err(ConsistencyError::Superseded),
                 }
             }
@@ -811,6 +818,7 @@ impl ConsensusHandle {
             ConsensusResult::ElectorateNotGoverned { group, .. } => Err(ConsistencyError::ElectorateNotGoverned { group }),
             ConsensusResult::ElectorateStale { group, epoch, seen_epoch, .. } => Err(ConsistencyError::ElectorateStale { group, epoch, seen_epoch }),
             ConsensusResult::ElectorateMismatch { group, detail, .. } => Err(ConsistencyError::ElectorateMismatch { group, detail }),
+            ConsensusResult::ClockApart { detail, .. } => Err(ConsistencyError::ClockApart { detail }),
         }
     }
 
@@ -919,6 +927,9 @@ impl Acquiring {
         }
     }
 
+    /// The value is this acquire's alone, so a decision of it that has lapsed is nobody else's.
+    fn won_too_late(&self) -> bool { crate::consensus::won_too_late(&self.ctx, &self.slot, &self.value) }
+
     /// The monotonic instant by which the holder of `env` must stop. **The lease is the decided envelope's**, and a later
     /// try's phase 1 may have adopted and committed an earlier try's: so it is counted from the try that built it, and never
     /// runs past the lease's end on the clock its readers judge it by.
@@ -930,13 +941,14 @@ impl Acquiring {
     /// After a lock's proposal committed: the guard, if the decision is ours (row A). Polls (bounded by the old fixed
     /// second, through the replay seam's `lock/converge` stream) until this node's top decision record for the slot is a live
     /// decision of this acquire; the token is the decision's; the monotonic deadline is [`deadline`](Self::deadline), and
-    /// a guard is never issued past it (review finding 4) — `Timeout` then, and the decision is released.
+    /// a guard is never issued past it (review finding 4) — `ExpiredBeforeGrant` then, and the decision is released.
     pub(crate) async fn guard_after_commit(&self, started: std::time::Instant, ttl: Duration) -> Result<LockGuard, ConsistencyError> {
         const BUDGET_MS: u64 = 1000;
         const STEP_MS:   u64 = 25;
         let mut waited = 0;
         let env = loop {
             if let Some(env) = self.decided() { break env; }
+            if self.won_too_late() { return Err(ConsistencyError::ExpiredBeforeGrant); }
             if waited >= BUDGET_MS { return Err(ConsistencyError::Superseded); }
             mycelium_core::sim_seam::sleep_ms("lock/converge", STEP_MS).await;
             waited += STEP_MS;
@@ -951,7 +963,7 @@ impl Acquiring {
         };
         if guard.is_expired() {
             drop(guard);
-            return Err(ConsistencyError::Timeout { ballots_tried: 0 });
+            return Err(ConsistencyError::ExpiredBeforeGrant);
         }
         Ok(guard)
     }
@@ -1001,6 +1013,7 @@ impl Acquiring {
                     }
                     return None; // a live decision that is not this try's: polling will not change it
                 }
+            if self.won_too_late() { return Some(Err(ConsistencyError::ExpiredBeforeGrant)); }
             if waited >= BUDGET_MS { return None; }
             mycelium_core::sim_seam::sleep_ms("lock/converge", STEP_MS).await;
             waited += STEP_MS;

@@ -65,7 +65,7 @@ pub(crate) fn ed25519_jwk_thumbprint(key: &[u8; 32]) -> String {
 /// Verify the exchanged token `ot` carried in an envelope for `principal`, whose gateway signature `signer`
 /// verified, at `now_ms` — the instant the receive boundary admits it at. `Err` names the refusal. Steps 1–10 of the
 /// module's order; step 11, replay, is the receive boundary's ([`OtReplayWindows::admit`]). Reads no clock of its own.
-pub(crate) fn check(verifier: &OidcVerifier, ot: &str, principal: &str, signer: &[u8; 32], now_ms: u64, leeway_ms: u64) -> Result<ExchangedToken, &'static str> {
+pub(crate) fn check(verifier: &OidcVerifier, ot: &str, principal: &str, signer: &[u8; 32], now: impl Into<crate::mandate::Moment>, leeway_ms: u64) -> Result<ExchangedToken, &'static str> {
     let cfg = verifier.config();
     let (Some(audience), Some(client)) = (cfg.exchange_audience.as_deref(), cfg.exchange_client_id.as_deref()) else {
         return Err("ot_not_verified_here");
@@ -129,11 +129,12 @@ pub(crate) fn check(verifier: &OidcVerifier, ot: &str, principal: &str, signer: 
     let secs = |name: &str| claims.get(name).and_then(|v| v.as_u64()).map(|s| s.saturating_mul(1_000));
     let iat = secs("iat").ok_or("ot_without_iat")?;
     let exp = secs("exp").ok_or("ot_without_exp")?;
-    let latest_start = now_ms.saturating_add(leeway_ms);
+    let now = now.into();
+    let latest_start = now.wall_ms.saturating_add(leeway_ms);
     if iat > latest_start || secs("nbf").is_some_and(|nbf| nbf > latest_start) {
         return Err("ot_not_yet_valid");
     }
-    if now_ms >= exp.saturating_add(leeway_ms) {
+    if now.ended_ms >= exp.saturating_add(leeway_ms) {
         return Err("ot_expired");
     }
     if exp.saturating_sub(iat) > cfg.exchange_max_lifetime().saturating_mul(1_000) {
@@ -200,7 +201,7 @@ struct Held {
 #[derive(Default)]
 struct OtWindow {
     held: HashMap<(String, String), Held>,
-    by_expiry: std::collections::BinaryHeap<std::cmp::Reverse<(u64, (String, String))>>,
+    by_expiry: std::collections::BTreeSet<(u64, (String, String))>,
     per_gateway: HashMap<crate::NodeId, usize>,
     per_principal: HashMap<String, usize>,
 }
@@ -215,11 +216,14 @@ fn release<K: std::hash::Hash + Eq>(counts: &mut HashMap<K, usize>, k: &K) {
 }
 
 impl OtWindow {
-    fn prune(&mut self, now_ms: u64) {
-        while let Some(std::cmp::Reverse((until, _))) = self.by_expiry.peek()
-            && *until <= now_ms
-        {
-            let Some(std::cmp::Reverse((_, key))) = self.by_expiry.pop() else { break };
+    /// What has ended, and after a leap of the clock what came after it and has ended ([`Moment::may_forget`](crate::mandate::Moment::may_forget)): a token
+    /// lasts an hour at most, and a full window refuses.
+    fn prune(&mut self, now: crate::mandate::Moment) {
+        loop {
+            let first = self.by_expiry.first().filter(|(until, _)| *until <= now.forget_ms);
+            let Some(ended) = first.or_else(|| now.since_leap().into_iter().find_map(|(from, to)| self.by_expiry.range((from, Default::default())..).next().filter(|(until, _)| *until <= to))).cloned() else { break };
+            self.by_expiry.remove(&ended);
+            let (_, key) = ended;
             if let Some(h) = self.held.remove(&key) {
                 release(&mut self.per_gateway, &h.gateway);
                 release(&mut self.per_principal, &h.principal);
@@ -273,10 +277,10 @@ impl OtReplayWindows {
     /// Admit `token`, carried by `gateway` for `principal`, at `now_ms` — the instant [`check`] verified it at: once,
     /// and only while the provider's, its gateway's and its principal's shares have room. Held until
     /// `exp_ms + leeway_ms`, the instant [`check`] stops accepting it.
-    pub(crate) fn admit(&self, gateway: &crate::NodeId, principal: &str, token: &ExchangedToken, now_ms: u64, leeway_ms: u64) -> Result<(), OtAdmit> {
+    pub(crate) fn admit(&self, gateway: &crate::NodeId, principal: &str, token: &ExchangedToken, now: impl Into<crate::mandate::Moment>, leeway_ms: u64) -> Result<(), OtAdmit> {
         use std::sync::atomic::Ordering;
         let mut w = self.window.lock();
-        w.prune(now_ms);
+        w.prune(now.into());
         let key = (token.iss.clone(), token.jti.clone());
         let refused = if w.held.contains_key(&key) {
             Some(OtAdmit::Replayed)
@@ -300,7 +304,7 @@ impl OtReplayWindows {
             return Err(r);
         }
         let until_ms = token.exp_ms.saturating_add(leeway_ms);
-        w.by_expiry.push(std::cmp::Reverse((until_ms, key.clone())));
+        w.by_expiry.insert((until_ms, key.clone()));
         *w.per_gateway.entry(gateway.clone()).or_default() += 1;
         *w.per_principal.entry(principal.to_string()).or_default() += 1;
         w.held.insert(key, Held { gateway: gateway.clone(), principal: principal.to_string() });

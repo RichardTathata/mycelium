@@ -264,6 +264,12 @@ impl CallIssuer {
     pub(crate) fn issued_terms(&self) -> Vec<String> {
         self.issued.pin().keys().cloned().collect()
     }
+
+    /// How many calls this gateway still knows of, those that are over and whose records are not deleted yet with them.
+    #[cfg(all(test, feature = "compliance"))] // its one caller, `call_mint_tests`, is
+    pub(crate) fn known(&self) -> usize {
+        self.issued.len() + self.ended.len()
+    }
 }
 
 /// Does this gateway mint for a `kind` call? Only with `gateway_mint_call_mandates`, a TLS identity, and for protected
@@ -586,7 +592,7 @@ pub(crate) fn begin_revoke(ctx: &TaskCtx, term: &str) -> Result<PendingRevoke, R
             issued
         }
     };
-    let now = ctx.hlc.decision_now_ms();
+    let now = ctx.hlc.moment().wall_ms;
     // Only a checkpoint signed under this node's present key can stand at the last number, and there is none after it.
     let Some(seq) = issued.seq.checked_add(1) else { return Err(RevokeRefusal::NotDurable("the call's checkpoint has the last sequence number there is".into())) };
     let next = Issued { seq, at_ms: now, revoked: true, until_ms: issued.until_ms, durable_seq: issued.durable_seq, target: issued.target.clone(), tag: issued.tag };
@@ -714,11 +720,11 @@ fn look_at(ctx: &TaskCtx, term: &str) -> Found {
 /// ended whose records are still to be deleted. Run once at start,
 /// before any door serves; [`assert_restored`] follows once this node can sign.
 pub(crate) fn restore(ctx: &TaskCtx, path: &std::path::Path) {
-    let (now, skew2) = (ctx.hlc.decision_now_ms(), 2 * skew_ms(ctx));
+    let (now, skew2) = (ctx.hlc.moment(), 2 * skew_ms(ctx));
     let calls = ctx.call_issuer.journal.open(path, now, kept_past_the_window_ms(ctx));
     let (issued, ended) = (ctx.call_issuer.issued.pin(), ctx.call_issuer.ended.pin());
     for c in calls {
-        if now > c.until_ms.saturating_add(skew2) {
+        if now.back(1).may_forget(c.until_ms.saturating_add(skew2)) {
             ended.insert(c.term, c.until_ms);
             continue;
         }
@@ -800,7 +806,7 @@ fn kept_past_the_window_ms(ctx: &TaskCtx) -> u64 {
 /// Rewrite the journal of the calls held, if it holds twice what they need.
 async fn trim(ctx: &TaskCtx) {
     let held = ctx.call_issuer.issued.len() + ctx.call_issuer.ended.len();
-    ctx.call_issuer.journal.trim(held, ctx.hlc.decision_now_ms(), kept_past_the_window_ms(ctx)).await;
+    ctx.call_issuer.journal.trim(held, ctx.hlc.moment(), kept_past_the_window_ms(ctx)).await;
 }
 
 /// Is `bytes`, at one of the keys of a call **that this gateway's memory says is over**, a record it signed, under whatever key it had
@@ -839,7 +845,7 @@ fn skew_ms(ctx: &TaskCtx) -> u64 {
     if let Some(a) = ctx.execution_authority.get() {
         return a.skew_ms();
     }
-    ctx.config.authority.as_ref().map_or(1_000, |a| a.skew_ms)
+    ctx.config.authority.as_ref().map_or(super::DEFAULT_SKEW_MS, |a| a.skew_ms)
 }
 
 /// The records of a KV key family, grouped: each group's keys and their values.
@@ -866,7 +872,7 @@ pub(crate) struct Collected {
 /// **No other record is deleted.** Another agent's record — a member's `call/` pair, another issuer's grant, another
 /// door's marker, an agent's request, an unsigned `revoked` or `refused` — is left alone; a record at a path that
 /// names this node and does not verify under its key is left alone and counted (`call_records_unverifiable`). A
-/// request record is unsigned, so it is never collected: after its grant's records go, the holder's status route
+/// request record is never collected: after its grant's records go, the holder's status route
 /// still answers it `expired` from it.
 ///
 /// **Nor is a grant's `issued` or `checkpoint` signed under a key this node has replaced since**: a record counts here under today's key,
@@ -879,7 +885,14 @@ pub(crate) struct Collected {
 /// from the records as it read them when it began, and **each delete is held to the stamp it read**
 /// ([`kv_delete_held`](mycelium_core::ops::kv_delete_held)): a value written at the key since — another member's,
 /// while the pass yielded or on another worker — is newer, is left alone, and is not counted.
-pub(crate) async fn collect(ctx: &Arc<TaskCtx>, now_ms: u64) -> Collected {
+///
+/// **After a leap of the clock** a call's records go as the call ends, if it came after the leap ([`Moment::may_forget`](crate::mandate::Moment::may_forget)):
+/// how many calls a gateway holds is capped. A grant's wait until the leap is believed, for a grant may last longer than that.
+pub(crate) async fn collect(ctx: &Arc<TaskCtx>, now: impl Into<crate::mandate::Moment>) -> Collected {
+    let now = now.into();
+    let now_ms = now.forget_ms;
+    // Past `until_ms`, for a call.
+    let over = |until_ms: u64| now.back(1).may_forget(until_ms);
     let members = record_keys(ctx);
     // `None` on a node with no identity: nothing at these keys was signed by it.
     let fleet = super::fleet_of(ctx);
@@ -916,7 +929,7 @@ pub(crate) async fn collect(ctx: &Arc<TaskCtx>, now_ms: u64) -> Collected {
         // What this process holds says when the call ends, whatever a record says; and while it lasts, its records are kept as they
         // should be.
         let held = ctx.call_issuer.issued.pin().get(&term).map(|i| i.until_ms).or_else(|| ctx.call_issuer.ended.pin().get(&term).copied());
-        if held.is_some_and(|until_ms| now_ms <= until_ms.saturating_add(skew2)) {
+        if held.is_some_and(|until_ms| !over(until_ms.saturating_add(skew2))) {
             assert_again(ctx, &term);
             continue;
         }
@@ -932,7 +945,7 @@ pub(crate) async fn collect(ctx: &Arc<TaskCtx>, now_ms: u64) -> Collected {
             unverifiable();
             continue;
         };
-        if now_ms <= floor {
+        if !over(floor) {
             continue;
         }
         // Forgotten before the delete, so the re-assertion does not write back what is being collected.
@@ -957,7 +970,7 @@ pub(crate) async fn collect(ctx: &Arc<TaskCtx>, now_ms: u64) -> Collected {
     // Not `papaya::HashMap::retain`: on papaya 0.1.x it reads each entry through its tagged pointer, so after an
     // incremental resize the closure is handed bytes 4 off the entry (#799's review, H1; fixed upstream in 0.2.x).
     // `iter` reads the masked pointer: collect the dead terms under one guard, remove them one by one.
-    let dead: Vec<String> = ctx.call_issuer.issued.pin().iter().filter(|(_, i)| now_ms > i.until_ms.saturating_add(skew2)).map(|(t, _)| t.clone()).collect();
+    let dead: Vec<String> = ctx.call_issuer.issued.pin().iter().filter(|(_, i)| over(i.until_ms.saturating_add(skew2))).map(|(t, _)| t.clone()).collect();
     for term in dead {
         // When it ended is remembered until its records are deleted: after a rotation they do not say so themselves, for the key they
         // were signed under counts no more.
@@ -965,7 +978,7 @@ pub(crate) async fn collect(ctx: &Arc<TaskCtx>, now_ms: u64) -> Collected {
             ctx.call_issuer.ended.pin().insert(term, i.until_ms);
         }
     }
-    let gone: Vec<String> = ctx.call_issuer.ended.pin().iter().filter(|(_, until_ms)| now_ms > until_ms.saturating_add(skew2).saturating_add(drain_ms)).map(|(t, _)| t.clone()).collect();
+    let gone: Vec<String> = ctx.call_issuer.ended.pin().iter().filter(|(_, until_ms)| over(until_ms.saturating_add(skew2).saturating_add(drain_ms))).map(|(t, _)| t.clone()).collect();
     for term in gone {
         ctx.call_issuer.ended.pin().remove(&term);
     }
@@ -1086,7 +1099,7 @@ pub(crate) fn start_collector(ctx: &Arc<TaskCtx>) -> bool {
                 _ = super::capability_ops::await_shutdown(&mut shutdown) => break,
                 _ = mycelium_core::sim_seam::sleep_ms("authority/collect", COLLECT_INTERVAL_MS) => {}
             }
-            let _ = collect(&ctx2, ctx2.hlc.decision_now_ms()).await;
+            let _ = collect(&ctx2, ctx2.hlc.moment()).await;
             trim(&ctx2).await;
         }
     });

@@ -264,12 +264,8 @@ async fn main() {
         .service()
         .rpc_call(settlement.node_id().clone(), SETTLE, b"pay-me".to_vec(), Duration::from_secs(10))
         .await
-        .expect("the rogue call still gets a reply (an error), not a timeout");
-    assert!(
-        String::from_utf8_lossy(&rogue_reply).contains("unauthorized"),
-        "the rogue caller is refused: {}",
-        String::from_utf8_lossy(&rogue_reply)
-    );
+        .expect_err("the rogue call is refused");
+    assert!(matches!(&rogue_reply, mycelium::RpcError::Refused(r) if r.reason == "unauthorized"), "refused, not a timeout: {rogue_reply:?}");
 
     // The coordinator invokes → admitted, handler runs.
     let coord_reply = coordinator

@@ -7,7 +7,7 @@
  * Written first and seen failing against the SDK before the fixes (the commit names which).
  */
 
-import { CalleeRestartedError, MyceliumAgent } from "../src/agent";
+import { CalleeBusyError, CalleeRefusedError, ExpiredBeforeGrantError, CalleeRestartedError, MyceliumAgent } from "../src/agent";
 import { sseStream } from "../src/sse";
 
 type Seen = { url: string; method: string; body: string | null };
@@ -167,6 +167,35 @@ describe("verbs the review did not reach (the 2026-10-06 sweep of every verb aga
     expect((e as Error).name).toBe("TimeoutError");
     mockFetch(`{"error":"timeout"}`, 504);
     expect(await agent().rpcCall("127.0.0.1:1", "echo").catch((x: unknown) => x)).not.toBeInstanceOf(CalleeRestartedError);
+  });
+
+  it("a call a full node did not run has a type of its own, and is no timeout", async () => {
+    mockFetch(`{"ok":false,"error":"busy"}`, 503);
+    const e = await agent().rpcCall("127.0.0.1:1", "echo").catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(CalleeBusyError);
+    mockFetch(`{"ok":false,"error":"not_sent"}`, 503);
+    expect(await agent().rpcCall("127.0.0.1:1", "echo").catch((x: unknown) => x)).not.toBeInstanceOf(CalleeBusyError);
+  });
+
+  it("a lock won too late is not superseded", async () => {
+    mockFetch(`{"ok":false,"error":"expired_before_grant"}`, 409);
+    for (const take of [() => agent().distributedLock("l"), () => agent().electLeader("g")]) {
+      expect(await (take() as Promise<unknown>).catch((x: unknown) => x)).toBeInstanceOf(ExpiredBeforeGrantError);
+    }
+  });
+
+  it("a call a node refused says why, and whether it may have run", async () => {
+    const said = (reason: string) => `{"ok":false,"error":"refused_by_provider","reason":"${reason}","detail":"why","data":{"n":12345678901234567890}}`;
+    for (const call of [() => agent().rpcCall("127.0.0.1:1", "echo"), () => agent().emitReliable("127.0.0.1:1", "echo")]) {
+      mockFetch(said("not_a_named_gateway"), 403);
+      const e = await call().catch((x: unknown) => x) as CalleeRefusedError;
+      expect(e).toBeInstanceOf(CalleeRefusedError);
+      expect([e.reason, e.detail, e.data, e.status, e.mayHaveRun]).toEqual(["not_a_named_gateway", "why", { n: "12345678901234567890" }, 403, false]);
+      mockFetch(said("cancelled"), 409);
+      expect((await call().catch((x: unknown) => x) as CalleeRefusedError).mayHaveRun).toBe(true);
+      mockFetch(`{"error":"missing scope"}`, 403);
+      expect(await call().catch((x: unknown) => x)).not.toBeInstanceOf(CalleeRefusedError);
+    }
   });
 
   it("the package root exports the stream error a caller is told to catch", async () => {

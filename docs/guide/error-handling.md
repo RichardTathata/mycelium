@@ -55,13 +55,15 @@ setting — the full list, by `field`:
 |---|---|---|
 | `gateway_named_tokens` / `gateway_scoped_tokens` / `oidc` | set in a build without `compliance` (it would ignore them and run an open gateway) | 2.18.1 |
 | `tls` / `gateway_tls` | set in a build without `tls` (it would run plaintext) | 2.18.1 |
+| `tls` | without `[tls]`, `bind_address` or a bootstrap peer is not a loopback address and `allow_plaintext_mesh` is unset; a `GOSSIP_TLS_*` variable is blank | 3.0.0 |
+| `gateway_a2a` | `/a2a` is served on a non-loopback `http_addr` with no action evaluator and `gateway_allow_unauthenticated` is unset | 3.0.0 |
 | `gateway_consent_principals` | set in a build without `gateway` and `tls`, or in a build that reads no consent certificate while the grade OID is provisional (it would accept the table and admit no consent decider) | unreleased (I7) |
 | `http_port` / `gateway_tls` | set in a build without `gateway` (it would run no gateway) | 2.25.0 |
 | `oidc` | the issuer, or a configured `jwks_uri`, is not on a non-empty `egress.allow_hosts` | 2.20.0 |
 | `audit_sink` | an audit sink is attached (`compliance`) without `[tls]` — nothing would be sealed | 2.20.0 |
 | `gateway` | the gateway cannot bind its port or load its certificate | 2.20.0 |
 | `http_addr` | the gateway binds a non-loopback address with no credential model (no token, no token table, no `[oidc]`) and `gateway_allow_unauthenticated` is unset | 2.32.0 |
-| `persistence` | unreadable state (2.20.0); a second owner of the directory, or a failed startup snapshot (2.23.0); a directory that cannot be created (2.24.0) — `docs/operations/deployment.md` § *Persistence start refusals* | — |
+| `persistence` | unset on a node that votes in the electorate `consensus_electorate` names, issues call mandates, decides grants, or limits across the fleet; unreadable state; a second owner of the directory, or a failed startup snapshot; a directory that cannot be created; a `<base_path>/<node>/` that holds files and nothing of a node's — `docs/operations/deployment.md` § *Persistence start refusals* | — |
 | `profile` | a guarantee the configured profile requires is unmet; the message names each | 2.19.0 |
 | `http_addr` / `bind_address` | not a valid IP address | — |
 
@@ -97,6 +99,7 @@ pub enum ConsistencyError {
     TopologyUnsatisfied,            // quorum met but Hard topology gate failed
     ElectorateUnavailable { observed_members: usize, declared_min: usize }, // no electorate: nothing decided
     NotAMember { group: Arc<str> }, // this node is not in the group's roster: nothing proposed (2.32.0)
+    ExpiredBeforeGrant,             // won, but the lease had run out before the answer: nobody holds it
 }
 ```
 
@@ -129,6 +132,10 @@ pub enum ConsistencyError {
   fleet's exclusive default (or two groups marked the default), a genesis that would be a second default, or a slot
   proposed on a group that is not its home (a `lock/`-family slot off the fleet's electorate, `leader/{g}` off `g`).
   `detail` says which; nothing was proposed. **409** `electorate_mismatch`.
+- `ClockApart` — this node's clock does not agree with a quorum's, or its own stamps are ahead of its clock; `detail` says by how much. Nothing was proposed, and trying again does not
+  help before the clock is right ([why](04-consensus.md#the-proposers-clock-must-agree-with-the-others)). **503** `clock_apart`.
+- `ExpiredBeforeGrant` — this call won the lock or the election, but the lease had run out before the others had answered. Nobody holds it and nobody else took it: try again,
+  or ask for a longer lease ([why](04-consensus.md#dev-notes)). **409** `expired_before_grant`.
 - `ElectorateError` (from `declare_electorate`) — `MembershipFrozen` (the group has an electorate and the roster
   differs — **409** `membership_frozen`), `NotAMember` (**403**), `InvalidGroup` (**400**), `Refused` (a precondition
   no retry changes — a second default, a door refusal; **409** `refused`), `NotDecided` (after the bounded retries;

@@ -21,9 +21,7 @@ graph.invoke(inputs, {"configurable": {"thread_id": "my-thread"}})
 Both the sync and async LangGraph paths are supported (`get_tuple`/`list`/`put`/
 `put_writes`/`delete_thread` and their `a*` variants, over `httpx.Client` /
 `httpx.AsyncClient`). The `a*` variants never touch the sync client — including
-`alist`'s key enumeration and per-row reads (fixed in 0.1.1; before that, `alist`
-selected rows synchronously and blocked the event loop on large histories or a
-slow gateway).
+`alist`'s key enumeration and per-row reads.
 
 ## Installation
 
@@ -34,12 +32,21 @@ pip install langgraph-checkpoint-mycelium     # PyPI (when published)
 pip install ./langgraph-checkpoint-mycelium
 ```
 
+Version 1.x speaks to nodes of Mycelium 3.x. Before its first call to an address the saver reads `api` from the node's public
+`GET /health`, once for the whole process, and refuses another generation with `IncompatibleNodeError`: nothing was sent, and it is never read as *no
+checkpoint*. A `/health` that cannot be read refuses nothing. A node replaced behind the same address is noticed after a connection fails, or when your
+program starts again.
+
 Requires Python ≥ 3.10 and a running Mycelium node whose gateway mounts the
 `mycelium-reason` routes (see the `reason_node` example in that crate).
 
+On your own machine the node needs nothing more. Beyond it, and in a container, a node starts only with a certificate and an address of
+its own ([where the node runs](../mycelium-py/README.md#where-the-node-runs)).
+
 ## Reaching the gateway
 
-`MyceliumCheckpointSaver(host, port, *, timeout=30.0, serde=None, token=None, scheme="http", ca_file=None)`.
+`MyceliumCheckpointSaver(host, port, *, timeout=30.0, serde=None, token=None, scheme="http", ca_file=None,
+require_on_disk=False, on_receipt=None)`. The last two are [about a write's receipt](#what-a-writes-receipt-names).
 
 A token-protected gateway (`gateway_auth_token`, scoped tokens or OIDC — every `/gateway/*` route
 answers 401 without a bearer) is reached with `token=`, sent as `Authorization: Bearer` on both the
@@ -47,11 +54,10 @@ sync and async clients; when omitted, `MYCELIUM_GATEWAY_TOKEN` is used, exactly 
 resolves it (the argument wins; an empty string means none). The token travels in the header only —
 never in a URL, the saver's `repr` or an error message. Under scoped tokens it needs `kv:read` and
 `kv:write` (the index rows) and `llm:read` and `llm:write` (the blob tier: every `put()` writes
-blobs through `PUT /gateway/reason/blob`, which is `llm:write`). 0.3.2; before it the saver could not present a bearer at all, while this
-README described `"unauthorized"` as a token problem.
+blobs through `PUT /gateway/reason/blob`, which is `llm:write`).
 
 A gateway serving HTTPS — the node's `gateway_tls` or a TLS-terminating proxy — is reached with
-`scheme="https"` (0.3.2; before it `http://` was hard-coded). Certificate verification stays on; a
+`scheme="https"`. Certificate verification stays on; a
 private fleet CA is trusted with `ca_file=` (the node-cert mode of `gateway_tls` serves the cluster
 CA's `ca-cert.pem`), read at construction; an empty `ca_file` means none, like `None`. An IPv6
 host is bracketed for you (`"::1"` → `http://[::1]:8101`). Both options follow the Python SDK's.
@@ -75,18 +81,14 @@ substrate wants (`docs/plans/mycelium-reason.md`):
   `checkpoint_ns=""`) is encoded as the sentinel segment `__root__`.
 - **Order.** A tuple's `pending_writes` come back in LangGraph's own order,
   `writes_sort_key(task_path, task_id, idx)` — the order a super-step applies them and
-  `InMemorySaver` returns them in; each write row keeps its `task_path` for it. Before
-  this release they were sorted by `(task_id, idx)`, so an order-sensitive reducer could
-  rebuild a different value from the run's. `list()` yields newest first within each
+  `InMemorySaver` returns them in; each write row keeps its `task_path` for it. `list()` yields newest first within each
   (thread, namespace), threads and namespaces in descending key order, and `before` is a
   cursor in that order: pass the config of the last tuple a page yielded, and the next
   page starts after it. That holds for a `before` naming the thread and namespace of
   a group the listing covers (every config this saver hands out names both). Any other
   `before` — one naming no namespace, another thread, or another namespace than the one
-  listed — compares checkpoint ids only, as before and as `InMemorySaver` does. (Before this release the cursor always compared ids, so listing a thread across
-  namespaces skipped, after a page ending in one namespace, every newer checkpoint of the
-  next. LangGraph's `InMemorySaver` compares ids only, so the two differ only when a
-  cursor from one group pages a listing across several.)
+  listed — compares checkpoint ids only, as `InMemorySaver` always does, so the two differ only when a
+  cursor from one group pages a listing across several.
 - **Payloads → the content-addressed blob tier** (`PUT/GET /gateway/reason/blob`):
   the checkpoint skeleton is one blob and **each channel value is its own blob**.
   A blob's id is its SHA-256, so an unchanged channel value across super-steps
@@ -107,12 +109,9 @@ No coordinator, no shared database — the mesh *is* the checkpoint store.
 - **Gossip-eventual metadata** — read-your-writes holds only against the *same*
   node's gateway. A cross-node reader polls until the thread head has gossiped in
   (the test suite shows the structural convergence loop).
-- **An incomplete checkpoint raises `IncompleteCheckpoint`** (0.2.0). The index row can
-  gossip in before every blob it references is fetchable. Before 0.2.0 the reader
-  answered that two wrong ways: a missing pending-write blob was **dropped** (the tuple
-  came back with fewer `pending_writes`, so LangGraph re-ran a task that had already
-  completed), and a missing skeleton or channel blob returned **`None`**, which LangGraph
-  reads as *no checkpoint* and starts the thread over. Now `get_tuple`, `aget_tuple`,
+- **An incomplete checkpoint raises `IncompleteCheckpoint`.** The index row can
+  gossip in before every blob it references is fetchable. Answered as `None`, that would be *no checkpoint* to LangGraph, and the
+  thread would start over; with a pending write left out, a task that had completed would run again. So `get_tuple`, `aget_tuple`,
   `list` and `alist` raise `IncompleteCheckpoint`, naming the missing blob ids and why
   each is missing — and `None` means only that no checkpoint row exists. It is **retriable
   only when every reason is transient**: `not_found` (the blob route's 404) or `unavailable`
@@ -141,26 +140,21 @@ No coordinator, no shared database — the mesh *is* the checkpoint store.
       raise RuntimeError("checkpoint still incomplete — see below")
   ```
 
-  **Why each blob is missing** is `e.reasons[blob_id]` (0.3.0, with `mycelium-reason` 0.7.0):
-  `"not_found"` — no reachable holder has it yet; `"unavailable"` — a holder could not be reached or refused for now (`mycelium-reason` 0.7.1+), the
+  **Why each blob is missing** is `e.reasons[blob_id]`:
+  `"not_found"` — no reachable holder has it yet; `"unavailable"` — a holder could not be reached or refused for now, the
   node or a proxy in front of it failed, the read was throttled, or the node itself could not be reached
   (an `httpx.TransportError`, such as a refused connection); `"unauthorized"` — the gateway refused
   the token (a 401/403 — no `llm:read`, or no bearer at all: pass `token=` or set
-  `MYCELIUM_GATEWAY_TOKEN`, 0.3.2); `"refused"` (0.3.1) — the blob route's own 403: every holder refused for
-  good (a removed member, a denied action; `mycelium-reason` 0.7.1) — fix the holder's membership or authority,
+  `MYCELIUM_GATEWAY_TOKEN`); `"refused"` — the blob route's own 403: every holder refused for
+  good (a removed member, a denied action) — fix the holder's membership or authority,
   not the token; `"corrupt"` — every copy currently on offer fails the content
   address (one bad provider beside an honest one that lacks it is `not_found`) — or the row names an id no content
-  address can be (`.`, `..`, empty, a lone surrogate, or not a string at all), which is never fetched (0.3.3); `"unsupported"` — the node
+  address can be (`.`, `..`, empty, a lone surrogate, or not a string at all), which is never fetched; `"unsupported"` — the node
   does not serve the blob route (no reason companion there). `e.retriable`
   is true only when every reason is `not_found` or `unavailable`, so the loop above should re-raise
   on `not e.retriable` rather than wait. A checkpoint that stays incomplete past your bound with
   only transient reasons means no reachable `reason`/`blob-cache` provider holds it — escalate; do
   not start the thread fresh (operations: `docs/operations/companions.md` § mycelium-reason).
-
-  **Upgrade order:** upgrade this package to **0.3.0 before** upgrading the reason nodes to
-  `mycelium-reason` **0.7.0**. A 0.2.x checkpointer reads only a 404 as a missing blob, so the
-  503 (`unavailable`) or 502 (`corrupt`) a 0.7.0 node answers escapes its retry loop as an
-  `httpx.HTTPStatusError`.
 - **`put()` returns a rung-1 receipt** — the index row was *applied* to the store of
   the node you are talking to (`_kv_set` → `POST /gateway/kv`). It does **not** say
   the row crossed that node's persistence barrier, and it says nothing about any
@@ -195,7 +189,7 @@ through this saver; a **receipt names the gateway node's rung and nothing above 
 and the saver makes no governed call, so grants and provider-side enforcement belong to the doors the graph's tools
 go through.
 
-## What the serializer trusts (0.3.5)
+## What the serializer trusts
 
 **The saver deserializes checkpoint rows that any admitted member can write.** A checkpoint row
 (`ckpt/…`, `ckptw/…`) is an unsigned record in the gossip KV, and it names both the blob ids and the
@@ -205,14 +199,14 @@ holding `kv:write`, since the gateway's KV routes do not refuse these prefixes �
 goes in through the blob tier (`llm:write`). The precondition LangGraph's advisories treat as
 post-exploitation, write access to the checkpoint store, is on a fleet simply membership.
 
-0.3.5 raises the floor to **`langgraph-checkpoint>=4.1.1`**. Two advisories reach this path:
+The package needs **`langgraph-checkpoint>=4.1.1`**. Two advisories reach this path:
 GHSA-wwqv-p2pp-99h5 / CVE-2025-64439 (HIGH: the `"json"` mode's `lc: 2` constructor envelope ran
 arbitrary code; fixed in 3.0.0) and GHSA-fjqc-hq36-qh5p / CVE-2026-48775 (method dispatch in the JSON
 reviver; fixed in 4.1.1). The same floor also clears GHSA-mhr3-j7m5-c7c9 / CVE-2026-27794 (pickle in
 LangGraph's `BaseCache`, fixed in 4.0.0), which the saver does not use.
 
-**The floor alone did not make a member-written row safe to load, so 0.3.5 changes the default.**
-Two paths stayed open under LangGraph's default `JsonPlusSerializer()`:
+**That floor alone does not make a member-written row safe to load.**
+Two paths stay open under LangGraph's default `JsonPlusSerializer()`:
 
 - the `"msgpack"` mode imports and calls any type a payload names, logging `Deserializing
   unregistered type …` and going on, unless `LANGGRAPH_STRICT_MSGPACK=true` is set in the loading
@@ -222,7 +216,7 @@ Two paths stayed open under LangGraph's default `JsonPlusSerializer()`:
   loaded as a real `PromptTemplate` or `RunnableSequence` (no code ran at load, but the object is
   the forger's).
 
-When you pass no `serde`, the saver now loads with **`default_serde()`**: LangGraph's
+So when you pass no `serde`, the saver loads with **`default_serde()`**: LangGraph's
 `JsonPlusSerializer` with `allowed_msgpack_modules=None`, its strict mode whatever the variable says,
 and with the `"json"` tag refused. In msgpack only LangGraph's safe set is constructed
 (`SAFE_MSGPACK_TYPES` in `langgraph.checkpoint.serde._msgpack`: datetimes, UUIDs, decimals, sets,
@@ -230,15 +224,15 @@ paths, the langchain-core messages and `Document`, `Send`, `Command`, `Interrupt
 other types); any other type is never called and loads as its raw arguments. A `"json"` payload
 raises **`RefusedCheckpointEncoding`**, naming the remedy. Nothing the saver writes is refused:
 langgraph-checkpoint 3.0 and later write only `msgpack`, `null`, `bytes` and `bytearray`. Only 2.x's
-fallback after a `UnicodeEncodeError` ever wrote `"json"`, and such an old row now fails to load by
-name rather than silently; pass `serde=JsonPlusSerializer(allowed_msgpack_modules=None)` to read it as
+fallback after a `UnicodeEncodeError` ever wrote `"json"`, and such an old row fails to load by
+name; pass `serde=JsonPlusSerializer(allowed_msgpack_modules=None)` to read it as
 LangGraph does. Pickle stays off. `tests/test_untrusted_rows.py` writes the forged rows — a channel
 value, a skeleton and a pending write naming `os.system` or `os.mkdir`, and `lc: 1` `PromptTemplate` and
 `RunnableSequence` rows, through `get_tuple`, `list`, `aget_tuple` and `alist` — and asserts that
 nothing runs and nothing forged is revived.
 
-**Upgrading from 0.3.4:** a graph that checkpoints its own classes (a Pydantic or dataclass state, a
-custom message type) now gets them back **as plain dicts or lists, silently**: nothing errors at load,
+**Your own classes:** a graph that checkpoints them (a Pydantic or dataclass state, a
+custom message type) gets them back **as plain dicts or lists, silently**: nothing errors at load,
 and the failure shows later, in a node, as an `AttributeError` or a validation error. Name them:
 
 ```python
@@ -268,12 +262,12 @@ as the project's [owner-signed rule](../docs/wiki/dev/owner-signed-records.md) a
 agent resumes from — is not built
 ([what is proven](../docs/operations/what-is-proven.md#checkpoint-rows-deserialized-unsigned)).
 
-## What a write's receipt names (0.3.4)
+## What a write's receipt names
 
 Every row and blob-index write returns the route's receipt, kept as `saver.last_receipt` (a `WriteReceipt`: the
 `key`, the `operation_id`, `local_durability` — `"on_disk"` · `"buffered"` · `"not_configured"` · `"failed"` with
 `local_durability_error` · `"unknown"` with `local_durability_detail`) and handed to `on_receipt(receipt)` as each lands. `require_on_disk=True` raises
 `WriteNotOnDisk` for a write the gateway node did not report `"on_disk"`; the row is applied there all the same, so
 on a node without `[persistence]`, which reports `"not_configured"`, it fails every write — set it only against
-nodes that persist. A gateway older than v2.16.0 answers a bare `{"ok": true}` and every field reads `None`. The
+nodes that persist. The
 receipt is the Strands store's wording and the substrate's ([contracts and receipts](../docs/design/contracts-receipts.md)).

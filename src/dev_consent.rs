@@ -581,6 +581,8 @@ pub struct PromptRecord {
     pub arguments_digest: String,
     /// The arguments, as JSON text: the whole of what hashes to the digest.
     pub arguments: String,
+    /// The node that asked, as `node:{id}`: the gateway lists a request only if that node signed it. `None`: the gateway did not say.
+    pub asked_by: Option<String>,
     /// When the request lapses.
     pub expires_at_ms: u64,
     /// The record's KV key, `grant/{holder segment}/{request}`: where the decision is sent.
@@ -655,6 +657,7 @@ impl PromptRecord {
             resource,
             arguments_digest,
             arguments: arguments.to_string(),
+            asked_by: row["asked_by"].as_str().filter(|s| !s.is_empty()).map(str::to_string),
             expires_at_ms: row["expires_at_ms"].as_u64().ok_or(NoRecord::Unreadable("expires_at_ms"))?,
             key,
         })
@@ -674,8 +677,8 @@ impl PromptRecord {
     /// Whether `other` is the same request saying the same thing, its expiry included (the prompt shows when it
     /// lapses, and the decision names it): what `dev` compares before it signs.
     pub fn says_the_same_as(&self, other: &Self) -> bool {
-        (&self.request, &self.holder, &self.tool, &self.resource, &self.arguments_digest, &self.arguments, self.expires_at_ms, &self.key)
-            == (&other.request, &other.holder, &other.tool, &other.resource, &other.arguments_digest, &other.arguments, other.expires_at_ms, &other.key)
+        (&self.request, &self.holder, &self.tool, &self.resource, &self.arguments_digest, &self.arguments, &self.asked_by, self.expires_at_ms, &self.key)
+            == (&other.request, &other.holder, &other.tool, &other.resource, &other.arguments_digest, &other.arguments, &other.asked_by, other.expires_at_ms, &other.key)
     }
 }
 
@@ -895,7 +898,7 @@ impl Prompt {
     /// [`ARGUMENTS_SHOWN_MAX`]. What an approval is about — request, holder, tool, resource, digest, terms — comes
     /// **last**, each identifier cut to [`ID_SHOWN_MAX`], directly above the question: whatever a record holds, those
     /// lines are the bottom of the screen when the answer is typed — **on a terminal at least 80 columns wide**,
-    /// where the request line to the question is at most fifteen rows. The terminal's width is not read: on a
+    /// where the request line to the question is at most eighteen rows. The terminal's width is not read: on a
     /// narrower one the block is longer (37 rows at 40 columns with every identifier at its bound), and its first
     /// lines can be above a 24-row screen.
     pub fn render(record: &PromptRecord, principal: &str, grade: ConsentGrade, gateway: &str, node: &str, ttl_secs: u64, now_ms: u64) -> Self {
@@ -906,6 +909,10 @@ impl Prompt {
             n => format!("this device checked: the whole arguments hash to it; {n} characters of them are NOT shown above"),
         };
         let id = |text: &str| shown_id(text, ID_SHOWN_MAX);
+        let asked_by = match &record.asked_by {
+            Some(node) => format!("{}\n\x20            (the gateway checked that this node signed it; this device did not)", id(node)),
+            None => "not said by the gateway".into(),
+        };
         let text = format!(
             "\nmycelium consent: a grant request. Its record, as {} serves it:\n\
              \x20 arguments  {arguments}\n\
@@ -914,6 +921,7 @@ impl Prompt {
              What `approve` signs is about these lines:\n\
              \x20 request    {}\n\
              \x20 holder     {}\n\
+             \x20 asked by   {asked_by}\n\
              \x20 tool       {}\n\
              \x20 resource   {}\n\
              \x20 digest     {}\n\

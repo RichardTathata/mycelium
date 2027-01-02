@@ -34,7 +34,8 @@ depends on [persistence](persistence.md) and its sync mode.
   restart if the caller persists the prepared token. Calling `set_with_receipt`
   again is not a retry: it ticks a fresh stamp and the write ranks differently.
 - [`set_with_replica_sync`](../../src/agent/kv_quorum_ext.rs): rung 3 — which peers have persisted the record,
-  with the ones that did not answer kept apart as missing.
+  with the ones that did not answer kept apart as missing. It returns when every peer has answered that it has, or at the
+  timeout, so one dead peer costs the whole of it: choose a timeout the caller can wait each time.
 - [`persistence`](../reference/configuration.md#persistence): without it rung 2 is `NotConfigured`.
 - [`wal_ack_timeout_ms`](../reference/configuration.md#wal_ack_timeout_ms) (5 s) and
   [`gossip_room_timeout_ms`](../reference/configuration.md#gossip_room_timeout_ms) (2 s): how long a write waits for its own

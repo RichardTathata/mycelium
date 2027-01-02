@@ -562,6 +562,13 @@ async fn a_run_id_with_a_slash_cannot_write_into_another_runs_trace() {
 /// `Exhausted`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_cancelled_call_is_not_retried_on_the_next_provider() {
+    for refuses in [false, true] {
+        a_cancelled_call_ends_the_route(refuses).await;
+    }
+}
+
+/// `refuses`: the provider's node says it, in place of the provider's answer.
+async fn a_cancelled_call_ends_the_route(refuses: bool) {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let (agent_a, agent_b) = start_pair().await;
     let asked = Arc::new(AtomicUsize::new(0));
@@ -574,7 +581,11 @@ async fn a_cancelled_call_is_not_retried_on_the_next_provider() {
             while let Some(req) = rx.recv().await {
                 asked.fetch_add(1, Ordering::SeqCst);
                 let body = serde_json::json!({"error": "cancelled", "detail": "cancelled: the call's authority lapsed while it ran", "code": -32603, "data": {"reason": "cancelled"}});
-                agent.service().rpc_respond(&req, body.to_string().into_bytes());
+                if refuses {
+                    agent.service().rpc_refuse(&req, "cancelled", "the call's authority ended while it ran");
+                } else {
+                    agent.service().rpc_respond(&req, body.to_string().into_bytes());
+                }
             }
         });
     }

@@ -42,7 +42,7 @@ use std::time::Duration;
 
 use coop::common::{alloc_ports, spawn_depot, DepotOpts};
 use mycelium::{EchoBackend, LlmBackend};
-use mycelium_tuple_space::{TupleConfig, TupleError, TupleRole, TupleSpace};
+use mycelium_tuple_space::{ItemRef, TupleConfig, TupleError, TupleRole, TupleSpace};
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -196,7 +196,7 @@ async fn agent_loop<F, Fut>(
     running: Arc<AtomicBool>,
     step: F,
 ) where
-    F: Fn(u64, Value) -> Fut + Send + Sync + 'static,
+    F: Fn(ItemRef, Value) -> Fut + Send + Sync + 'static,
     Fut: std::future::Future<Output = ()> + Send,
 {
     while running.load(Ordering::Acquire) {
@@ -213,7 +213,7 @@ async fn agent_loop<F, Fut>(
 async fn specialist(
     ts: &TupleSpace,
     backend: &Arc<dyn LlmBackend>,
-    id: u64,
+    id: ItemRef,
     donation: Value,
     kind: &str,
     system: &str,

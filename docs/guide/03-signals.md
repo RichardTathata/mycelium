@@ -241,7 +241,7 @@ tokio::spawn(async move {
 // other node are silently discarded before reaching the channel. Useful for
 // LLM-driven agents that process signal payloads as prompts — prevents
 // semantic injection from compromised or buggy peers.
-// With --features tls, sender identity is backed by an Ed25519 keypair.
+// With `[tls]`, sender identity is backed by an Ed25519 keypair.
 let orchestrator: NodeId = "10.0.1.1:7700".parse().unwrap();
 let mut rx = agent.mesh().signal_rx_from("task.assign", vec![orchestrator]);
 

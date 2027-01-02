@@ -52,9 +52,8 @@
 //! - **Wall-clock forward jump.** Accepted unconditionally:
 //!   `next.phys = max(prev.phys, wall_now_ms)` will jump the HLC ahead.
 //!   Correctness for causal happens-before is unaffected. The
-//!   `crate::seen` TTL eviction is keyed by `physical_ms`; a large
-//!   forward jump can briefly age out the entire seen-set, allowing one
-//!   round of duplicate admissions until the seen-set repopulates.
+//!   seen-set has a clock of its own (`crate::seen::now_ms`), which a
+//!   jump of this one does not move.
 //!
 //! - **Wall-clock backward jump.** `prev.phys` wins via `max`, so the HLC
 //!   never goes backwards. Subsequent `wall_now_ms` reads return values
@@ -77,13 +76,12 @@
 //!
 //!   **Documented trade-off:** for a stamp *beyond* the bound, the usual
 //!   "local write after observe beats the remote" guarantee is deliberately
-//!   waived — the poisoned entry would win LWW against local rewrites until
-//!   the wall clock catches up. The capability layer independently
-//!   quarantines such entries (its freshness check rejects stamps too far
-//!   in the future), so failure detection no longer depends on this. Full
-//!   inbound rejection of out-of-bound updates (store-level quarantine) is
-//!   a candidate for the next wire-policy pass.
+//!   waived: the entry wins LWW against local rewrites until the wall clock
+//!   catches up. So an entry stamped more than [`REFUSED_AT_BOUNDS`] bounds
+//!   ahead is not applied at all ([`Hlc::admit`]), and what holds a key from
+//!   ahead holds it for two bounds at most after its writer stops.
 
+use crate::decision_clock::{DecisionClock, Moment};
 use std::sync::atomic::{AtomicU64, Ordering};
 use tracing::warn;
 
@@ -96,6 +94,8 @@ pub const DEFAULT_MAX_CLOCK_DRIFT_MS: u64 = 300_000;
 /// Minimum interval between drift-clamp warnings (per `Hlc` instance), so a
 /// peer with a persistently skewed clock cannot flood the log.
 const DRIFT_WARN_INTERVAL_MS: u64 = 10_000;
+/// …and between warnings that other nodes' stamps are ahead of this node's clock.
+const BEHIND_WARN_INTERVAL_MS: u64 = 10 * 60_000;
 
 /// Number of bits reserved for the logical counter.
 pub const LOGICAL_BITS: u32 = 16;
@@ -144,6 +144,9 @@ fn wall_now_ms() -> u64 {
     crate::sim_seam::wall_now_ms()
 }
 
+/// How many drift bounds ahead of the wall clock an entry's stamp may be for the store to take it ([`Hlc::admit`]).
+pub const REFUSED_AT_BOUNDS: u64 = 2;
+
 /// Hybrid Logical Clock. Internal state is a single `AtomicU64` storing the
 /// packed `(phys_ms << 16) | logical` value, so both `tick` and `observe`
 /// are lock-free CAS loops.
@@ -154,6 +157,13 @@ pub struct Hlc {
     max_drift_ms: u64,
     /// Wall-ms of the last drift-clamp warning (rate limiting).
     last_drift_warn_ms: AtomicU64,
+    /// See [`dated_again_past`](Self::dated_again_past); `0`: none.
+    dated_again_past: AtomicU64,
+    /// The time this node decides by, in which no remote stamp has a part.
+    decides: DecisionClock,
+    /// A remote stamp further ahead of the wall clock than this is worth a word; and when the last was said.
+    skew_ms: AtomicU64,
+    last_behind_warn_ms: AtomicU64,
 }
 
 impl Hlc {
@@ -166,10 +176,15 @@ impl Hlc {
     /// Like [`new`](Self::new) with an explicit remote-drift bound in
     /// milliseconds. `0` disables the bound.
     pub fn with_max_drift(max_drift_ms: u64) -> Self {
+        let wall_ms = wall_now_ms();
         Self {
-            state:              AtomicU64::new(pack(wall_now_ms(), 0)),
+            state:              AtomicU64::new(pack(wall_ms, 0)),
             max_drift_ms,
             last_drift_warn_ms: AtomicU64::new(0),
+            dated_again_past:   AtomicU64::new(0),
+            decides:            DecisionClock::new(wall_ms),
+            skew_ms:            AtomicU64::new(0),
+            last_behind_warn_ms: AtomicU64::new(0),
         }
     }
 
@@ -192,25 +207,31 @@ impl Hlc {
         self.state.load(Ordering::Acquire)
     }
 
-    /// **The current time, in the HLC's own frame, without advancing the clock.**
+    /// **The time this node decides an end by**: whether a mandate has expired, a checkpoint is stale, a call was asked too long ago. The highest wall time
+    /// it has read itself; no stamp of another node has a part in it ([`DecisionClock`]). For what begins, what is issued and what may be
+    /// forgotten: [`moment`](Self::moment).
     ///
-    /// Use this — not [`current`](Self::current) — wherever a *decision* depends on the time:
-    /// whether a mandate has expired, whether a checkpoint is stale, when a credential was issued.
+    /// Not [`current`](Self::current), which is the last value the clock was *ticked* to. It never reads the wall clock, so on a node whose gossip has
+    /// gone quiet, as in a partition, it stands still, and a deadline compared with it never comes: that fails open.
     ///
-    /// `current()` is a bare load of the last value the clock was **ticked to**. It never reads the
-    /// wall clock, so on a node whose gossip has gone quiet — which is exactly the partition case —
-    /// it **freezes**. Anything comparing a deadline against it then fails *open*: an expired
-    /// mandate never expires, a superseded policy never goes stale. That is the wrong direction for
-    /// a authorization decision to fail in.
-    ///
-    /// This reads the wall clock and floors it at any peer time already observed, so both sides of
-    /// a comparison sit in one frame — the same reasoning as the consensus lease read (audit
-    /// 2026-07-15, BUG 8), which shrinks the disagreement window to true unsynchronised skew.
-    ///
-    /// It does **not** advance the clock. `tick()` would also read the wall clock, but it mutates
-    /// shared state and consumes logical-counter space on what is a read path.
+    /// It does not advance the HLC. `tick()` would also read the wall clock, but it consumes logical-counter space on what is a read path.
     pub fn decision_now_ms(&self) -> u64 {
-        wall_now_ms().max(physical_ms(self.current()))
+        self.moment().ended_ms
+    }
+
+    /// Now, for what ends, for what begins or is issued, and for what may be forgotten. One reading of the wall clock.
+    pub fn moment(&self) -> Moment {
+        self.decides.at(wall_now_ms())
+    }
+
+    /// The clock [`moment`](Self::moment) reads: for the start, which tells it what the journals say, and for `/stats`.
+    pub fn decides(&self) -> &DecisionClock {
+        &self.decides
+    }
+
+    /// Say so in the log when other nodes' stamps are ahead of this node's clock by more than `skew_ms`, the error its checks allow for.
+    pub fn warn_when_behind_by(&self, skew_ms: u64) {
+        self.skew_ms.store(skew_ms, Ordering::Relaxed);
     }
 
     /// Advances the clock by one logical step **without reading the wall clock** and returns the
@@ -293,6 +314,26 @@ impl Hlc {
         self.observe_reporting(remote).0
     }
 
+    /// A stamp ahead of this node's clock by more than the skew its checks allow: either this clock is slow, and then it lets things end late and
+    /// refuses what other nodes have just issued, or another's is fast. Said once in a while.
+    fn look_behind(&self, remote_ms: u64, wall_ms: u64) {
+        let skew_ms = self.skew_ms.load(Ordering::Relaxed);
+        if skew_ms == 0 || remote_ms <= wall_ms.saturating_add(skew_ms) {
+            return;
+        }
+        let last = self.last_behind_warn_ms.load(Ordering::Relaxed);
+        if wall_ms.abs_diff(last) >= BEHIND_WARN_INTERVAL_MS
+            && self.last_behind_warn_ms.compare_exchange(last, wall_ms, Ordering::Relaxed, Ordering::Relaxed).is_ok()
+        {
+            warn!(
+                ahead_ms = remote_ms - wall_ms,
+                skew_ms,
+                "other nodes' stamps are ahead of this node's clock by more than the skew its checks allow. If this clock is slow, grants and mandates \
+                 end late here and new ones are refused; if another node's is fast, it is there (check NTP on both)"
+            );
+        }
+    }
+
     /// [`observe`](Self::observe), and **whether the stamp was beyond the drift bound** — the clamp's
     /// own condition ([`beyond_drift_bound`]), from the clamp's own wall-clock read, so a caller that
     /// counts such stamps (the three inbound KV doors, `connection.rs`; external-critique plan CR13,
@@ -300,11 +341,57 @@ impl Hlc {
     /// read that could disagree with the first, and no extra recorded decision under replay. Always
     /// `false` when the bound is `0`.
     pub fn observe_reporting(&self, remote: u64) -> (u64, bool) {
+        self.observe_up_to(remote, u64::MAX).unwrap_or_else(|| (self.current(), true))
+    }
+
+    /// **For an entry that wants into the store: [`observe_reporting`](Self::observe_reporting), or `None` where its stamp is more than
+    /// [`REFUSED_AT_BOUNDS`] times the drift bound ahead of this node's wall clock.** Then it is not applied, and moves no clock. In the order of
+    /// writes it would stand over every later one until that time.
+    ///
+    /// Twice the bound, and not the bound: a stamp of an honest node can be a whole bound ahead of its own clock, since a remote one may
+    /// pull it that far, and a second bound is left for the two clocks to differ by. With a bound of `0` every stamp is taken.
+    pub fn admit(&self, remote: u64) -> Option<(u64, bool)> {
+        self.observe_up_to(remote, self.max_drift_ms.saturating_mul(REFUSED_AT_BOUNDS))
+    }
+
+    /// Whether `stamp` is less than a drift bound older than the newest one this clock has given or taken. No look at the wall clock.
+    pub(crate) fn about_now(&self, stamp: u64) -> bool {
+        physical_ms(stamp).saturating_add(self.max_drift_ms) >= physical_ms(self.current()) // C11: the clock was moved by the entry just now
+    }
+
+    /// At the start: what this node's own files hold with a stamp past `wall_ms` was written by a clock that ran ahead, and has been dated again. The
+    /// log on disk still has it under the old stamp until the first snapshot, which must leave those out: they would stand over the new ones.
+    pub fn date_again_past(&self, wall_ms: u64) {
+        self.dated_again_past.store(wall_ms, Ordering::Release);
+    }
+
+    /// The wall time past which a record of the log is one that was dated again, until [`snapshot_done`](Self::snapshot_done).
+    pub(crate) fn dated_again_past(&self) -> Option<u64> {
+        match self.dated_again_past.load(Ordering::Acquire) { 0 => None, ms => Some(ms) }
+    }
+
+    /// The log holds nothing any more from before the first snapshot.
+    pub(crate) fn snapshot_done(&self) {
+        self.dated_again_past.store(0, Ordering::Release);
+    }
+
+    /// The wall time past which [`admit`](Self::admit) refuses a stamp at the wall time `wall_ms`; `None` without a bound.
+    pub fn refuses_past(&self, wall_ms: u64) -> Option<u64> {
+        (self.max_drift_ms > 0).then(|| wall_ms.saturating_add(self.max_drift_ms.saturating_mul(REFUSED_AT_BOUNDS)))
+    }
+
+    /// `None`, with nothing moved, for a stamp more than `refuse_ms` ahead.
+    fn observe_up_to(&self, remote: u64, refuse_ms: u64) -> Option<(u64, bool)> {
         let mut remote_phys = physical_ms(remote);
         let remote_log      = remote & LOGICAL_MASK;
         let mut beyond      = false;
         if self.max_drift_ms > 0 {
-            let limit = wall_now_ms().saturating_add(self.max_drift_ms);
+            let wall_ms = wall_now_ms();
+            let limit = wall_ms.saturating_add(self.max_drift_ms);
+            if beyond_drift_bound(remote, wall_ms.saturating_add(refuse_ms)) {
+                self.look_behind(remote_phys, wall_ms);
+                return None;
+            }
             if beyond_drift_bound(remote, limit) {
                 beyond = true;
                 let now = wall_now_ms();
@@ -320,9 +407,7 @@ impl Hlc {
                         ahead_ms = remote_phys.saturating_sub(now), // wall may advance past remote between the two reads (pass 4)
                         max_drift_ms = self.max_drift_ms,
                         "remote HLC stamp exceeds the clock-drift bound; clamping — \
-                         a peer's clock is far ahead (check NTP on the sending node). \
-                         Entries carrying such stamps are quarantined by read-side \
-                         freshness checks until the sender's clock is fixed.",
+                         a peer's clock is ahead, or this one is behind (check NTP on both)",
                     );
                 }
                 remote_phys = limit;
@@ -334,6 +419,7 @@ impl Hlc {
             let prev_log  = prev & LOGICAL_MASK;
             let now_ms    = wall_now_ms();
 
+            self.look_behind(remote_phys, now_ms);
             let next_phys = prev_phys.max(remote_phys).max(now_ms);
             let next_log  = if next_phys == prev_phys && next_phys == remote_phys {
                 prev_log.max(remote_log).saturating_add(1).min(LOGICAL_MASK)
@@ -349,7 +435,7 @@ impl Hlc {
                 .compare_exchange(prev, new_ts, Ordering::Release, Ordering::Acquire)
                 .is_ok()
             {
-                return (new_ts, beyond);
+                return Some((new_ts, beyond));
             }
         }
     }
@@ -482,11 +568,9 @@ mod tests {
     /// Pins the HLC state directly; drift bound disabled so tests that pin
     /// far-future physical values keep their original semantics.
     fn pinned(state: u64) -> Hlc {
-        Hlc {
-            state:              AtomicU64::new(state),
-            max_drift_ms:       0,
-            last_drift_warn_ms: AtomicU64::new(0),
-        }
+        let hlc = Hlc::with_max_drift(0);
+        hlc.force_state_for_tests(state);
+        hlc
     }
 
     /// Regression (audit 2026-07-15): `tick()` must be *strictly* monotonic even when the
@@ -765,16 +849,16 @@ mod decision_clock_tests {
         assert_eq!(hlc.current(), before, "a read must not mutate the clock");
     }
 
-    /// And it stays in the HLC's frame: a peer time already observed pulls it **forward**, so two
-    /// nodes comparing the same deadline are in one frame rather than two.
+    /// Another node's stamp moves the order of writes and no decision, inside the drift bound or beyond it.
     #[test]
-    fn an_observed_future_peer_time_pulls_the_decision_clock_forward() {
+    fn another_nodes_stamp_does_not_move_the_decision_clock() {
         let hlc = Hlc::new();
-        let ahead = physical_ms(hlc.tick()) + 60_000;
-        hlc.observe(pack(ahead, 0));
-        assert!(
-            hlc.decision_now_ms() >= ahead,
-            "an observed peer time must floor the decision clock, not be ignored",
-        );
+        for ahead in [60_000, 3_600_000] {
+            let wall = wall_now_ms();
+            hlc.observe(pack(wall + ahead, 0));
+            assert!(physical_ms(hlc.current()) >= wall + 60_000, "the HLC follows, up to its bound");
+            let now = hlc.moment();
+            assert!(now.ended_ms < wall + 30_000 && now.wall_ms == now.ended_ms, "{now:?} at {wall}");
+        }
     }
 }

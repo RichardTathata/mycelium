@@ -112,7 +112,8 @@ entry granting it — see [`rbac.md`](rbac.md) §2). Response shape:
 
 Programmatically: `agent.audit_history(&node)` (each record with its standing), `agent.audit_stream(&node)` (the records alone, not
 judged), `agent.audit_verify(&node)` (the whole stream: how many records stand on each basis, or the first reason one does not),
-`agent.audit_stream_nodes()`. The SDKs have no call that shows audit records.
+`agent.audit_stream_nodes()`. `agent.audit()` of both SDKs reads the route above, and
+`audit_stands` / `auditStands` says whether a record counts.
 
 ---
 

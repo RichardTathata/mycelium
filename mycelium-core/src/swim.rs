@@ -89,6 +89,34 @@ impl SwimDatagram {
 #[cfg(test)]
 type TestHook = Box<dyn Fn(&NodeId) + Send + Sync>;
 
+/// The most nodes on the table beyond the peers that are not known to be of the fleet.
+const MOST_CANDIDATES: usize = 1_000;
+
+/// What a node with `[tls]` holds of another ([`SwimState::set_member`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Standing {
+    /// Its certificate record: it is of the fleet.
+    Known,
+    /// No record yet, and it shows a certificate that would make one on the connection that this node has dialled to it.
+    Linked,
+    /// Neither.
+    Stranger,
+    /// Such a connection stands, and what it shows is not good: for another name, ended, revoked, or a removed member's.
+    Refused,
+}
+
+impl From<bool> for Standing {
+    fn from(known: bool) -> Self {
+        if known { Standing::Known } else { Standing::Stranger }
+    }
+}
+
+/// How long a peer that is listed for its connection alone stays listed once that has gone: a connection that is made again, or the record that is on its way, finds
+/// it in its place.
+const LINK_GONE_FOR: Duration = Duration::from_secs(10);
+
+type MemberCheck = Box<dyn Fn(&NodeId) -> Standing + Send + Sync>;
+
 /// Shared SWIM transport state: the UDP socket, this node's identity, a monotonic
 /// probe-sequence counter, and the table of in-flight probes awaiting an acknowledgement.
 /// Held in an `Arc` and shared between the listener loop (which resolves acks) and the
@@ -124,6 +152,11 @@ pub struct SwimState {
     /// ([`SwimState::set_removed`]). A removed member is never probed, relayed for, or taken back
     /// into `peers` by SWIM (#801's review, F2); unset (an embed without removal) removes no one.
     removed: std::sync::OnceLock<Arc<crate::removal::RemovedSet>>,
+    /// Who is of the fleet, set once by a node with `[tls]` before the tasks start ([`SwimState::set_member`]); unset, whoever
+    /// answers is.
+    member: std::sync::OnceLock<MemberCheck>,
+    /// The peers listed while they are [`Standing::Linked`] only, each with the moment its connection was first found gone.
+    linked: papaya::HashMap<NodeId, Option<Instant>>,
     /// The node's control lanes (B1), set once by the agent before the tasks start
     /// ([`SwimState::set_control_lane`]): a member confirmed `Dead` loses its lane with its data writer.
     control_lane: std::sync::OnceLock<Arc<crate::control_lane::ControlLane>>,
@@ -187,6 +220,8 @@ impl SwimState {
             gossip_fanout,
             max_active_connections,
             removed: std::sync::OnceLock::new(),
+            member: std::sync::OnceLock::new(),
+            linked: papaya::HashMap::new(),
             control_lane: std::sync::OnceLock::new(),
             health,
             removed_refused: AtomicU64::new(0),
@@ -200,6 +235,76 @@ impl SwimState {
     /// and prober start; a second call is ignored.
     pub fn set_removed(&self, removed: Arc<crate::removal::RemovedSet>) {
         let _ = self.removed.set(removed);
+    }
+
+    /// Who is of the fleet, for a node with `[tls]`: a node whose certificate by the fleet's CA this node holds, or is shown on a connection of its own. A datagram carries no
+    /// proof of who sent it, so a member it makes known is **a candidate only**: probed, and not among `peers`, which quorums
+    /// are counted from and work and state requests are sent to, until `member` says yes. Asked when SWIM finds it alive and
+    /// once a period after that. Call once, before the listener and prober start; a second call is ignored.
+    pub fn set_member<S: Into<Standing>>(&self, member: impl Fn(&NodeId) -> S + Send + Sync + 'static) {
+        let _ = self.member.set(Box::new(move |n| member(n).into()));
+    }
+
+    fn standing(&self, node: &NodeId) -> Standing {
+        self.member.get().map_or(Standing::Known, |m| m(node))
+    }
+
+    fn is_member(&self, node: &NodeId) -> bool {
+        matches!(self.standing(node), Standing::Known | Standing::Linked)
+    }
+
+    /// Whether `node` may be on the table: it is, or is known to be of the fleet, or there is room for one more candidate. Without this whoever can send a datagram
+    /// could fill the memory with names.
+    fn has_room_for(&self, table: &SwimMembership, node: &NodeId) -> bool {
+        table.holds(node) || self.is_member(node) || table.len() < self.peers.pin().len() + MOST_CANDIDATES
+    }
+
+    /// Take into `peers` the members held alive that were candidates and are known to be of the fleet by now.
+    fn admit_candidates(&self, now: Instant) {
+        if self.member.get().is_none() {
+            return;
+        }
+        self.judge_linked(now);
+        let alive = self.lock_membership().alive_members();
+        for node in alive {
+            if !self.peers.pin().contains_key(&node) && self.is_member(&node) {
+                self.apply_effect(ApplyEffect::BecameAlive(node), now);
+            }
+        }
+    }
+
+    /// [`Self::admit_candidates`] for one node, when its record has come ([`SwimHealth::certified`]).
+    pub(crate) fn admit_if_alive(&self, node: &NodeId) {
+        if self.member.get().is_none() || self.peers.pin().contains_key(node) { return; }
+        let alive = self.lock_membership().alive_members().contains(node);
+        if alive && self.is_member(node) {
+            self.apply_effect(ApplyEffect::BecameAlive(node.clone()), crate::sim_seam::mono_instant());
+        }
+    }
+
+    /// Look again at the peers that are listed for their connection alone. One whose record has come is a peer like any other. One that shows a certificate that is no longer good
+    /// is a candidate again at once, and its connection is closed; one whose connection has gone, after [`LINK_GONE_FOR`].
+    fn judge_linked(&self, now: Instant) {
+        let linked = self.linked.pin();
+        for (node, gone) in linked.iter() {
+            let ended = match self.standing(node) {
+                Standing::Known => { linked.remove(node); continue; }
+                Standing::Linked => { linked.insert(node.clone(), None); continue; }
+                Standing::Refused => true,
+                Standing::Stranger => {
+                    let since = gone.unwrap_or(now);
+                    if gone.is_none() { linked.insert(node.clone(), Some(since)); }
+                    crate::sim_seam::mono_span(&since, &now) >= LINK_GONE_FOR
+                }
+            };
+            if !ended { continue; }
+            linked.remove(node);
+            self.peers.pin().remove(node);
+            if self.standing(node) == Standing::Refused {
+                evict_peer_writer(&self.peer_writers, node);
+                if let Some(l) = self.control_lane.get() { l.evict(node); }
+            }
+        }
     }
 
     /// Hand SWIM the node's control lanes (B1). Call once, before the listener and prober start; a
@@ -276,6 +381,7 @@ impl SwimState {
             let mut m = self.lock_membership();
             let mut changed = false;
             for u in updates {
+                if !self.has_room_for(&m, &u.node) { continue; }
                 let was_member = m.is_probed(&u.node);
                 let held = u.status == MemberStatus::Dead
                     && u.node != self.self_id
@@ -324,9 +430,13 @@ impl SwimState {
             ApplyEffect::BecameAlive(node) => {
                 // A removed member is not a peer, however SWIM hears of it (#801's review, F2):
                 // the TCP Ping arm refuses it the same way (`connection.rs`).
-                if node != self.self_id && !self.refuse_removed(&node) {
+                if node != self.self_id && !self.refuse_removed(&node) && self.is_member(&node) {
                     #[cfg(test)]
                     if let Some(hook) = self.test_before_insert.get() { hook(&node); }
+                    // Only one that this listing adds: a peer that is listed already, as a configured one is, is not judged by its connection.
+                    if !self.peers.pin().contains_key(&node) && self.standing(&node) == Standing::Linked {
+                        self.linked.pin().insert(node.clone(), None);
+                    }
                     self.peers.pin().get_or_insert(node.clone(), now);
                     // Re-checked after the insert (#801's confirm round, C2). A removal
                     // (`membership_ops::apply`) stores the removed set, fences, then clears `peers`;
@@ -369,7 +479,8 @@ impl SwimState {
                 }
             }
             ApplyEffect::BecameDead(node) => {
-                self.peers.pin().remove(&node);
+                self.linked.pin().remove(&node);
+                if self.peers.pin().remove(&node).is_some() { self.health().left(&node); }
                 evict_peer_writer(&self.peer_writers, &node);
                 if let Some(l) = self.control_lane.get() {
                     l.evict(&node);
@@ -388,6 +499,7 @@ impl SwimState {
         let now = crate::sim_seam::mono_instant();
         let eff = {
             let mut m = self.lock_membership();
+            if !self.has_room_for(&m, node) { return; }
             let eff = m.observe_alive(node, now);
             if matches!(eff, ApplyEffect::BecameAlive(_)) {
                 self.health().sync_watch(&m.member_hashes());
@@ -666,7 +778,8 @@ pub async fn run_swim_listener(
             }
             // `changed()` (not `wait_for`) avoids holding a !Send watch guard across the
             // await; shutdown is monotonic false→true, so any change means stop.
-            _ = shutdown_rx.changed() => break,
+            // The state, not a change of it; the block lets its guard go before the arm runs.
+            _ = async { let _ = shutdown_rx.wait_for(|v| *v).await; } => break,
         }
     }
     alive.store(false, Ordering::Relaxed);
@@ -675,6 +788,7 @@ pub async fn run_swim_listener(
 /// What the listener does with one decoded datagram from `src` (split out of [`run_swim_listener`]
 /// so a test can hand it one).
 async fn handle_datagram(state: &Arc<SwimState>, dg: SwimDatagram, src: SocketAddr, probe_timeout: Duration) {
+    if state.health().is_stopping() { return; }
     match dg {
         // A removed member's datagrams are dropped, as its TCP frames are (closure plan
         // C5; #801's review, F2): not answered, not merged, not relayed for.
@@ -714,7 +828,9 @@ async fn handle_datagram(state: &Arc<SwimState>, dg: SwimDatagram, src: SocketAd
             // slow/dead target cannot stall the recv loop.
             let state = Arc::clone(state);
             tokio::spawn(async move {
-                if state.probe_member(&target, probe_timeout).await {
+                // It holds the socket, and with it the port: it ends when the node stops.
+                let alive = tokio::select! { a = state.probe_member(&target, probe_timeout) => a, _ = state.health().until_stopped() => false };
+                if alive {
                     let ack = SwimDatagram::PingReqAck { seq, target }.encode();
                     let _ = state.socket.send_to(&ack, src).await;
                 }
@@ -777,7 +893,8 @@ pub async fn run_swim_prober(
     loop {
         tokio::select! {
             biased;
-            _ = shutdown_rx.changed() => break,
+            // The state, not a change of it; the block lets its guard go before the arm runs.
+            _ = async { let _ = shutdown_rx.wait_for(|v| *v).await; } => break,
             _ = ticker.tick() => {
                 ticks = ticks.wrapping_add(1);
                 let round = ProberRound {
@@ -816,6 +933,7 @@ struct ProberRound<'a> {
 /// (direct, then indirect), the probe timeout stretched by this node's local health. Returns whether
 /// this round saw this node run late: its tick, or one of its probe timers.
 async fn prober_round(state: &Arc<SwimState>, r: ProberRound<'_>) -> bool {
+    if state.health().is_stopping() { return false; }
     // Measured first, before any promotion (#936's review, finding 1): the tick is due at most one
     // period after the previous round ended (`Skip`: a round longer than the period moves the next
     // tick to the next one due, never further). Read only when this node knows anyone: a node alone
@@ -830,6 +948,7 @@ async fn prober_round(state: &Arc<SwimState>, r: ProberRound<'_>) -> bool {
         tokio::task::yield_now().await;
     }
     state.tick_suspicion_in(now, r.suspicion_timeout, tick_late);
+    state.admit_candidates(now);
     let probe_timeout = state.health().stretch(r.probe_timeout);
 
     // Probe candidates: alive and suspected members (#798), falling back to
@@ -844,7 +963,8 @@ async fn prober_round(state: &Arc<SwimState>, r: ProberRound<'_>) -> bool {
             let b = unprobed[((r.ticks / r.rejoin_every) % unprobed.len() as u64) as usize].clone();
             let state = Arc::clone(state);
             tokio::spawn(async move {
-                if state.probe_member(&b, probe_timeout).await {
+                let alive = tokio::select! { a = state.probe_member(&b, probe_timeout) => a, _ = state.health().until_stopped() => false };
+                if alive {
                     state.observe_alive(&b);
                 }
             });
@@ -1095,6 +1215,117 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
         assert!(found, "B discovered C via gossip without probing it");
+    }
+
+    /// **A node that SWIM makes known is a candidate until it is known to be of the fleet**: alive in the table and not among the
+    /// peers; a peer one period after the check says yes, and not before. Seen failing first: it was a peer at once.
+    #[tokio::test]
+    async fn a_node_learned_by_datagram_is_no_peer_until_it_is_known_to_be_a_member() {
+        let (a, _aid, _ash, a_peers) = spawn_node().await;
+        let (_b, bid, _bsh, _bp) = spawn_node().await;
+        let known = Arc::new(AtomicBool::new(false));
+        let check = Arc::clone(&known);
+        a.set_member(move |_| check.load(Ordering::SeqCst));
+        assert!(a.probe_direct(probe_addr(&bid), PT).await);
+        a.observe_alive(&bid);
+        let now = Instant::now();
+        a.admit_candidates(now);
+        assert!(a.lock_membership().alive_members().contains(&bid), "SWIM holds it alive");
+        assert!(a_peers.pin().is_empty() && a.peer_list_tx.borrow().is_empty(), "and it is no peer");
+        known.store(true, Ordering::SeqCst);
+        a.observe_alive(&bid);
+        assert!(a_peers.pin().is_empty(), "a member held alive changes nothing by being alive");
+        a.admit_candidates(now);
+        assert!(a_peers.pin().contains_key(&bid) && a.peer_list_tx.borrow().contains(&bid));
+    }
+
+    /// **A candidate is listed when its record has been judged, before any tick.** One that SWIM does not hold alive is not.
+    #[tokio::test]
+    async fn a_candidate_is_listed_when_its_record_has_come() {
+        let (a, _aid, _ash, peers) = spawn_node().await;
+        let known = Arc::new(AtomicBool::new(false));
+        let check = Arc::clone(&known);
+        a.set_member(move |_| check.load(Ordering::SeqCst));
+        a.health().set_table(&a);
+        let [b, c] = [9, 10].map(|p| NodeId::new("127.9.9.9", p).unwrap());
+        a.observe_alive(&b);
+        a.health().certified(&b);
+        assert!(!peers.pin().contains_key(&b), "not of the fleet yet");
+        known.store(true, Ordering::SeqCst);
+        a.health().certified(&b);
+        a.health().certified(&c);
+        assert!(peers.pin().contains_key(&b) && !peers.pin().contains_key(&c));
+
+        // Nor is a removed member, whatever record of it comes.
+        let (d, removed) = (NodeId::new("127.9.9.9", 11).unwrap(), Arc::new(crate::removal::RemovedSet::default()));
+        known.store(false, Ordering::SeqCst);
+        a.set_removed(Arc::clone(&removed));
+        a.observe_alive(&d);
+        removed.remove(&d, []);
+        known.store(true, Ordering::SeqCst);
+        a.health().certified(&d);
+        assert!(!peers.pin().contains_key(&d));
+    }
+
+    /// **A peer that is listed for its connection alone**: it stays while that stands, and for ten seconds after, so it does not come and go while its record is on its way; then
+    /// it is a candidate again. What its connection shows being no longer good ends it at once. Its record makes it a peer like any other.
+    #[tokio::test]
+    async fn a_peer_listed_for_its_connection_goes_with_it_and_not_at_once() {
+        let (a, _aid, _ash, peers) = spawn_node().await;
+        let says = Arc::new(parking_lot::Mutex::new(Standing::Linked));
+        let check = Arc::clone(&says);
+        a.set_member(move |_| *check.lock());
+        let (b, start) = (NodeId::new("127.9.9.9", 9).unwrap(), Instant::now());
+        let at = |s: u64| start + Duration::from_secs(s);
+        let listed = || peers.pin().contains_key(&b);
+        a.observe_alive(&b);
+        a.admit_candidates(at(0));
+        assert!(listed(), "its connection names it");
+        for (then, from, until) in [(Standing::Stranger, 1, 10), (Standing::Linked, 11, 40), (Standing::Stranger, 41, 50)] {
+            *says.lock() = then;
+            for s in from..=until { a.admit_candidates(at(s)); assert!(listed(), "{then:?} at {s} s"); }
+        }
+        a.admit_candidates(at(51));
+        assert!(!listed(), "ten seconds without");
+        *says.lock() = Standing::Linked;
+        a.admit_candidates(at(52));
+        assert!(listed(), "and back with the connection");
+        *says.lock() = Standing::Refused;
+        a.admit_candidates(at(53));
+        assert!(!listed(), "what it shows is no longer good: at once");
+        *says.lock() = Standing::Linked;
+        a.admit_candidates(at(54));
+        *says.lock() = Standing::Known;
+        a.admit_candidates(at(55));
+        *says.lock() = Standing::Stranger;
+        for s in 56..100 { a.admit_candidates(at(s)); }
+        assert!(listed(), "its record had come: the connection no longer matters");
+
+        // One that was listed before, as a configured peer is, is not judged by its connection.
+        let c = NodeId::new("127.9.9.8", 9).unwrap();
+        peers.pin().insert(c.clone(), at(100));
+        *says.lock() = Standing::Linked;
+        a.observe_alive(&c);
+        *says.lock() = Standing::Stranger;
+        for s in 101..120 { a.admit_candidates(at(s)); }
+        assert!(peers.pin().contains_key(&c), "listed by other means");
+    }
+
+    /// **Names that nobody vouches for do not fill the table**, and one of the fleet is taken when it is full.
+    #[tokio::test]
+    async fn candidates_are_bounded_and_a_member_is_taken_past_the_bound() {
+        let (a, _aid, _ash, _ap) = spawn_node().await;
+        let member = NodeId::new("127.9.9.9", 9).unwrap();
+        let known = member.clone();
+        a.set_member(move |n| *n == known);
+        let rumour = |node: NodeId| MemberUpdate { node, incarnation: 0, status: MemberStatus::Alive };
+        let names: Vec<MemberUpdate> = (0..MOST_CANDIDATES + 500).map(|n| rumour(NodeId::new(&format!("127.1.{}.{}", n / 250, n % 250 + 1), 7).unwrap())).collect();
+        a.merge_gossip(&names);
+        assert_eq!(a.lock_membership().len(), MOST_CANDIDATES);
+        a.observe_alive(&names.last().unwrap().node);
+        assert_eq!(a.lock_membership().len(), MOST_CANDIDATES, "nor by a datagram of its own");
+        a.merge_gossip(&[rumour(member.clone())]);
+        assert!(a.lock_membership().holds(&member) && a.peers.pin().contains_key(&member));
     }
 
     /// Start `state`'s prober with fast timings (period 50 ms, probe timeout 100 ms, suspicion

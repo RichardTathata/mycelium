@@ -60,7 +60,7 @@ struct Net {
     nodes: Vec<One>,
     now: u64,
     /// The wall clock went on by this much while the steady one stood still.
-    slept: u64,
+    slept: i64,
     /// One that is gone does not run at all. Else it is cut off, and if it serves it goes on looking, and sees nobody.
     asleep: bool,
     queue: VecDeque<(usize, usize, u64, Request<Blob>, u64)>,
@@ -127,7 +127,7 @@ impl Net {
 
     fn here<R>(&self, i: usize, f: impl FnOnce(&Machine<Blob>, &Here<'_, Blob>) -> R) -> R {
         let n = &self.nodes[i];
-        f(&n.machine, &Here { ledger: &n.ledger, ids: &n.ids, leases: &n.leases, log_accepts: n.log_accepts, incomplete: n.incomplete, now_ms: self.now, wall_ms: WALL + self.now + self.slept })
+        f(&n.machine, &Here { ledger: &n.ledger, ids: &n.ids, leases: &n.leases, log_accepts: n.log_accepts, incomplete: n.incomplete, now_ms: self.now, wall_ms: (WALL + self.now).saturating_add_signed(self.slept) })
     }
 
     fn status(&self, i: usize) -> Status {
@@ -163,11 +163,11 @@ impl Net {
 
     fn step(&mut self, i: usize, input: Input<Blob>) -> Vec<Reply<Blob>> {
         let mut inputs = VecDeque::from([input]);
-        let mut answers = Vec::new();
+        let (mut answers, mut look) = (Vec::new(), false);
         while let Some(input) = inputs.pop_front() {
             let n = &mut self.nodes[i];
             n.leases.1 = self.now;
-            let here = Here { ledger: &n.ledger, ids: &n.ids, leases: &n.leases, log_accepts: n.log_accepts, incomplete: n.incomplete, now_ms: self.now, wall_ms: WALL + self.now + self.slept };
+            let here = Here { ledger: &n.ledger, ids: &n.ids, leases: &n.leases, log_accepts: n.log_accepts, incomplete: n.incomplete, now_ms: self.now, wall_ms: (WALL + self.now).saturating_add_signed(self.slept) };
             for e in n.machine.step(&here, input) {
                 match e {
                     Effect::Send { call, to, request, wait_ms } => {
@@ -205,11 +205,15 @@ impl Net {
                         *lease = end.max(*lease);
                     }
                     Effect::Warn(w) => self.nodes[i].warned.push(w),
+                    Effect::Look => look = true,
                 }
                 if self.nodes[i].machine.stand() == Stand::Opening {
                     unreachable!()
                 }
             }
+        }
+        if look {
+            self.look(i);
         }
         answers
     }
@@ -240,10 +244,10 @@ impl Net {
             .collect();
         let heard = !others.is_empty();
         if self.nodes[i].gone && !self.asleep && self.nodes[i].machine.stand() == Stand::Serving {
-            self.step(i, Input::Look(Look { others: Vec::new(), heard: true, alone: false, settle_ms: 2 * LOOK, sees_itself: true }));
+            self.step(i, Input::Look(Look { others: Vec::new(), heard: true, alone: false, settle_ms: 2 * LOOK, sees_itself: true, ahead_of: None }));
         }
         if !self.nodes[i].gone {
-            let look = Look { others, heard: heard || self.alone, alone: self.alone, settle_ms: 2 * LOOK, sees_itself: !self.blind.contains(&i) };
+            let look = Look { others, heard: heard || self.alone, alone: self.alone, settle_ms: 2 * LOOK, sees_itself: !self.blind.contains(&i), ahead_of: None };
             self.step(i, Input::Look(look));
         }
     }
@@ -803,6 +807,35 @@ fn beside_a_damaged_store_one_that_lost_nothing_takes_the_role() {
     }
 }
 
+/// The damaged one is gone again before it has brought what it has left. The whole one waits for it to the limit, and names it when it
+/// serves: once it is out of sight nothing else would say that items may be missing.
+#[test]
+fn a_damaged_store_that_is_gone_before_it_gave_what_it_had_is_waited_for_and_named() {
+    let mut net = Net::new(&[Part::Primary, Part::Mirror], |_, _| {});
+    net.run(5);
+    net.put(0, 2);
+    net.run(2);
+    net.queue.clear();
+    net.reopen(0, Part::Primary, Some("damaged-0000000000000003"), |_| {});
+    net.reopen(1, Part::Mirror, None, |_| {});
+    net.carries = Box::new(|_, _, _| false); // it is seen, and nothing it says comes
+    for _ in 0..40 {
+        if net.stands()[1] == Filling {
+            break;
+        }
+        net.run(1);
+    }
+    assert_eq!(net.stands(), [Filling, Filling]);
+    net.nodes[0].gone = true;
+    net.run(4);
+    assert_eq!(net.stands()[1], Filling);
+    let at = net.nodes[0].id.clone();
+    assert_eq!(net.status(1).waiting_for, std::slice::from_ref(&at));
+    net.run(40);
+    assert_eq!(net.stands()[1], Serving);
+    assert!(net.nodes[1].warned.contains(&Warning::FillLimit { missing: vec![at] }), "{:?}", net.nodes[1].warned);
+}
+
 /// The mirror had everything to the last that it heard, and has not restarted.
 #[test]
 fn a_mirror_that_knew_the_damaged_store_whole_serves_at_once_and_misses_nothing() {
@@ -1328,6 +1361,39 @@ fn an_advertisement_counts_while_it_is_renewed_whatever_its_clock_says() {
     assert_eq!(seen(sight.look(back, Some(term), false, 2 * LOOK, 9 * LOOK)).0, [n[2].clone()]);
 }
 
+/// A store is ahead from three quarters of one drift bound on, until it is less than half of it ahead; of one that could serve and that it saw write
+/// again, by the stamps of both. The other is not ahead of it, and without a bound nobody is.
+#[test]
+fn a_store_is_ahead_of_one_that_lives_and_could_serve() {
+    const DRIFT: u64 = 400_000;
+    let (n, term) = (names(2), Term::for_test(WALL, None, 1));
+    let at = |ms: u64| mycelium_core::hlc::pack(WALL + ms, 0);
+    for drift_ms in [DRIFT, 0] {
+        let mut sight = Sight::new(n[0].clone(), LOOK).drift(drift_ms);
+        let mut look = |by: u64, other: u64, claim: &dyn Fn(Claim) -> Claim, round: u64| {
+            let (mine, theirs) = (advert(&n[0], at(other + by), Serving, term), advert(&n[1], at(other), Mirrors, term));
+            let theirs = Advert { claim: claim(Claim { whole: true, ..theirs.claim }), ..theirs };
+            sight.look(vec![mine, theirs], Some(term), false, 2 * LOOK, round * LOOK).ahead_of.map(|a| a.1)
+        };
+        let plain = |c: Claim| c;
+        let on = |ms: u64| (drift_ms > 0).then_some(ms);
+        assert_eq!(look(390_000, 1, &plain, 0), None, "seen once, it may be dead");
+        assert_eq!(look(300_000, 2, &plain, 1), None);
+        assert_eq!(look(300_001, 3, &plain, 2), on(300_001));
+        assert_eq!(look(200_001, 4, &plain, 3), on(200_001), "it does not come and go");
+        assert_eq!(look(200_000, 5, &plain, 4), None);
+        assert_eq!(look(290_000, 6, &plain, 5), None);
+        assert_eq!(look(390_000, 7, &|c| Claim { accepts: false, ..c }, 6), None, "that one can take in no work");
+        assert_eq!(look(390_000, 8, &|c| Claim { whole: false, ..c }, 7), None, "nor can one that is damaged");
+        assert_eq!(look(390_000, 9, &plain, 8), on(390_000));
+    }
+    let mut behind = Sight::new(n[1].clone(), LOOK).drift(DRIFT);
+    for round in 0..3 {
+        let all = vec![advert(&n[0], at(900_000 + round), Serving, term), advert(&n[1], at(round), Mirrors, term)];
+        assert!(behind.look(all, Some(term), false, 2 * LOOK, round * LOOK).ahead_of.is_none());
+    }
+}
+
 /// What a node finds of itself from an earlier life is not itself, and nobody was heard by what was there from the start.
 #[test]
 fn a_node_does_not_take_its_last_life_for_itself() {
@@ -1447,7 +1513,7 @@ fn a_write_of_the_former_primary_that_lands_late_takes_the_end_back() {
         let here = Here { ledger: &n.ledger, ids: &n.ids, leases: &n.leases, log_accepts: true, incomplete: false, now_ms: net.now, wall_ms: WALL };
         n.machine.step(&here, input)
     };
-    let look = |of: &NodeId, term: Term| Input::Look(Look { others: vec![(of.clone(), serving(term), 1)], heard: true, alone: false, settle_ms: 1, sees_itself: true });
+    let look = |of: &NodeId, term: Term| Input::Look(Look { others: vec![(of.clone(), serving(term), 1)], heard: true, alone: false, settle_ms: 1, sees_itself: true, ahead_of: None });
     let call = |out: &[Effect<Blob>]| out.iter().rev().find_map(|e| if let Effect::Send { call, .. } = e { Some(*call) } else { None }).expect("it asks");
     let state = |term: Term| Some(Reply::State { claim: serving(term), list: Some(1) });
     // it follows one that holds nothing, and has compared
@@ -1648,7 +1714,7 @@ fn one_that_is_not_seen_by_the_other_tells_it() {
         net.now += LOOK;
         net.look(0);
         net.drain();
-        net.step(1, Input::Look(Look { others: vec![], heard: true, alone: false, settle_ms: 2 * LOOK, sees_itself: true }));
+        net.step(1, Input::Look(Look { others: vec![], heard: true, alone: false, settle_ms: 2 * LOOK, sees_itself: true, ahead_of: None }));
         net.drain();
     };
     let mut looks = 0;
@@ -2053,7 +2119,7 @@ fn a_primary_that_is_out_of_sight_and_answers_is_not_gone() {
             net.now += LOOK;
             net.look(0);
             net.drain();
-            net.step(1, Input::Look(Look { others: vec![], heard: true, alone: false, settle_ms: 2 * LOOK, sees_itself: true }));
+            net.step(1, Input::Look(Look { others: vec![], heard: true, alone: false, settle_ms: 2 * LOOK, sees_itself: true, ahead_of: None }));
             net.drain();
             assert_eq!(net.stands(), [Serving, Mirrors], "after {after}");
         }
@@ -2735,7 +2801,7 @@ fn a_node_whose_clock_was_set_back_is_believed_once_it_writes_again() {
     let id = net.nodes[1].id.clone();
     for look in 1..=SILENT_LOOKS + 1 {
         net.now += LOOK;
-        net.step(0, Input::Look(Look { others: vec![(id.clone(), lower.clone(), 7)], heard: true, alone: false, settle_ms: 2 * LOOK, sees_itself: true }));
+        net.step(0, Input::Look(Look { others: vec![(id.clone(), lower.clone(), 7)], heard: true, alone: false, settle_ms: 2 * LOOK, sees_itself: true, ahead_of: None }));
         net.queue.clear();
         assert_eq!(net.nodes[0].machine.sees().len(), usize::from(look > SILENT_LOOKS), "look {look}");
     }
@@ -3014,7 +3080,98 @@ fn a_shorter_look_shortens_no_time() {
     }
 }
 
+/// One step of node 0 alone; what it asks is answered by hand.
+fn step_alone(net: &mut Net, mut input: Input<Blob>) -> Vec<Effect<Blob>> {
+    loop {
+        let n = &mut net.nodes[0];
+        let here = Here { ledger: &n.ledger, ids: &n.ids, leases: &n.leases, log_accepts: true, incomplete: false, now_ms: net.now, wall_ms: WALL };
+        let out = n.machine.step(&here, input);
+        if !out.iter().any(|e| matches!(e, Effect::NewTerm)) {
+            return out;
+        }
+        net.draw(0);
+        input = Input::Drawn;
+    }
+}
+
+/// Two questions are under way to the mirror: the later has the answer that its pass is over, the earlier then that it is not. Whose answer is
+/// the newer is not known, so the next look opens nothing, and asks again.
+#[test]
+fn a_no_to_an_earlier_question_takes_the_yes_back() {
+    for no_comes in [false, true] {
+        let mut net = Net::new(&[Part::Auto, Part::Mirror], |_, _| {});
+        let at = ItemRef { id: net.nodes[0].ids.issue().unwrap(), hop: 0 };
+        let _ = net.nodes[0].ledger.apply(Change::Live { at, body: Blob(1) });
+        let [me, mirror] = [0, 1].map(|i| net.nodes[i].id.clone());
+        let over = |net: &Net| Claim { stand: Mirrors, term: Some(net.nodes[1].ids.term()), follows: Some(me.clone()), ended: Some(net.nodes[0].ids.term()), logged: false, whole: true, accepts: true, empty: false, held: 1, ..Claim::opening(false) };
+        let look = |net: &mut Net| {
+            net.now += LOOK;
+            let look = Look { others: vec![(mirror.clone(), over(net), 1)], heard: true, alone: false, settle_ms: 1, sees_itself: true, ahead_of: None };
+            let out = step_alone(net, Input::Look(look));
+            out.iter().rev().find_map(|e| if let Effect::Send { call, to, .. } = e { (*to == mirror).then_some(*call) } else { None }).filter(|_| net.stands()[0] == Filling)
+        };
+        let earlier = (0..40).find_map(|_| look(&mut net)).expect("it fills, and asks for the last yes");
+        let later = look(&mut net).expect("no answer came, so it asks again");
+        let (yes, no) = (over(&net), Claim { ended: None, ..over(&net) });
+        step_alone(&mut net, Input::Reply { call: later, reply: Some(Reply::State { claim: yes, list: None }) });
+        if no_comes {
+            step_alone(&mut net, Input::Reply { call: earlier, reply: Some(Reply::State { claim: no, list: None }) });
+        }
+        let again = look(&mut net);
+        assert_eq!((net.stands()[0], again.is_some()), if no_comes { (Filling, true) } else { (Serving, false) });
+    }
+}
+
+/// A store that fills has asked its mirror for the last "yes", and hears meanwhile that another serves, one that stands after it. It does
+/// not open beside that one when the answer comes: it looks again, and follows.
+#[test]
+fn one_that_hears_of_a_primary_before_the_last_answer_does_not_open_beside_it() {
+    for (empty, better) in [(true, false), (false, false), (true, true)] {
+        let mut net = Net::new(&[Part::Auto, Part::Mirror, Part::Auto], |_, _| {});
+        let at = ItemRef { id: net.nodes[0].ids.issue().unwrap(), hop: 0 };
+        let _ = net.nodes[0].ledger.apply(Change::Live { at, body: Blob(1) });
+        let [me, mirror, other] = [0, 1, 2].map(|i| net.nodes[i].id.clone());
+        let other_term = net.nodes[2].ids.term();
+        let holds = |stand: Stand, term: Term| Claim { stand, term: Some(term), logged: false, whole: true, accepts: true, empty: false, held: 1, ..Claim::opening(false) };
+        let mirrors = |net: &Net| Claim { follows: Some(me.clone()), ended: Some(net.nodes[0].ids.term()), ..holds(Mirrors, net.nodes[1].ids.term()) };
+        let call = |out: &[Effect<Blob>]| out.iter().rev().find_map(|e| if let Effect::Send { call, to, .. } = e { (*to == mirror).then_some(*call) } else { None });
+        let mut asked = None;
+        for _ in 0..40 {
+            net.now += LOOK;
+            let look = Look { others: vec![(mirror.clone(), mirrors(&net), 1)], heard: true, alone: false, settle_ms: 1, sees_itself: true, ahead_of: None };
+            asked = call(&step_alone(&mut net, Input::Look(look))).filter(|_| net.stands()[0] == Filling);
+            if asked.is_some() {
+                break;
+            }
+        }
+        let asked = asked.expect("it fills, and asks for the last yes");
+        // ranked after node 0 by the ring, or because it holds nothing
+        let claim = if better { Claim { configured: true, ..holds(Serving, other_term) } } else { Claim { empty, held: u64::from(!empty), ..holds(Serving, other_term) } };
+        step_alone(&mut net, Input::Request { token: 1, from: other.clone(), request: Request::State { claim: claim.clone(), list: false } });
+        let yes = Some(Reply::State { claim: mirrors(&net), list: None });
+        let out = step_alone(&mut net, Input::Reply { call: asked, reply: yes });
+        assert_eq!(out.iter().any(|e| matches!(e, Effect::Look)), !better, "it asks for a look, unless it follows already");
+        assert_ne!(net.stands()[0], Serving, "empty {empty}, before it {better}");
+        net.now += LOOK;
+        let look = Look { others: vec![(mirror.clone(), mirrors(&net), 2), (other.clone(), claim, 1)], heard: true, alone: false, settle_ms: 1, sees_itself: true, ahead_of: None };
+        step_alone(&mut net, Input::Look(look));
+        assert_eq!(net.stands()[0], Mirrors);
+    }
+}
+
 // ── a primary that slept ──
+
+/// Either clock is enough. The steady one stands still while the machine sleeps, and the wall clock may be set back meanwhile.
+#[test]
+fn one_clock_is_enough_to_say_that_a_look_is_late() {
+    for (steady, wall, late) in [(5, 5, true), (0, 5, true), (5, 0, true), (1, 1, false), (0, -5, false)] {
+        let mut net = three();
+        net.now += steady * LOOK;
+        net.slept = (wall - steady as i64) * LOOK as i64;
+        net.look(0);
+        assert_eq!(net.stands()[0] != Serving, late, "{steady} looks by the steady clock, {wall} by the wall");
+    }
+}
 
 /// It wakes after more than an advertisement counts. Its mirror serves by now, or has heard of it: before it hands out again it asks.
 #[test]
@@ -3041,7 +3198,7 @@ fn a_primary_that_wakes_late_asks_before_it_goes_on() {
             }
             if by_the_wall {
                 // the machine slept, and its steady clock with it
-                net.slept = 5 * LOOK;
+                net.slept = 5 * LOOK as i64;
             }
             net.look(0);
             assert!(net.stands()[0] != Serving, "taken over {taken_over}, by the wall {by_the_wall}");

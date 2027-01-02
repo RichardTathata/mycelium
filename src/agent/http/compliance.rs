@@ -306,6 +306,19 @@ pub(super) async fn gw_identity_revoke(
     }
 }
 
+/// `GET /gateway/identity/revoke` (scope `identity:write`, `compliance`): what the `POST` can name, and what it refuses. This node's
+/// keys, `{ "node", "keys": [{ "revoked_key", "key_id", "first_issued_ms", "in_use", "cut_off_ms"?, "stolen_since_ms"? }] }`, the one in
+/// use first. It changes nothing.
+#[cfg(feature = "compliance")]
+pub(super) async fn gw_identity_own_keys(State(ctx): State<Arc<HttpCtx>>) -> Response {
+    // Off the executor: it checks every certificate record under this node's name, and any member can write one.
+    let tc = Arc::clone(&ctx.agent_ctx);
+    match tokio::task::spawn_blocking(move || super::revocation::own_keys(&tc)).await {
+        Ok(keys) => Json(json!({ "node": ctx.agent_ctx.node_id.to_string(), "keys": keys })).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": format!("the node's keys could not be read: {e}")}))).into_response(),
+    }
+}
+
 /// `POST /gateway/identity/client-cert` (scope `identity:write`, `compliance`) — identity-and-lifecycle I1.
 ///
 /// Publishes a service's **client certificate** (`mycelium tls issue --client <name> --issuer <issuer>`) as its

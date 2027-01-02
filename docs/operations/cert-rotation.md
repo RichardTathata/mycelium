@@ -29,10 +29,24 @@ both at once. See [`../guide/09-security.md`](../guide/09-security.md).
 let new_vk = agent.rotate_identity(std::time::Duration::from_secs(10)).await?;
 ```
 
-Pick `propagation` ≥ a few gossip rounds (your `health_check_interval_secs` ×
-2–3) so peers learn the new key before the cutover. Over-shooting is harmless;
-under-shooting just means a brief window where peers catch up via anti-entropy
-(verification still converges — see §3).
+### What `propagation` must cover
+
+**The way of one record to your slowest peer:** the new key's certificate goes from node to node, and each checks it before it passes it on. On
+connected, healthy nodes that is well under a second. What makes it longer is a peer that has a pile of frames to read first, a slow machine, or more
+hops. 10 s leaves room for that.
+
+| Chosen | What happens |
+|---|---|
+| long enough | every connected peer takes what the node signs with its new key from the first frame |
+| too short | a peer without the certificate drops those writes. They come again by another path, or with its next state pull: every `health_check_interval_secs`, 10 s at the defaults, from one peer in turn. Without SWIM (`swim_failure_detector = false`) every `peer_eviction_intervals` of those, 30 s |
+| too long | nothing, in a planned rotation. **After a theft it is time given away:** until the change-over every peer still trusts the old key, the thief's too |
+
+**The end of the old key does not wait for it.** The record that retires the key, or calls it stolen, carries the new key's certificate and is taken by what
+it proves itself. A peer that never had the certificate reads it, stops trusting the old key, and trusts the new one from then on. So after a theft choose a short
+`propagation`, a second or two.
+
+No `propagation` covers a peer that is away. It learns all of it, the end of the old key too, with its first state pull once it is back. Until then it trusts the
+old key.
 
 ---
 
@@ -145,16 +159,19 @@ cut off within about that time. As long as a session stays open, what the node s
 #### When a node's clock ran ahead
 
 A clock a year ahead makes a good certificate read as ended, and that passes: once the clock is right the peers trust the node again within a minute,
-with no restart and no new certificate. **What the node wrote meanwhile does not pass.**
+with no restart and no new certificate. **What the node writes does not reach them before it is restarted.**
 
-- **The running node goes on stamping ahead** after the clock is right, because its stamps never go back. Each thing that it writes stands over what the
-  others write later. **Restart it once the clock is right**: its stamps are then at most `max_clock_drift_ms` ahead, with `[persistence]` or without.
-- **What it wrote before the restart stays** at every node, until the time it is stamped with. No write or deletion of that key wins before, the
-  node's own neither. Use other keys.
-- **The capabilities that it advertised are not found**, for the same reason: a record from the time to come counts as not fresh, and the node's next one
-  does not replace it. Start the node under another address or port, and give it a certificate for that name.
+- **The running node goes on stamping ahead** after the clock is right, because its stamps never go back. No peer takes an entry that is stamped more than
+  twice `max_clock_drift_ms` ahead, ten minutes by default: not its writes, nor its capabilities. **Restart it once the clock is right**, and then look
+  at what it revoked meanwhile, below.
+- **With `[persistence]` it keeps what it wrote meanwhile**, dated as of the restart: a later write wins over it, but so does it over what others wrote to
+  the same key before the restart ([why](../features/gossip-kv.md)).
+- **Without `[persistence]` what it wrote meanwhile is gone** with the restart, for no peer took it.
+- **A key that was revoked there meanwhile is still trusted everywhere else.** In an emergency publish or carry a revocation at a member whose clock is right, and ask another
+  member with `mycelium identity revocations --gateway <url>` whether it is there. A node whose clock is more than ten minutes **behind** takes no new
+  revocation, and trusts the key until its clock is right.
 
-`kv_future_stamps` on `GET /stats` of its peers counts the writes that came from too far ahead: alert on it, and the node is caught in minutes.
+On `GET /stats` of its peers `kv_stamps_refused` counts what they did not take: alert on it, and the node is caught in minutes.
 
 #### Once a year
 
@@ -257,7 +274,8 @@ not be the node's.
 
 1. **Replace the key.** Where the CA's key is on the node: `rotate_identity`. Otherwise `mycelium tls issue --node <ip:port> --force` on
    the CA's host, copy both files, and restart the node.
-2. **Say since when it was stolen**, at that node's gateway:
+2. **Say since when it was stolen**, at that node's gateway. **Its clock must be right, and if it ran ahead the node restarted first**: a revocation stamped more
+   than ten minutes ahead reaches no other node. Check at another member that it is there: `mycelium identity revocations --gateway <url>`.
 
 ```bash
 mycelium identity revoke --key <old key, 64 hex digits> --stolen-since 2026-12-20T18:00Z \
@@ -478,7 +496,8 @@ deletes it in a way that cannot be undone, a node that knows writes a copy besid
 A node that **was away** when a member was removed learns of it as it learns everything, from the first member it reaches: until then,
 usually a second or so, it would still speak with the removed one.
 
-So run with `[persistence]`, and hand the file to a new node's gateway if you doubt it.
+So run with `[persistence]`, keep the files, and carry each one to every node you add, at its own gateway (`mycelium authority carry <file>
+--gateway <its url>`), before anything relies on it.
 
 **The authority's own key**
 
@@ -497,10 +516,15 @@ short a time as possible:
 2. On every node, put the new key **in the old one's place** on the lists: one edit.
 3. Restart the nodes. All the old key signed falls with it. This is the one way a removal is undone.
 4. Carry every file to **the first node that is up**, at once, and look at every node as above.
-5. A capability for which **only the thief** made a policy stays closed: the store still holds his. Sign one of your own for it, with
-   `--open` if anybody may provide it. `cap_authz_unsigned_policies` on `GET /stats` rises while one is met, and the log names it.
+5. **Policies:** a node that had counted one of the old key keeps that capability closed until the new key has spoken of it. So sign one
+   also for a capability of which only the thief had spoken, with `--open` if anybody may provide it. **With two authorities on the
+   lists**, look at what the other one had said too: once the stolen key is gone, its older policy is in force again, and an old
+   `--open` opens the capability. Sign again for those as well.
 
-**A gap is left**: from a node's restart until it has the new records, it takes a member you had removed for one. The member needs a
+**A newcomer without the journal is open in that gap**: a node that joins, or lost its journal, lets anybody provide a capability until it
+has read the new key's policy for it.
+
+**A gap is left** for members you had removed: from a node's restart until it has the new records, it takes a member you had removed for one. The member needs a
 certificate that has not ended, and a key that no revocation names, so where you revoked its keys as well
 ([above](#compromise-remediation--replace-the-key-then-say-when-it-was-stolen-soc-2-ws-b)) it stays out. If the thief has done nothing yet that hurts, go by *You want another key* instead: it leaves no
 gap, and the old key counts until you take it off.
@@ -699,6 +723,6 @@ Expectations during/after rotation:
 | Symptom | Cause | Fix |
 |---|---|---|
 | `rotate_identity` → `InvalidField { field: "tls" }` | node has no `GossipConfig::tls`, or no cluster CA on disk | enable tls; rotation requires an established CA (`ca-cert.pem` + `ca-key.pem` in `auto_cert_dir`) |
-| peers briefly reject the node's new-key frames | cutover happened before the new key gossiped | increase `propagation`; verification self-heals via anti-entropy once the key arrives |
+| peers briefly reject the node's new-key frames | the change-over came before the new key's certificate | a longer `propagation` ([what it must cover](#what-propagation-must-cover)). They take them once the certificate is there, and what they dropped comes with their next state pull |
 | `sys/identity/{node}` entry growing over time | by design — the full key history is retained (32 B/rotation) so old signatures verify | none needed; rotations are rare. If ever a concern, prune keys older than your audit-retention horizon |
 | rotating away from a compromised key, old signatures still verify | retained-key design (option B) | remove the member (§ Removing a member) or, as the heavier fallback, re-issue the CA / rebuild trust), not just rotation |

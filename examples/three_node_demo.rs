@@ -1755,9 +1755,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let mut cfg = TupleConfig::default();
             cfg.namespace = Arc::from(ns.as_str());
             cfg.role = ts_role;
-            // Test-friendly cadences: promotion ≈ 3 × cap_refresh.
+            // Test-friendly cadences: a mirror takes over after about five of these.
             cfg.cap_refresh = Duration::from_secs(2);
-            cfg.heartbeat_interval = Duration::from_secs(1);
             match TupleSpace::new(Arc::clone(&agent), cfg).await {
                 Ok(ts) => {
                     extra = extra.merge(Arc::clone(&ts).http_router());

@@ -117,7 +117,7 @@ CONSENSUS = {
     'vote-for-value': variant(1, SLOT, u64(5), VOTER, D1, opt(seq([text('eu'), text('eu-1')])), u64(0x1122334455667788)),
     'vote-for-value-no-locality': variant(1, SLOT, u64(5), VOTER, D1, opt(None), u64(0)),
     'prepare': variant(2, SLOT, u64(5), PROPOSER),
-    'prepare-ack': variant(3, SLOT, u64(5), VOTER, u64(4), opt(D1), opt(VALUE), flag(True), opt(D2), u64(0x1122334455667788)),
+    'prepare-ack': variant(3, SLOT, u64(5), VOTER, u64(4), opt(D1), opt(VALUE), flag(True), opt(D2), u64(0x1122334455667788), u64(1_800_000_000_000)),
     'propose': variant(4, SLOT, u64(5), VALUE, PROPOSER),
     'promise': variant(5, SLOT, u64(9), u64(4), opt(VALUE), flag(False)),
     'commit': variant(6, SLOT, u64(5), VALUE),

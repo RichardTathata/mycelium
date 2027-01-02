@@ -11,11 +11,18 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Removed
 
+- **Breaking: a node that is open or forgets does not start** (2027-01-01, `deprecations.md` §306). Without `[tls]` a mesh beyond one machine is
+  refused unless `allow_plaintext_mesh` names it; so is `/a2a` beyond loopback without an evaluator, a node without `[persistence]`
+  that decides for others, and a data directory that is somebody else's. `tls` is a default feature, and `[tls]` can come from the
+  environment. Under `[tls]` SWIM takes only nodes of the fleet among the peers. New: `mycelium init --template lan-fleet`. ***Check:***
+  `mycelium doctor` on each node before the upgrade.
+- **Breaking: `mandate::LifecycleEvent`** (`deprecations.md` §315). Nothing wrote one.
 - **The plain items 2.x deprecated** (`deprecations.md` §260): `system_propose` and the `"system"` scope, `KvQuorumExt` /
   `set_with_min_acks`, `kv_require_signed_frames`, `publish_field`, `signed_agent_facts`, `provision_for`,
   `resolve_trusted`, `artifact_router`, `unbound_installs`, `ApprovalTimedOut`, and the unused
   items of §37 but `with_credential_lifetime`, which is kept. **Source breaks**, each named by the compiler; the scope
   string answers HTTP 400.
+  A file or an environment that still names `kv_require_signed_frames` refuses the start, at any value: with `[tls]` a node refuses every unsigned write that is gossiped to it, without it none.
 - **Breaking: an audit record is shown with what its standing rests on** (2026-12-27, `deprecations.md` §287), never as *verified*: signed by the
   node's current key, linked by it, seen here while its key was good, or the node's own word after a theft. A thief with an old key can no longer write a
   past that counts, and what an honest node signed before its key was stolen no longer stops counting. Records and checkpoints are signed in the
@@ -28,6 +35,16 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   environment (`GOSSIP_GATEWAY_CALLER_PROFILE`) still names `legacy` does not start, and says what replaced it;
   `secure` starts and is logged as having no effect. A provider allow-list that named the gateway node to admit those
   clients must list their principals; a companion's peer still sees the gateway node (§261, *Not covered*).
+- **Breaking: only a named gateway speaks for a client.** `gateways` (`GOSSIP_GATEWAYS`) lists the nodes from which a provider takes a client's name; from
+  any other it refuses the call (`not_a_named_gateway`). A name `node:{id}` counts from that node alone, everywhere. Without the list, a provider with provider enforcement on refuses them all, and any other takes the
+  call, counts it by node (`calls_from_unnamed_gateways` on `GET /stats`) and warns. The production profiles require the list
+  (`prov.gateways_named`; `secure-single-domain` rev 9, `secure-multi-domain` rev 5).
+- **Breaking: a token's name counts only from the gateway that checked the token.** A provider refuses a caller context that names
+  another node's token, `token_of_another_gateway`. A gateway whose `gateway_identity_issuer` is another
+  node's id is told so at its start and by `mycelium doctor`. ***Check:*** `gateway_identity_issuer` on your gateways: a name, and no node's address.
+- **A provider counts each call it refuses for who calls, by the reason** (`mycelium_provider_caller_refusals_total`, `calls_refused_by_caller` on
+  `GET /stats`), a forged or unsigned statement among them. These stood in its log alone; `mycelium_gateway_caller_refusals_total` counts what a gateway
+  did not send.
 - **`consensus_votes_to_proposer` and the unbound second vote** (2026-12-25, #874, `deprecations.md` §262). A
   phase-2 vote always goes where the default since 2.44.0 sent it: to the proposer for a `Cluster` or `Groups` proposal
   and for a verified electorate a route can carry, at the group's scope otherwise. **A configuration file or an
@@ -105,10 +122,35 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **A node that is full says so** (#1230, `deprecations.md` §300). A call that no receiver of its kind could take is answered `busy` at once, signed
+  under `[tls]`: it did not run, and may be sent again. It ended as a timeout before. `RpcError::Busy`, `503 busy` and JSON-RPC `-32029` at the
+  gateway, `CalleeBusyError` in both SDKs; `GET /stats` `busy_calls`.
 - **An audit log can be checked from a file** (2026-12-27, `deprecations.md` §291): `mycelium audit evidence` writes a node's stream with its certificates, revocations and notes, and `mycelium audit
   verify <file> --ca <ca-cert.pem>` checks it with no node and no network. The report names the CA of each signer, and says what the file does not show.
 - **Other nodes note each audit stream in their own**, every six hours (`audit_witness_secs`) or when asked (`mycelium audit note`), so that after a theft a record
   can stand on more than the robbed node's word.
+- **The SDKs know a 3.0 node's answers, and refuse a node of another generation**. `GET /health` names the generation of the
+  HTTP API, `"api": 3`, and `mycelium-py` and `mycelium-ts` read it before their first call: another one is `IncompatibleNodeError`, with both versions,
+  and nothing is sent. New in both: `audit` and `audit_stands`, `grants_issued`, `attempted_via` on every federated refusal, `partner_status`,
+  `partner_code`, and `reason` and `mandate_cause` on an A2A or MCP error. Python exports `A2aError`, `ActionRefusedError` and `Blackboard` at its top, as
+  TypeScript does, and a test compares the two packages' names. Each request says `User-Agent: mycelium-py/…` or `mycelium-ts/…`.
+- **Breaking: no grant decision is admitted that names nothing of what its decider saw.** The setting `gateway_accept_unnamed_decisions` is gone: `true` in a
+  file is refused at load, and the refusal of such a decision (`decision_names_nothing`) says what is missing. Gone with it: the counters
+  `grant_decisions_unnamed` and `mycelium_gateway_decisions_unnamed_total`, and in both SDKs `grant_decide(agent, request, decision)`. Pass the pending
+  request: `grant_decide(record, decision)`.
+- **A federated call that your own gateway refuses says that nothing was sent**, whatever refused it: `sent: false` and `delivery: none` now come with a
+  missing bearer or scope, a body it cannot read, a missing field and an unknown partner too. An SDK raised `DeliveryUnknown` for these. And a
+  `POST /gateway/federation/connect` that asked a silent gateway no longer says so because another one was refused here.
+- **Numbers beyond 2^53 in tool calls are exact in `mycelium-ts`**: the arguments a tool is handed and the result a caller reads have them as strings of
+  digits, as every other answer does; they were rounded. `callTool` and `requestGrant` take a `bigint`.
+- **`langgraph-checkpoint-mycelium` 1.0.0 and `strands-session-mycelium` 1.0.0** speak to nodes of 3.x, and refuse another generation before the first
+  call with `IncompatibleNodeError`: it is never read as *no checkpoint* or as an absent session.
+- **A2A says why a provider did not take a call's own mandate**: `data.cause` (`revoked`, `barred` …) beside `data.reason`, as `/mcp` does.
+- **A2A `tasks/cancel` says by a reason that a cancel does not stand**: `-32603` with `data.reason` `cancel_not_standing`.
+- **Each release publishes `seeds-lookup.wasm`**, the sample component that the first example installs. It is unsigned on
+  purpose: its reader compares it with its line in `SHA256SUMS`, reads its source and the
+  dependencies in its lock file, and signs it with a key of their own. It is attested as the tarballs are. CI builds it
+  from its source on every change, and the release does so again on its tag, and both compare the bytes.
 - **`mycelium dev consent revoke`** (#1167): a person with a consent key ends a grant at the terminal, in the steps of `approve`; what is
   revoked is shown before it is signed. New: `GET /gateway/grants/issued/{request}` (`grant:read`), which serves the grant.
   `dev_consent::serve` takes `Asked::Requests { ttl_secs }` where it took `ttl_secs`.
@@ -140,8 +182,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (`membership_authorities`, `capability_authorities`). Guarantees `id.removal_authority` and `cap.provider_policy`.
 - **Breaking: a CA's commitment to its successor is signed with both of its keys** (`deprecations.md` §294), for its fleet. What 2.x wrote is refused
   by name. **Source breaks:** `CaCommitment::sign` and its field `sig`.
-- **Breaking: a node's own key is no authority over the fleet** (§290), and a policy that no listed authority signed closes its
-  capability. `with_membership_authorities`, `offer_member_removal` and the `set_capability_authz` family are gone.
+- **Breaking: a node's own key is no authority over the fleet** (§290), and a policy that no listed authority signed is read
+  as absent and counted. `with_membership_authorities`, `offer_member_removal` and the `set_capability_authz` family are gone.
 - **A removal and a policy outlive a restart and a deletion from the shared store** (§290), at every node that has counted them.
 - **The fleet's CA can revoke a key** (§277): `mycelium tls revoke` on the CA's host, for a key its node cannot end itself, such as
   the one it signs with now, or a stolen one certified later. `mycelium identity carry <file>` (`POST /gateway/identity/carry`) hands
@@ -179,27 +221,28 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **`mycelium::item_ledger`** (2026-12-26, #1176, #1181): the part that the tuple space's and the blackboard's stores will
   share. An item's id is 128 bits, a string in JSON, and stays the same for the item's whole life; its *hop* counts its
-  advances. A store keeps one value for each id, and two stores merge by taking the larger one, in bounded pages. **Neither
-  companion uses it yet**, so no behaviour changes, and its types are not yet stable.
+  advances. A store keeps one value for each id, and two stores merge by taking the larger one, in bounded pages. **The tuple space
+  stands on it** (below); its types are not yet stable.
 
 - **`item_ledger::Store` and its log** (2026-12-26, #1176, #1181): one log for both companions. Every record has a
   checksum of its content, its length and its place, and a mark says how far the disk was synced. So what a crash leaves is
   cut and reported, and a damaged file is noticed, kept aside and read as far as it can be, with the history reported as
   incomplete. A change that cannot be written is refused and not held. A log of another fleet, of another store or of 2.x is
-  refused by name. The log is rewritten while changes go on. Not used by a companion yet.
+  refused by name. The log is rewritten while changes go on.
 
 - **`item_ledger::role`** (2026-12-26, #1176, #1181): who serves a companion's namespace, as a state machine without a clock or a
   network. Two primaries become one without an item being lost or going out of service, an empty store fills from its
   mirrors before it serves, a node that comes back makes one pass over the mirrors in sight before it opens, and beside a store
   whose log was damaged one that lost nothing takes the role and says that the other may have lost its last changes. Checked step
-  by step against a model of the design (`mycelium-model`).
+  by step against a model of the design (`mycelium-model`). A store that fills opens in a look alone, and never
+  at a message: another may have begun to serve since it asked.
 
 - **`item_ledger::driver`** (2026-12-27, #1176, #1181): runs a companion's store on a live node: it advertises the store's state
   under `{name}.{life}.store`, talks to the other nodes, opens and shuts the doors for callers, and keeps the log. A primary
   that is stopped hands over to its mirror in a few messages; one that dies is replaced after its advertisement has lapsed,
   in 13 s at the default look of 3 s, up to some 20 s on a busy machine. One whose disk is full gives the role to a mirror that
   has room. One that was stalled asks its mirrors before it hands out again. A second driver of one store on a node is
-  refused (`StartError::Runs`). Neither companion uses it yet.
+  refused (`StartError::Runs`).
 
 - **The detector of a coordinator that nobody declared counts a store that serves** (2026-12-27): `role_concentration_pct`
   reads the state in a `{name}.store` advertisement, and counts no mirror.
@@ -216,9 +259,42 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **A removed node says so of itself**, as an error in its own log, with what to do; it ran on in silence.
+- **`mycelium doctor` lists nothing about single sign-on on a node without `[oidc]`**, and judges the node's certificate by its file, before the start
+  (`id.revocation_authority`).
+- **Breaking: a provider's refusal is an error, and never the call's result** (`deprecations.md` §317). `POST /gateway/rpc/call` answered `200` with `"ok": true` and the
+  refusal as the result, and the reliable emit said `acknowledged`. It is `403` with the provider's `reason` now, `409` for a call that was stopped while it ran,
+  `CalleeRefusedError` in both SDKs and `RpcError::Refused` in Rust. What a program answers is its result, whatever it looks like. New:
+  `ServiceHandle::rpc_refuse`.
+- **Breaking: the tuple space stands on the item ledger** (`deprecations.md` §301, #1176, #1181). **Finish the work of every space with 2.x before the
+  upgrade.** An item keeps one id for life, a string with its hop; two primaries become one; a primary that is back empty or with an old log does
+  not hide what its mirror has; a mirror takes over in about 13 s after a death and at once after a stop, and calls wait for it. A 2.x log is
+  refused by name. Both SDK clients, `mycelium-effects` and the gateway's routes change with it.
+
+- **Breaking: the blackboard stands on the item ledger** (`deprecations.md` §302, #1176, #1181). **Empty every board with 2.x before the upgrade, or post its facts
+  again.** What the tuple space gets, it gets: one id for life, a string; two primaries that become one; a primary that is back and does not hide what its mirror
+  has; calls that wait for the next primary. `ack` and `release` take the claim that `claim` gave, and not the id that every reader knows.
+  `BoardStore` is no longer public, nor are six items of `election`.
+  The order of an upgrade, for both: `docs/operations/companions.md`, *Upgrading from 2.x*.
+- **`sha2` 0.11** in every crate of the workspace: on Arm it uses the processor's SHA instructions, which 0.10 did only with an assembly
+  build. 64 KiB in about 30 µs for 185–204, `arguments_digest` of 1 KB in 3.3–3.7 for 5.7–6.4 (Apple M2 Max, release build). No digest
+  changes: each one written, signed or sent is pinned by a value taken before, but for the id of a grant's use, which holds a clock, and the
+  configuration's digest. The wasm host still compiles 0.10 beside it, for `cranelift-codegen`.
 - **Breaking: a certificate lasts a year** (2027-01-01, `docs/guide/deprecations.md` §304): a node's, a service's and a consent key's, and never longer than the
   fleet's CA, which lasts ten. Renew them once a year with `mycelium tls renew`; no key changes and no node restarts. A node does not start under a certificate
   that has ended, and says whether to look at the clock or to renew. What a member signed before its certificate ended goes on counting.
+- **A node whose clock is wrong gets no lease.** Each acceptor says with its promise what time it has (`PrepareAckTerm.at_ms`, wire 13), and a proposer whose clock is not within
+  `max_clock_drift_ms` of a quorum's proposes nothing of its own: `ConsensusResult::ClockApart`, HTTP 503 `clock_apart`. Before, a 5 s lock taken by a node whose clock was a year ahead was
+  held for a year.
+- **A lock or a leadership that was won after its own lease had run out is told so**: `ConsistencyError::ExpiredBeforeGrant`, HTTP 409 `expired_before_grant` with a `detail`, and the
+  slot is released. Before, the answer was `Superseded`, "decided for another value", though nobody else had asked (a lock whose lease ended in the last moment: `Timeout`).
+  `LockService::lock` tries again within its wait.
+- **The gateway's election answers as soon as the leader is known**, as the library does. It waited a whole second first, so a lease of 1 s was never granted there.
+- **An entry that is stamped far ahead is not applied**: more than twice `max_clock_drift_ms` ahead of the receiver's clock, ten minutes by default. Before, one
+  write from a clock that was a year ahead held its key for a year, and a node whose clock had leapt for seconds was lost to the fleet, its capabilities with it.
+  The frame is passed on and counted (`/stats` `kv_stamps_refused`, `clock_behind_fleet`; `mycelium_kv_stamps_refused_total`). What a node finds on its own disk
+  from such a time it dates again at its start (`kv_dated_again`). With `max_clock_drift_ms = 0` every stamp is taken, as before. New in `mycelium-core`:
+  `Hlc::admit`.
 - **Breaking: a capability name that ends in `.store` is reserved** (`deprecations.md` §293, #1176) for the state of a companion's
   store: every door that advertises for a client refuses it, and no catalogue line may provide it.
 - **Breaking: knowledge records, stream heads, cohort declarations and rights heads are signed in the signing envelope**
@@ -323,6 +399,14 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A cancel of a call stands against what a member writes** (#1225): the gateway writes it at two keys and keeps both, and forwards what it
   had cancelled again after a restart; a provider begins no call where anything stands at the second key. ***Check:*** `barred` is a new
   cause beside `revoked`, and `CancelRefusal::NotStanding` a new refusal (`deprecations.md` §299).
+- **The KV's log and snapshot carry checksums, and a 2.x file is refused by name** (`deprecations.md` §303): a byte that was changed is
+  refused by its place, where it was read as it stood. A 2.x `wal.bin` or `snapshot.bin` is never read, moved or emptied, whatever
+  `on_unreadable` says. What a power loss left of writes that were never synced is cut and told, in the log and in the audit. ***Check:*** start 3.0 on an
+  empty data directory; `docs/operations/deployment.md` has what to do where every node refuses its files.
+- **An external effect needs its history** (`deprecations.md` §305): a `Reconciler` or a `SqliteDestination` whose ledger or database is not there, or does not say where
+  its history begins, is refused, where an empty one was begun and every effect of the past would have been carried out again. `mycelium effects import` and
+  `SqliteDestination::import_2_x` bring over what a 2.x node did; `mycelium effects new` and `declare_new` say once that there is none. ***Check:*** go through §305's list
+  before the last 2.x node stops.
 - **What a node keeps on disk is its own user's alone to read**, where the platform has modes: its files are 0600 and its own
   directory 0700, whatever the umask, and what an earlier release left open under `<base_path>/<node>/` is closed at the start. The KV's log and
   snapshot, the lock files, the journals, the ledgers, and the logs of the tuple space and the blackboard; the reasoning blobs; a new effects
@@ -396,6 +480,54 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Many who want one lock or one leadership at the same moment no longer block each other.** A node with `[persistence]` writes each promise and vote to disk before it answers, so a ballot outlasted the random
+  pause between two tries, at most 50 ms, and all could run out of tries. The pause is up to 250 ms now (`ConsensusConfig::ballot_retry_jitter_ms`). Rushes of 3 to 12 callers that ended with no winner, measured on disk: for a leadership 5 of 72 before and 0 of 168 now; for a lock by a single try
+  (`try_lock`) 14 of 96 before and 2 of 96 now. `lock` with a wait always had one.
+  Nothing waits after the last ballot, nor a proposal that wins its first.
+- **`shutdown()` gives back every journal the node opened itself.** The evidence journal and the epochs of an `[authority]` table, and a node's own
+  knowledge heads, stayed owned until the last handle on the agent was dropped, so a node started again over the same directory in the same process was
+  refused. They are closed when their last record is written; what is kept of the old node answers `JournalError::Closed`. A journal the application opened
+  and attached is left to it.
+- **The decision trace says when a signal from another node was refused or shed** (#1250, `deprecations.md` §311). It held only refusals of a node's
+  own signals. One record stands for each kind and scope a minute, with a count, and a member cannot fill the trace with them.
+- **The end of a key counts at a peer that has not the new key's certificate yet.** A node says under its new key that the old one has ended. A peer without
+  the certificate of the new key dropped that, and trusted the old key until its next state pull: 1 to 10 s in six runs at the default settings, and longer without SWIM. The record
+  proves itself, and is taken for that. [What `propagation` must cover](docs/operations/cert-rotation.md#what-propagation-must-cover) is written down, and after a
+  theft it should be short.
+- **A write counts as seen only once its signature is good, and by that signature.** A frame of somebody else's under the same number, a good one of its own too, made a receiver drop the write itself, and a write that came
+  before its key's certificate was dropped again when it came by another path. Both came back with the next state pull. **Source break:**
+  `NodeTls::set_record_hooks` takes a third argument.
+- **A node remembers each frame's nonce for a minute at the least.** The memory that drops a frame's second copy was stamped with a clock that stands still on a
+  quiet node and judged by the wall clock, so a nonce could be forgotten at the next tick, and a late copy of a signal was taken again. A flood, a
+  small `default_ttl` or a wall clock set forward could do the same. It has a monotonic clock now, and nothing goes within 60 s. What bounds it instead: past 4,194,304 nonces, or twice
+  `max_seen_entries`, a connection is not read until there is room, the one that brings most first (`/stats` `seen_set_waits`). **Source break:** `SystemStats` literals.
+- **`GET /stats` serves every field of `SystemStats`.** Thirty-one were missing, `dead_shards`, `gc_alive` and `health_monitor_alive` among
+  them, and some that the pages said were there. Those three are also on `GET /health`, as `loops`, and on `/metrics`, as
+  `gossip_loops_dead{loop}`. A loop the runtime has not started yet no longer reads as dead.
+- **A group's definition stays when the node that declared it stops** (`deprecations.md` §307). The stopping node wrote a
+  retraction that usually did not leave it, and could come out when it started again from its disk; a pool without its
+  definition is healed by nobody. Now only a dropped `CapabilityGroupHandle` retracts it, and for certain when a stop follows at once.
+- **A node that stays full no longer reads as free at its peers.** The three long-held opacity marks (the governor's, an
+  unmet requirement's, a group requirement's) were stamped once, and every peer's reader counts a mark only while its
+  stamp is young: after `max_age`, or two health intervals in the consensus counters, a node still full was chosen again.
+  Whoever holds a mark now stamps it again about every 3.3 s at the defaults, one KV write per held mark.
+  `is_node_opaque`, `suggest_leader`, `opaque_node_pct` and, where `count_opaque_as_absent` is set, the counted quorum
+  see such a node as full for as long as it is (`deprecations.md` §307).
+- **A node that set unreadable files aside votes no more under its name** (#1246, `deprecations.md` §310). Under `on_unreadable = "quarantine"` it
+  started as a voter that had never voted, and a slot could be decided twice, for two values. It now serves everything else and takes part in no
+  vote, after later restarts too. `GET /stats` says so in `votes_withheld`. To have a voter in its place, take in a new node.
+- **Unreadable files that cannot be moved aside refuse the start** (#1246). The failed move was passed over, and the next snapshot would have been
+  written over the file.
+- **A cancel reaches a provider that has restarted.** It was signed for the process that the gateway knew, and sent again as the same bytes, which the provider's new process refused each time: the receipt
+  said `DeliveryUnknown` after five seconds, and a call that the new process ran went on until the cancel came by the KV. It is signed anew for the process that answers, and sent at once.
+- **An evidence record says what could not be established** (`deprecations.md` §315): `errors`, as the caller is told them, bounded. The record of a
+  refusal for a revoked mandate said only that the evaluator could not establish what the rule needs.
+- **`mycelium identity revoke` takes what `mycelium tls show` prints.** Its message sent the operator of a stolen key there, and `tls show` printed the key's id
+  alone, which the gateway refused. `tls show` prints a node certificate's `public key` too, and `--key` takes either. Before it asks, `revoke` says whose key it
+  is, since when it stands and which key the node signs with now, and sends nothing for that one; without `--key` it lists the node's keys
+  (`GET /gateway/identity/revoke`, new, scope `identity:write`). `tls issue --force` prints the key it replaces, and `tls revoke` asks before it
+  notes the newest key on the CA's list for a node, which the node may sign with now (`--yes` in a script). JSON: `public_key` in `tls show`, `replaced_key` in `tls issue --force`, `node` in `identity revoke`.
+- **A revocation of an identity key is counted within a few passes, whatever else members write**: the CA's, and a node's own.
 - **A federated call that the partner does not know the end of is no longer recorded as failed** (#1226, `deprecations.md`
   §296). Every error a partner answered was `ClientError::Refused`: a provider that did not answer in time, or a call
   stopped while it ran, was recorded `failed` and answered `delivery: "refused"`, and a caller could send it again. It is
@@ -413,17 +545,48 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `delivery` they do not know as `unknown`.
 - **A federated call gives its slot back however it ends.** An egress refusal, and a caller that stopped waiting, kept it:
   after `slots_per_partner` of them, 1 say, every call to that partner's gateway was refused `NoCapacity` until a restart.
+- **Calls that claim a fleet-wide seat at the same moment stand back for one another** (`HistoryScope::FleetConsensus`, guide 20). Each
+  took the other's ballot, and when none had one left every call was told `Indeterminate` with every seat free. A claim waits for the
+  others now, up to 2 s in all: of 90 free seats, twelve calls at once on a loaded machine took 80, where they took 64. All can still be
+  refused where the machine stands still; trying again is right then. A seat's lease is longer by the same: one whose holder crashed
+  stays held for the window and about 25 s, where it was 19 s. Between its tries a claim pauses up to a second, where it was 50 ms: with `[persistence]` a ballot lasts longer than that. Never more calls than seats in one window, as before.
+- **A node that nobody forwards to asks for a route** (#922, `deprecations.md` §292): three members, each of which forwards to it for a limited time.
+  `inbound_route` on `GET /stats` says so. It happened in two ways:
+  - **With SWIM, a seed that every node names** could end up in no node's forwarding set. It received no fleet-wide signal and no consensus proposal.
+  - **With `swim_failure_detector = false`, a node that joined a fleet of nine or more** found every set full and stood in none for good. It heard no
+    fleet-wide signal, and its list of peers emptied.
+- **With `group_aware_forwarding = false` a node's own call goes straight to its target too** (#922). It went to the forwarding set alone, and a first call
+  to a node that had just joined was lost, uncounted.
+- **A first call to a node that has just joined, and one that it makes, is answered in a fleet of any size** (#1194). Past about nine nodes
+  a newcomer is in no node's forwarding set until a health tick, and half of the first calls to one were lost, with no counter. A
+  node's own call goes straight to its target now, over a link that closes after 2 s idle, 64 at most beside those that are closing, and only to a node it has
+  reason to know: a client of the gateway cannot make it dial an address of its choosing.
+- **`shutdown()` returns with the SWIM port free**, which a probe under way held for 275 ms longer; a stopping node answers no probe.
+- **A node that many others call makes room for its members** (#1194). `max_connections` was one pool: with
+  every slot held, a member could not connect, nor its writes arrive. When the last eighth is taken, the idlest connection that
+  carried nothing but calls is closed, with none lost that it reads within a second, and a caller in one of those slots leaves after its first call. `SystemStats::inbound_call_links_closed` counts them (`deprecations.md`
+  §285).
 - **Rights whose allocation is in doubt are not given out twice** (#1191). When the disk did not answer in time, `RightsLedger` told
   the allocator `DeliveryUnknown` and went on. If the record landed after all, the next open counted it as live, beside the right the
   allocator had given to somebody else instead. The ledger now refuses every further change of rights as `LedgerRefusal::Unsettled`
   until it is opened again and has read what is on the disk. A full queue wrote nothing and stops nothing. `LedgerRefusal` has one
   variant more.
+- **A node decides by its own clock** (`deprecations.md` §312): whether a grant, a mandate or a call has ended, whether it has begun, and what time it
+  writes into what it signs. What other nodes stamp their writes with has no part in it. A clock that is set back by up to two hours brings nothing back
+  that had ended. ***Check:*** keep every node's clock in step, and watch `clock_set_back` in `/stats`, which is new.
+- **A member that writes without a pause does not keep revoked or cancelled work going** (#1167, #1225). A provider read a revocation from the store, where
+  the member had written over it by then; it reads each as it arrives now (`mycelium_core::arrivals`). New in `/stats`: `kv_arrivals_missed`.
 - **A grant's revocation stands against what a member writes** (#1167, `docs/guide/deprecations.md` §295). A member could prevent one by writing an
   unsigned `grant/…/revoked`, and undo one by writing the grant's first checkpoint back. The issuing node writes its signed
   revocation at two keys and keeps it there while the grant stands; a door refuses on anything at the second, a deletion too. New for a holder:
   the state `barred`. A grant record that another member wrote over is no longer answered as written (`503 superseded`).
 - **A streamed A2A task that waits for a grant says so to the end** (2027-01-01). One whose agent asked within its first 100 ms was reported
   `input-required` and then `working`, while it still waited; one answered in that time was reported `working` twice.
+- **A grant request is signed by the node that asked.** Any member could ask in another agent's or a client's name, and change a request
+  that a supervisor was reading. Now only an agent's own node asks for it, and only a node that may speak for a client asks for the client.
+  Supervisors see which node asked, `asked_by`, in the lists, the stream and `mycelium dev`'s prompt, which also says what it did not check itself. An agent
+  writes its request again when another member wrote over it. New in `/stats`: `grant_requests_unverified`. A list of `gateways` has to name the
+  gateways whose clients' requests are answered here. A node without `[tls]` asks for no grant.
 - **A refusal of a grant request is signed by the node that answered** (#1222, §295), as `grant/refusal`. Any member could write one, which stopped
   the waiting agent and made the request unanswerable. An agent now goes only by the nodes it takes grants from. New in `/stats`:
   `grant_refusals_unverified`; the stream's `grant_answered` names the `node`.
@@ -459,8 +622,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   could run it a second time: in 24 runs under load no request ran twice, of 5 795, nor of 5 639 before the change. The first
   call after a restart was lost 768 times of 768 before, and 0 of 768 after. A peer whose host does not answer at all is left
   to the relays until a dial gets through.
-  Tested in fleets of two to six, where every node forwards to every other. Past about nine nodes a call to a peer that is in
-  no node's forwarding set yet, a newcomer above all, can still be lost until a health tick, and no counter names it (#1194).
+  Tested in fleets of two to six, where every node forwards to every other.
 - **A health tick no longer closes a healthy connection in a small fleet** (#990). With every member already a forwarding
   target, each tick evicted one writer and opened it again, and lost the call it carried. A peer that does leave the
   forwarding set now gets what was already accepted for it.
@@ -481,7 +643,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   clock was right again.
 - **A shutdown replays as recorded for every loop** (#1107; builds with `sim` only). It records its place among the loops' waits twice, and a
   replay's shutdown waits for that place; until now only the tally heartbeat's stop was recorded. `sim_seam::fence` replaces `stop_point`,
-  `step_or_stop`, `tick_or_stop` and `Waited`. Twelve background loops now look at the shutdown before their timer, so none does one more
+  `step_or_stop`, `tick_or_stop` and `Waited`. Thirteen background loops now look at the shutdown before their timer, so none does one more
   pass after it. A bundle with a shutdown in it is recorded again.
 - **A replay follows a bounded wait whoever won it, and a named random stream advances** (#833, #891; builds with `sim` only, which no
   release ships). A bound on work was a sleep of a recomputed length, recorded whether it ran out or not; a stream answered every

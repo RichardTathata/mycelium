@@ -485,6 +485,31 @@ reopens.
 
 ---
 
+### The proposer's clock must agree with the others'
+
+The end of a lease and its fencing token come from the clock of the node that proposes. So before a node proposes a value of its own it compares clocks: each acceptor
+says with its promise what time it has, and a quorum must be within **five minutes** of the proposer, which counts itself ([`max_clock_drift_ms`](../reference/configuration.md#max_clock_drift_ms)).
+Otherwise nothing is proposed, and the call returns `ClockApart` (HTTP **503** `clock_apart`), which names the node it differs from and by how much, and so does a warning in the log. **Set the wrong clock right.** Once the clocks agree the next call goes through. Only a node whose
+clock was more than ten minutes ahead must be restarted too, for its tokens stay ahead.
+
+- From a clock that is ahead a lock would be held until that time. From one that is behind it has ended for everybody else when it is granted, and two nodes hold it.
+- **A node with a right clock waits for nothing**: it goes on at the first quorum. Where that quorum holds an acceptor with a wrong clock it hears one more.
+- The node with the wrong clock is told at once where a quorum disagrees with it.
+- **As many wrong clocks as leave no quorum that agrees stop every lease**, from a difference of five minutes on: one of two nodes, two of three, three of five. In a fleet of two both nodes are told, each after
+  `phase1_timeout`, 5 s by default, for neither can tell whose clock is wrong. The same in a fleet of three with one node
+  down and another's clock wrong: the healthy one waits 5 s and is told `ClockApart` too.
+- A lease that it holds already goes on to its end; it cannot renew it.
+- A value that another node proposed it carries on as before, and so it does a value of its own that it has accepted already. The founding of an
+  [electorate](#discovery-is-not-an-electorate) and a migration are not checked.
+
+**What this does not cover: clocks that differ by less than five minutes.** Most leases are shorter than that, a leader's is 30 s by default. A node that is two minutes behind
+passes the check, and a 30 s lock that it gets has already ended for everybody else: **two nodes can hold it.** A lease is only as good as the clocks are close. Keep them within a small part of your
+shortest lease (NTP), or set `max_clock_drift_ms` lower, and let the resource check the [fencing token](#dev-notes).
+
+Nor does it cover these. A quorum whose clocks are wrong together agrees. A node that is its own quorum asks nobody. A member that lies can write any end, and may ask for a long lease
+openly: a lease's length has no limit outside the gateway's routes. After a token from a clock that was ahead, the next holder's can be lower; a resource that remembers the highest one
+refuses it until time has caught up. With `max_clock_drift_ms = 0` nothing is compared.
+
 ## The distributed lock service
 
 `agent.consensus().distributed_lock(name, ttl)` is the raw **try-lock**. Most callers want the
@@ -574,6 +599,10 @@ lease can still lapse under a pause, correctness comes from the **fencing token*
 a monotonic HLC): stamp resource writes with it and reject stale tokens. Prefer the
 [lock service](#the-distributed-lock-service) (`agent.consensus().locks()`) for blocking acquire +
 a scoped `with_lock` that guarantees release.
+
+**A lock can be won too late.** If the other nodes answer so slowly that the lease has run out before the lock is decided, nobody holds it, and the call returns
+`ExpiredBeforeGrant` (HTTP **409** `expired_before_grant`). Nobody else took it: try again, or ask for a longer `ttl`. A node whose clock is behind can see the lock as held for a moment longer, until it has heard that it was given back. `locks().lock` tries again by itself within its `wait`.
+An election says the same.
 
 **Hard topology.** `TopologyEnforcement::Hard` (in a group's
 `GroupTopologyPolicy`) rejects a quorum whose votes don't satisfy the
@@ -739,7 +768,7 @@ machines, and takes about 5 s to arrive. A leader whose renewal was not decided 
 or a lock nothing else is needed, and for a value of yours, read the slot first. A caller that cannot wait that long sets
 `rival_wait` in `ConsensusConfig`, and then hears `Timeout` more often. `LockService::lock` tries again for you, within its
 `wait`. A single try (`try_lock`, `distributed_lock`, the gateway's lock route) waits for other acquirers at most 1 s in
-all.
+all, 1.5 s with the pauses between its ballots. When many try at the same moment, each of them can hear `Timeout` and nobody hold the lock: try again, or use `lock` with a `wait`.
 
 #### Consensus KV (`consistent_set` / `consistent_get`)
 
@@ -893,7 +922,12 @@ while let Some(entry) = rx.recv().await {
 **A group has one active consumer, on one node or on several.** At the gateway a stream **ends when its consumer's lease does**,
 without an error, and the worker subscribes again ([the loop](10-language-bridges.md)). Two things to know: for up to 30 s after a
 renewal was cut off nobody may hold the claim, and no entry is delivered; and the position says what was handed to the connection,
-so an entry lost on the way to a client is not delivered again. A consumer that goes, or whose node shuts down, releases its claim.
+so an entry lost on the way to a client is not delivered again. A consumer that goes, or whose node shuts down, releases its claim. A
+shutdown waits for a claim that is just being decided: a second at most, and never more than half of the shutdown's timeout. What
+it waits is taken from the time the write-ahead log and the journals have at the end. One that takes longer, which a timeout under 2 s makes
+likelier, can be carried through by another node's proposer after the node has gone, and stands for its lease then, up to 30 s. Of two
+nodes, the one left has no majority until it has given the other up (17 s in a test, where three nodes took 1.3 s to hand over): run three
+where the next consumer has to take over quickly.
 **A client that vanishes without closing its connection** holds it until the gateway's system gives the connection up, on Linux about
 15 minutes by default, and the position moves past what is sent to it meanwhile. After a hand-over the next consumer starts from the position **its**
 node has: one that has not reached it yet repeats entries. Make the work idempotent by the entry's key, and read what must not be

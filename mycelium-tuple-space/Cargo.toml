@@ -27,7 +27,6 @@ mycelium = { path = "..", default-features = false }
 tokio       = { version = "1.53.3", features = ["full"] }
 bytes       = "1"
 parking_lot = "0.12"
-papaya      = "0.1"
 tracing     = "0.1"
 # A no-op until the node installs a recorder (its `metrics` feature).
 metrics     = "0.24"
@@ -48,7 +47,6 @@ mycelium-core = { path = "../mycelium-core", features = ["test-support"] }
 reqwest    = { version = "0.12", features = ["json"] }
 serde_json = "1.0.157"
 base64     = "0.22"
-proptest   = "1"
 
 [[example]]
 name = "scrape_fleet_node"

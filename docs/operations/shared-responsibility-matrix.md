@@ -37,7 +37,7 @@ board. Mycelium contributes only as a well-documented **vendor** in your CC9 ven
 | Peer-identity integrity | **M** | A key is trusted for a node only when a certificate the fleet CA issued names that node; an identity record gives a key no trust, at first sight or later. **`require_identity_proofs`** (on by default) decides which keys enter a node's *history*, which only audit verification reads, and there a node nobody here has met is taken on first sight. `identity_anchor_conflicts` counts rejections | Issue each node its own certificate. Alert on `identity_anchor_conflicts` > 0. Keep `require_identity_proofs` on (→ [cert-rotation](cert-rotation.md)) |
 | Operator authentication (SSO) | **M** | OIDC/JWT validation, alg-confusion-safe (`compliance`) | Wire your IdP; `group_scopes` mapping |
 | Authorization (RBAC) | **M** | Signed role claims + L1/L2/L3 clearance; forged KV role reads back `None` | Issue/rotate role claims; set clearances |
-| Capability authorization | **M** | `authorized_callers` allowlists; [policies](rbac.md#who-may-provide-a-capability) over who may provide a capability, at every resolver door — resolve, gateway lookups, `/a2a` and its card, wiring, demand, the watches, governed-group eligibility, the coverage-gap detector — signed by an authority the node lists (`capability_authorities`); one that no listed authority signed closes the capability, and a node that lists none ignores them all. `/mcp` tools are outside this | Keep the authority's key offline; define policies; none = open by design |
+| Capability authorization | **M** | `authorized_callers` allowlists; [policies](rbac.md#who-may-provide-a-capability) over who may provide a capability, at every resolver door — resolve, gateway lookups, `/a2a` and its card, wiring, demand, the watches, governed-group eligibility, the coverage-gap detector — signed by an authority the node lists (`capability_authorities`); what no listed authority signed is read as absent and counted. `/mcp` tools are outside this | Keep the authority's key offline; define policies; none = open by design |
 | Gateway access control | **M** | OAuth2-style `resource:verb` scopes, **deny-by-default** (unmapped route ⇒ `admin`) | Set `gateway_scoped_tokens` / OIDC scopes; keep `/health /ready /metrics` the only public routes |
 | Encryption in transit (gossip) | **M** | mTLS on the gossip TCP transport (`tls`) | Enable `tls` (opt-in) |
 | Encryption in transit (gateway) | **S** | **Native gateway TLS** (`gateway_tls`, WS-A ✅) **or** front with a TLS proxy | Pick one — never leave the gateway plaintext on a routable interface. → [gateway-tls](gateway-tls.md) |
@@ -113,6 +113,7 @@ and that a line no row covers says so and why.
 | `ae.authorised_at_seam` | Capability authorization (CC6) |
 | `ae.recorded_before_dispatch` | Capability authorization (CC6) · Audit trail (CC7) |
 | `prov.enforcement` | Capability authorization (CC6) |
+| `prov.gateways_named` | Capability authorization (CC6) |
 | `a2a.admission` | Gateway access control (CC6) |
 | `authz.execution_authority` | Scoped authority over a resource (mandates) (CC6) |
 | `authz.durable_epochs` | Scoped authority over a resource (mandates) (CC6) |

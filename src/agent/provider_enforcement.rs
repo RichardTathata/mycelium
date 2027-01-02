@@ -360,6 +360,7 @@ pub(crate) async fn check(ctx: &Arc<TaskCtx>, req: &RpcRequest, already_verified
     let caller = match gateway_caller::verify(ctx, req) {
         Ok(c) => c,
         Err(e) => {
+            ctx.caller_refusals.note(&e); // it passed the receive boundary, and no longer holds
             return Checked::Done(Err(ProviderRefusal::local("caller_context_refused", format!("caller context refused: {e}"))))
         }
     };
@@ -551,7 +552,7 @@ async fn admit_after(ctx: &Arc<TaskCtx>, principal: &str, call: Option<&Admitted
         && let (Some(m), Some(authority)) = (&call.mandate, ctx.execution_authority.get())
         && let Ok(presented) = serde_json::from_value::<super::gateway_authority::PresentedMandate>(m.clone())
     {
-        let now = ctx.hlc.decision_now_ms();
+        let now = ctx.hlc.moment();
         super::gateway_authority::feed_grant_checkpoint(ctx, authority, &presented.grant.mandate, now);
         // From the arguments, as the preflight assessed them: the RFC 8785 digest only since identity-and-lifecycle §9 O5.
         let assessed = authority.assess_arguments(principal, &call.operation, &call.resource, &call.arguments, Some(&presented), now, super::fleet_of(ctx), &super::gateway_member_keys(ctx));
@@ -667,7 +668,7 @@ async fn admit_after(ctx: &Arc<TaskCtx>, principal: &str, call: Option<&Admitted
     // C4: a place in every cohort the verified principal belongs to, or a refusal. Taken only after
     // the policy admitted the call, so a refused call never holds budget.
     let slot = match ctx.cohort_budget.get() {
-        Some(b) => match b.admit(principal, ctx.hlc.decision_now_ms()) {
+        Some(b) => match b.admit(principal, ctx.hlc.moment().wall_ms) {
             Ok(slot) => Some(slot),
             Err(refusal) => {
                 // After a permit, the permit's record says `Attempted`; this one says nothing ran.
@@ -772,7 +773,7 @@ fn assess_call_slot(ctx: &Arc<TaskCtx>, call: &AdmittedCall) -> Result<super::ga
     if m.term.as_str() != format!("c{n}") {
         return Err((CallCause::OtherEnvelope, format!("the call: mandate's term {} is not this envelope's (c{n}): it was minted for another call", m.term.as_str())));
     }
-    let now = ctx.hlc.decision_now_ms();
+    let now = ctx.hlc.moment();
     let assessed = authority.assess_call(&slot.gateway, &call.operation, &call.resource, &call.arguments, &presented, now, super::fleet_of(ctx), &super::gateway_member_keys(ctx), |key| {
         super::grant_revocations::entry(ctx, key).map(|(_, value)| value)
     });
@@ -826,12 +827,16 @@ pub(crate) fn assess_answer(ctx: &TaskCtx, request: &RpcRequest) {
 ///
 /// So work that ended just after the lapse is answered `cancelled` too: nobody can tell the two apart here, and `cancelled`
 /// says that the work may have been done. A lapse the authority has not yet noticed (its sweep) changes nothing. Only the
-/// kinds whose readers know the refusal are answered so ([`cancelled_answer`]); any other keeps its own reply.
-pub(crate) fn answer_or_cancelled(request: &RpcRequest, reply: bytes::Bytes) -> bytes::Bytes {
+/// kinds whose readers know the refusal are answered so ([`cancelled_answer`]); any other keeps its own reply. `Err`: a refusal, to be sent as one.
+pub(crate) fn answer_or_cancelled(request: &RpcRequest, reply: bytes::Bytes) -> Result<bytes::Bytes, bytes::Bytes> {
     if !request.admission().is_some_and(Admission::is_lapsed) {
-        return reply;
+        return Ok(reply);
     }
-    cancelled_answer(request.kind(), &request.payload()).unwrap_or(reply)
+    match cancelled_answer(request.kind(), &request.payload()) {
+        // The node's refusal, sent as one; the other two kinds' readers know it by a form of their own.
+        Some(refusal) if &**request.kind() == "skill.invoke" => Err(refusal),
+        answer => Ok(answer.unwrap_or(reply)),
+    }
 }
 
 /// The refusal `cancelled` in the form the readers of `kind` take: `skill.invoke`, `mcp.invoke` (under the request's own id)
@@ -879,7 +884,7 @@ pub(crate) fn test_undeclared_in_flight(ctx: &TaskCtx) -> Option<usize> {
 /// Test hook: take one place in the cohort budget for `principal`, as an in-flight call would (`grant_tests`).
 #[cfg(all(test, feature = "compliance"))]
 pub(crate) fn test_hold_place(ctx: &TaskCtx, principal: &str) -> Option<CohortSlot> {
-    ctx.cohort_budget.get()?.admit(principal, ctx.hlc.decision_now_ms()).ok()
+    ctx.cohort_budget.get()?.admit(principal, ctx.hlc.moment().wall_ms).ok()
 }
 
 /// How many deferred checks a serve loop holds at once (#642's review, N2). Full, it stops draining its channel, so
@@ -1352,7 +1357,8 @@ mod tests {
             let (ctx, me) = (Arc::clone(&ctx), me.clone());
             async move {
                 let framed = gateway_caller::frame_with_context(&ctx, &me, "depot.custom", &principal, &[], Bytes::from_static(b"go")).unwrap();
-                match super::super::rpc::rpc_call_framed(&ctx, me, Arc::from("depot.custom"), framed, Duration::from_millis(800)).await {
+                use super::super::rpc::Said;
+                match super::super::rpc::rpc_call_framed(&ctx, me, Arc::from("depot.custom"), framed, Duration::from_millis(800)).await.said() {
                     Ok(b) => serde_json::from_slice::<Value>(&b).map(|v| v["reason"].as_str().unwrap_or("").to_string()).unwrap_or_default(),
                     Err(_) => "held".to_string(), // admitted, and never answered
                 }

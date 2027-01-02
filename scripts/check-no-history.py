@@ -14,14 +14,17 @@ Usage:
 
 Strict (fails in diff mode): an issue or PR number (`#753`, `PR 2`, `issue 753`, `pull request 9`, a GitHub
 issues/pull URL); a date (ISO, or a month with its year); a plan-row id beside plan vocabulary (row, plan, wave,
-review, §9; a "table row" is not plan vocabulary), a letter row ("row S") or a plan named by its file
+review, §9; a "table row" is not plan vocabulary), a letter row ("row S", unless the line speaks of a matrix, a header, a
+column or the like), a plan's id alone in parentheses (`(WS2)`, by the prefixes in `PLAN_PREFIX`) or a plan named by its file
 ("adopter-surface X3"); "review round"; "seen failing first"; a version stamp (`since 2.32`, `in v3.1`, `(2.45.0)`,
-`(unreleased; …)`, `2.45.0 adds …`; a two-part number with no `v` is a quantity unless "since", "as of", "until" or
-a version word is near it); a ledger ref (a bare 2-3 digit `§240`, or a § in a link to the ledger; a decimal section
+`(unreleased; …)`, `2.45.0 adds …`; a two-part number with no `v` is a quantity unless "since", "as of", "until" or a version
+word is near it, it stands in a heading ("Changes in 2.44"), it opens a clause about what something did ("Before 2.44 it
+hung"), or "refused" or "rejected" stands right before it); text struck through; a "Last updated" banner; a ledger ref (a bare 2-3 digit `§240`, or a § in a link to the ledger; a decimal section
 or another document's section is not one); a repository link, or a code-span path, into docs/plans/ or the wiki's
 history (an external URL never is). On docs/features/ every rule only reports (`REPORT_ONLY_PREFIXES`).
 Reported, never failing: history words (used to, previously, formerly, renamed, no longer, before the fix,
-superseded, review found), which present-tense alias facts also use.
+superseded, review found), which present-tense alias facts also use. Under a heading about upgrading or migrating, "renamed" and
+"no longer" say what the reader must change, and are not reported.
 
 Not history, and kept: present-tense limits (*not built*, a known gap, what an operator must do now).
 Never read: code spans (but for a path into the plans), fences, HTML comments, link targets, the script and style of a reader .html, and the
@@ -32,8 +35,9 @@ and an install command (`pip install …`, `cargo install …`, `npm install …
 `<!-- history-ok: reason -->` (a reason of at least 12 characters) is allowed, counted and listed by --all; it covers
 that line only.
 
-Not built here: the "Last updated" banner, strike-through and dated or versioned heading-slug rules, and the library
-rustdoc of src/, mycelium-core/src/ and the companion crates (each crate joins with its own refresh).
+Not caught, for the reviewer: one letter and a number in parentheses with no plan word near ("(P10)", which a page's own list
+may use); history inside a code span; a two-part version after a present-tense verb ("it refuses the call in 2.44"), which
+reads as a compatibility requirement. Not built here: a rule for dated or versioned heading slugs, and the library rustdoc of src/, mycelium-core/src/ and the companion crates (each crate joins with its own refresh).
 """
 from __future__ import annotations
 
@@ -129,6 +133,15 @@ PLAN_WORD = re.compile(r'(?<!table )\b(?:rows?|plans?|waves?|reviews?)\b|§\s*9(
 ROW_WINDOW = 60  # characters either side of the id
 PLAN_NAME = re.compile(r'\b[a-z][a-z0-9]*(?:-[a-z0-9]+)+\s+$')  # a plan named by its file: "adopter-surface X3"
 LETTER_ROW = re.compile(r'(?<![Tt]able )\b[Rr]ows?\s+[A-Z]{1,2}(?![\w-])')  # a letter-only row: "row S"
+# The reader's own table, not a plan's: "in row B of the matrix". Plan vocabulary beside the word "row" outweighs it.
+TABLE_WORD = re.compile(r'\b(?:matrix|tables?|headers?|columns?|cells?|grid|(?:spread)?sheets?)\b', re.I)
+PLAN_BEYOND_ROW = re.compile(r'\b(?:plans?|waves?|post-360)\b|§\s*9(?!\d)', re.I)
+# A plan's id alone in parentheses: the prefixes of two letters that the plans number their rows with. CC6 is SOC 2's.
+PLAN_PREFIX = re.compile(r'\((?:AE|CN|CR|ER|RA|RG|PQ|SR|WS)\d{1,2}[a-d]?\)')
+STRUCK = re.compile(r'(?<!~)~~(?=[^\s~]).*?[^\s~]~~(?!~)')
+# The banner begins the line or a parenthesis, and names a date, a release or nothing; "the last updated entry wins" does not.
+UPDATED = re.compile(r'(?:^[\s>*_|#-]*|\()(?:(?:this )?(?:page|document) )?last[ -](?:updated|reviewed|revised|modified|verified)\b'
+                     r'(?=[\s*_]*(?::|$|on\b|in\b|for\b|at\b|v?\d))', re.I)
 REVIEW_ROUND = re.compile(r'\breview rounds?\b', re.I)
 FAILING_FIRST = re.compile(r'\bseen (?:failing|to fail|fail) first\b', re.I)
 NARRATIVE = re.compile(r'\b(?:used to|previously|formerly|renamed|no longer|before the fix|superseded|review found)\b',
@@ -142,6 +155,15 @@ TEMPORAL = {'since', 'as of', 'until'}
 VERSION_WORD = re.compile(r'\b(?:versions?|releases?|released|tags?|mycelium|minor|major|patch|available|added|'
                           r'landed|introduced|fixed|shipped|changed|removed|deprecated|arrived|refused|accepted)\b', re.I)
 VERSION_WORD_WINDOW = 30
+# Two more places where a two-part number is a version: a heading, and the opening of a clause that goes on to say what something
+# does. There the verb decides ("From 1.5 the curve flattens" is a quantity), or a minor of two digits after a major of at least 1.
+RANGE = re.compile(r'^\s*(?:to|and|[-–])\s*v?\d|^\.x', re.I)
+CLAUSE_OPENS = re.compile(r'(?:^[\s>*_|#-]*|[.;:,(|—]\s*[*_]*)$')
+SUBJECT = re.compile(r'^[*_]*,?\s+(?:the|an?|it|its|they|this|that|these|every|each|no|any|all|you|nodes?|gateways?|clients?)\b', re.I)
+BEHAVIOUR = re.compile(r'\b(?:refuse[sd]?|accept(?:s|ed)?|reject(?:s|ed)?|answer(?:s|ed)?|fail(?:s|ed)?|hangs?|hung|require[sd]?|'
+                       r'return(?:s|ed)?|sign(?:s|ed)?|trust(?:s|ed)?|(?:was|were|is|are) (?:refused|accepted|signed|trusted|ignored))\b', re.I)
+# "Refused from 2.45": the word says what happens from that version on, with no version's holder between them.
+REFUSED_FROM = re.compile(r'\b(?:refused|rejected)\s+$', re.I)
 # C: a version in parentheses, "(2.45.0)" or "(2.45.0; …)"; the release marker "unreleased"; a version that is the
 # subject of a change ("2.45.0 adds batching").
 PAREN_VERSION = re.compile(r'\(\s*v?\d+\.\d+\.\d+\s*[;,)]')
@@ -172,6 +194,9 @@ OTHER_DOCUMENT = re.compile(r'(?<!deprecations)(?:\.(?:md|html|rs|txt|toml|pdf)|
                             r'\b[A-Z][a-z]+\s+\d+)\s*$')
 EXTERNAL = re.compile(r'^(?:[a-z][a-z0-9+.-]*:|//)', re.I)
 SCHEDULED = re.compile(r'^\s{0,3}>\s*\*\*Scheduled change\b', re.I)
+HEADING = re.compile(r'^\s{0,3}(#{1,6})\s+(.*)$')
+UPGRADE_HEADING = re.compile(r'\b(?:upgrad\w*|migrat\w*)\b', re.I)
+UPGRADE_WORDS = {'renamed', 'no longer'}
 ALLOW = re.compile(r'<!--\s*history-ok:\s*(\S[^>]{10,}\S)\s*-->\s*$')
 FENCE = re.compile(r'^\s{0,3}(`{3,}|~{3,})')
 LINK = re.compile(r'(\[[^\]]*\])\(([^)\s]*)(?:\s+"[^"]*")?\)')
@@ -180,7 +205,7 @@ HTML_SKIP_OPEN = re.compile(r'<(script|style|pre|code)\b', re.I)
 TAG = re.compile(r'<[^>]*>')
 
 STRICT = ('issue-ref', 'date', 'plan-row', 'review-round', 'seen-failing-first', 'version-stamp', 'ledger-ref',
-          'plan-link')
+          'plan-link', 'struck-out', 'updated-banner')
 REPORTED = ('narrative',)
 
 
@@ -208,9 +233,15 @@ def strip_code_spans(text: str) -> str:
     return ''.join(out)
 
 
+def near(prose: str, m: re.Match) -> str:
+    return prose[max(0, m.start() - ROW_WINDOW):m.end() + ROW_WINDOW]
+
+
 def compatibility(prose: str, m: re.Match) -> bool:
     """Whether the version stamp `m` is a compatibility statement: a compatibility word governs it in its clause."""
     if m.group().lower().startswith(('since', 'as of')):
+        return False
+    if REFUSED_FROM.search(prose[:m.start()]) and not m.group().lower().startswith('before'):
         return False
     if COMPAT_AFTER.match(prose[m.end():]):
         return True
@@ -220,7 +251,16 @@ def compatibility(prose: str, m: re.Match) -> bool:
     return bool(COMPAT_BEFORE.search(clause))
 
 
-def findings(prose: str, links: list[tuple[str, str]], *, versions_allowed=False, code_paths=()):
+def opens_behaviour(prose: str, m: re.Match) -> bool:
+    """Whether the two-part number in `m` opens a clause that says what something does: "Before 2.44 it hung"."""
+    after = prose[m.end():]
+    if not CLAUSE_OPENS.search(prose[:m.start()]) or not SUBJECT.match(after):
+        return False
+    clause = re.split(r'[.;:!?—]', after, maxsplit=1)[0]
+    return bool(re.fullmatch(r'[1-9]\d*\.\d{2}', m.group(3)) or BEHAVIOUR.search(clause))
+
+
+def findings(prose: str, links: list[tuple[str, str]], *, versions_allowed=False, heading=False, upgrading=False, code_paths=()):
     """(rule, matched text) for one line of prose, its link (text, target) pairs already lifted out."""
     found = []
     numbered = NUMBERING.sub(lambda m: ' ' * len(m.group()), prose)
@@ -233,14 +273,19 @@ def findings(prose: str, links: list[tuple[str, str]], *, versions_allowed=False
     for m in ROW_ID.finditer(prose):
         if m.group() in NOT_ROWS:
             continue
-        window = prose[max(0, m.start() - ROW_WINDOW):m.end() + ROW_WINDOW]
-        if PLAN_WORD.search(window) or PLAN_NAME.search(prose[:m.start()]):
+        if PLAN_WORD.search(near(prose, m)) or PLAN_NAME.search(prose[:m.start()]):
             found.append(('plan-row', m.group()))
-    found += [('plan-row', m.group()) for m in LETTER_ROW.finditer(prose)]
+    found += [('plan-row', m.group()) for m in LETTER_ROW.finditer(prose)
+              if PLAN_BEYOND_ROW.search(near(prose, m)) or not TABLE_WORD.search(near(prose, m))]
+    found += [('plan-row', m.group()) for m in PLAN_PREFIX.finditer(prose) if ('plan-row', m.group()[1:-1]) not in found]
+    found += [('struck-out', m.group()) for m in STRUCK.finditer(prose)]
+    found += [('updated-banner', m.group().strip()) for m in UPDATED.finditer(prose)]
     found += [('review-round', m.group()) for m in REVIEW_ROUND.finditer(prose)]
     found += [('seen-failing-first', m.group()) for m in FAILING_FIRST.finditer(prose)]
     for m in NARRATIVE.finditer(prose):
         if m.group().lower() == 'used to' and USED_TO_PRESENT.search(prose[:m.start()]):
+            continue
+        if upgrading and m.group().lower() in UPGRADE_WORDS:
             continue
         found.append(('narrative', m.group()))
     if not versions_allowed and not INSTALL.search(prose):
@@ -249,7 +294,8 @@ def findings(prose: str, links: list[tuple[str, str]], *, versions_allowed=False
                 continue
             if not m.group(2) and not m.group(4) and m.group(1).lower() not in TEMPORAL and not VERSION_WORD.search(
                     prose[max(0, m.start() - VERSION_WORD_WINDOW):m.end() + VERSION_WORD_WINDOW]):
-                continue
+                if RANGE.match(prose[m.end():]) or not (heading or opens_behaviour(prose, m)):
+                    continue
             if re.search(r'\bCC\s+$', prose[:m.start()]):
                 continue  # a licence, CC BY 4.0
             if compatibility(prose, m):
@@ -289,6 +335,7 @@ def scan(path: str, text: str):
     box = False  # inside a Scheduled-change or Requires/Compatibility blockquote
     in_table = compat_table = False
     html_skip = None
+    upgrading = 0  # the level of the heading about upgrading that this line stands under, 0 for none
     for n, raw in enumerate(text.split('\n'), 1):
         line = raw
         if k == 'rs':
@@ -341,10 +388,14 @@ def scan(path: str, text: str):
             in_table = True
         else:
             in_table = compat_table = False
+        title = HEADING.match(line) if k != 'html' else None
+        if title and (not upgrading or len(title.group(1)) <= upgrading):
+            upgrading = len(title.group(1)) if UPGRADE_HEADING.search(title.group(2)) else 0
         prose, links = lift_links(unlinked)
         if k == 'html' and re.fullmatch(r'§\s?\d+', prose.strip()):
             continue  # a dashboard's own section marker
-        found = findings(prose, links, versions_allowed=box or compat_table, code_paths=code_paths)
+        found = findings(prose, links, versions_allowed=box or compat_table, heading=bool(title),
+                         upgrading=bool(upgrading), code_paths=code_paths)
         if found:
             out[n] = found
     return out, allowed

@@ -15,7 +15,7 @@
 use crate::node_id::NodeId;
 use bytes::Bytes;
 use std::sync::{
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     Arc,
 };
 
@@ -40,6 +40,8 @@ pub struct TransportBounds {
     /// `peer_read_stall_timeout_ms`, or below `peer_min_rate_bytes_per_sec` (#602's review, finding 1) —
     /// counted apart from `inbound_timed_out`, which is silence between frames.
     pub inbound_frames_stalled: AtomicU64,
+    /// Times an inbound connection was not read for a while because too many nonces were held ([`seen`](crate::seen)).
+    pub seen_set_waits: AtomicU64,
     /// Outbound writer connections failed because the peer accepted no byte for
     /// `peer_write_stall_timeout_ms` (#602's re-review, finding 9). See `SystemStats::outbound_stalls`.
     pub outbound_stalls: Arc<AtomicU64>,
@@ -67,6 +69,12 @@ pub struct TransportBounds {
     /// claimed for a sender the connection handler has already found in `peers`, and is removed when
     /// the reply's last frame is gone.
     replying_to: Arc<papaya::HashMap<NodeId, ()>>,
+    /// The links this node opens to call peers outside its forwarding set. Set once, as the node is built.
+    pub calls: std::sync::OnceLock<crate::outbound::Calls>,
+    /// The inbound connections open now, and the calls' connections closed to make room for a member's.
+    pub inbound_links: Arc<InboundLinks>,
+    /// The routes this node asks for when nobody forwards to it, and those it keeps for peers that asked.
+    pub route_asks: Arc<crate::route_ask::RouteAsks>,
     /// Inbound connections refused because their source address was at `max_connections_per_source`
     /// (the final review of #602, item 8). See `SystemStats::inbound_per_source_refused`.
     pub per_source_refused: AtomicU64,
@@ -96,12 +104,20 @@ pub struct TransportBounds {
     /// `GET /stats` `kv_retired_key_refused`.
     pub kv_retired_key_refused: AtomicU64,
     /// Inbound KV entries whose stamp was **beyond this node's drift bound** (`max_clock_drift_ms`),
-    /// one counter per door ([`StampDoor`]) — external-critique plan CR13, step 1. **Detection, not
-    /// prevention**: the entry is applied, forwarded and written to the WAL exactly as before; the
-    /// clock's clamp (`Hlc::observe_reporting`) is what reports it. Always zero when the bound is 0.
+    /// one counter per door ([`StampDoor`]): what the clock's clamp caught. Those beyond twice the bound are among them, and were not applied
+    /// ([`kv_stamps_refused`](Self::kv_stamps_refused)). Always zero when the bound is 0.
     /// Entries, not keys or peers: an entry that loses last-writer-wins is counted too.
     /// `GET /stats` `kv_future_stamps` (and `kv_future_stamps_by_door`), `SystemStats::kv_future_stamps`.
     kv_future_stamps: [AtomicU64; 3],
+    /// Those of them that were not applied, because their stamp is more than twice the bound ahead (`Hlc::admit`). Forwarded all the same.
+    /// `GET /stats` `kv_stamps_refused` and `kv_stamps_refused_by_door`.
+    kv_stamps_refused: [AtomicU64; 3],
+    /// Entries of this node's own files that were dated again at its start: written while its clock ran ahead. `GET /stats` `kv_dated_again`.
+    pub kv_dated_again: AtomicU64,
+    /// The sender of the last live entry refused for its stamp, `0` once one was taken; and whether two senders were refused with none taken
+    /// between them: then it is this node's clock that is behind. `GET /stats` `clock_behind_fleet`.
+    refused_sender: AtomicU64,
+    clock_behind: AtomicBool,
     /// Frames the gossip read loop (`connection.rs`, `handle_connection`) refused because their origin is a
     /// **removed member** (closure plan C5), one counter per frame ([`RemovedFrame`]). **Detection, not
     /// prevention**: the refusal is C5's and is unchanged; this makes a removed member that does not know it was
@@ -143,6 +159,10 @@ pub struct TransportBounds {
     wire_unreadable: [AtomicU64; 2],
     /// The one warning a minute this node gives for those.
     wire_unreadable_warned: SharedWarnGate,
+    /// Connections closed since one end speaks TLS and the other does not ([`Self::note_other_mode`]).
+    other_mode: AtomicU64,
+    /// The one warning a minute this node gives for those.
+    other_mode_warned: SharedWarnGate,
 }
 
 /// How often this node names a peer it refused for its wire version, and one whose message it could not read.
@@ -214,8 +234,8 @@ pub enum IndividualDoor {
     /// It names no process ([`process`](crate::process)), and by relays it could run in two: another node's, which no honest node sends; or this node's
     /// own, held for its target's name until its time ended.
     Unnamed,
-    /// Not handed to the target's own writer, which is backing off, because relays have it and the target may be alive. Lost
-    /// if no relay reaches the target either; no node can tell.
+    /// This node's own request, reply or vote for a target whose writer is backing off and which may be alive, or a call for one no
+    /// link could be opened to: relays have it. Lost if none reaches the target either; no node can tell.
     LeftToRelays,
     /// The question for the name of a peer's process, or its answer ([`process::about_names`](crate::process::about_names)), lost at any of the other
     /// doors: nobody's work, and asked again.
@@ -368,8 +388,7 @@ impl RemovedFrame {
 /// The three doors a remote KV entry's stamp comes through (`connection.rs`'s `StateResponse`, `Data`
 /// and `SignedData` arms) — the breakdown of [`TransportBounds::kv_future_stamps`].
 ///
-/// `#[non_exhaustive]`: replay at start is a named later door (CR13, step 2), so a `match` outside
-/// this crate takes a wildcard arm, and [`StampDoor::ALL`] is to be iterated, not indexed by length.
+/// `#[non_exhaustive]`: [`StampDoor::ALL`] is to be iterated, not indexed by length.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum StampDoor {
@@ -473,6 +492,98 @@ impl Drop for SourceGuard {
     }
 }
 
+/// One inbound connection, as far as making room goes ([`InboundLinks`]).
+#[derive(Debug, Default)]
+pub struct InboundLink {
+    /// 0: nothing yet. 1: requests and replies for this node only. 2: something a member sends.
+    class:     std::sync::atomic::AtomicU8,
+    /// When its last frame came, in monotonic nanoseconds.
+    last:      AtomicU64,
+    leaving:   std::sync::atomic::AtomicBool,
+    /// It was accepted into the slots kept for members.
+    in_the_last: bool,
+    pub(crate) leave: tokio::sync::Notify,
+}
+
+impl InboundLink {
+    /// A frame arrived that says `c` of the connection.
+    pub(crate) fn note(&self, c: crate::framing::Carried, of: &InboundLinks) {
+        let class = match c {
+            crate::framing::Carried::Nothing => 0,
+            crate::framing::Carried::Call => 1,
+            crate::framing::Carried::Mesh => 2,
+        };
+        let before = self.class.load(Ordering::Relaxed);
+        if before < class { self.class.store(class, Ordering::Relaxed); }
+        self.last.store(crate::sim_seam::mono_now_ns(), Ordering::Relaxed);
+        // A caller that has one of the slots kept for members is served, and gives it back at once.
+        if self.in_the_last && before == 0 && class == 1 { of.ask_to_leave(self); }
+    }
+}
+
+/// The inbound connections open now, and which of them can make room for another.
+///
+/// `max_connections` is one pool. A node that many others call would fill it with their connections, and refuse the members
+/// it gossips with. So when the last eighth of the pool is taken, the connection that has been idle longest **among those
+/// that carried nothing but calls to this node** is asked to leave. One that has carried nothing yet may be a member just
+/// joining, and stays. A member whose first frame happens to be a call can be chosen, once: it dials again.
+#[derive(Debug, Default)]
+pub struct InboundLinks {
+    open: papaya::HashMap<u64, Arc<InboundLink>>,
+    next: AtomicU64,
+    /// See `SystemStats::inbound_call_links_closed`.
+    pub asked_to_leave: AtomicU64,
+}
+
+/// How many slots of `max` are kept for members: an eighth, one at least.
+pub fn slots_kept_free(max: usize) -> usize {
+    (max / 8).max(1)
+}
+
+impl InboundLinks {
+    /// A connection was accepted, and leaves `free` slots of `max`. The guard takes it out again.
+    pub fn opened(self: &Arc<Self>, free: usize, max: usize) -> InboundLinkGuard {
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let link = Arc::new(InboundLink { in_the_last: free < slots_kept_free(max), ..InboundLink::default() });
+        self.open.pin().insert(id, Arc::clone(&link));
+        InboundLinkGuard { link, id, of: Arc::clone(self) }
+    }
+
+    /// `free` slots of `max` are left: ask one connection to leave if that is too few, those already leaving counted in.
+    pub fn make_room(&self, free: usize, max: usize) {
+        let map = self.open.pin();
+        let leaving = map.values().filter(|l| l.leaving.load(Ordering::Relaxed)).count();
+        if free + leaving >= slots_kept_free(max) { return; }
+        let idlest = map.values()
+            .filter(|l| l.class.load(Ordering::Relaxed) == 1 && !l.leaving.load(Ordering::Relaxed))
+            .min_by_key(|l| l.last.load(Ordering::Relaxed));
+        if let Some(l) = idlest { self.ask_to_leave(l); }
+    }
+
+    fn ask_to_leave(&self, l: &InboundLink) {
+        if !l.leaving.swap(true, Ordering::AcqRel) {
+            self.asked_to_leave.fetch_add(1, Ordering::Relaxed);
+            #[cfg(feature = "metrics")]
+            metrics::counter!("gossip_inbound_call_links_closed_total").increment(1);
+            l.leave.notify_one();
+        }
+    }
+}
+
+/// Holds an inbound connection's place in [`InboundLinks`].
+#[derive(Debug)]
+pub struct InboundLinkGuard {
+    pub(crate) link: Arc<InboundLink>,
+    id: u64,
+    of: Arc<InboundLinks>,
+}
+
+impl Drop for InboundLinkGuard {
+    fn drop(&mut self) {
+        self.of.open.pin().remove(&self.id);
+    }
+}
+
 impl TransportBounds {
     /// Admits one more inbound connection from `ip` under an opt-in per-source cap (`0` = off), and
     /// returns the guard that gives the slot back. `None` = the source is at its cap (#602's round 4).
@@ -536,6 +647,47 @@ impl TransportBounds {
         self.kv_future_stamps[door as usize].fetch_add(1, Ordering::Relaxed);
         #[cfg(feature = "metrics")]
         metrics::counter!("mycelium_kv_future_stamps_total", "door" => door.name()).increment(1);
+    }
+
+    /// Counts an entry that was not applied, at `door`. `from`: who wrote it, where the frame says.
+    pub fn count_refused_stamp(&self, door: StampDoor, from: Option<u64>) {
+        self.count_future_stamp(door);
+        self.kv_stamps_refused[door as usize].fetch_add(1, Ordering::Relaxed);
+        #[cfg(feature = "metrics")]
+        metrics::counter!("mycelium_kv_stamps_refused_total", "door" => door.name()).increment(1);
+        let Some(from) = from else { return };
+        let before = self.refused_sender.swap(from, Ordering::Relaxed);
+        if before != 0 && before != from && !self.clock_behind.swap(true, Ordering::Relaxed) {
+            tracing::error!(
+                "THIS NODE'S CLOCK IS BEHIND: what two other nodes write is dated too far ahead of it, one after the other, and is not applied here. \
+                 Set the clock right (NTP); the node then takes from its peers what it missed"
+            );
+        }
+    }
+
+    /// A live entry of another node was taken: that node's clock and this one's agree.
+    pub fn stamp_taken(&self) {
+        if self.refused_sender.load(Ordering::Relaxed) != 0 {
+            self.refused_sender.store(0, Ordering::Relaxed);
+            if self.clock_behind.swap(false, Ordering::Relaxed) {
+                tracing::info!("this node's clock agrees with its peers' again");
+            }
+        }
+    }
+
+    /// Whether this node's clock is behind those of at least two others, as the entries say that it refuses.
+    pub fn clock_behind(&self) -> bool {
+        self.clock_behind.load(Ordering::Relaxed)
+    }
+
+    /// Entries not applied at `door`.
+    pub fn kv_stamps_refused_at(&self, door: StampDoor) -> u64 {
+        self.kv_stamps_refused[door as usize].load(Ordering::Relaxed)
+    }
+
+    /// Entries not applied at every door: `GET /stats` `kv_stamps_refused`.
+    pub fn kv_stamps_refused(&self) -> u64 {
+        StampDoor::ALL.iter().map(|d| self.kv_stamps_refused_at(*d)).sum()
     }
 
     /// Entries counted at `door` ([`Self::count_future_stamp`]).
@@ -632,6 +784,31 @@ impl TransportBounds {
         true
     }
 
+    /// Counts one connection from `peer` that this node closes because one of the two speaks TLS and the other does not
+    /// (`peer_has_tls`: the peer does), and says so at most once a minute for the whole node.
+    pub fn note_other_mode(&self, peer: std::net::SocketAddr, peer_has_tls: bool) {
+        self.other_mode.fetch_add(1, Ordering::Relaxed);
+        let Some(suppressed) = self.other_mode_warned.admit(crate::sim_seam::mono_now_ns(), WIRE_WARN_EVERY_NS) else { return };
+        if peer_has_tls {
+            tracing::warn!(
+                from = %peer,
+                "closed a connection: the peer has [tls] and this node runs without it, so neither is a member to the other. Give this \
+                 node a certificate of the peer's CA and configure [tls] ({suppressed} more since the last warning)"
+            );
+        } else {
+            tracing::warn!(
+                from = %peer,
+                "closed a connection: this node has [tls] and the peer spoke without it, as a node with allow_plaintext_mesh does, so \
+                 neither is a member to the other. Give the peer a certificate of this node's CA ({suppressed} more since the last warning)"
+            );
+        }
+    }
+
+    /// Connections closed since one end speaks TLS and the other does not.
+    pub fn other_mode(&self) -> u64 {
+        self.other_mode.load(Ordering::Relaxed)
+    }
+
     /// Unreadable messages at `door` ([`Self::note_unreadable`]).
     pub fn wire_unreadable_at(&self, door: WireDoor) -> u64 {
         self.wire_unreadable[door as usize].load(Ordering::Relaxed)
@@ -652,6 +829,14 @@ impl TransportBounds {
         self.inbound_frames_stalled.fetch_add(1, Ordering::Relaxed);
         #[cfg(feature = "metrics")]
         metrics::counter!("gossip_inbound_frames_stalled_total").increment(1);
+    }
+
+    /// Counts one wait of the connection of `peer` for room in the seen-set.
+    pub(crate) fn count_seen_set_wait(&self, peer: &std::net::SocketAddr) {
+        let n = self.seen_set_waits.fetch_add(1, Ordering::Relaxed);
+        #[cfg(feature = "metrics")]
+        metrics::counter!("gossip_seen_set_waits_total").increment(1);
+        if n.is_multiple_of(256) { tracing::warn!(%peer, waits = n + 1, "the memory of frames already taken is full: a connection is not read until there is room"); }
     }
 
     /// Counts one gateway connection closed by its handshake or preface deadline.
@@ -722,6 +907,61 @@ impl AsRef<[u8]> for SlotFrame {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **An eighth of the slots is kept free, one at least**, and those already leaving count as free.
+    #[test]
+    fn a_caller_is_asked_to_leave_when_the_last_eighth_is_taken() {
+        use crate::framing::Carried;
+        assert_eq!([1, 4, 7, 8, 16, 1024].map(slots_kept_free), [1, 1, 1, 1, 2, 128]);
+        for max in [1usize, 4, 1024] {
+            let links = Arc::new(InboundLinks::default());
+            let mut held = Vec::new();
+            for n in 0..max {
+                let g = links.opened(max - n - 1, max);
+                g.link.note(Carried::Call, &links);
+                held.push(g);
+                links.make_room(max - n - 1, max);
+            }
+            let asked = held.iter().filter(|g| g.link.leaving.load(Ordering::Relaxed)).count();
+            assert_eq!(asked, slots_kept_free(max), "{max} slots");
+            assert_eq!(links.asked_to_leave.load(Ordering::Relaxed), asked as u64);
+            drop(held);
+            assert_eq!(links.open.pin().len(), 0);
+        }
+    }
+
+    /// **A member's connection is never asked**, nor one that has carried nothing.
+    #[test]
+    fn a_connection_that_carried_a_members_frame_or_nothing_is_not_asked() {
+        use crate::framing::Carried;
+        let links = Arc::new(InboundLinks::default());
+        let (none, record, member, after) = (links.opened(8, 8), links.opened(8, 8), links.opened(8, 8), links.opened(8, 8));
+        record.link.note(Carried::Nothing, &links);
+        member.link.note(Carried::Mesh, &links);
+        member.link.note(Carried::Call, &links);
+        after.link.note(Carried::Call, &links);
+        after.link.note(Carried::Mesh, &links);
+        links.make_room(0, 4);
+        for (what, g) in [("nothing", &none), ("a record", &record), ("a member's, then a call", &member), ("a call, then a member's", &after)] {
+            assert!(!g.link.leaving.load(Ordering::Relaxed), "{what}");
+        }
+    }
+
+    /// **A caller that gets one of the slots kept for members gives it back after its first call**; a member that gets one keeps it.
+    #[test]
+    fn a_caller_in_a_slot_kept_for_members_leaves_at_its_first_call() {
+        use crate::framing::Carried;
+        let links = Arc::new(InboundLinks::default());
+        let (early, late, member) = (links.opened(1, 8), links.opened(0, 8), links.opened(0, 8));
+        early.link.note(Carried::Call, &links);
+        late.link.note(Carried::Nothing, &links);
+        assert!(!late.link.leaving.load(Ordering::Relaxed), "it has not shown what it is");
+        late.link.note(Carried::Call, &links);
+        member.link.note(Carried::Mesh, &links);
+        member.link.note(Carried::Call, &links);
+        assert_eq!([&early, &late, &member].map(|g| g.link.leaving.load(Ordering::Relaxed)), [false, true, false]);
+        assert_eq!(links.asked_to_leave.load(Ordering::Relaxed), 1);
+    }
 
     fn id(p: u16) -> NodeId { NodeId::new("127.0.0.1", p).unwrap() }
 
@@ -803,6 +1043,57 @@ impl WarnGate {
                 Some(std::mem::take(&mut self.suppressed))
             }
         }
+    }
+}
+
+/// **How many revocations one connection may have checked**: so many at once, and then one more each [`EVERY_NS`](Self::EVERY_NS). What a peer
+/// sends in the shape of one costs up to five signature checks, and nobody vouches for it before. A record found genuine is remembered, and costs
+/// none the next time. Each connection has its own, so junk on one takes nothing from a genuine record on another.
+#[cfg(feature = "tls")]
+#[derive(Debug)]
+pub(crate) struct ProofAllowance {
+    left: u32,
+    since_ns: Option<u64>,
+}
+
+#[cfg(feature = "tls")]
+impl Default for ProofAllowance {
+    fn default() -> Self {
+        Self { left: Self::AT_ONCE, since_ns: None }
+    }
+}
+
+#[cfg(feature = "tls")]
+impl ProofAllowance {
+    /// As many as a node keeps of one peer's ended keys.
+    pub(crate) const AT_ONCE: u32 = 64;
+    pub(crate) const EVERY_NS: u64 = 250_000_000;
+
+    /// Take one, if one is left at `now_ns`.
+    pub(crate) fn take(&mut self, now_ns: u64) -> bool {
+        let since = *self.since_ns.get_or_insert(now_ns);
+        let due = now_ns.saturating_sub(since) / Self::EVERY_NS;
+        self.left = self.left.saturating_add(u32::try_from(due).unwrap_or(u32::MAX)).min(Self::AT_ONCE);
+        self.since_ns = Some(since.saturating_add(due.saturating_mul(Self::EVERY_NS)));
+        if self.left == 0 {
+            return false;
+        }
+        self.left -= 1;
+        true
+    }
+}
+
+#[cfg(all(test, feature = "tls"))]
+mod proof_allowance_tests {
+    use super::ProofAllowance;
+
+    /// So many at once, one more for each interval, and never more than so many saved up.
+    #[test]
+    fn a_connection_has_so_many_checks_and_then_one_an_interval() {
+        let (mut a, t) = (ProofAllowance::default(), ProofAllowance::EVERY_NS);
+        let mut taken = |now: u64| (0..1_000).filter(|_| a.take(now)).count();
+        assert_eq!((taken(7), taken(7 + t - 1), taken(7 + t), taken(7 + 4 * t)), (64, 0, 1, 3));
+        assert_eq!(taken(7 + 4_000 * t), 64);
     }
 }
 

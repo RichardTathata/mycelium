@@ -59,6 +59,30 @@ impl ServiceHandle {
         rpc_call_ctx(&self.ctx, target, kind.into(), payload.into(), timeout).await
     }
 
+    /// [`rpc_call`](Self::rpc_call), sent again while `target` answers that it is full and did not run it ([`RpcError::Busy`]): after 100 ms, then after
+    /// twice as long each time, to a second at most, until `timeout` is over. Nothing runs twice by it.
+    ///
+    /// It ends as `Busy` if the target was full every time and the time does not allow another wait: **not run**. It ends as `Timeout`, unknown, only if the
+    /// last copy sent was not answered in the time that was left.
+    pub async fn rpc_call_when_free(
+        &self,
+        target:  NodeId,
+        kind:    impl Into<Arc<str>>,
+        payload: impl Into<Bytes>,
+        timeout: Duration,
+    ) -> Result<Bytes, RpcError> {
+        let (kind, payload) = (kind.into(), payload.into());
+        let begun = mycelium_core::sim_seam::mono_now_ns();
+        let left = || timeout.saturating_sub(mycelium_core::sim_seam::mono_since(begun));
+        let mut pause = 100;
+        loop {
+            let answer = rpc_call_ctx(&self.ctx, target.clone(), Arc::clone(&kind), payload.clone(), left()).await;
+            if answer != Err(RpcError::Busy) || left() <= Duration::from_millis(pause) { return answer; }
+            mycelium_core::sim_seam::sleep_ms("rpc/when-free", pause).await;
+            pause = (pause * 2).min(1_000);
+        }
+    }
+
     /// [`rpc_call`](Self::rpc_call), **acting under a mandate** (Boundary H closure plan C2).
     ///
     /// For a member that calls a provider directly, not through a gateway. The request carries a
@@ -134,8 +158,20 @@ impl ServiceHandle {
     pub fn rpc_respond(&self, request: &RpcRequest, result: impl Into<Bytes>) {
         let result = result.into();
         #[cfg(all(feature = "gateway", feature = "tls"))]
-        let result = super::provider_enforcement::answer_or_cancelled(request, result);
+        let result = match super::provider_enforcement::answer_or_cancelled(request, result) {
+            Ok(result) => result,
+            Err(refusal) => return super::rpc::rpc_refuse_ctx(&self.ctx, request, refusal),
+        };
         rpc_respond_ctx(&self.ctx, request, result);
+    }
+
+    /// Refuses an incoming RPC request, which has not run: its caller has [`RpcError::Refused`] with `reason`, a stable name of yours, and `message`, a
+    /// sentence; a client of a gateway has a `403`. What [`rpc_respond`](Self::rpc_respond) sends is the call's result, also where it tells of an error.
+    ///
+    /// Two reasons are the node's own, and not for you: `unknown_signer`, at which a gateway sends the call again, and `cancelled`, which says that the
+    /// call may have run.
+    pub fn rpc_refuse(&self, request: &RpcRequest, reason: &str, message: &str) {
+        super::rpc::rpc_refuse_ctx(&self.ctx, request, super::rpc::Refusal::new(reason, message).body());
     }
 
     /// Returns a typed receiver for incoming RPC requests of `kind`.
@@ -226,7 +262,7 @@ impl ServiceHandle {
         let shutdown_rx = self.ctx.shutdown_tx.subscribe();
         let kind: Arc<str> = kind.into();
         let handler = Arc::new(handler);
-        let rx = bulk_serve_rx(&self.ctx);
+        let rx = bulk_serve_rx(&self.ctx, &kind);
         tokio::spawn(bulk_serve_task(ctx, kind, handler, rx, cancel_rx, shutdown_rx));
         BulkServeHandle { _cancel: cancel_tx }
     }
@@ -285,7 +321,8 @@ impl ServiceHandle {
     /// Sends `payload` to `target` and waits for an explicit ACK.
     ///
     /// The receiver calls `rpc_respond(&req, b"")` to acknowledge.
-    /// Returns [`AckResult::Timeout`](crate::AckResult::Timeout) if no ACK arrives within `timeout`.
+    /// Returns [`AckResult::Timeout`](crate::AckResult::Timeout) if no ACK arrives within `timeout`, and at once where the target refuses the call:
+    /// [`rpc_call`](Self::rpc_call) tells the two apart, and the gateway's door answers a refusal with its reason.
     pub async fn emit_reliable(
         &self,
         target:  NodeId,
@@ -298,7 +335,7 @@ impl ServiceHandle {
             Ok(_)                  => AckResult::Acknowledged,
             // `rpc_call_ctx` never returns `ContextTooLarge` (only `rpc_call_with_mandate` can); an
             // unsent call is unacknowledged either way.
-            Err(RpcError::Timeout | RpcError::ContextTooLarge | RpcError::NotSent | RpcError::CalleeRestarted) => AckResult::Timeout,
+            Err(RpcError::Timeout | RpcError::ContextTooLarge | RpcError::NotSent | RpcError::CalleeRestarted | RpcError::Busy | RpcError::Refused(_)) => AckResult::Timeout,
         }
     }
 

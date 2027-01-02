@@ -449,7 +449,7 @@ async fn a_late_twin_of_a_cancel_is_counted_as_a_late_duplicate_not_a_replay() {
     assert_eq!(test_hooks::served(p.a.node_id()) - served, 1);
     let replayed = p.ctx().caller_replay.replayed.load(Ordering::Relaxed);
     // The emergency trim, to past every nonce held: the twin's nonce is forgotten.
-    p.ctx().seen.emergency_trim(u64::MAX);
+    p.ctx().seen.forget_before(u64::MAX);
     drop(hold);
     let late = || p.ctx().control_lane.stats.late_duplicates.load(Ordering::Relaxed);
     assert!(until(|| late() == 1, Duration::from_secs(15)).await, "REPLAY: the late twin was not counted as a late duplicate (caller replays {})", p.ctx().caller_replay.replayed.load(Ordering::Relaxed));
@@ -554,7 +554,7 @@ async fn a_spoofed_sender_gets_no_lane_from_the_provider() {
     let mut payload = fastrand::u64(1..).to_le_bytes().to_vec();
     payload.extend_from_slice(&framed);
     let correlation = u64::from_le_bytes(payload[..8].try_into().unwrap());
-    let mut answers = c.a.mesh().signal_rx("rpc.result");
+    let mut answers = c.a.mesh().signal_rx(crate::signal::signal_kind::CALL_REFUSED);
     let forged = mycelium_core::framing::WireMessage::Signal {
         ttl: g.ctx().default_ttl, nonce: fastrand::u64(1..), from: c.ctx().names.mine(), to: p.ctx().names.mine(), sender: cid.clone(),
         scope: crate::SignalScope::Individual(pid.clone()), kind: Arc::from(CANCEL_RPC_KIND), payload: Bytes::from(payload), hlc_seq: None,

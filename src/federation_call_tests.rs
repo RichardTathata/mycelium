@@ -41,14 +41,12 @@ async fn partner(http_port: u16, reached: Arc<AtomicUsize>) -> (Arc<GossipAgent>
     tokio::spawn(async move {
         while let Some(req) = rx.recv().await {
             reached.fetch_add(1, Ordering::SeqCst);
-            let refusal = |reason: &str| serde_json::json!({ "error": reason, "reason": reason, "data": { "reason": reason } }).to_string();
-            let reply = match &req.payload()[..] {
-                b"never answer" => continue,
-                b"stop it" => refusal("cancelled"),
-                b"refuse" => refusal("not_admitted"),
-                _ => "done".to_string(),
-            };
-            serving.service().rpc_respond(&req, reply.into_bytes());
+            match &req.payload()[..] {
+                b"never answer" => {}
+                b"stop it" => serving.service().rpc_refuse(&req, "cancelled", "cancelled"),
+                b"refuse" => serving.service().rpc_refuse(&req, "not_admitted", "not admitted"),
+                _ => serving.service().rpc_respond(&req, "done"),
+            }
         }
     });
     let ad = agent.capabilities().advertise_capability(crate::Capability::new("demo", "work"), Duration::from_secs(30));
@@ -229,4 +227,95 @@ async fn an_egress_refusal_after_a_failover_names_the_gateway_before_it() {
     let refused = client.call("demo/work", "work", Repeatability::Repeatable).await;
     alpha.shutdown().await;
     assert!(matches!(&refused, Err(ClientError::Egress { gateway, attempted_via, .. }) if gateway == "gw" && attempted_via == &["silent", "gw"]), "{refused:?}");
+}
+
+/// **What this domain's own gateway refuses before it sends says so at every door**: no bearer, a wrong one, a body it cannot read, a field
+/// that is missing, a partner it has no client for, one it has not met. Nothing reaches the partner. Once a request may have gone out, no
+/// answer says it. Seen failing first: `sent` was missing, and an SDK read each as *the call may have run*.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refusal_before_anything_is_sent_says_so() {
+    let (partner_http, http) = (alloc_port(), alloc_port());
+    let reached = Arc::new(AtomicUsize::new(0));
+    let (alpha, _ad) = partner(partner_http, Arc::clone(&reached)).await;
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = alloc_port();
+    cfg.http_port = Some(http);
+    #[cfg(feature = "compliance")]
+    {
+        cfg.gateway_named_tokens = vec![crate::config::GatewayNamedToken::new("reader", "reads", vec!["federation:read".into()])];
+    }
+    cfg.gateway_auth_token = Some("s3cret".into());
+    let id = NodeId::new("127.0.0.1", cfg.bind_port).unwrap();
+    let client = Arc::new(caller(&[("gw", partner_http)]));
+    let beta = GossipAgent::new(id, cfg).with_federation_clients([client]);
+    beta.start().await.unwrap();
+    let http_client = reqwest::Client::new();
+    let post = |route: &str, bearer: Option<&'static str>, body: &'static str| {
+        let mut r = http_client.post(format!("http://127.0.0.1:{http}/gateway/federation/{route}")).header("content-type", "application/json").body(body);
+        if let Some(b) = bearer { r = r.bearer_auth(b); }
+        async move {
+            let r = r.send().await.unwrap();
+            (r.status().as_u16(), r.json::<serde_json::Value>().await.unwrap())
+        }
+    };
+    let good = r#"{"domain":"alpha.example","export":"demo/work","text":"work"}"#;
+    let mut refused = Vec::new();
+    for (what, route, bearer, body, status) in [
+        ("no bearer", "call", None, good, 401),
+        ("a wrong bearer", "call", Some("no"), good, 401),
+        #[cfg(feature = "compliance")]
+        ("no scope", "call", Some("reads"), good, 403),
+        ("no JSON", "call", Some("s3cret"), "{", 400),
+        ("no export", "call", Some("s3cret"), r#"{"domain":"alpha.example"}"#, 400),
+        ("no domain id", "call", Some("s3cret"), r#"{"domain":"a b","export":"x"}"#, 400),
+        ("no such partner", "call", Some("s3cret"), r#"{"domain":"other.example","export":"x"}"#, 404),
+        ("not connected", "call", Some("s3cret"), good, 409),
+        ("connect: no bearer", "connect", None, good, 401),
+        ("connect: no JSON", "connect", Some("s3cret"), "{", 400),
+        ("connect: no domain", "connect", Some("s3cret"), "{}", 400),
+        ("connect: no such partner", "connect", Some("s3cret"), r#"{"domain":"other.example"}"#, 404),
+    ] {
+        refused.push((what, status, post(route, bearer, body).await));
+    }
+    let before = reached.load(Ordering::SeqCst);
+    let connected = post("connect", Some("s3cret"), good).await;
+    let ran = post("call", Some("s3cret"), good).await;
+    let elsewhere = http_client.get(format!("http://127.0.0.1:{http}/gateway/kv/keys")).send().await.unwrap().json::<serde_json::Value>().await.unwrap();
+    beta.shutdown().await;
+    alpha.shutdown().await;
+    for (what, status, (got, body)) in &refused {
+        assert_eq!((got, &body["sent"], &body["delivery"]), (status, &serde_json::json!(false), &serde_json::json!("none")), "{what}: {body}");
+        assert!(body["error"].is_string(), "{what}: {body}");
+    }
+    assert_eq!(before, 0, "nothing reached the partner");
+    assert_eq!((connected.0, ran.0, &ran.1["sent"]), (200, 200, &serde_json::json!(true)), "{connected:?} {ran:?}");
+    assert!(elsewhere.get("sent").is_none(), "only a federated call's refusal speaks of sending: {elsewhere}");
+}
+
+/// **A catalogue request that went out is never answered as one that did not.** The first gateway is silent or not permitted, and the next
+/// one is refused here. Seen failing first: an endpoint the policy does not permit hid a silent one, and the answer said that nothing was sent.
+#[tokio::test]
+async fn a_connect_that_asked_a_silent_gateway_does_not_say_nothing_was_sent() {
+    async fn said(e: &ClientError) -> serde_json::Value {
+        let body = crate::agent::call_refusal(e).into_body();
+        serde_json::from_slice(&axum::body::to_bytes(body, usize::MAX).await.unwrap()).unwrap()
+    }
+    let port = alloc_port();
+    let endpoints = |ids: &[&str]| ids.iter().map(|id| GatewayEndpoint {
+        id: (*id).into(),
+        base_url: format!("http://{}:{port}", if *id == "barred" { "localhost" } else { "127.0.0.1" }),
+    }).collect::<Vec<_>>();
+    let trust = || PartnerTrust::new(domain("alpha.example"), key(8).verifying_key().to_bytes());
+    let mut answers = Vec::new();
+    for ids in [&["barred"][..], &["barred", "silent"], &["silent", "barred"]] {
+        let client = Arc::new(FederationClient::new(domain("beta.example"), "svc/billing", key(7), trust(), endpoints(ids), 1, Duration::from_secs(5)).unwrap());
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = alloc_port();
+        cfg.egress.allow_hosts = vec!["127.0.0.1".into()];
+        let _policy = GossipAgent::new(NodeId::new("127.0.0.1", cfg.bind_port).unwrap(), cfg).with_federation_clients([Arc::clone(&client)]);
+        let body = said(&client.connect().await.unwrap_err()).await;
+        answers.push((ids.join(","), body["sent"].clone(), body["attempted_via"].clone()));
+    }
+    let want = |ids: &str, sent: bool, tried: &str| (ids.to_string(), serde_json::json!(sent), serde_json::json!([tried]));
+    assert_eq!(answers, [want("barred", false, "barred"), want("barred,silent", true, "silent"), want("silent,barred", true, "silent")]);
 }

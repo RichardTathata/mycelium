@@ -5,6 +5,8 @@
 //! node as the binary built it until this row — the table read, nothing enforced), the call no rule permits runs at
 //! the gateway door and the call under a revoked grant runs at the provider door.
 
+#[allow(unused_imports)] // by the features of the build
+use crate::agent::rpc::Said;
 use crate::agent::action_evaluator::AeEvidence;
 use crate::agent::state_machine::{AgentPolicy, ExecutionState};
 use crate::config::{AuthorityConfig, AuthorityTier, GatewayNamedToken, GrantEntitlement, TlsConfig};
@@ -370,6 +372,7 @@ async fn the_table_meets_the_secure_profiles_authority_requirements() {
     cfg.egress.allow_hosts = vec!["idp.coop.example".into()];
     cfg.persistence = Some(persistence(&root));
     cfg.consensus_require_electorate = true;
+    cfg.gateways = Some(vec![]);
     cfg.profile = Some("secure-single-domain".into());
     cfg.authority = Some(authority(&root, units(&root, &[("purchaser", PURCHASER)]), "purchaser"));
     let a = GossipAgent::new(id.clone(), cfg);
@@ -411,7 +414,7 @@ async fn secure_node_toml(root: &Path, profile: &str) -> (PathBuf, NodeId) {
     let domain = if profile == "secure-multi-domain" { "domain_profile = \"enforced\"\nswim_failure_detector = false\n" } else { "" };
     let toml = format!(
         "{domain}profile = \"{profile}\"\nbind_address = \"127.0.0.1\"\nbind_port = {port}\nhttp_port = {http}\nhttp_addr = \"127.0.0.1\"\n\
-         gateway_auth_token = \"s3cret\"\nrequire_identity_proofs = true\nconsensus_require_electorate = true\n\n\
+         gateway_auth_token = \"s3cret\"\nrequire_identity_proofs = true\nconsensus_require_electorate = true\ngateways = []\n\n\
          [tls]\nauto_cert_dir = \"{tls}\"\ncert_pem = \"{cert}\"\nkey_pem = \"{key}\"\n\n[gateway_tls]\n\n\
          [egress]\nallow_hosts = [\"idp.coop.example\"]\n\n[persistence]\nbase_path = \"{persist}\"\nsync_mode = \"Flush\"\n\n\
          [authority]\ndeclarations = \"{decl}\"\nunit = \"purchaser\"\njournal = \"{journal}\"\n",
@@ -444,7 +447,7 @@ async fn a_node_without_a_stem_reads_the_activation_ids_not_applicable() {
         "host.component_bounded", "host.component_no_ambient", "host.install_signed", "host.install_namespaced",
         "stem.activation_confined", "stem.activation_egress",
     ];
-    for (profile, rev) in [("secure-single-domain", 8), ("secure-multi-domain", 4)] {
+    for (profile, rev) in [("secure-single-domain", 9), ("secure-multi-domain", 5)] {
         let p = profile_named(profile).unwrap();
         assert_eq!(p.revision, rev, "{profile}");
         for id in HOSTED_IDS {
@@ -709,6 +712,7 @@ async fn door_answers(tag: &str, unit: Option<&str>, call: MemberCall, make: imp
             crate::agent::rpc::rpc_call_framed(&a.task_ctx, id.clone(), Arc::from(kind.as_str()), framed, within).await
         }
     }
+    .said()
     .unwrap_or_else(|e| panic!("{tag}: no answer within 20 s: {e:?}"));
     let reply: serde_json::Value = serde_json::from_slice(&reply).unwrap_or_default();
     let ran = ran.load(Ordering::SeqCst);
@@ -1151,4 +1155,51 @@ async fn the_a2a_switch_with_an_authority_table_is_not_warned_open() {
     std::fs::write(&bare, format!("bind_port = {}\nhttp_port = {}\ngateway_a2a = true\n", alloc_port(), alloc_port())).unwrap();
     let warned = warnings_during(|| { let _ = crate::doctor::run(Some(&bare)); });
     assert!(warned.iter().any(|w| w.contains(OPEN)), "without an evaluator the doctor warns: {warned:?}");
+}
+
+/// **A node with an `[authority]` table starts again over its directory in the same process, while the program still has the old
+/// agent.** `shutdown()` gives back the journals that `start()` opened for the table. A refusal's record, handed over just before and
+/// waited for by nobody, is in the file, and so is the epoch. What is kept of the old node answers as closed.
+///
+/// Seen failing first: the second start was refused, "evidence.log is owned by another handle or process".
+#[tokio::test]
+async fn a_shutdown_gives_the_tables_journals_back_while_the_old_agent_is_kept() {
+    use crate::agent::journal::JournalError;
+    let dir = scratch("kept");
+    let auth = authority(&dir, units(&dir, &[("purchaser", PURCHASER)]), "purchaser");
+    let file = auth.journal.clone();
+    let (id, cfg) = config(&dir, alloc_port(), Some(auth));
+    let old = Arc::new(GossipAgent::new(id.clone(), cfg.clone()));
+    old.start().await.expect("the first start");
+    let journal = Arc::clone(old.task_ctx.evidence_journal.get().unwrap());
+    let old_authority = Arc::clone(old.task_ctx.execution_authority.get().unwrap());
+    old_authority.install_epoch_durably(7).await.unwrap();
+    let last = journal.append_refusal(b"the last refusal".to_vec());
+    assert!(matches!(last, Some(Ok(_))), "the premise: the record is in the queue");
+    old.shutdown().await;
+
+    let new = Arc::new(GossipAgent::new(id, cfg));
+    new.start().await.expect("the second start, with the old agent still here");
+    let records = crate::read_evidence_journal(&file).unwrap();
+    assert!(records.iter().any(|r| r == b"the last refusal"), "the last record before the shutdown is in the file: {} record(s)", records.len());
+    assert!(!new.task_ctx.execution_authority.get().unwrap().install_epoch(6), "the epoch of the run before is the floor");
+    assert_eq!(journal.append(b"late".to_vec()).await.map(|a| a.seq), Err(JournalError::Closed));
+    assert_eq!(old_authority.install_epoch_durably(8).await, Err(JournalError::Closed));
+    assert!(new.task_ctx.evidence_journal.get().unwrap().append(b"more".to_vec()).await.is_ok(), "the new node records");
+    new.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// **A journal the application opened stays the application's**: another node may have it too, so a shutdown does not close it.
+#[tokio::test]
+async fn a_shutdown_leaves_a_journal_that_the_application_attached() {
+    let dir = scratch("attached");
+    let (id, cfg) = config(&dir, alloc_port(), None);
+    let a = GossipAgent::new(id, cfg);
+    let journal = crate::EvidenceJournal::open(dir.join("evidence.log"), crate::EvidenceProfile::Strict).unwrap();
+    a.with_evidence_journal(Arc::clone(&journal));
+    a.start().await.unwrap();
+    a.shutdown().await;
+    assert!(journal.append(b"of another node".to_vec()).await.is_ok());
+    let _ = std::fs::remove_dir_all(&dir);
 }

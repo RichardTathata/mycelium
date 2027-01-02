@@ -78,6 +78,24 @@ class FederationError(Exception):
         super().__init__(f"{kind}: {detail}")
 
     @property
+    def attempted_via(self) -> list[str]:
+        """The gateways tried, in order, so an operator can go and look. Empty where the refusal named none."""
+        v = self.body.get("attempted_via")
+        return [str(g) for g in v] if isinstance(v, list) else []
+
+    @property
+    def partner_status(self) -> Optional[int]:
+        """The HTTP status the partner answered with; ``None`` where no answer of the partner is behind this error."""
+        v = self.body.get("partner_status")
+        return v if isinstance(v, int) else None
+
+    @property
+    def partner_code(self) -> Optional[int]:
+        """The JSON-RPC code the partner answered with (``-32603``, say); ``None`` for an answer without one."""
+        v = self.body.get("partner_code")
+        return v if isinstance(v, int) else None
+
+    @property
     def nothing_was_sent(self) -> bool:
         """True when the refusal happened here and no byte crossed — the call is safe to retry.
 
@@ -88,14 +106,7 @@ class FederationError(Exception):
 
 
 class DeliveryUnknown(FederationError):
-    """The call may have run. **Not** a negative — see the module docstring.
-
-    ``attempted_via`` names the gateways tried, in order, so an operator can go and look.
-    """
-
-    @property
-    def attempted_via(self) -> list[str]:
-        return list(self.body.get("attempted_via") or [])
+    """The call may have run. **Not** a negative — see the module docstring."""
 
 
 #: What ``delivery`` can say.

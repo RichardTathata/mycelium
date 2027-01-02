@@ -1,3 +1,5 @@
+#[allow(unused_imports)] // by the features of the build
+use crate::agent::rpc::Said;
 use crate::{GossipAgent, GossipConfig, NodeId, RequestPrincipal};
 use std::{sync::{Arc, Mutex}, time::Duration};
 
@@ -320,7 +322,7 @@ async fn authorized_callers_judges_the_client_not_the_gateway_node() {
     framed.put_slice(forged_env.as_bytes());
     framed.put_slice(b"hi");
     let reply = rogue.service().rpc_call(provider.node_id().clone(), "guarded.echo", framed.freeze(), Duration::from_secs(10))
-        .await.expect("forged call still gets a reply");
+        .await.said().expect("forged call still gets a reply");
     let reply = String::from_utf8(reply.to_vec()).unwrap();
     // Refused at the `rpc_rx` boundary itself (review finding 3): the provider loop never
     // sees the request; the boundary answers with the refusal.
@@ -330,7 +332,7 @@ async fn authorized_callers_judges_the_client_not_the_gateway_node() {
     let reply = rogue.service().rpc_call(provider.node_id().clone(), "guarded.echo",
         { let mut b = BytesMut::new(); b.put_slice(&[0x00, b'G', b'W', b'C', crate::CALLER_CONTEXT_VERSION]);
           b.put_u16(forged_env.len() as u16); b.put_slice(forged_env.as_bytes()); b.put_slice(b"hi"); b.freeze() },
-        Duration::from_secs(10)).await.expect("reply");
+        Duration::from_secs(10)).await.said().expect("reply");
     assert!(String::from_utf8(reply.to_vec()).unwrap().contains("caller context refused"));
     let _ = SignalScope::Cluster; // keep the import honest under cfg combinations
 

@@ -33,6 +33,9 @@ pub(super) struct Opts {
     /// A certificate directory shared with the other node, and the peers to bootstrap to.
     pub(super) cert_dir: Option<std::path::PathBuf>,
     pub(super) bootstrap: Vec<NodeId>,
+    /// Gateways beside those it bootstraps to, and the gossip port of a new node that another was told of before.
+    pub(super) gateways: Vec<NodeId>,
+    pub(super) port: Option<u16>,
     /// Fixed ports and directory: a restart over the same identity.
     pub(super) gossip_port: Option<u16>,
     pub(super) http_port: Option<u16>,
@@ -103,7 +106,7 @@ impl Drop for OwnRuntime {
 /// One node: a gateway (named token `alice`, `mcp:invoke`), an enforcing provider, an execution authority with
 /// *F* = 2 s, and a policy under which **every tool call is cancellable**.
 pub(super) async fn node(opts: Opts) -> N {
-    let port = opts.gossip_port.unwrap_or_else(crate::test_util::alloc_port);
+    let port = opts.gossip_port.or(opts.port).unwrap_or_else(crate::test_util::alloc_port);
     let http_port = opts.http_port.unwrap_or_else(crate::test_util::alloc_port);
     let id = NodeId::new("127.0.0.1", port).unwrap();
     let dir = test_dir(&port.to_string());
@@ -146,6 +149,8 @@ pub(super) async fn node(opts: Opts) -> N {
         cfg.call_mandate_ttl_secs = t;
     }
     cfg.gateway_identity_issuer = Some("gw".into());
+    // A provider here bootstraps to its gateway.
+    cfg.gateways = Some([&opts.bootstrap[..], &opts.gateways[..]].concat());
     cfg.gateway_named_tokens = vec![
         crate::config::GatewayNamedToken::new("alice", "alice-secret", vec!["mcp:invoke".into()]),
         crate::config::GatewayNamedToken::new("bob", "bob-secret", vec!["mcp:invoke".into()]),
@@ -154,6 +159,7 @@ pub(super) async fn node(opts: Opts) -> N {
         // #974: an SDK application that provides a tool through its stream.
         crate::config::GatewayNamedToken::new("prov", "prov-secret", vec!["mcp:provide".into()]),
     ];
+    cfg.persistence.get_or_insert_with(crate::test_util::memory);
     let a = GossipAgent::new(id.clone(), cfg);
     #[cfg(feature = "a2a")]
     let a = if opts.more_doors { a.with_a2a().with_federation_edge(crate::federation_call_tests::edge("depot/dispatch")) } else { a };
@@ -357,8 +363,10 @@ async fn pair_with(gopts: Opts, provider_runtime: bool) -> (N, N, std::path::Pat
     let (persist, no_lane, handshake_ms) = (gopts.provider_persist, gopts.provider_no_lane, gopts.provider_handshake_ms);
     let cert_dir = test_dir(&format!("ca-{}", crate::test_util::alloc_port()));
     let _ = std::fs::remove_dir_all(&cert_dir);
-    let g = node(Opts { cert_dir: Some(cert_dir.clone()), ..gopts }).await;
-    let popts = Opts { cert_dir: Some(cert_dir.clone()), bootstrap: vec![g.a.node_id().clone()], tools: true, plain, no_promise, more_doors, no_enforce, no_journal, persist, no_lane, handshake_ms, ..Opts::default() };
+    // Each has a gateway with clients of its own, and names the other's.
+    let port = crate::test_util::alloc_port();
+    let g = node(Opts { cert_dir: Some(cert_dir.clone()), gateways: vec![NodeId::new("127.0.0.1", port).unwrap()], ..gopts }).await;
+    let popts = Opts { port: Some(port), cert_dir: Some(cert_dir.clone()), bootstrap: vec![g.a.node_id().clone()], tools: true, plain, no_promise, more_doors, no_enforce, no_journal, persist, no_lane, handshake_ms, ..Opts::default() };
     let p = if provider_runtime {
         // Every task the provider spawns — its agent's, its tools', its SWIM's — is spawned from inside this runtime.
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().thread_name("provider").build().expect("the provider's runtime");
@@ -576,6 +584,35 @@ async fn a_first_checkpoint_written_back_over_the_cancel_is_re_asserted_and_the_
     g.a.shutdown().await;
     p.a.shutdown().await;
     let _ = std::fs::remove_dir_all(&cert_dir);
+}
+
+/// **A cancel stops the call though it never stands at the provider** (the same race as a grant's revocation, 2027-01-01): a member holds both of the
+/// call's keys at the provider with the latest stamp there is, the first checkpoint at one and junk at the other. The gateway's
+/// record loses there, and is read as it arrives. Seen failing first, without the reader of arrivals: the call ran on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cancel_that_never_stands_at_the_provider_stops_the_call() {
+    let (g, p, cert_dir) = pair(Opts { mint: true, ..Opts::default() }).await;
+    let g = Arc::new(g);
+    let g2 = Arc::clone(&g);
+    let mut answered = tokio::spawn(async move { g2.client_call("slow").await });
+    p.running_or_answered(1, &mut answered).await;
+    let term = g.ctx().call_issuer.issued_terms().pop().unwrap();
+    let key = call_checkpoint_key(&g.gateway(), &term);
+    assert!(until(|| p.kv(&key).is_some(), Duration::from_secs(10)).await);
+    let member = NodeId::new("127.0.0.1", 1).unwrap();
+    let hold = |key: &str, value: bytes::Bytes| crate::store::apply_and_notify(&p.ctx().kv_state, &crate::framing::make_gossip_update_stamped(&member, 1, Arc::from(key), value, false, u64::MAX));
+    hold(&key, p.kv(&key).unwrap());
+    hold(&call_issuer::revocation_key(g.ctx(), &term).expect("the call's second key"), bytes::Bytes::from_static(b"~"));
+    assert_eq!(call_issuer::revoke_call(g.ctx(), &term).await, Ok(true));
+    // At the provider: the gateway answers its client as soon as the cancel is recorded, whatever the provider does.
+    let ended = until(|| p.authority.running_count() == 0, Duration::from_secs(20)).await;
+    let told = p.authority.told_on_arrival.load(Ordering::Relaxed);
+    let reply = tokio::time::timeout(Duration::from_secs(10), answered).await.expect("the call stopped").unwrap();
+    g.a.shutdown().await;
+    p.a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
+    assert!(reply.to_string().contains("cancelled"), "{reply}");
+    assert!(ended && told == 1, "the work at the provider ended: {ended}; told of the cancel as it arrived: {told}");
 }
 
 /// A checkpoint for `term`'s scope under `gateway`'s key segment, signed by `key` — what another member could write.
@@ -863,6 +900,29 @@ async fn a_call_that_ended_before_a_rotation_is_collected_after_it() {
     }
 }
 
+/// **While a leap of the clock is not believed, a gateway lets go of the calls that came after it as they end, and keeps those from before**: how many it
+/// holds is capped, and past that it mints no more. Seen failing with the collector going by the time that is believed alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_gateway_lets_go_of_calls_that_came_after_a_leap() {
+    use crate::mandate::Moment;
+    const DAY: u64 = 86_400_000;
+    for after in [false, true] {
+        let n = node(Opts { mint: true, tools: true, ..Opts::default() }).await;
+        let me = n.a.node_id().clone();
+        let began = n.now();
+        let (_framed, term) = n.framed(&me, "quick").await;
+        let window = call_window_key(&n.gateway(), &term);
+        let ends = call_issuer::verified_window(n.ctx(), &window, &n.kv(&window).unwrap()).unwrap().valid_until_ms;
+        let due = ends + 2 * SKEW_MS + n.ctx().config.max_drain_secs * 1_000 + 1;
+        // It leapt by a day, before the call; or after it, and the time shown is a day late.
+        let now = if after { Moment { forget_ms: began - DAY, leapt_ms: began, ..due.into() } } else { Moment { forget_ms: began, leapt_ms: began + DAY, ..(due + DAY).into() } };
+        let swept = call_issuer::collect(n.ctx(), now).await.call_records;
+        let held = n.ctx().call_issuer.known();
+        n.a.shutdown().await;
+        assert_eq!((swept > 0, held), if after { (true, 0) } else { (false, 1) }, "after the leap: {after}");
+    }
+}
+
 /// **Whoever kept a copy of a key this gateway has replaced hides no cancel** (the review of point 6, H1): a call runs, and a member writes
 /// a checkpoint of sequence 9 at its key, under the old key and dated back to when it still counted. The gateway writes its own
 /// again and the provider stops the call. Seen failing first: it took the forged one as its own, and the call ran on.
@@ -951,6 +1011,8 @@ async fn a_forged_or_missing_record_at_a_calls_keys_moves_neither_the_gateway_no
     // The checkpoint key: forged, then tombstoned — each re-asserted.
     super::state_machine::write_owned_kv(n.ctx(), &cp, forged_checkpoint((&other, n.fleet()), &n.gateway(), &term, 9, n.now()));
     assert!(until(|| n.kv(&cp).as_ref() == Some(&ours), Duration::from_secs(5)).await, "the forged checkpoint was written over");
+    // Counted only when it still stands at the read after the write: a deletion in between takes the count with it.
+    assert!(until(|| n.ctx().call_issuer.reasserted.load(Ordering::Relaxed) == 1, Duration::from_secs(5)).await, "the first re-assertion counted");
     mycelium_core::ops::kv_delete(n.ctx(), Arc::from(cp.as_str()));
     assert!(until(|| n.kv(&cp).as_ref() == Some(&ours), Duration::from_secs(5)).await, "the tombstone was written over");
     // The count follows the write (`reassert` writes, then counts): wait on it, not on the value.
@@ -1106,7 +1168,7 @@ async fn each_owner_collects_only_its_own_grant_records_and_the_holder_reads_exp
         let base = format!("grant/{}/{request}", grant_holder_segment(holder));
         let request_record = serde_json::json!({"schema": "mycelium.grant-request/1", "request": request, "agent": holder, "tool": "deploy", "requested_at_ms": now, "expires_at_ms": now.saturating_sub(1)});
         for (k, v) in [
-            (base.clone(), request_record.to_string().into_bytes()),
+            (base.clone(), super::grant_requests::signed(ctx, request_record).unwrap()),
             (format!("{base}/issued"), serde_json::to_vec(&g).unwrap()),
             (format!("{base}/checkpoint"), sign_checkpoint(signer, request)),
             (format!("{base}/consumed"), b"{}".to_vec()),
@@ -1115,7 +1177,8 @@ async fn each_owner_collects_only_its_own_grant_records_and_the_holder_reads_exp
         }
         base
     };
-    let genuine = write_grant("r1", &key);
+    let r1 = super::grant_requests::id(1, n.a.node_id(), "r1");
+    let genuine = write_grant(&r1, &key);
     let forged = write_grant("r2", &other);
     // The doors: this node's own marker; another door's, signed by its node; a forged one that names this node.
     let marker = |base: &str, point: &str| format!("{base}/used/{point}");
@@ -1155,7 +1218,7 @@ async fn each_owner_collects_only_its_own_grant_records_and_the_holder_reads_exp
     }
     assert_eq!(call_issuer::collect(ctx, u64::MAX / 2).await.grant_records, 0, "and never collected here");
     // The holder's status route answers the request it kept: expired, not unknown.
-    let resp = reqwest::Client::new().get(format!("http://127.0.0.1:{}/gateway/grants/request/r1", n.http_port)).bearer_auth("alice-secret").send().await.unwrap();
+    let resp = reqwest::Client::new().get(format!("http://127.0.0.1:{}/gateway/grants/request/{r1}", n.http_port)).bearer_auth("alice-secret").send().await.unwrap();
     let status = resp.status().as_u16();
     let v: serde_json::Value = resp.json().await.unwrap();
     assert_eq!((status, v["state"].as_str()), (200, Some("expired")), "{v}");

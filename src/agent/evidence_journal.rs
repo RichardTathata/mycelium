@@ -253,6 +253,12 @@ impl EvidenceJournal {
     pub async fn append(&self, bytes: Vec<u8>) -> Result<Appended, JournalError> {
         self.inner.append(bytes).await
     }
+
+    /// Give the file back ([`Journal::close`]): the node that opened it for its `[authority]` table shuts down.
+    #[cfg(feature = "compliance")]
+    pub(crate) fn close(&self) -> Option<super::journal::Owned> {
+        self.inner.close()
+    }
 }
 
 // Test-only, in its own top-level block (the forbidden-call check's rule, `journal.rs`).
@@ -324,9 +330,9 @@ impl EvidenceJournal {
     }
 }
 
-// Test-only, in its own top-level block (the forbidden-call check's rule, `journal.rs`), and gated as its one caller is
-// (`fleet_history`'s tests, which need `consensus` inside this module's `gateway` + `tls`).
-#[cfg(all(test, feature = "consensus"))]
+// Test-only, in its own top-level block (the forbidden-call check's rule, `journal.rs`), and gated as its callers are
+// (`fleet_history`'s tests, which need `consensus`, and `http::ae_seam_tests`, which need `compliance`).
+#[cfg(all(test, any(feature = "consensus", feature = "compliance")))]
 impl EvidenceJournal {
     /// An evidence journal in memory (#926: [`Journal::in_memory`]): every append acknowledged at once, in order, under
     /// `profile`. For tests whose verdict is decided on the journal's acknowledged records but whose subject is not

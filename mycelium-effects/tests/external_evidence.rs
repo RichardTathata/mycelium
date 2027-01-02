@@ -58,6 +58,7 @@ async fn a_compensation_needs_the_evaluators_permit_and_names_the_record_it_comp
     let journal_path = dir.join("evidence.log");
     let journal = EvidenceJournal::open(&journal_path, EvidenceProfile::Strict).unwrap();
     let via = NodeId::new("127.0.0.1", 7001).unwrap();
+    mycelium::effects::history::declare_new(dir.join("ledger.sqlite")).unwrap();
     let r = Reconciler::open(dir.join("ledger.sqlite"), Arc::clone(&dest), EgressPolicy::default())
         .unwrap()
         .with_evidence(Arc::clone(&journal), via.clone());

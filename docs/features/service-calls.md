@@ -3,7 +3,7 @@
 ## What it is
 
 Three ways for one node to call another by kind, over the [signal mesh](signal-mesh.md). An RPC (`rpc_call`) sends
-an Individual-scoped request to one node and waits for its reply on `rpc.result`, or returns `Timeout`; the payload
+an Individual-scoped request to one node and waits for its reply on `rpc.result`, or for the target's refusal, or returns `Timeout`; the payload
 rides in the signal frame. A request with a connected writer to its target is never dropped on that writer's full
 queue: it waits for room there, up to the call's timeout, and a request no queue took by then is `NotSent` — nothing
 left the node (#864, [below](#a-request-the-node-could-not-send)). One without such a writer goes through a shard, whose
@@ -26,6 +26,9 @@ verifying the caller's certificate — and replies on `bulk.result`. A serve loo
 
 This feature is turned on in code, through `agent.service()`.
 
+- [`rpc_call_when_free`](../../src/agent/service_handle.rs): `rpc_call`, sent again while the target answers `Busy`: after 100 ms, doubling to a second,
+  until `timeout`. It ends as `Busy`, not run, if the target was full every time; as `Timeout`, unknown, only if the last copy sent had no answer in
+  the time left. Rust only: neither SDK has it, and a client of the gateway waits and sends again itself.
 - [`rpc_call`](../../src/agent/service_handle.rs) and, on the provider, [`rpc_rx`](../../src/agent/service_handle.rs)
   with [`rpc_respond`](../../src/agent/service_handle.rs); [`rpc_call_with_mandate`](../../src/agent/service_handle.rs)
   carries a [mandate](mandates.md) the provider can verify, and returns `ContextTooLarge` when the envelope would not
@@ -83,7 +86,7 @@ This feature is turned on in code, through `agent.service()`.
   already serves (`403 served_in_process`); a kind the operator added to `protected_rpc_kinds` can still be served
   there. Neither SDK has a bulk verb.
   - **a reply kind is not sent through a raw route**: `rpc.result` and `bulk.result` are refused
-    `403 protected_kind` on all six, and so are the substrate's own kinds (`sys.explain`, `sys.replica-sync.v1`, `sys.call-cancel.v1`,
+    `403 protected_kind` on all six, and so are the substrate's own kinds (`sys.explain`, `sys.replica-sync.v1`, `sys.call-cancel.v1`, `sys.route-ask.v1`,
     the `consensus.*` kinds; [deprecations §103](../guide/deprecations.md)). A reply is claimed on its correlation
     nonce and its sender, so a client that could emit `rpc.result` from a provider's gateway — having read the
     nonce from a tap on the request's kind — answered in the provider's place
@@ -120,7 +123,7 @@ live writer to the target holding a connected socket (a target reached by relays
 reconnect backoff, which drops what it takes) the request goes through a shard as before, counted.
 
 - **`RpcError::NotSent`** — no queue toward the target took the request before the timeout. Nothing left this node, so
-  nothing ran at the target: a negative, and the only one a caller is given. At the gateway's doors it is
+  nothing ran at the target: a negative. At the gateway's doors it is
   **`not_sent`**: JSON-RPC **`-32028`** at `/mcp` and `/a2a`, HTTP **`503`** with `"error": "not_sent"` at the raw
   routes (`/gateway/rpc`, `/gateway/llm/call`); the reliable-emit route answers `{"ack": "timeout"}` (unacknowledged,
   never a false negative). At `/mcp`, `/a2a` and the LLM doors (`/gateway/llm/call` and its stream) a grant's use
@@ -129,12 +132,36 @@ reconnect backoff, which drops what it takes) the request goes through a shard a
   reliable emit) run a preflight only for a registered door kind (`door::decide_raw`); where that decision claimed a
   grant's use, it is given back on this refusal too — at a scatter only when every target was refused before sending
   (§181).
+- **`Refused`** — the target's node refused the call, and says why: `reason`, a stable name such as `not_a_named_gateway` or `action_denied`, a sentence, and
+  perhaps `data`. Nothing ran; only a call whose authority ended while it ran, `cancelled`, may have done some or all of its work
+  (`Refusal::may_have_run`). The refusal has a signal kind of its own, so what an application answers is always its result, also where it looks like one.
+  An application refuses with [`rpc_refuse`](../../src/agent/service_handle.rs). At `/gateway/rpc/call` and the reliable emit it is HTTP **`403`**,
+  `{"ok": false, "error": "refused_by_provider", "reason", "detail", "data"}`, and **`409`** for `cancelled`; a scatter lists it under `refused`; `/a2a`
+  and `/mcp` answer JSON-RPC **`-32003`** with `data.reason`; the LLM doors as `rpc/call`, or the stream's error event; the SDKs raise `CalleeRefusedError`. The refusal is not signed, so a grant's use is not given back on it. A target that restarted while the
+  call was on its way can refuse a late copy of a call that ran before the restart: repeat only what can be done twice.
+- **`Busy`** — the target is full and did not run the call: the queue of each of its receivers for the kind was (256 calls each, unless
+  set), or a bulk call met its handler limit at every server of its kind. The other negative: the call may be sent again and runs once; wait a moment
+  first, and longer each time, as [`rpc_call_when_free`](../../src/agent/service_handle.rs) does. `rpc_call` does not send it again. At the gateway's doors it is **`busy`**: JSON-RPC **`-32029`**, HTTP
+  **`503`**, `CalleeBusyError` in both SDKs (in Python from `rpc_call` alone); the evidence says that nothing ran, a grant's use is given back (under `[tls]`), and a minted call's term is revoked. The
+  reliable emit answers `{"ack": "timeout"}`.
+  - It is said only of a call that no receiver took: never of one that waits or has begun.
+  - The refused calls are gathered for 5 ms and told in one frame for each caller. Of a flood past 16,384 waiting calls, or 16 callers in 5 ms for
+    long, some are told late or not at all, and end as a timeout (`GET /stats` `busy_calls.untold`).
+  - Under `[tls]` the target signs it (`call/busy`), and one that does not verify is ignored: a made-up one would have a call sent again that ran. It names
+    the call's frame by its nonce, which the target takes once, so a member that knows the nonce cannot have the target say it of a call that runs. The caller
+    believes it for 30 s after the call began (a caller whose machine sleeps meanwhile counts them too slowly), from the process it sent the call to; what
+    the target's next process says of it reads as `CalleeRestarted`, and where no process was known it is not believed. The target remembers a nonce for 60 s at the least, whatever floods it. A member that knows the nonce
+    and is faster than the call can keep it from running, as a relay can by dropping it; it never runs twice by that. In plaintext a member on the call's path can make one up, as it can any reply.
+  - The word to a caller the target has no link to goes by relays, as any answer does: to at most 16 callers in 5 ms.
+  - Not covered: a kind the target does not serve, or suppresses, is answered by nobody, as before. A copy of a refused call that a relay holds for longer than the
+    target remembers it (20 minutes at the defaults, one when that memory is full) would still run.
 - **`Timeout`** is unchanged: the request was handed on, so it may have run — **unknown**, never a negative.
 - **`CalleeRestarted`** — the target restarted while the call was under way, and its new process did not run it. The one the call was for may have:
   **unknown**, as a timeout, only known sooner. `504 callee_restarted` at the gateway, `CalleeRestartedError` in both SDKs (a timeout to a handler
   that catches one), `Unknown` in the evidence. **The library does not send the call again**; do so only if it may run twice.
 - **How the node knows** ([`Names`](../../mycelium-core/src/process.rs)): each process draws a name at its start. A call that goes straight to its
-  target is one copy and names nobody, so it reaches a target that has just restarted. One that leaves by relays is in many copies, and carries
+  target is one copy and names nobody, so it reaches a target that has just restarted. One to a target outside the forwarding set to which no link stands may yet have to leave by relays, so it
+  is named from the start, and one that has just restarted refuses it (`CalleeRestarted`). One that leaves by relays is in many copies, and carries
   the name of the process it is for; another process refuses it. A caller that has no link to the target and knows no name asks for it first, for a second at most and
   half the call's time; without an answer the call goes straight or not at all. Gate: `src/process_name_tests.rs`; the limits are on
   [what-is-proven](../operations/what-is-proven.md#a-call-runs-in-the-process-it-names).

@@ -17,7 +17,6 @@
 
 use crate::capability::{CapEntry, Capability, CapFilter};
 use crate::node_id::NodeId;
-use crate::signal::{LoadState, encode_load_state};
 use bytes::Bytes;
 use std::{
     sync::{Arc, atomic::{AtomicBool, Ordering}},
@@ -538,6 +537,25 @@ impl Drop for AuthzRead<'_> {
 }
 
 
+/// Of `of`, those whose node may provide `ns/name` by the policy of that name, as `resolve` judges it. For a reader of advertisements whose own
+/// names no policy can give, as a companion's store has: it asks for a name that stays.
+pub(crate) fn who_may_provide<T>(ctx: &TaskCtx, ns: &str, name: &str, caller: bool, mut of: Vec<T>, node: impl Fn(&T) -> &NodeId) -> Vec<T> {
+    let (read, asked) = (AuthzRead::new(ctx, if caller { Door::Caller } else { Door::Background }), Capability::new(ns, name));
+    of.retain(|t| read.admits(node(t), &asked));
+    of
+}
+
+/// A policy stands for `ns/name`. What no listed authority signed is none.
+pub(crate) fn has_policy(ctx: &TaskCtx, ns: &str, name: &str) -> bool {
+    #[cfg(feature = "compliance")]
+    return !matches!(super::standing::policy(ctx, ns, name), super::standing::Policy::Open | super::standing::Policy::Ignored);
+    #[cfg(not(feature = "compliance"))]
+    {
+        let _ = (ctx, ns, name);
+        false
+    }
+}
+
 /// [`resolve_filter_against_kv`] at a `now_ms` the caller read: a pass that resolves several filters reads the
 /// clock once, so a recording holds one wall read per pass rather than one per filter.
 pub(super) fn resolve_filter_at(
@@ -681,25 +699,9 @@ pub(crate) fn subscribe_prefix_on_kv(
 
 /// Background task for the Phase-3 `declare_requirement` opacity coupling.
 /// Writes `LoadState { is_opaque: true }` to `opacity_key` in the local KV
-/// store and fans it out over gossip.
+/// store and fans it out over gossip ([`write_mark`](super::opacity::write_mark)).
 fn write_opacity_key(ctx: &TaskCtx, opacity_key: &Arc<str>) {
-    use crate::framing::{dispatch_gossip_try_send, ForwardHint, make_gossip_update};
-    use crate::store::apply_and_notify;
-    let payload = encode_load_state(&LoadState {
-        fill_ratio: 1.0, is_opaque: true, written_at_ms: now_ms(),
-    });
-    // Through the soft-state gate: closed by shutdown before its sweep (#627's review).
-    ctx.soft_state_gate.write(|| {
-        let upd = make_gossip_update(
-            &ctx.node_id, ctx.default_ttl, Arc::clone(opacity_key), payload, false, &ctx.hlc,
-        );
-        apply_and_notify(&ctx.kv_state, &upd);
-        mycelium_core::ops::count_local_write(false);
-        dispatch_gossip_try_send(
-            &ctx.gossip_txs, crate::framing::local_kv_wire_msg(ctx, upd),
-            ctx.node_id.id_hash(), ForwardHint::All, &ctx.kv_state.dropped_frames,
-        );
-    });
+    super::opacity::write_mark(ctx, opacity_key, 1.0);
 }
 
 /// Tombstones `opacity_key` in the local KV store and fans the tombstone over
@@ -803,11 +805,20 @@ pub(super) async fn run_consolidated_opacity_watcher(
     };
     #[cfg(test)] test_judge_lag(&ctx.node_id).await; // the initial judgement's lag too
     let mut wake_at = next_change(&local, initial_judged);
+    // A mark still held is stamped again, or the peers read this node as free once it is old. Ticked only while one is held.
+    let mut renew = mycelium_core::sim_seam::interval_ms(
+        "requirement/opacity-renew", super::opacity::mark_renewal_ms(&ctx.config), tokio::time::MissedTickBehavior::Skip,
+    );
     loop {
         let sleep = wake_at.map(|at| expiry_sleep_ms(at, now_ms()));
+        let held = local.iter().any(|l| l.opaque_written);
         tokio::select! { biased;
             _ = await_shutdown(&mut shutdown_rx)  => break,
             _ = registry.notify.notified()        => {},
+            _ = renew.tick(), if held => {
+                for l in local.iter().filter(|l| l.opaque_written) { write_opacity_key(&ctx, &l.opacity_key); }
+                continue;
+            }
             r = cap_rx.changed() => { if r.is_err() { break; } }
             r = own_rx.changed() => { if r.is_err() { break; } }
             _ = mycelium_core::sim_seam::sleep_ms("requirement/opacity-expiry", sleep.unwrap_or(0)), if sleep.is_some() => {}

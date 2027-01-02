@@ -14,9 +14,9 @@ uncredentialed:
 
 | Endpoint | Tells you |
 |---|---|
-| `GET /health` | `200` = process alive (liveness probe). With `[tls]` the body carries a `certificate` block: `state` (`ok`, `ending` from 60 days before the end, `ended`), `ends_ms` and `days_left`; `status` stays `ok`, since the process is alive. With `[persistence]` the body carries a `persistence` block: `wal_refusing_appends` (`true` while the WAL writer refuses every append after a failed write, until a snapshot truncates the torn tail), its `reason`, `dropped_appends` (appends with no WAL record: queue-full drops, the failed write, the refusals; counted for the life of the process) and `uncovered_drops`, those of them that no finished snapshot has written since. While that is above 0 this node confirms no record to a peer that asks for replica sync |
+| `GET /health` | `200` = process alive (liveness probe). The body carries `loops`: `dead_shards`, `gc_alive` and `health_monitor_alive`, the loops this node cannot do without. Nothing but a restart of the node starts one again, and `status` stays `ok`: alert on them, or let the probe read the body. `api` is the generation of the HTTP API (`3`), which an SDK reads before its first call; the node's version is not here, since anyone who reaches the port reads this: it is in `GET /gateway/guarantees` (`fleet:read`). With `[tls]` the body carries a `certificate` block: `state` (`ok`, `ending` from 60 days before the end, `ended`), `ends_ms` and `days_left`; `status` stays `ok`, since the process is alive. With `[persistence]` the body carries a `persistence` block: `wal_refusing_appends` (`true` while the WAL writer refuses every append after a failed write, until a snapshot truncates the torn tail), its `reason`, `dropped_appends` (appends with no WAL record: queue-full drops, the failed write, the refusals; counted for the life of the process) and `uncovered_drops`, those of them that no finished snapshot has written since. While that is above 0 this node confirms no record to a peer that asks for replica sync |
 | `GET /ready` | `200` = startup complete → serving KV/signals/membership (readiness probe). Capability discovery gossips independently and does **not** gate readiness — a node advertising no soft state is still ready (changed 2026-07-15) |
-| `GET /stats` | `node_id`, `cluster_name`, `store_entries`, `store_tombstones`, `dropped_frames`, `task_count`, and the tripwire counters (`commit_conflicts`, `consensus_decided_floor_anomalies`, `consensus_ballot_space_exhausted`, `sys_namespace_violations`, `cap_authz_violations`, `cap_authz_unsigned_policies` (a policy met by a caller-facing read that no listed authority signed), `schema_mismatch`, `governance_changes` / `governance_unaudited` (accepted governance writes at this gateway — `/gateway/govern/*`, `identity/revoke` — and those that left no audit record; 2.27.0. A plain group's `mesh:write` join is audited, not counted), `rate_limited_senders`, `individual_flood_fallbacks`, `inbound_signal_silent_rounds` (consecutive health ticks with no signal frame from a peer; any signal frame resets it, so a pinned RPC pair (`connect_peer`) or a brief BecameAlive re-add can hide that condition while Cluster and Group frames still miss the node), `kv_future_stamps` with `kv_future_stamps_by_door`, `removed_member_frames_refused` with `removed_member_frames_refused_by_frame`, `wire_version` with `wire_digest`, `wire_version_refused` with `wire_version_refused_by_door`, `wire_unreadable` with `wire_unreadable_by_door`, `mesh_handshakes_refused` with `mesh_handshakes_refused_by_reason`, `sessions_closed_by_removal`, `signal_ttl_clamped` (received signals relayed with their hop budget clamped to this node's `default_ttl`: non-zero only when a peer has a larger one or a frame was built by hand)), plus liveness (`dead_shards`, `gc_alive`, `health_monitor_alive`) |
+| `GET /stats` | `node_id`, `cluster_name`, `store_entries`, `store_tombstones`, `dropped_frames`, `task_count`, and the tripwire counters (`commit_conflicts`, `consensus_decided_floor_anomalies`, `consensus_ballot_space_exhausted`, `sys_namespace_violations`, `cap_authz_violations`, `cap_authz_unsigned_policies` (a policy met by a caller-facing read that no listed authority signed), `schema_mismatch`, `governance_changes` / `governance_unaudited` (accepted governance writes at this gateway — `/gateway/govern/*`, `identity/revoke` — and those that left no audit record; 2.27.0. A plain group's `mesh:write` join is audited, not counted), `rate_limited_senders`, `individual_flood_fallbacks`, `inbound_route` (whether this node asked members to forward to it, and whether it helped), `inbound_signal_silent_rounds` (consecutive health ticks with no signal frame from a peer; a call or a reply its sender brought here itself does not reset it; a brief BecameAlive re-add does, and can hide that condition while Cluster and Group frames still miss the node), `kv_future_stamps` with `kv_future_stamps_by_door`, `removed_member_frames_refused` with `removed_member_frames_refused_by_frame`, `wire_version` with `wire_digest`, `wire_version_refused` with `wire_version_refused_by_door`, `wire_unreadable` with `wire_unreadable_by_door`, `mesh_handshakes_refused` with `mesh_handshakes_refused_by_reason`, `sessions_closed_by_removal`, `signal_ttl_clamped` (received signals relayed with their hop budget clamped to this node's `default_ttl`: non-zero only when a peer has a larger one or a frame was built by hand)), plus liveness (`dead_shards`, `gc_alive`, `health_monitor_alive`); every field of `SystemStats`, under its own name |
 | `GET /metrics` | Prometheus scrape (requires the `metrics` feature). Carries a `cluster` label on every series when `cluster_name` is set |
 | `GET /.well-known/agent-facts.json` | this node's self-certified AgentFacts (when the [facts lens](#viewing-agentfacts) is mounted) |
 | `GET /consensus/{slot}` | a consensus slot's committed value + ballot + lease state — an application's slot, a lock's (`lock/{name}`) or a leader's (`leader/{group}`); a component's slot (`cn/`, `clog/`, `electorate/`, `ae-seat/` and `consistent/{owned key}`) is **403** `protected_slot` whatever the scopes. **Bearer required** when a token model is set (scope `consensus:read`); the four rows above stay public |
@@ -32,6 +32,9 @@ curl -s http://node:8080/stats | jq
   `store_tombstones` counts them beside it, and growth the GC sweep never brings down means
   tombstones aren't being collected (until [deprecations §188](../guide/deprecations.md)
   `store_entries` counted both).
+- `dead_shards`, `gc_alive`, `health_monitor_alive` — a loop that ended while the node runs. `dead_shards` above 0: every frame for that
+  shard's keys is lost. `gc_alive` false: tombstones are not collected. `health_monitor_alive` false: no peer is pinged or evicted.
+  Restart the node, and report the panic in its log. The same three are on `/health`, and on `/metrics` as `gossip_loops_dead{loop}`.
 - `dropped_frames` — backpressure. Non-zero after a burst is informative, not
   fatal; sustained growth means raise `GOSSIP_WRITER_CHANNEL_DEPTH` ([tuning.md](tuning.md)).
   It also holds every frame a peer writer accepted that never left — a failed connect, a peer down, a
@@ -52,6 +55,9 @@ curl -s http://node:8080/stats | jq
   the frame. It counts copies, and a frame that flooded may have arrived by another. Each door also logs a warning, at most
   one every ten seconds, with the number since the last. A frame lost at its target is counted there: `rate_limited` here,
   or `signal_handler_drops` when the handler's queue was full.
+- `busy_calls` — calls not run because their target was full ([service calls](../features/service-calls.md)): `told` and `untold`, refused here, by
+  whether the caller was told; `heard`, this node's calls that a peer refused so; `refused`, such words that did not verify. `signal_handler_drops`
+  counts each full queue, so it is higher where a kind has several receivers.
 - `process_names` — calls that name a process ([service calls](../features/service-calls.md)): `refused`, here, for another process of this node;
   `turned_away`, this node's calls that a peer refused so, each answered `callee_restarted`; `asked`, questions sent for a name this node did not
   know; `records_refused`, records of a name that their node had not signed (`[tls]`), read as absent. All stand still in a fleet where
@@ -153,40 +159,26 @@ curl -s http://node:8080/stats | jq
   restart. Non-zero `tool_name_too_long`: the operator's `require_grant_for` names a tool longer than a grant may be
   asked for. The HTTP door's refusals are answered to its caller and not counted here. With `metrics`:
   `mycelium_grant_request_refusals_total{code}`. Its [upgrade note](../guide/deprecations.md) says what to check before upgrading.
-- `kv_future_stamps` — inbound KV entries whose stamp was **beyond this node's drift bound**: physical
-  time past this node's wall clock plus `max_clock_drift_ms` (300 s by default). **Counted and still
-  applied**: under last-writer-wins such an entry holds its key until the wall clock passes its stamp, and
-  nothing refuses it. `kv_future_stamps_by_door` splits the count by where the entry came in —
-  `anti_entropy`, `data` (a live unsigned frame), `signed_data`. Always `0` with
-  `max_clock_drift_ms = 0`.
+- `clock_set_back` — how often this node's clock went back by more than two hours, or was that far behind what its journals say at a start. From there
+  on the node judges by it what has ended, so a grant that had run out may count again if the clock is wrong now. `0` on a node whose clock
+  is kept in step; the log says by how much it was.
+- `kv_stamps_refused` — inbound KV entries that were **not applied**, because they are stamped more than twice `max_clock_drift_ms` ahead of this node's
+  clock (ten minutes by default). `kv_stamps_refused_by_door` splits them by where they came in: `anti_entropy`, `data` (a live unsigned frame),
+  `signed_data`. Either a sender's clock is ahead, or this node's is behind.
+  - **It rises on every node, for one sender:** look at the sender's clock. Set it right, and restart that node: its stamps do not go back before.
+  - **It rises on one node:** look at that node's clock. `clock_behind_fleet` is `true` when two other nodes were refused one after the other (a member can cause it alone in a fleet
+    without `[tls]`, where a frame's sender is what it says), and the log
+    says `THIS NODE'S CLOCK IS BEHIND`. It takes what it missed about one pull after the clock is right.
+  - A member can raise it at will. An entry that a peer still holds is counted again at each pull.
+- `kv_dated_again` — entries that this node found on its own disk at its start, dated that far ahead, and dated again. Above `0`: its clock ran ahead
+  before it stopped, or is behind now. The log says how many and by how much.
+- `kv_future_stamps` — inbound KV entries stamped beyond this node's clock plus `max_clock_drift_ms` (300 s by default), refused or not, and
+  `kv_future_stamps_by_door`. Between once and twice the bound an entry is applied, and holds its key until its time comes. `0` with `max_clock_drift_ms = 0`.
 
-  **What it is evidence of: that a far-future stamp is in circulation, not who sent it.** Three causes:
-  1. **A sender's clock is ahead** by more than the bound: every receiver counts that sender's writes
-     (each logs `remote HLC stamp exceeds the clock-drift bound` at most once every ten seconds).
-  2. **This node's clock is behind**: this node counts the fleet's ordinary writes. Not only when it is
-     more than the bound behind — the margin is the bound *minus* the furthest any member's stamps run
-     ahead, so with one peer four minutes ahead (inside the bound, uncounted) a node 61 s behind counts.
-  3. **Honest senders with good clocks, after any node has heard a stamp at or past the bound.** A node
-     that hears such a stamp keeps its own clock at its limit. When the stamp's logical counter is full
-     (`u64::MAX`, or a member's choice) its **next local write is stamped a millisecond past that
-     limit**, so every peer whose clock is not ahead of it counts it; with a lower counter its next
-     writes are *on* the limit, which a peer with the same clock does not count and a peer even a
-     millisecond behind does. One far-future
-     frame therefore makes many nodes count many senders; and a member can cause it with frames stamped
-     exactly *on* the bound with a full logical counter, which are themselves never counted
-     (`an_honest_write_after_an_observed_future_stamp_is_reported_by_a_peer`, `mycelium-core/src/hlc.rs`).
-     "Every node counts, for many senders" is this case, not a fleet of bad clocks.
-
-  **What the figure is not.** It is entries, not keys, senders or incidents, and **a member can raise
-  it at will**: any number of frames stamped `u64::MAX`, or unsolicited `StateResponse` entries, which
-  are unsigned and applied even by a `[tls]` node (existing behaviour, the
-  [mesh mTLS](../features/mesh-mtls.md) page's limit). An entry the fleet **already holds** is counted
-  again at `anti_entropy` on every round in which its bucket differs from a peer's — anti-entropy
-  sends a differing bucket whole — so with ordinary churn the count keeps rising, on every node, after
-  the sender's clock is fixed: the rate then reflects churn, not arrivals. A frame refused **before**
-  the clamp — unsigned on a `[tls]` node, a removed member's, a repeated nonce, a failed or unknown
-  signature — is not counted: it was not applied and moved no clock. Entries a node reads back from its
-  own WAL or snapshot at start are not counted.
+  **It says that a stamp from ahead is in circulation, not who sent it.** A sender's clock can be ahead; this node's can be behind, by less than the bound if another
+  member's stamps run ahead; and a node that heard a stamp at or past its bound keeps its own stamps at that bound, so that one such frame makes many
+  nodes count many honest senders. It counts entries, not incidents: one that the fleet holds is counted again whenever its bucket differs from a peer's. A frame refused
+  before its stamp is read (unsigned on a `[tls]` node, a removed member's, a repeated nonce, a bad signature) is not counted, nor is an entry read back from disk.
 - `commit_conflicts` / `sys_namespace_violations` — the **detection-not-prevention
   tripwires**. A non-zero value means someone wrote to a `consensus/` slot or a
   `sys/{identity,identity-signed,identity-proof,load,role,tuple,caller-context,consensus-accepted}/{node}`
@@ -338,7 +330,8 @@ grow with your traffic. That is the cardinality rule, and it is why these are sa
 | `mycelium_ae_preflight_refusals_total` | `reason` ∈ `action_denied` · `authority_not_established` · `evidence_not_recorded` | the refusals, by *kind* |
 | `mycelium_control_decisions_total` | `decision` ∈ `proceed` · `held` · `would-hold`; `class` ∈ the five action classes | the control envelope: what the predicate did, and to which class of action |
 | `mycelium_kv_receipts_total` | `local_durability` ∈ `on_disk` · `buffered` · `not_configured` · `failed` | the durability rung writes actually reached |
-| `mycelium_gateway_caller_refusals_total` | `reason` | a caller context that failed verification — **never** a fall-back to running the call as the node |
+| `mycelium_gateway_caller_refusals_total` | `reason` | at a gateway: a client's call it did not send — **never** a fall-back to running the call as the node |
+| `mycelium_provider_caller_refusals_total` | `reason` | at a provider: a call refused for who calls, a forged statement among them |
 
 **The decision counter is the denominator.** Refusals alone give you a numerator: ten denials could
 be ten out of ten requests or ten out of ten million, and an alert on denial *volume* fires on

@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use mycelium::{GossipAgent, GossipConfig, NodeId};
-use mycelium_blackboard::{Blackboard, BoardConfig, BoardRole, Predicate};
+use mycelium_blackboard::{Blackboard, BoardConfig, BoardRole, Claimed, Predicate};
 use tokio::sync::Mutex;
 
 const SURPLUS_FACTS: u64 = 12;
@@ -69,7 +69,7 @@ async fn main() {
 
     // ANCHOR: claim
     // ── Two storage executors compete (in): each surplus claimed by exactly one. ──
-    let claimed_ids: Arc<Mutex<Vec<u64>>> = Arc::new(Mutex::new(Vec::new()));
+    let claimed_ids: Arc<Mutex<Vec<mycelium_blackboard::ItemId>>> = Arc::new(Mutex::new(Vec::new()));
     let mut handles = Vec::new();
     for name in ["community-battery", "ev-charger"] {
         let (bb2, ids, pred) = (Arc::clone(&bb), Arc::clone(&claimed_ids), surplus.clone());
@@ -80,10 +80,10 @@ async fn main() {
                 match bb2.claim(&pred).await.unwrap() {
                     // ANCHOR_END: claim
                     // ANCHOR: ack
-                    Some(fact) => {
+                    Some(Claimed { claim, fact }) => {
                         // ... charge against the finite surplus ...
                         ids.lock().await.push(fact.id);
-                        bb2.ack(fact.id).await.unwrap(); // consumed exactly once
+                        bb2.ack(claim).await.unwrap(); // consumed exactly once
                         mine += 1;
                         empties = 0;
                     }

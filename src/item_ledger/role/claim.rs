@@ -26,7 +26,7 @@ pub struct Claim {
     pub configured: bool,
     /// It keeps a log.
     pub logged: bool,
-    /// Its log takes changes; true without one.
+    /// It can take in work: its log takes changes, or it has none; and no store that could serve is blind to it, its stamps being too far ahead.
     pub accepts: bool,
     /// It knows nothing: neither an item nor a completion.
     pub empty: bool,

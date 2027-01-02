@@ -45,6 +45,7 @@ struct RealFile {
 
 impl RealDisk {
     fn file(&self, name: &str, options: &mut OpenOptions) -> io::Result<Arc<dyn DiskFile>> {
+        // for its owner alone, whatever the umask and whoever made it
         let file = owner_only::open(options.read(true).append(true), &self.dir.join(name))?;
         Ok(Arc::new(RealFile { file, stream: format!("{}/{name}", self.stream) }))
     }

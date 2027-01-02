@@ -125,7 +125,7 @@ impl UseRecord {
             door: door.to_string(),
             node: ctx.node_id.to_string(),
             use_id: use_id.to_string(),
-            at_ms: ctx.hlc.decision_now_ms(),
+            at_ms: ctx.hlc.moment().wall_ms,
             until_ms,
             sig: None,
         };
@@ -334,11 +334,13 @@ impl GrantUseLedger {
     /// returns** on a node that persists, then in memory. `Err` names why it is not on disk; nothing is remembered
     /// then, and the caller refuses the call. A node with no `[persistence]` has no journal: the use is in memory,
     /// as everything there is.
-    pub(crate) async fn record_use(&self, key: &str, use_id: &str, at_ms: u64, until_ms: u64) -> Result<(), String> {
+    pub(crate) async fn record_use(&self, key: &str, use_id: &str, now: impl Into<crate::mandate::Moment>, until_ms: u64) -> Result<(), String> {
+        let now = now.into();
+        let at_ms = now.wall_ms;
         self.append(&Entry::Used { key: key.to_string(), use_id: use_id.to_string(), at_ms, until_ms }).await?;
         let mut uses = self.uses.lock().unwrap_or_else(|e| e.into_inner());
         if uses.len() as u64 >= self.prune_at.load(Ordering::Relaxed) {
-            uses.retain(|_, u| held(u, at_ms));
+            uses.retain(|_, u| held(u, now.forget_ms));
             self.prune_at.store((uses.len() as u64).saturating_mul(2).max(1_024), Ordering::Relaxed);
         }
         uses.insert(key.to_string(), OwnUse { use_id: use_id.to_string(), released: false, at_ms, until_ms });
@@ -350,13 +352,14 @@ impl GrantUseLedger {
     ///
     /// At most [`ENDED_AT_MOST`] at a time, those past their end making room first; what finds none is counted (`ended_refused`), and for it
     /// the store's own entry is all there is.
-    pub(crate) async fn remember_ended(&self, mut keys: Vec<String>, now_ms: u64, until_ms: u64) -> Result<(), String> {
+    pub(crate) async fn remember_ended(&self, mut keys: Vec<String>, now: impl Into<crate::mandate::Moment>, until_ms: u64) -> Result<(), String> {
+        let now = now.into();
         {
             let ended = self.ended.pin();
             keys.retain(|k| !ended.contains_key(k));
             if ended.len() + keys.len() > ENDED_AT_MOST {
                 // Not `retain`, which on papaya 0.1 hands its closure bytes beside the entry after a resize (`call_issuer::collect`).
-                let over: Vec<String> = ended.iter().filter(|(_, until)| **until <= now_ms).map(|(k, _)| k.clone()).collect();
+                let over: Vec<String> = ended.iter().filter(|(_, until)| now.may_forget(**until)).map(|(k, _)| k.clone()).collect();
                 over.iter().for_each(|k| { ended.remove(k); });
             }
             let refused = keys.split_off(ENDED_AT_MOST.saturating_sub(ended.len()).min(keys.len())).len();
@@ -467,8 +470,8 @@ pub(crate) fn new_use_id(ctx: &TaskCtx, marker_key: &str, attempt_id: &str) -> S
 ///   claim back, and nothing is spent.
 pub(crate) async fn record_use(ctx: &Arc<TaskCtx>, marker_key: &str, use_id: &str, until_ms: u64) -> Result<MarkerWrite, String> {
     use mycelium_core::receipt::LocalApplication;
-    let now_ms = ctx.hlc.decision_now_ms();
-    ctx.grant_uses.record_use(marker_key, use_id, now_ms, until_ms).await?;
+    let now = ctx.hlc.moment();
+    ctx.grant_uses.record_use(marker_key, use_id, now, until_ms).await?;
     let Some(rec) = UseRecord::signed(ctx, UseKind::Use, marker_key, use_id, until_ms) else { return Err(format!("{marker_key} is not a marker key")) };
     #[cfg(test)]
     {
@@ -491,7 +494,7 @@ pub(crate) async fn record_use(ctx: &Arc<TaskCtx>, marker_key: &str, use_id: &st
         Err(reason) => {
             // The marker is not on disk, so the call does not run and the use is given back — in the journal too,
             // or a restart would read a use that admitted nothing.
-            if let Err(e) = ctx.grant_uses.record_release(marker_key, use_id, now_ms).await {
+            if let Err(e) = ctx.grant_uses.record_release(marker_key, use_id, now.wall_ms).await {
                 tracing::warn!(key = marker_key, error = %e, "grant use: the marker was not written and the journal did not take the release; the grant stays spent at this door");
             }
             Err(reason)
@@ -544,7 +547,7 @@ pub(crate) async fn release_use(ctx: &Arc<TaskCtx>, marker_key: &str, use_id: &s
             return false;
         }
     }
-    if let Err(e) = ctx.grant_uses.record_release(marker_key, use_id, ctx.hlc.decision_now_ms()).await {
+    if let Err(e) = ctx.grant_uses.record_release(marker_key, use_id, ctx.hlc.moment().wall_ms).await {
         tracing::warn!(key = marker_key, error = %e, "grant use: the release was written and not journaled; the grant stays spent at this door");
         return false;
     }
@@ -576,6 +579,44 @@ mod format_tests {
         again.open_journal(&path, 1_500).unwrap();
         assert_eq!((again.remembers_ended("real"), again.ended_len(), again.undecoded.load(super::Ordering::Relaxed)), (true, 1, 0));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **A grant that was used stays used, whatever the clock said for a while**: it was a day ahead, a use was recorded and the memory pruned then, and
+    /// the clock came back; while the node ran, and with a restart before it came back or after. Seen failing with the memory pruned by the time that
+    /// decides ends, and with a start that takes the newest time alone.
+    #[tokio::test]
+    async fn a_used_grant_stays_used_after_the_clock_was_a_day_ahead() {
+        use mycelium_core::decision_clock::DecisionClock;
+        const T: u64 = 1_800_000_000_000;
+        const DAY: u64 = 86_400_000;
+        for restart in ["none", "while it was ahead", "after it came back"] {
+            let dir = std::env::temp_dir().join(format!("grant-use-leap-{}", crate::test_util::alloc_port()));
+            let path = dir.join("grants").join("uses.journal");
+            let started = |at: u64| {
+                let (clock, ledger) = (DecisionClock::new(at), super::GrantUseLedger::default());
+                clock.was(crate::agent::grant_journals::readings(&path));
+                ledger.open_journal(&path, clock.at(at).forget_ms).unwrap();
+                (clock, ledger)
+            };
+            let (mut clock, mut ledger) = started(T);
+            ledger.record_use("used", "u1", clock.at(T), T + 3_600_000).await.unwrap();
+            ledger.prune_at.store(0, super::Ordering::Relaxed);
+            ledger.record_use("in the leap", "u2", clock.at(T + DAY), T + DAY + 60_000).await.unwrap();
+            if restart == "while it was ahead" {
+                drop(ledger.close_journal());
+                (clock, ledger) = started(T + DAY + 1_000);
+            }
+            if restart == "after it came back" {
+                drop(ledger.close_journal());
+                (clock, ledger) = started(T + 2_000);
+            }
+            ledger.prune_at.store(0, super::Ordering::Relaxed);
+            ledger.record_use("later", "u3", clock.at(T + 3_000), T + 60_000).await.unwrap();
+            let (held, now) = (ledger.own("used").map(|u| u.use_id), clock.at(T + 3_000));
+            drop(ledger.close_journal());
+            let _ = std::fs::remove_dir_all(&dir);
+            assert_eq!((held.as_deref(), now.ended_ms, clock.set_back()), (Some("u1"), T + 3_000, 1), "restart: {restart}");
+        }
     }
 
     /// **What a use and a release sign is what the vectors state**, made without this code. The states are the record's own

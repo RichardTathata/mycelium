@@ -93,7 +93,7 @@ fn a_pass_is_carried_by_what_a_companion_can_build_and_read() {
         let did = l.apply(Change::Live { at: item, body: Item::new(&format!("item {i}")) });
         lane.arrive(did.ticket.unwrap());
         if i >= 2 {
-            assert_eq!(l.apply(Change::Done(Run::one(item))).ended, 1);
+            assert_eq!(l.apply(Change::Done(Run::one(item))).ended.len(), 1);
         }
     }
     let (here, there) = (Judge::new(now, &ours), Judge::new(now, &theirs));

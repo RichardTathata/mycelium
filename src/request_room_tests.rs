@@ -218,6 +218,10 @@ async fn a_request_to_a_writer_without_a_socket_goes_through_the_shard_counted()
 /// opened a writer to P, and the assertion below failed whenever the line took that long to link (a loaded CI run).
 /// Seen failing first with the check moved past P's second tick: A had a writer to P (spawned by the ping-back or
 /// the `StateResponse`), on main and with the first-Ping answer of 2026-12-15 reverted; with `max_peers = 1` it has none.
+///
+/// **And because A does not learn P** (`max_peers = 1` at A too). A node that knows more members than its set holds asks up to three of them for a route
+/// without SWIM (`route_ask`), on links of its own, and its own call goes straight to a member it knows (#1194). R's Pings name P: at its next health tick A, with one
+/// place and two members, dialled P, and a loaded CI run came past that tick before the check.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_request_with_no_direct_writer_is_relayed_through_the_shard_counted() {
     let (pa, pr, pp) = (alloc_port(), alloc_port(), alloc_port());
@@ -237,7 +241,7 @@ async fn a_request_with_no_direct_writer_is_relayed_through_the_shard_counted() 
     let unbounded = GossipConfig::default().max_peers;
     let p = mk(pp, vec![], 0, 1);
     let r = mk(pr, vec![id(pp)], 0, unbounded);
-    let a = mk(pa, vec![id(pr)], 1, unbounded);
+    let a = mk(pa, vec![id(pr)], 1, 1);
     p.start().await.unwrap();
     r.start().await.unwrap();
     a.start().await.unwrap();
@@ -251,9 +255,11 @@ async fn a_request_with_no_direct_writer_is_relayed_through_the_shard_counted() 
     let reply = a.service().rpc_call(id(pp), "room.echo", Bytes::from_static(b"relayed"), Duration::from_secs(20)).await;
     let s = &a.task_ctx.request_sends;
     let counts = (s.direct.load(Ordering::Relaxed), s.via_shard.load(Ordering::Relaxed), s.via_shard_unconnected.load(Ordering::Relaxed), s.not_sent.load(Ordering::Relaxed));
+    let straight = a.peer_writers.pin().get(&id(pp)).is_some();
     a.shutdown().await;
     r.shutdown().await;
     p.shutdown().await;
+    assert!(!straight, "A called P on a link of its own, not through R");
     assert_eq!(reply, Ok(Bytes::from_static(b"relayed")), "{counts:?} served {}", served.load(Ordering::SeqCst));
     assert_eq!(served.load(Ordering::SeqCst), 1);
     assert_eq!(counts, (0, 1, 0, 0), "(direct, via_shard, via_shard_unconnected, not_sent)");
@@ -503,7 +509,6 @@ async fn disconnect_peer_ends_a_pinned_writer_that_is_backing_off() {
 /// ran, and not `NotSent`, which would say that nothing was sent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_copy_that_found_no_room_leaves_the_refusal_as_the_answer() {
-    const REFUSAL: &[u8] = br#"{"error":"caller context refused: caller context signer is not a trusted key for the gateway","reason":"unknown_signer"}"#;
     let (a, b, nb, _served) = pair().await;
     let (came, comes) = tokio::sync::oneshot::channel::<()>();
     let (full, is_full) = tokio::sync::oneshot::channel::<()>();
@@ -513,7 +518,7 @@ async fn a_copy_that_found_no_room_leaves_the_refusal_as_the_answer() {
             let first = rx.recv().await.expect("the call");
             let _ = came.send(());
             let _ = is_full.await;
-            b2.service().rpc_respond(&first, REFUSAL.to_vec());
+            b2.service().rpc_refuse(&first, "unknown_signer", "not a trusted key");
         });
     }
     let (a2, nb2) = (Arc::clone(&a), nb.clone());
@@ -531,5 +536,5 @@ async fn a_copy_that_found_no_room_leaves_the_refusal_as_the_answer() {
     a.shutdown().await;
     b.shutdown().await;
     assert_eq!(not_sent, 1, "the second copy found no room");
-    assert_eq!(reply, Ok(Bytes::from_static(REFUSAL)));
+    assert!(matches!(&reply, Err(crate::RpcError::Refused(r)) if r.reason == "unknown_signer"), "{reply:?}");
 }

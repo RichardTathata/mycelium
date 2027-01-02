@@ -103,7 +103,8 @@ pub struct ConsensusConfig {
     /// other. Two proposers sleeping for independent durations in `[0, N)` ms will
     /// rarely collide on the next retry; the first to wake succeeds.
     ///
-    /// `0` disables jitter (not recommended outside tests). Default: `50`.
+    /// `0` disables jitter (not recommended outside tests). Default: `250`, several times a ballot whose promises and votes go to disk
+    /// before they are answered; with less, rivals stay in step until their ballots are spent. Nothing waits after the last ballot, nor a proposal that wins its first.
     pub ballot_retry_jitter_ms: u64,
 
     /// When `true`, group members that have a fresh `is_opaque: true` pheromone
@@ -139,7 +140,7 @@ pub struct ConsensusConfig {
 
     /// When `true`, `group_propose` calls [`suggest_leader`](crate::ConsensusHandle::suggest_leader)
     /// before entering the ballot loop. If the suggested leader is not this node, an additional
-    /// deferral of `ballot_retry_jitter_ms` is applied, giving the healthier peer a window to
+    /// deferral of `ballot_retry_jitter_ms`, 50 ms at most, is applied, giving the healthier peer a window to
     /// win the first ballot unopposed.
     ///
     /// Uses [`SENDER_LOG_WINDOW`](crate::signal::SENDER_LOG_WINDOW) as the `max_age` for
@@ -195,7 +196,7 @@ impl Default for ConsensusConfig {
             max_ballots:             3,
             rival_wait:              Duration::MAX,
             counted_here:            false,
-            ballot_retry_jitter_ms:  50,
+            ballot_retry_jitter_ms:  250,
             count_opaque_as_absent:  false,
             abstain_when_opaque:     false,
             use_trust_slices:        false,
@@ -338,6 +339,15 @@ pub enum ConsensusResult {
     ElectorateNotGoverned {
         slot:  Arc<str>,
         group: Option<Arc<str>>,
+    },
+    /// **This node's clock does not agree with the electorate's, so it proposed nothing.** The end of a lease and the fencing token come from
+    /// the proposer's clock: from one that is ahead a lock would be held until that time, and from one that is behind it has ended for everybody
+    /// else while its holder goes by it. Each acceptor says with its promise what time it has. Where no quorum's clocks are within
+    /// `max_clock_drift_ms` of this node's, or this node's own stamps are more than twice that ahead of its clock, nothing is proposed. `detail` says which, and by
+    /// how much. Set the clock right; after a clock that was ahead, restart the node too. A lease it holds goes on to its end.
+    ClockApart {
+        slot:   Arc<str>,
+        detail: Arc<str>,
     },
     /// **This proposal's electorate is not the acceptors'** (P2, #601's review). A proposal on an
     /// electorate group carries the proposer's epoch and digest, and an acceptor answers only for its
@@ -667,6 +677,9 @@ pub(crate) enum ConsensusMsg {
         committed_digest:     Option<[u8; 32]>,
         /// As in [`VoteForValue`](Self::VoteForValue): inside the signature, so that a relay cannot keep a promise for the proposer's next process.
         asked_by:             u64,
+        /// This acceptor's wall clock, in milliseconds since 1970: what the proposer holds its own against before it proposes a term
+        /// ([`ConsensusResult::ClockApart`](crate::consensus::ConsensusResult::ClockApart)). Every answer has it; bytes without it are no answer.
+        at_ms:                u64,
     },
     /// Phase 2 with the decision envelope (`consensus_life::Envelope`) as the value.
     ProposeTerm {
@@ -963,6 +976,16 @@ pub(crate) async fn live_decision_told(ctx: &TaskCtx, slot: &str, told: Option<[
         mycelium_core::sim_seam::sleep_ms("elect/converge", STEP_MS).await;
         waited += STEP_MS;
     }
+}
+
+/// Whether `slot`'s top decision is this node's own, of `value`, and its lease has run out: the caller won, too late to be told so
+/// ([`ConsistencyError::ExpiredBeforeGrant`](crate::ConsistencyError::ExpiredBeforeGrant)). It is released then: by a clock that is behind this one it still holds.
+pub(crate) fn won_too_late(ctx: &TaskCtx, slot: &str, value: &Bytes) -> bool {
+    let now = mycelium_core::sim_seam::wall_now_ms();
+    let crate::consensus_life::SlotView::Top(top) = crate::consensus_life::read_slot(&ctx.kv_state, slot, now) else { return false };
+    let late = top.env.proposer == ctx.node_id && top.value.as_ref() == Some(value) && top.env.expires_at_ms().is_some_and(|end| now > end);
+    if late { release_envelope_try(ctx, slot, &top.env); }
+    late
 }
 
 /// The longest term a deadline is counted for: a caller can ask for `Duration::MAX`, and that instant cannot be computed.
@@ -1379,6 +1402,31 @@ impl ConsensusEngine {
         Carry { own: Envelope::new(slot, raw.clone(), term, lineage, me, token), renewing, legacy_term }
     }
 
+    /// The bound for [`ConsensusResult::ClockApart`], where this ballot would propose the envelope that this proposal built for its caller. `None`: another
+    /// proposer's value, or its own once its acceptor has it, must go on as it is, whatever the clocks say; so must a migration's; an electorate is founded by all
+    /// its members or not at all; and with `max_clock_drift_ms = 0` no clock is held against another.
+    fn asks_clocks(&self, slot: &str, own: bool, end: &Ending, tag: Option<&ElectorateTag>) -> Option<u64> {
+        let free = !own || end.claimed || tag.is_some_and(|t| t.carry.is_some() || t.certified(slot));
+        (!free).then_some(self.task_ctx.config.max_clock_drift_ms).filter(|ms| *ms > 0)
+    }
+
+    /// Whether what `own` was given by this node's clock when the proposal began still fits it: the end of its term, and its token.
+    fn clock_still_fits(&self, own: &crate::consensus_life::Envelope, began: &std::time::Instant, bound_ms: u64) -> Result<(), Arc<str>> {
+        let now = mycelium_core::sim_seam::wall_now_ms();
+        let token = mycelium_core::hlc::physical_ms(own.token);
+        if token > now.saturating_add(bound_ms.saturating_mul(2)) {
+            return Err(Arc::from(format!("this node's stamps are {} ms ahead of its clock, which ran ahead before: restart it", token - now)));
+        }
+        if let crate::consensus_life::Term::Lease { ms, expires_at_ms } = own.term {
+            let built = expires_at_ms.saturating_sub(ms);
+            let took = u64::try_from(mycelium_core::sim_seam::mono_elapsed(began).as_millis()).unwrap_or(u64::MAX);
+            if built > now.saturating_add(bound_ms) || built.saturating_add(took).saturating_add(bound_ms) < now {
+                return Err(Arc::from("this node's clock was set while the proposal was under way: propose again"));
+            }
+        }
+        Ok(())
+    }
+
     /// The ballot at or below which this node refuses `slot`'s prepares and accepts, and above which
     /// it draws: the decided floor, or an ended decision's ballot if that is higher (row A).
     fn floor(&self, slot: &str) -> u64 {
@@ -1458,6 +1506,9 @@ impl ConsensusEngine {
                 if after.as_ref() == Some(&bytes) { break; }
                 current = after;
             }
+        }
+        if written.is_some() && self.task_ctx.config.persistence.is_none() {
+            crate::agent::acceptor_guard::note_votes_forgotten_at_restart(&self.task_ctx, slot);
         }
         match written {
             // An unknown is answered as a failure is: by not answering. The record may land later; a node that then
@@ -1896,7 +1947,7 @@ impl ConsensusEngine {
         // This node's own promise and vote count toward the quorum below; on a slot whose forgotten promise was
         // detected they are withheld like any other answer (`acceptor_guard`).
         if crate::agent::acceptor_guard::withheld(&self.task_ctx, &slot) {
-            return Err(crate::agent::acceptor_guard::withheld_timeout(slot, 0, quorum_size));
+            return Err(crate::agent::acceptor_guard::withheld_timeout(&self.task_ctx, slot, 0, quorum_size));
         }
         // Register for BOUNDARY_TRANSPARENT signals so we can re-evaluate quorum
         // mid-ballot when previously-opaque members become available.
@@ -1984,7 +2035,7 @@ impl ConsensusEngine {
             end.ballots = _attempt + 1;
             // Re-checked per ballot: a slot withheld while this proposal ran ends it here, before its own promise.
             if crate::agent::acceptor_guard::withheld(&self.task_ctx, &slot) {
-                return Err(crate::agent::acceptor_guard::withheld_timeout(slot, _attempt, quorum_size));
+                return Err(crate::agent::acceptor_guard::withheld_timeout(&self.task_ctx, slot, _attempt, quorum_size));
             }
             if let Some(existing) = self.live_digest(&slot)
                 && superseded_by_live(&existing, &value) {
@@ -2025,13 +2076,20 @@ impl ConsensusEngine {
                 adopted_from = 0;
             }
             let needed = quorum_size;
+            let bound_ms = if carry_ballot.is_some() { None } else { self.asks_clocks(&slot, value == own_bytes, end, tag.as_ref()) };
             let phase1 = self.prepare_phase(
                 &mut vote_rx, &mut nack_rx, &scope, &slot, ballot, &value,
                 &|p: &AHashSet<NodeId>| p.len() >= needed,
-                trust_set.as_ref(), tag.as_ref(), config.phase1_timeout, &carry,
+                trust_set.as_ref(), tag.as_ref(), config.phase1_timeout, &carry, bound_ms,
             ).await;
             let retry_floor = match phase1 {
-                Phase1::Ready(Phase1Choice::Keep) => None,
+                Phase1::Ready(Phase1Choice::Keep) => {
+                    if let Some(Err(detail)) = bound_ms.map(|ms| self.clock_still_fits(&carry.own, &end.began, ms)) {
+                        return Err(clock_apart(slot, detail));
+                    }
+                    None
+                }
+                Phase1::ClockApart(detail) => return Err(clock_apart(slot, detail)),
                 Phase1::Ready(Phase1Choice::Adopt(ab, v)) => {
                     adopted_from = ab;
                     value = v;
@@ -2062,7 +2120,7 @@ impl ConsensusEngine {
             };
             if let Some(floor) = retry_floor {
                 if last == LastAttempt::Contended && _attempt + 1 < config.max_ballots { self.stand_back(&slot, (ballot, floor), &mut rivals, end).await; }
-                ballot_retry_pause(config.ballot_retry_jitter_ms).await;
+                if _attempt + 1 < config.max_ballots { ballot_retry_pause(config.ballot_retry_jitter_ms).await; }
                 let Some(next) = next_ballot(floor.max(self.read_ballot(&ballot_key)).max(ballot)) else {
                     return Err(self.ballots_exhausted(slot, _attempt + 1, quorum_size));
                 };
@@ -2091,7 +2149,7 @@ impl ConsensusEngine {
             let floor = self.floor(&slot);
             // And before this node's own vote: withheld since the prepare phase began means no vote (finding 5).
             if crate::agent::acceptor_guard::withheld(&self.task_ctx, &slot) {
-                return Err(crate::agent::acceptor_guard::withheld_timeout(slot, _attempt + 1, quorum_size));
+                return Err(crate::agent::acceptor_guard::withheld_timeout(&self.task_ctx, slot, _attempt + 1, quorum_size));
             }
             // Through the electorate's gate, inside the same `compute` as the claim (P2 round 2, finding 1): a
             // superseding genesis adopted here since the door ends this proposal, by name.
@@ -2242,7 +2300,7 @@ impl ConsensusEngine {
             }
 
             if nack_ballot > 0 && _attempt + 1 < config.max_ballots { self.stand_back(&slot, (ballot, nack_ballot), &mut rivals, end).await; }
-            ballot_retry_pause(config.ballot_retry_jitter_ms).await;
+            if _attempt + 1 < config.max_ballots { ballot_retry_pause(config.ballot_retry_jitter_ms).await; }
             let Some(next) = next_ballot(nack_ballot.max(self.read_ballot(&ballot_key)).max(ballot)) else {
                 return Err(self.ballots_exhausted(slot, _attempt + 1, quorum_size));
             };
@@ -3119,6 +3177,8 @@ impl ConsensusEngine {
     /// did not reach the disk: the member then reports nothing.
     pub(crate) async fn close_for_carry(&self, d: &ElectorateDecl) -> bool {
         use crate::agent::electorate::{retire_cert_key, retire_slot};
+        // A node that forgot what it accepted reports nothing: an empty manifest would say that it accepted nothing (`acceptor_guard`, detection 4).
+        if crate::agent::acceptor_guard::may_vote(&self.task_ctx).is_err() { return false; }
         if self.retirement_view(&d.group).is_none() { return false; }
         let slot: Arc<str> = Arc::from(retire_slot(&d.group).as_str());
         let gate = Gate { group: Arc::from(d.group.as_str()), slot: Arc::clone(&slot), epoch: d.epoch, kind: GateKind::Retire };
@@ -3757,7 +3817,7 @@ impl ConsensusEngine {
             .sum();
 
         if crate::agent::acceptor_guard::withheld(&self.task_ctx, &slot) {
-            return Err(crate::agent::acceptor_guard::withheld_timeout(slot, 0, quorum_required));
+            return Err(crate::agent::acceptor_guard::withheld_timeout(&self.task_ctx, slot, 0, quorum_required));
         }
 
         let ballot_key = format!("{}{}", consensus_ns::BALLOT,    &*slot);
@@ -3814,7 +3874,7 @@ impl ConsensusEngine {
         for _attempt in 0..config.max_ballots {
             end.ballots = _attempt + 1;
             if crate::agent::acceptor_guard::withheld(&self.task_ctx, &slot) {
-                return Err(crate::agent::acceptor_guard::withheld_timeout(slot, _attempt, quorum_required));
+                return Err(crate::agent::acceptor_guard::withheld_timeout(&self.task_ctx, slot, _attempt, quorum_required));
             }
             for gs in group_states.values_mut() { gs.begin_attempt(); }
 
@@ -3823,12 +3883,19 @@ impl ConsensusEngine {
                 gs.members.iter().filter(|m| p.contains(*m)).count()
                     >= cross_group_quorum(gs.members.len(), gs.quorum_frac)
             });
+            let bound_ms = self.asks_clocks(&slot, value == own_bytes, end, None);
             let phase1 = self.prepare_phase(
                 &mut vote_rx, &mut nack_rx, &scope, &slot, ballot, &value, &ready, None, None,
-                config.phase1_timeout, &carry,
+                config.phase1_timeout, &carry, bound_ms,
             ).await;
             let retry_floor = match phase1 {
-                Phase1::Ready(Phase1Choice::Keep) => None,
+                Phase1::Ready(Phase1Choice::Keep) => {
+                    if let Some(Err(detail)) = bound_ms.map(|ms| self.clock_still_fits(&carry.own, &end.began, ms)) {
+                        return Err(clock_apart(slot, detail));
+                    }
+                    None
+                }
+                Phase1::ClockApart(detail) => return Err(clock_apart(slot, detail)),
                 Phase1::Ready(Phase1Choice::Adopt(ab, v)) => {
                     adopted_from = ab;
                     value = v;
@@ -3857,7 +3924,7 @@ impl ConsensusEngine {
             };
             if let Some(floor) = retry_floor {
                 if last == LastAttempt::Contended && _attempt + 1 < config.max_ballots { self.stand_back(&slot, (ballot, floor), &mut rivals, end).await; }
-                ballot_retry_pause(config.ballot_retry_jitter_ms).await;
+                if _attempt + 1 < config.max_ballots { ballot_retry_pause(config.ballot_retry_jitter_ms).await; }
                 let Some(next) = next_ballot(floor.max(self.read_ballot(&ballot_key)).max(ballot)) else {
                     return Err(self.ballots_exhausted(slot, _attempt + 1, quorum_required));
                 };
@@ -3984,7 +4051,7 @@ impl ConsensusEngine {
                 }
 
             if nack_ballot > 0 && _attempt + 1 < config.max_ballots { self.stand_back(&slot, (ballot, nack_ballot), &mut rivals, end).await; }
-            ballot_retry_pause(config.ballot_retry_jitter_ms).await;
+            if _attempt + 1 < config.max_ballots { ballot_retry_pause(config.ballot_retry_jitter_ms).await; }
             // Adopt before retrying: a value an acceptor already holds outranks ours.
             if let Some((ab, v, is_env)) = learned.take()
                 && ab >= adopted_from
@@ -4032,6 +4099,8 @@ impl ConsensusEngine {
         tag:       Option<&ElectorateTag>,
         timeout:   Duration,
         carry:     &Carry,
+        // `Some`: `current` is this proposal's own value, and may go only if a quorum's clocks agree with this node's ([`Self::asks_clocks`]).
+        bound_ms:  Option<u64>,
     ) -> Phase1 {
         let me = &self.task_ctx.node_id;
         let mut reports: Vec<AcceptReport> = Vec::new();
@@ -4056,6 +4125,15 @@ impl ConsensusEngine {
         if !self.persist_acceptor(slot).await { return Phase1::Unrecorded; }
         let mut promisers: AHashSet<NodeId> = AHashSet::new();
         promisers.insert(me.clone());
+        let mut clocks = bound_ms.map(|bound_ms| Clocks {
+            bound_ms, asked_ms: mycelium_core::sim_seam::wall_now_ms(), agree: promisers.clone(), apart: AHashSet::new(), last: None, ahead: false, by_ms: 0,
+        });
+        // What this ballot may carry after these reports: see the end of this function.
+        let choose = |mut reports: Vec<AcceptReport>, made_in: &[MadeIn]| {
+            if let Some(group) = &tagged { reports = carry_hears(reports, made_in, group, &self.lineage(group)); }
+            set_aside_finished(&mut reports, 0, false, self.ended(slot));
+            phase1_choice(current, &reports, carry)
+        };
 
         if !ready(&promisers) {
             // Publish the ballot before asking, so a proposer drawing its next one starts above it
@@ -4084,26 +4162,27 @@ impl ConsensusEngine {
             tokio::pin!(sleep);
             loop {
                 tokio::select! { biased;
-                    _ = &mut sleep => return Phase1::Short(promisers.len().saturating_sub(1)),
+                    // With a quorum's promises it waited for clocks that agree, and goes by what it has.
+                    _ = &mut sleep => if ready(&promisers) { break } else { return Phase1::Short(promisers.len().saturating_sub(1)) },
                     Some(sig) = vote_rx.recv() => {
                         // A carry that asked for the group counts only the tagged answer; any other, only the
                         // untagged one — the two are never mixed in one quorum.
                         let ack = match self.decode_verify(&sig) {
                             Some(ConsensusMsg::PrepareAckTerm {
                                 slot: s, ballot: b, voter, accepted_ballot, accepted_digest,
-                                accepted, accepted_is_envelope, committed_digest, asked_by,
+                                accepted, accepted_is_envelope, committed_digest, asked_by, at_ms,
                             }) if tagged.is_none() && asked_by == self.task_ctx.names.mine() => Some((s, b, voter, accepted_ballot, accepted_digest, accepted,
-                                accepted_is_envelope, committed_digest, MadeIn::Unknown)),
+                                accepted_is_envelope, committed_digest, MadeIn::Unknown, at_ms)),
                             Some(ConsensusMsg::PrepareAckTagged {
                                 slot: s, ballot: b, voter, accepted_ballot, accepted_digest,
                                 accepted, accepted_is_envelope, committed_digest, made_in, asked_by,
                             }) if tagged.is_some() && asked_by == self.task_ctx.names.mine() => Some((s, b, voter, accepted_ballot, accepted_digest, accepted,
-                                accepted_is_envelope, committed_digest, made_in)),
+                                accepted_is_envelope, committed_digest, made_in, 0)),
                             _ => None,
                         };
                         match ack {
                             Some((s, b, voter, accepted_ballot, accepted_digest, accepted, accepted_is_envelope,
-                                committed_digest, reported_in)) => {
+                                committed_digest, reported_in, at_ms)) => {
                                 if s != *slot || b != ballot { continue; }
                                 if let Some(ts) = trust_set
                                     && !ts.contains(&voter.id_hash()) { continue; }
@@ -4127,11 +4206,18 @@ impl ConsensusEngine {
                                     reports.push(carry.report(slot, accepted_ballot, accepted_digest, accepted, accepted_is_envelope));
                                     made_in.push(reported_in);
                                 }
+                                if let Some(c) = &mut clocks { c.heard(voter.clone(), at_ms, mycelium_core::sim_seam::wall_now_ms()); }
                                 promisers.insert(voter);
                             }
                             _ => continue,
                         }
-                        if ready(&promisers) { break; }
+                        if ready(&promisers) {
+                            // The first quorum may hold the one acceptor whose clock is wrong. Then more are heard: until a quorum agrees, or a
+                            // quorum does not. More promises are still a quorum, and the choice is over all of them. None of it for another's value.
+                            let enough = clocks.as_ref().is_none_or(|c| ready(&c.agree) || ready(&c.apart))
+                                || !matches!(choose(reports.clone(), &made_in), Phase1Choice::Keep);
+                            if enough { break; }
+                        }
                     }
                     Some(sig) = nack_rx.recv() => {
                         // On an electorate group a refusal moves this proposal only from a member (P2 round 2,
@@ -4170,9 +4256,11 @@ impl ConsensusEngine {
         // its own ballot, so this needs neither the committed entry nor the decided floor.
         // A carry that asked for the group hears the successor's own acceptances when every report says where it
         // was made, and every report otherwise (`carry_hears`, CR30).
-        if let Some(group) = &tagged { reports = carry_hears(reports, &made_in, group, &self.lineage(group)); }
-        set_aside_finished(&mut reports, 0, false, self.ended(slot));
-        Phase1::Ready(phase1_choice(current, &reports, carry))
+        let choice = choose(reports, &made_in);
+        if let (Phase1Choice::Keep, Some(c)) = (&choice, &clocks) && !ready(&c.agree) {
+            return Phase1::ClockApart(c.said());
+        }
+        Phase1::Ready(choice)
     }
 
     /// Evaluates quorum-by-count + topology gate. When both pass, dispatches
@@ -4834,6 +4922,49 @@ enum Phase1 {
     /// This node's own promise was refused by its electorate gate (P2): the group closed here, or the electorate it
     /// named or the genesis attempt was overtaken here, since the door.
     Closed,
+    /// A quorum promised, and this proposal's own value may go, but no quorum's clocks agree with this node's: by how much they differ.
+    ClockApart(Arc<str>),
+}
+
+/// [`ConsensusResult::ClockApart`], said in the log too: the caller may be a program that only tries again.
+fn clock_apart(slot: Arc<str>, detail: Arc<str>) -> ConsensusResult {
+    tracing::warn!(%slot, "nothing is proposed: {detail}");
+    ConsensusResult::ClockApart { slot, detail }
+}
+
+/// The acceptors of one ballot whose clocks agree with the proposer's, and the others ([`ConsensusResult::ClockApart`]).
+struct Clocks {
+    bound_ms: u64,
+    asked_ms: u64,
+    agree:    AHashSet<NodeId>,
+    apart:    AHashSet<NodeId>,
+    /// The last one that is apart, whether it is ahead of this node, and by how much.
+    last:     Option<NodeId>,
+    ahead:    bool,
+    by_ms:    u64,
+}
+
+impl Clocks {
+    fn heard(&mut self, voter: NodeId, at_ms: u64, now_ms: u64) {
+        // The answer was given at some time between the question and now. `at_ms` is whatever the other node wrote.
+        let (ahead, by) = if at_ms > now_ms { (true, at_ms - now_ms) } else { (false, self.asked_ms.saturating_sub(at_ms)) };
+        if by <= self.bound_ms {
+            self.agree.insert(voter);
+        } else {
+            self.last = Some(voter.clone());
+            self.apart.insert(voter);
+            (self.ahead, self.by_ms) = (ahead, by);
+        }
+    }
+
+    fn said(&self) -> Arc<str> {
+        let (way, by) = (if self.ahead { "behind" } else { "ahead of" }, self.by_ms / 1_000);
+        let of = self.last.as_ref().map_or_else(String::new, |n| format!(" {n}'s"));
+        Arc::from(format!(
+            "this node's clock is {by} s {way}{of}: one of the two must be set right. {} acceptors differ from this node by more than {} s and {} agree, itself among them, \
+             which is no quorum",
+            self.apart.len(), self.bound_ms / 1_000, self.agree.len()))
+    }
 }
 
 /// Outcome of `ConsensusEngine::collect_one_ballot`.
@@ -5895,7 +6026,7 @@ async fn answer_prepare(
                     accepted_ballot, accepted_digest,
                     accepted_is_envelope: matches!(acc, Some((_, Accepted::Envelope(_)))),
                     accepted: acc.and_then(|(_, a)| a.value()),
-                    committed_digest, asked_by: process,
+                    committed_digest, asked_by: process, at_ms: mycelium_core::sim_seam::wall_now_ms(),
                 }
             };
             ctx.answer(consensus_kind::VOTE, proposer, process, ctx.sign_payload(encode_consensus_msg(&ack)));
@@ -6607,6 +6738,43 @@ mod consensus_msg_auth_tests {
 
     }
 
+    /// **Whose clock is asked about, and when** ([`ConsensusResult::ClockApart`]): this proposal's own value, until its own acceptor has it. Another
+    /// proposer's value goes on whatever the clocks say, and so does its own once it is accepted: a later ballot must carry it. And what it was given
+    /// at the beginning must fit the clock still: a clock that is set right meanwhile agrees with the others, and the envelope does not.
+    #[tokio::test]
+    async fn only_its_own_unaccepted_value_waits_for_clocks() {
+        use crate::consensus_life::{Envelope, Term};
+        let a = crate::GossipAgent::new(NodeId::new("127.0.0.1", crate::test_util::alloc_port()).unwrap(), crate::GossipConfig::default());
+        let engine = crate::agent::electorate::engine(&a.task_ctx);
+        let bound = a.task_ctx.config.max_clock_drift_ms;
+        let mut end = Ending::new(Duration::ZERO);
+        assert_eq!((engine.asks_clocks("s", true, &end, None), engine.asks_clocks("s", false, &end, None)), (Some(bound), None));
+        end.claimed = true;
+        assert_eq!(engine.asks_clocks("s", true, &end, None), None, "its own acceptor has it: it must be carried");
+
+        let now = mycelium_core::sim_seam::wall_now_ms();
+        let began = mycelium_core::sim_seam::mono_instant();
+        let own = |built: u64, token: u64| Envelope::new("s", Bytes::from_static(b"v"), Term::Lease { ms: 5_000, expires_at_ms: built + 5_000 }, 1, a.node_id().clone(), mycelium_core::hlc::pack(token, 0));
+        let fits = |e: &Envelope| engine.clock_still_fits(e, &began, bound);
+        assert!(fits(&own(now, now)).is_ok());
+        assert!(fits(&own(now + bound - 1_000, now + 2 * bound - 1_000)).is_ok(), "inside both bounds");
+        assert!(fits(&own(now + bound + 5_000, now)).unwrap_err().contains("was set"), "the end, from a clock that was ahead");
+        assert!(fits(&own(now - bound - 5_000, now)).unwrap_err().contains("was set"), "and from one that was behind");
+        assert!(fits(&own(now, now + 2 * bound + 5_000)).unwrap_err().contains("restart"), "the token");
+    }
+
+    /// An acceptor's clock is held against the time between the question and its answer: a slow answer is no clock that is wrong.
+    #[test]
+    fn a_clock_is_apart_only_outside_the_time_it_was_asked_in() {
+        let (me, other) = (NodeId::new("127.0.0.1", 1).unwrap(), NodeId::new("127.0.0.1", 2).unwrap());
+        for (at, agrees) in [(1_000, true), (901, true), (6_099, true), (899, false), (6_101, false), (1 << 63, false), (u64::MAX, false)] {
+            let mut c = Clocks { bound_ms: 100, asked_ms: 1_000, agree: [me.clone()].into_iter().collect(), apart: AHashSet::new(), last: None, ahead: false, by_ms: 0 };
+            c.heard(other.clone(), at, 6_000);
+            assert_eq!((c.agree.contains(&other), c.apart.contains(&other)), (agrees, !agrees), "{at}");
+            assert!(agrees || c.said().contains(if at > 6_000 { " behind " } else { " ahead of " }), "{at}: {}", c.said());
+        }
+    }
+
     /// **The bytes of every consensus message**, and of the envelope they are signed in, as `tests/fixtures/wire/13.txt`
     /// pins them; each is written so and read back as the same message.
     #[test]
@@ -6637,7 +6805,7 @@ mod consensus_msg_auth_tests {
             M::VoteForValue { slot: slot(), ballot: 5, voter: voter.clone(), value_digest: d1, locality: None, asked_by: 0 },
             M::PrepareTerm { slot: slot(), ballot: 5, proposer: proposer.clone() },
             M::PrepareAckTerm { slot: slot(), ballot: 5, voter: voter.clone(), accepted_ballot: 4, accepted_digest: Some(d1),
-                accepted: Some(v.clone()), accepted_is_envelope: true, committed_digest: Some(d2), asked_by: 0x1122334455667788 },
+                accepted: Some(v.clone()), accepted_is_envelope: true, committed_digest: Some(d2), asked_by: 0x1122334455667788, at_ms: 1_800_000_000_000 },
             M::ProposeTerm { slot: slot(), ballot: 5, envelope: v.clone(), proposer: proposer.clone() },
             M::PromiseTerm { slot: slot(), seen_ballot: 9, accepted_ballot: 4, accepted: Some(v.clone()), accepted_is_envelope: false },
             M::CommitTerm { slot: slot(), ballot: 5, envelope: v.clone() },
@@ -7431,7 +7599,7 @@ mod consensus_msg_auth_tests {
         let ack = ConsensusMsg::PrepareAckTerm {
             slot: "s".into(), ballot: 1, voter: b.clone(), accepted_ballot: 0,
             accepted_digest: None, accepted: None, accepted_is_envelope: false, committed_digest: None,
-            asked_by: 1,
+            asked_by: 1, at_ms: 0,
         };
         assert!(signer_authorized(&ack, &b));
         assert!(!signer_authorized(&ack, &a), "one key must not promise for another node");
