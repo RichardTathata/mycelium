@@ -862,6 +862,38 @@ fn a_primary_that_comes_back_ahead_leaves_the_role_to_its_mirror() {
     assert_eq!((a.live(), b.live()), (ids.clone(), ids));
 }
 
+/// The same under `[tls]`, where a node refuses the other's certificate entry too for its date, and so knows no key of it: the calls between two stores get through all the
+/// same. One clock is an hour slow or an hour fast. The store that is behind serves in the end, both have every item, and a node without a store finds it.
+#[cfg(feature = "tls")]
+#[test]
+fn stores_an_hour_apart_under_tls_keep_every_item_and_one_serves() {
+    for off in [-HOUR, HOUR] {
+        let certs = std::env::temp_dir().join(format!("ledger-apart-{}-{off}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&certs);
+        let under_tls = |start: Start| {
+            let certs = certs.clone();
+            let node = move |config: &mut GossipConfig| {
+                let mut tls = crate::TlsConfig::default();
+                tls.auto_cert_dir = certs.clone();
+                config.tls = Some(tls);
+            };
+            Start { node: Box::new(node), ..start }
+        };
+        let (x, y, z) = (id(), id(), id());
+        let a = One::start(&x, under_tls(Start::new(Part::Auto, &[])));
+        wait("it serves alone", || a.stand() == Stand::Serving);
+        let ids: BTreeSet<ItemId> = (0..500).map(|i| a.put(&format!("{i}"))).collect();
+        let b = One::start(&y, under_tls(Start { ahead_ms: off, ..Start::new(Part::Auto, &[&x]) }));
+        let c = One::start(&z, under_tls(Start::new(Part::Auto, &[&x, &y]).caller()));
+        let (serves, other) = if off < 0 { (&b, &a) } else { (&a, &b) };
+        one_serves(&format!("{off} ms, under tls"), Some(&serves.id), &[&a, &b], &c);
+        wait("both hold everything", || a.live() == ids && b.live() == ids);
+        let more = serves.put("one more");
+        wait("the other hears of it", || other.live().contains(&more));
+        let _ = std::fs::remove_dir_all(&certs);
+    }
+}
+
 /// Where the clocks agree a caller goes by them alone, from the first time that somebody serves, and through a change of the one that does.
 #[test]
 fn a_caller_whose_clock_agrees_never_goes_by_renewal() {
