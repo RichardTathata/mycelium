@@ -611,7 +611,7 @@ async fn a_revoked_grant_is_refused_at_every_door_and_stops_admitted_work() {
     let (status, _) = supervisor(http_port, "alice-secret", reqwest::Method::POST, &format!("/gateway/grants/{agent_principal}/{request2}/revoke"), None).await;
     assert_eq!(status, 200);
     let direct = call_deploy(&a, None, &grant2, &args).await.unwrap_err();
-    assert!(direct.contains("revoked"), "the provider: {direct}");
+    assert!(direct.contains("action_denied") && direct.contains("mandate_revoked"), "the provider: {direct}");
     // A bearer presenting the node's grant at /mcp is refused before revocation is asked: the grant is not theirs.
     let gateway = call_deploy(&a, Some(http_port), &grant2, &args).await.unwrap_err();
     assert!(!gateway.contains("deployed"), "{gateway}");
@@ -625,23 +625,18 @@ async fn a_revoked_grant_is_refused_at_every_door_and_stops_admitted_work() {
     let (status, body) = supervisor(http_port, "bob-secret", reqwest::Method::POST, &format!("/gateway/grants/{agent_principal}/{request3}/revoke"), None).await;
     assert_eq!(status, 403, "{body}");
     assert!(mycelium_core::ops::kv_get(&a.task_ctx, &format!("grant/{agent_principal}/{request3}/checkpoint")).is_none_or(|b| !String::from_utf8_lossy(&b).contains(r#""seq":2"#)));
-    // A revoked grant is *authority not established* — the AE vocabulary for revocation, as for any revoked mandate —
-    // sealed into the audit chain as an error outcome, not a denial; `prove_denials` lists denials (a used or
-    // mis-bound grant, the test above), not this. Stated on the feature page.
+    // A revoked grant is a denial, sealed into the audit chain as one, so `prove_denials` lists it.
     #[cfg(feature = "compliance")]
     {
         a.task_ctx.evidence_journal.get().unwrap().refusals_recorded().await;
-        let errored: Vec<String> = a.audit_stream(a.node_id()).into_iter()
-            .filter(|r| r.record.action == crate::AuditAction::Invoke && r.record.outcome == crate::AuditOutcome::Error && r.record.principal == agent_principal)
+        let denied: Vec<String> = a.audit_stream(a.node_id()).into_iter()
+            .filter(|r| r.record.action == crate::AuditAction::Invoke && r.record.outcome == crate::AuditOutcome::Denied && r.record.principal == agent_principal)
             .filter_map(|r| serde_json::from_str::<serde_json::Value>(r.record.detail.as_deref()?).ok()?["operation_id"].as_str().map(str::to_string))
             .collect();
         let evidence = records(&journal);
-        // The record is *indeterminate* and names the grant (its hash); the standing's own words ("the grant is
-        // revoked") are in the door's answer (asserted above) and in the decision's missing facts, which the evidence
-        // record does not carry — a legibility gap recorded on the feature page and the plan row, not closed here.
         let grant2_hash = crate::agent::action_evaluator::hex32(&serde_json::from_value::<crate::agent::gateway_authority::PresentedMandate>(grant2.clone()).unwrap().grant.mandate.digest());
-        let indeterminate = |e: &AeEvidence| e.decision == crate::agent::action_evaluator::DecisionKind::Indeterminate && e.mandate_digest.as_deref() == Some(grant2_hash.as_str());
-        assert!(errored.iter().any(|op| evidence.iter().any(|e| e.operation_id == *op && indeterminate(e))), "the revoked call sealed as not established, its record indeterminate with the grant's hash: {:?}", evidence.iter().filter(|e| errored.contains(&e.operation_id)).map(|e| (e.decision, e.reason.clone(), e.mandate_digest.clone())).collect::<Vec<_>>());
+        let names_it = |e: &AeEvidence| e.decision == crate::agent::action_evaluator::DecisionKind::Deny && e.mandate_digest.as_deref() == Some(grant2_hash.as_str()) && e.reason.contains("is revoked");
+        assert!(denied.iter().any(|op| evidence.iter().any(|e| e.operation_id == *op && names_it(e))), "the revoked call sealed as a denial, its record with the grant's hash: {:?}", evidence.iter().filter(|e| denied.contains(&e.operation_id)).map(|e| (e.decision, e.reason.clone(), e.mandate_digest.clone())).collect::<Vec<_>>());
     }
     a.shutdown().await;
 }
@@ -649,7 +644,7 @@ async fn a_revoked_grant_is_refused_at_every_door_and_stops_admitted_work() {
 /// **A grant revoked between the provider's preflight and its registration refuses the call** (the check-then-act
 /// window at the provider, `admit_after`). The provider's preflight finds the grant established and permits; the call
 /// is held there by a test hook while the supervisor revokes; then the re-assessment that registers the running work
-/// finds the grant revoked. The call is refused as authority not established, `detail` `mandate_lapsed_before_run`, the
+/// finds the grant revoked. The call is refused as it would be at the preflight, `action_denied`, `detail` `mandate_revoked`, the
 /// tool does not run, and the provider's journal records that nothing ran (`Execution::None`). Seen failing
 /// first: with the refusal taken out (the code before this fix), the re-assessment's non-established answer only
 /// skipped the registration, and the tool ran unregistered under the revoked grant, where no sweep could stop it.
@@ -674,12 +669,11 @@ async fn a_grant_revoked_between_the_preflight_and_the_registration_refuses_the_
     resume.notify_one();
     let outcome = call.await.unwrap();
     let err = outcome.expect_err("the call under the revoked grant is refused, not run unregistered");
-    // The shape: the JSON-RPC error a client classifies — *authority not established*, the family a revocation refused
-    // at the preflight is in (both SDKs read `data.reason`), with the window named in `detail`.
+    // The shape: the JSON-RPC error a client classifies, the one a revocation refused at the preflight has.
     let error: serde_json::Value = serde_json::from_str(&err).unwrap_or_else(|_| panic!("a JSON-RPC error object: {err}"));
-    assert_eq!(error["code"], -32031, "{error}");
-    assert_eq!(error["data"]["reason"], "authority_not_established", "{error}");
-    assert_eq!(error["data"]["detail"], "mandate_lapsed_before_run", "{error}");
+    assert_eq!(error["code"], -32030, "{error}");
+    assert_eq!(error["data"]["reason"], "action_denied", "{error}");
+    assert_eq!(error["data"]["detail"], "mandate_revoked", "{error}");
     assert!(error["data"]["found"].as_str().is_some_and(|f| f.contains("revoked")), "what the re-assessment found: {error}");
     assert_eq!(ran.load(Ordering::SeqCst), 0, "the tool did not run");
     // The provider's journal: the permit (`Attempted`), then an execution record for the same attempt saying nothing ran.
@@ -935,7 +929,7 @@ impl GrantedAcross {
 }
 
 fn ended(said: &str) -> bool {
-    said.contains(crate::agent::gateway_authority::GRANT_REVOKED) || said.contains(crate::agent::gateway_authority::GRANT_BARRED)
+    said.contains(crate::agent::action_evaluator::MANDATE_REVOKED) || said.contains(crate::agent::gateway_authority::GRANT_BARRED)
 }
 
 /// **No member prevents a revocation by writing one** (#1167; the owner-signed rule), before the supervisor revokes, with a restart of the
@@ -1206,7 +1200,7 @@ async fn a_provider_whose_store_is_full_takes_a_revocation() {
     let said = f.call().await;
     f.down().await;
     assert_eq!((status, arrived, own_key), (200, true, false));
-    assert!(said.contains(crate::agent::gateway_authority::GRANT_REVOKED), "{said}");
+    assert!(said.contains(crate::agent::action_evaluator::MANDATE_REVOKED), "{said}");
 }
 
 /// **An issuing node whose store is full revokes all the same** (#1167, the reviewer's probe), and its answer says what stands: the signed

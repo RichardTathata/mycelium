@@ -125,6 +125,11 @@ class CalleeRefusedError(RuntimeError):
     def may_have_run(self) -> bool:
         return self.reason == "cancelled"
 
+    @property
+    def mandate_revoked(self) -> bool:
+        """The mandate or grant presented is revoked and will never be admitted again: send the call without it, or with a new one."""
+        return isinstance(self.data, dict) and self.data.get("detail") == "mandate_revoked"
+
 
 def _raise_if_refused(resp: httpx.Response, target: str) -> None:
     if resp.status_code in (403, 409) and _error_word(resp) == "refused_by_provider":

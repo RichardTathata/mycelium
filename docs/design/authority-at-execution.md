@@ -122,7 +122,7 @@ Rust tests and both SDKs.
 **Gates.**
 - `gateway_authority::tests`: no presentation binds nothing; a valid grant is established; a grant held by someone
   else is not; a proof for other arguments does not carry; no fresh revocation view means not established; a
-  superseded appointment is refused; a revoked one is not established; both golden vectors.
+  superseded appointment is refused; a revoked one is refused by name; both golden vectors.
 - `test_boundary_h_a1_gateway_establishes_mandates_end_to_end`, through the real `/a2a` door with a bearer token
   and a mandate-requiring policy:
   - no grant → not established, and **the skill is never reached**;
@@ -284,7 +284,7 @@ stopped a handler already running when its mandate lapsed. Revocation stopped ne
   node's `ExecutionAuthority` registers it as running (`begin`) and returns a `WorkGuard`.
   Registration re-assesses the mandate; if the preflight's permit was decided on an established mandate and the
   re-assessment no longer finds it established (a revocation, expiry or new epoch in between), the call is refused
-  as authority not established (`detail` `mandate_lapsed_before_run`), nothing runs, and the provider's journal
+  as authority not established (`detail` `mandate_lapsed_before_run`; a revoked one as `action_denied`, `mandate_revoked`), nothing runs, and the provider's journal
   records `execution: none` beside the permit. Before 2026-11-07 it ran unregistered, out of the sweep's reach.
   `a_grant_revoked_between_the_preflight_and_the_registration_refuses_the_call` is the gate.
 - **The sweep.** The agent sweeps running work every `sweep_interval_ms()` (*F*/20, within 100 ms and 5 s), re-running

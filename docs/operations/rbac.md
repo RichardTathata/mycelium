@@ -547,7 +547,8 @@ are explicit rather than assumed away.
 - **`Permit`** — dispatch proceeds, and the permit is recorded. Recording only refusals would leave
   the interesting half invisible: an evidence stream that omits its permits cannot support any
   statement about what an agent was *allowed* to do.
-- **`Deny`** — refused as `-32030` `action_denied`. The policy establishes the refusal.
+- **`Deny`** — refused as `-32030` `action_denied`. The policy establishes the refusal, or the mandate presented does not admit the
+  call: it is revoked (`data.detail` `mandate_revoked`), used, superseded, out of its window or for other arguments.
 - **`Indeterminate`** — refused as `-32031` `authority_not_established`. **Never treated as permit.**
   Nothing says the action is forbidden; only that nothing says it is allowed.
 

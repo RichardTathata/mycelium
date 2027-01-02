@@ -727,7 +727,7 @@ impl AgentStateMachine {
                                 .map_err(|e| PolicyViolation::GrantRefused(format!("{tool}: the grant does not serialise: {e}")));
                         }
                         Some(super::action_evaluator::MandateState::Refused(r)) => return Err(PolicyViolation::GrantRefused(format!("{tool}: {r}"))),
-                        Some(super::action_evaluator::MandateState::Unknown(why)) if why == super::gateway_authority::GRANT_REVOKED || why == super::gateway_authority::GRANT_BARRED => {
+                        Some(super::action_evaluator::MandateState::Unknown(why)) if why == super::gateway_authority::GRANT_BARRED => {
                             return Err(PolicyViolation::GrantRefused(format!("{tool}: not established — {why}")));
                         }
                         // Not established *yet*: the issuer's checkpoint may land after the grant did. Wait on, to the expiry.

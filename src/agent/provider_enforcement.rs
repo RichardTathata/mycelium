@@ -547,6 +547,7 @@ async fn admit_after(ctx: &Arc<TaskCtx>, principal: &str, call: Option<&Admitted
     // But a permit decided **on** an established mandate (`established_at_preflight`) is not one the policy
     // admitted without it: if the mandate is no longer established here — a revocation that landed between the
     // preflight and this re-assessment — the call is refused, not run unregistered where no sweep could stop it.
+    let mut revoked = false;
     let mut lapsed: Option<String> = call.filter(|c| c.established_at_preflight).map(|_| "the mandate could not be re-assessed".to_string());
     if let Some(call) = call
         && let (Some(m), Some(authority)) = (&call.mandate, ctx.execution_authority.get())
@@ -557,6 +558,7 @@ async fn admit_after(ctx: &Arc<TaskCtx>, principal: &str, call: Option<&Admitted
         // From the arguments, as the preflight assessed them: the RFC 8785 digest only since identity-and-lifecycle §9 O5.
         let assessed = authority.assess_arguments(principal, &call.operation, &call.resource, &call.arguments, Some(&presented), now, super::fleet_of(ctx), &super::gateway_member_keys(ctx));
         let state = super::gateway_authority::unless_barred(ctx, &presented.grant.mandate, assessed).binding.map(|b| b.state);
+        revoked = matches!(state, Some(super::action_evaluator::MandateState::Refused(crate::mandate::MandateRefusal::Revoked { .. })));
         if let Some(why) = lapsed.as_mut() {
             *why = match &state {
                 Some(super::action_evaluator::MandateState::Established) => String::new(),
@@ -579,20 +581,28 @@ async fn admit_after(ctx: &Arc<TaskCtx>, principal: &str, call: Option<&Admitted
             work = Some(if call.unstoppable_at.is_some() { guard.unconfirmed() } else { guard });
         }
     }
-    if let Some(why) = lapsed.filter(|w| !w.is_empty()) {
+    // A revoked mandate refuses the call by itself, also where the preflight could not tell that it was and the rule asked for none. (There is no
+    // shadow rung here that would have to go on.)
+    if let Some(why) = lapsed.filter(|w| !w.is_empty()).or_else(|| revoked.then(|| "its term is revoked".to_string())) {
         #[cfg(feature = "metrics")]
         metrics::counter!("mycelium_provider_mandate_lapsed_total").increment(1);
         // The permit's record says `Attempted`; this one, citing the same attempt, says nothing ran.
         if let Some(permit) = call.and_then(|c| c.permit.as_ref()) {
             super::http::ae_record_execution(ctx, permit, super::action_evaluator::Execution::None).await;
         }
-        // Classified as *authority not established* — the family a revoked mandate refused at the preflight is in, so a
-        // client reads the same revocation the same way whichever side of the preflight it landed on; `detail` names it.
+        // A revocation is answered as the preflight answers it, `action_denied` with `mandate_revoked`, so a client reads the same
+        // revocation the same way whichever side of the preflight it landed on. What lapsed for want of a fresh word, or is no longer
+        // established for any other reason, is *authority not established*, with `mandate_lapsed_before_run`.
+        let (says, reason, code, detail) = if revoked {
+            ("action denied: the call's mandate is revoked", "action_denied", -32030, super::action_evaluator::MANDATE_REVOKED)
+        } else {
+            ("authority not established: the call's mandate was established at the provider's preflight and is no longer", "authority_not_established", -32031, "mandate_lapsed_before_run")
+        };
         return Err(ProviderRefusal {
-            reason: "authority_not_established".into(),
-            message: format!("authority not established: the call's mandate was established at the provider's preflight and is no longer ({why}); nothing ran (mandate_lapsed_before_run)"),
-            code: -32031,
-            data: json!({ "reason": "authority_not_established", "detail": "mandate_lapsed_before_run", "found": why }),
+            reason: reason.into(),
+            message: format!("{says} ({why}); nothing ran ({detail})"),
+            code,
+            data: json!({ "reason": reason, "detail": detail, "found": why }),
         });
     }
 
@@ -790,6 +800,8 @@ fn assess_call_slot(ctx: &Arc<TaskCtx>, call: &AdmittedCall) -> Result<super::ga
                 Arc::new(move || clock_ctx.hlc.decision_now_ms()),
             ))
         }
+        // A call's own mandate is the gateway's handle on the call, not an authority its client presented: revoked, it means that the
+        // call was cancelled, so it stays a cause of `call_mandate_not_established` and is no `action_denied`.
         Some(MandateState::Refused(crate::mandate::MandateRefusal::Revoked { term })) => Err((CallCause::Revoked, format!("term {term} is revoked"))),
         Some(MandateState::Refused(r)) => Err((CallCause::Refused, format!("refused: {r}"))),
         Some(MandateState::Unknown(why)) if why == super::gateway_authority::CALL_BARRED => Err((CallCause::Barred, why)),

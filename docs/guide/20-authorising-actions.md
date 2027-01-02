@@ -335,6 +335,11 @@ call one function, which is the only way two doors stay described the same.
 caller cannot tell a *stale policy* refusal — this enforcement point expected a different artifact —
 from a real denial. Those call for opposite responses: redeploy and retry, versus stop.
 
+**`detail` is there where the refusal has a name of its own.** `mandate_revoked`, under `action_denied`, says that the mandate or grant
+presented is revoked. It will never be admitted again: send the call without it, or with a new one. Whoever presents a mandate asks to
+be judged by it, so the `ReferenceEvaluator` refuses the call also where the rule asks for none. An evaluator of your own decides for itself:
+read `envelope.mandate`, and set `Decision::detail`.
+
 ### In the SDKs
 
 Both SDKs raise a typed refusal rather than a generic error, because *"the call failed"* is precisely
@@ -347,7 +352,9 @@ from mycelium.a2a import A2aClient, ActionRefusedError
 try:
     reply = client.send("procurement/purchase", "raise a PO for 12 pallets")
 except ActionRefusedError as refused:
-    if refused.denied:
+    if refused.mandate_revoked:
+        ...                       # ask for a new grant; this one is ended for good
+    elif refused.denied:
         ...                       # an authority said no; do not retry
     elif refused.authority_not_established:
         ...                       # nobody decided — NOT a violation to report
@@ -363,7 +370,8 @@ try {
   await client.send("procurement/purchase", "raise a PO for 12 pallets");
 } catch (e) {
   if (e instanceof ActionRefusedError) {
-    if (e.authorityNotEstablished) { /* nobody decided — not drift */ }
+    if (e.mandateRevoked) { /* ask for a new grant; this one is ended for good */ }
+    else if (e.authorityNotEstablished) { /* nobody decided — not drift */ }
     console.log(e.reason, e.policyRevision, e.checked);
   }
 }

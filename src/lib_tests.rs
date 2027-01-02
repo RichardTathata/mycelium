@@ -19186,6 +19186,101 @@ async fn the_overlays_two_doors_give_back_a_claim_the_kind_door_refused_after() 
     assert_eq!(second.0, 403, "the same refusal: {second:?}");
 }
 
+/// **A mandate that is revoked between the preflight and the start refuses the call also where the rule asks for none** and the preflight could
+/// not say how the mandate stands: no word of its authority had come. Seen failing first: the call ran.
+#[cfg(all(feature = "compliance", feature = "a2a"))]
+#[tokio::test]
+async fn a_mandate_whose_revocation_comes_after_the_preflight_runs_nothing_where_no_rule_asks_for_one() {
+    use crate::agent::gateway_authority::{possession_request, ExecutionAuthority, PresentedMandate};
+    use crate::agent::provider_enforcement::test_hooks::PAUSE;
+    use crate::config::TlsConfig;
+    use crate::knowledge::issuer::TrustedExternalIssuers;
+    use crate::knowledge::IssuerId;
+    use crate::mandate::authority::{ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint};
+    use crate::mandate::grant::{EntitlementTable, GrantVerifier};
+    use crate::mandate::{Mandate, PrincipalId, ResourceAuthority, TermId};
+    use crate::{ReferenceEvaluator, Rule};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let authority_key = ed25519_dalek::SigningKey::from_bytes(&[59u8; 32]);
+    let port = alloc_port();
+    let cert_dir = std::env::temp_dir().join(format!("late-revocation-{port}"));
+    let _ = std::fs::remove_dir_all(&cert_dir);
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = port;
+    cfg.tls = Some({
+        let mut tls = TlsConfig::default();
+        tls.auto_cert_dir = cert_dir.clone();
+        tls
+    });
+    cfg.persistence.get_or_insert_with(crate::test_util::memory);
+    let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg));
+    let me = agent.node_id().clone();
+    let tool = format!("tool:open@{me}");
+    agent.with_action_evaluator(Arc::new(
+        ReferenceEvaluator::new("rev-open").with_catalogue("cat", "1").map_action("tools/call", tool.clone()).allow(Rule::new("*", "tools/call", tool.clone())),
+    ));
+    let operator = || PrincipalId::new("operator:acme").unwrap();
+    let mut entitlements = EntitlementTable::new();
+    entitlements.entitle("depot", operator());
+    let mut external = TrustedExternalIssuers::new();
+    external.trust(IssuerId::new("operator:acme").unwrap(), authority_key.verifying_key().to_bytes()).unwrap();
+    let freshness = FreshnessPolicy { freshness_ms: 120_000, interval_ms: 30_000, delivery_ms: 10_000 };
+    let gate = ExecutionGate::strict(ResourceAuthority::new("depot", 1), ResourceTier::Serialised, ClockModel { skew_ms: 500 }, freshness).unwrap();
+    agent.with_execution_authority(Arc::new(ExecutionAuthority::new(gate, GrantVerifier::new(entitlements), external)));
+    agent.with_provider_enforcement();
+    agent.start().await.unwrap();
+    let ran = Arc::new(AtomicUsize::new(0));
+    let r2 = Arc::clone(&ran);
+    let _tool = agent.mcp().register_mcp_tool("open", serde_json::json!({}), move |_args| {
+        let r = Arc::clone(&r2);
+        async move { r.fetch_add(1, Ordering::SeqCst); Ok(serde_json::json!("ran")) }
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    let wall_ms = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    let fleet = agent.fleet_id().expect("a node with [tls]");
+    let grant = crate::mandate::test_sign::grant(&authority_key, Mandate {
+        holder: PrincipalId::new(format!("node:{me}")).unwrap(),
+        established_by: operator(),
+        purpose: "open".into(),
+        scope: "depot".into(),
+        operations: vec!["tools/call:tool:open".into()],
+        epoch: 1,
+        term: TermId::new("t1").unwrap(),
+        valid_from_ms: 0,
+        valid_until_ms: wall_ms() + 600_000,
+    }, fleet);
+    let arguments = serde_json::json!({"n": 1});
+    let digest = crate::agent::action_evaluator::arguments_digest(&serde_json::to_vec(&arguments).unwrap());
+    let proof = agent.prove_possession(&grant.mandate, &possession_request("tools/call", &tool, &digest)).expect("a tls identity");
+    let presented = serde_json::to_value(PresentedMandate::new(grant, &proof)).unwrap();
+    let payload = serde_json::json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"open","arguments":arguments}}).to_string().into_bytes();
+    let called = || {
+        let (agent, me, presented, tool, payload) = (Arc::clone(&agent), me.clone(), presented.clone(), tool.clone(), payload.clone());
+        async move {
+            let b = agent.service().rpc_call_with_mandate(me, "mcp.invoke", payload, &presented, &tool, Duration::from_secs(20)).await.said().unwrap();
+            serde_json::from_slice::<serde_json::Value>(&b).unwrap()
+        }
+    };
+    // The premise: nobody can say how the mandate stands, no rule asks, and the call runs.
+    let r = called().await;
+    assert!(r.get("error").is_none() && ran.load(Ordering::SeqCst) == 1, "{r}");
+
+    let (reached, resume) = (Arc::new(tokio::sync::Notify::new()), Arc::new(tokio::sync::Notify::new()));
+    PAUSE.pin().insert(me.to_string(), (Arc::clone(&reached), Arc::clone(&resume)));
+    let call = tokio::spawn(called());
+    tokio::time::timeout(Duration::from_secs(10), reached.notified()).await.expect("the call is between its preflight and its start");
+    let revoking = RevocationCheckpoint { authority: operator(), scope: "depot".into(), seq: 1, issued_at_ms: wall_ms(), revoked: std::iter::once(TermId::new("t1").unwrap()).collect() };
+    agent.offer_revocation_checkpoint(&crate::mandate::test_sign::checkpoint(&authority_key, revoking, fleet)).expect("an authority is attached");
+    resume.notify_one();
+    let r = call.await.unwrap();
+    let ran = ran.load(Ordering::SeqCst);
+    agent.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
+    assert_eq!((r["error"]["code"].as_i64(), r["error"]["data"]["detail"].as_str(), ran), (Some(-32030), Some("mandate_revoked"), 1), "{r}");
+}
+
 /// **Closure plan C3: authority where the work happens.** One node with provider enforcement on,
 /// a policy requiring a mandate for `depot`, and its own execution authority.
 ///
@@ -19229,13 +19324,15 @@ async fn test_c3_provider_enforcement_decides_direct_member_calls() {
     cfg.persistence.get_or_insert_with(crate::test_util::memory);
     let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg));
     let me = agent.node_id().clone();
-    let tool = format!("tool:count@{me}");
+    let (tool, open) = (format!("tool:count@{me}"), format!("tool:open@{me}"));
 
     agent.with_action_evaluator(Arc::new(
         ReferenceEvaluator::new("rev-c3")
             .with_catalogue("cat-c3", "1")
             .map_action("tools/call", tool.clone())
-            .allow(Rule::new("*", "tools/call", tool.clone()).requiring_mandate("depot")),
+            .allow(Rule::new("*", "tools/call", tool.clone()).requiring_mandate("depot"))
+            .map_action("tools/call", open.clone())
+            .allow(Rule::new("*", "tools/call", open.clone())),
     ));
     let mut entitlements = EntitlementTable::new();
     entitlements.entitle("depot", PrincipalId::new("operator:acme").unwrap());
@@ -19262,6 +19359,12 @@ async fn test_c3_provider_enforcement_decides_direct_member_calls() {
         let r = Arc::clone(&r2);
         seen2.lock().unwrap().push((call.principal_string(), call.carried_mandate.is_some()));
         async move { r.fetch_add(1, Ordering::SeqCst); Ok(serde_json::json!("ran")) }
+    });
+    let opened = Arc::new(AtomicUsize::new(0));
+    let o2 = Arc::clone(&opened);
+    let _open = agent.mcp().register_mcp_tool("open", serde_json::json!({}), move |_args| {
+        let o = Arc::clone(&o2);
+        async move { o.fetch_add(1, Ordering::SeqCst); Ok(serde_json::json!("ran")) }
     });
     let skill_seen = Arc::new(AtomicUsize::new(0));
     {
@@ -19317,7 +19420,7 @@ async fn test_c3_provider_enforcement_decides_direct_member_calls() {
         established_by: PrincipalId::new("operator:acme").unwrap(),
         purpose: "count".into(),
         scope: "depot".into(),
-        operations: vec!["tools/call:tool:count".to_string()],
+        operations: vec!["tools/call:tool:count".to_string(), "tools/call:tool:open".to_string()],
         epoch: 1,
         term: TermId::new("t1").unwrap(),
         valid_from_ms: 0,
@@ -19328,8 +19431,13 @@ async fn test_c3_provider_enforcement_decides_direct_member_calls() {
     let proof = agent
         .prove_possession(&grant.mandate, &possession_request("tools/call", &tool, &digest))
         .expect("a tls identity");
+    let proof_open = agent.prove_possession(&grant.mandate, &possession_request("tools/call", &open, &digest)).expect("a tls identity");
+    let presented_open = serde_json::to_value(PresentedMandate::new(grant.clone(), &proof_open)).unwrap();
     let presented = serde_json::to_value(PresentedMandate::new(grant, &proof))
     .unwrap();
+    let call_open = serde_json::json!({"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"open","arguments":arguments}}).to_string().into_bytes();
+    let r = reply(agent.service().rpc_call_with_mandate(me.clone(), "mcp.invoke", call_open.clone(), &presented_open, &open, Duration::from_secs(5)).await.said().unwrap());
+    assert!(r.get("error").is_none() && opened.load(Ordering::SeqCst) == 1, "a mandate in force on a rule that asks for none: {r}");
     let r = reply(agent.service().rpc_call_with_mandate(me.clone(), "mcp.invoke", payload.clone(), &presented, &tool, Duration::from_secs(5)).await.said().unwrap());
     assert!(r.get("error").is_none(), "an established mandate is admitted at the provider: {r}");
     assert_eq!(ran.load(Ordering::SeqCst), 1);
@@ -19339,8 +19447,14 @@ async fn test_c3_provider_enforcement_decides_direct_member_calls() {
     // 3. Revoked: refused again.
     agent.offer_revocation_checkpoint(&checkpoint(2, &["t1"])).unwrap();
     let r = reply(agent.service().rpc_call_with_mandate(me.clone(), "mcp.invoke", payload.clone(), &presented, &tool, Duration::from_secs(5)).await.said().unwrap());
-    assert!(r.get("error").is_some(), "a revoked appointment is refused at the provider: {r}");
+    assert_eq!((r["error"]["code"].as_i64(), r["error"]["data"]["reason"].as_str(), r["error"]["data"]["detail"].as_str()), (Some(-32030), Some("action_denied"), Some("mandate_revoked")), "a revoked appointment is refused at the provider: {r}");
     assert_eq!(ran.load(Ordering::SeqCst), 1);
+
+    // 3b. Refused too where the rule asks for no mandate; the same call without it runs.
+    let r = reply(agent.service().rpc_call_with_mandate(me.clone(), "mcp.invoke", call_open.clone(), &presented_open, &open, Duration::from_secs(5)).await.said().unwrap());
+    assert_eq!((r["error"]["data"]["detail"].as_str(), opened.load(Ordering::SeqCst)), (Some("mandate_revoked"), 1), "{r}");
+    let r = reply(agent.service().rpc_call(me.clone(), "mcp.invoke", call_open, Duration::from_secs(5)).await.said().unwrap());
+    assert!(r.get("error").is_none() && opened.load(Ordering::SeqCst) == 2, "{r}");
 
     // 4. A skill claim naming another node, or a skill not served here: refused on the claim.
     let other = "skill:depot/dispatch@10.9.9.9:1".to_string();
@@ -19677,9 +19791,8 @@ async fn test_c11_a_quiet_gateway_still_sees_a_mandate_expire() {
 /// **seq 2** — revoking nothing in the **control** arm, revoking term `t1` in the **revoked** arm — and tries every
 /// door again. Under the control every revocation row runs again (so neither a newer checkpoint nor anything else in
 /// the arm refuses); under the revocation none does, by the handlers' own counters, and each refusal carries the
-/// authority's verdict — `the appointment is revoked` (`ExecutionAuthority::assess`, `ExecutionDenial::Revoked`) —
-/// and never `ConflictingAppointments`; except the three streamed `/a2a` sends, whose failed event carries only
-/// `authority not established` (their unary siblings, same grant and checkpoint, name the verdict).
+/// authority's verdict — `action_denied` with `mandate_revoked` (`ExecutionAuthority::assess`, `ExecutionDenial::Revoked`) —
+/// and never `ConflictingAppointments`; the failed event of the three streamed `/a2a` sends carries the sentence alone.
 ///
 /// **Which point decided** is read from C's evidence journal, not from the answer — the provider relays the
 /// gateway's verdict verbatim, so the answers alone cannot tell them apart. For `/mcp`, each `/a2a` send and the
@@ -19963,8 +20076,8 @@ async fn c7_bypass_matrix_arm(arm: C7Arm) {
     use base64::Engine;
     use ed25519_dalek::SigningKey;
 
-    /// The authority's verdict on a revoked term, as a refusal carries it (`data.errors`).
-    const REVOKED: &str = "the appointment is revoked";
+    /// The authority's verdict on a revoked term: what a program reads (`data`), and the sentence.
+    const REVOKED: &str = "mandate_revoked";
     let (authority_key, holder_key) = (SigningKey::from_bytes(&[60u8; 32]), SigningKey::from_bytes(&[62u8; 32]));
     // Node C verifies only the client's grant; node M only the member's.
     let (c_node, m_node) = (c7_node(true).await, c7_node(false).await);
@@ -20180,12 +20293,10 @@ async fn c7_bypass_matrix_arm(arm: C7Arm) {
             assert_eq!(at_m.2, 0, "the serve stream delivered nothing to the SDK agent after revocation: {answers:#?}");
             for (door, answer) in &answers {
                 assert!(!answer.contains("ConflictingAppointments"), "{door}: refused for the revocation, not a conflict: {answer}");
-                // A streamed send's failed event carries the refusal's reason, not its `data.errors`: the verdict is
-                // not reachable there. Its unary sibling, under the same grant and the same checkpoint, names it.
-                if A2A_STREAMS.iter().any(|m| door == &format!("/a2a {m}")) {
-                    assert!(answer.contains("authority not established"), "{door}: refused as not established: {answer}");
-                } else {
-                    assert!(answer.contains(REVOKED), "{door}: refused with the authority's verdict `{REVOKED}`: {answer}");
+                assert!(answer.contains("is revoked"), "{door}: refused by name: {answer}");
+                // A streamed send's failed event carries the sentence and not `data`.
+                if !A2A_STREAMS.iter().any(|m| door == &format!("/a2a {m}")) {
+                    assert!(answer.contains("action_denied") && answer.contains(REVOKED), "{door}: refused with the authority's verdict `{REVOKED}`: {answer}");
                 }
             }
         }

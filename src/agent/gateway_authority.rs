@@ -536,11 +536,9 @@ pub struct ExecutionAuthority {
     pub(crate) call_keys_seen: std::sync::atomic::AtomicU64,
 }
 
-/// The words `assess` gives a revoked grant's standing — read by the agent's wait, which treats this one unknown
-/// standing as final (adopter-surface X3, second PR).
-pub(crate) const GRANT_REVOKED: &str = "the grant is revoked";
-/// The same for a grant with something else at its revocation key: a deletion, or what is not its issuer's revocation. It hides one, or
-/// a member ended the grant; either way no call runs under it.
+/// What is said of a grant with something else than its issuer's revocation at its revocation key: a deletion, or what somebody else
+/// wrote. No call runs under it. It stays *not established* and is not a refusal by name as a revocation is: nobody entitled to has
+/// said that the grant is revoked.
 pub(crate) const GRANT_BARRED: &str = "something was written where only the grant's revocation is";
 
 /// The same for a call: something other than its gateway's revocation stands at its revocation key ([`call_revocation_key`]).
@@ -1866,7 +1864,7 @@ impl ExecutionAuthority {
                     ),
                     valid_until_ms: Some(m.valid_until_ms),
                 },
-                RevocationStanding::Revoked => unknown(GRANT_REVOKED.into()),
+                RevocationStanding::Revoked => refused(MandateRefusal::Revoked { term: m.term.as_str().to_string() }),
                 RevocationStanding::Unknown => unknown("the grant's issuer's checkpoint has not reached this verifier".into()),
             };
         }
@@ -1884,7 +1882,7 @@ impl ExecutionAuthority {
             Err(ExecutionDenial::WorkExpired) => {
                 refused(MandateRefusal::OutOfWindow { now_ms: now.ended_ms, valid_until_ms: m.valid_until_ms })
             }
-            Err(ExecutionDenial::Revoked) => unknown("the appointment is revoked".into()),
+            Err(ExecutionDenial::Revoked) => refused(MandateRefusal::Revoked { term: m.term.as_str().to_string() }),
             Err(ExecutionDenial::RevocationUnknown) => {
                 unknown("revocation standing unknown: no fresh checkpoint".into())
             }
@@ -2301,12 +2299,38 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_revoked_appointment_is_not_established() {
+    fn a_revoked_appointment_is_refused_by_name() {
         let (ak, hk) = keys();
         let auth = authority(&ak, &hk);
         auth.offer_checkpoint(&checkpoint(&ak, 1, 1_000, &["t1"]), 1_000, Some(FLEET), &none());
         let a = auth.assess(CALLER, OP, RES, &DIGEST, Some(&present(&ak, &hk, mandate(1, 50_000), &DIGEST)), 2_000, Some(FLEET), &none());
-        assert!(matches!(state(&a), Some(MandateState::Unknown(ref w)) if w.contains("revoked")), "{a:?}");
+        assert!(matches!(state(&a), Some(MandateState::Refused(MandateRefusal::Revoked { ref term })) if term == "t1"), "{a:?}");
+    }
+
+    /// **Who presents a mandate asks to be judged by it**: a call that presents a revoked one is refused also where the rule asks for
+    /// none, and the same call without it runs. Seen failing first: it was permitted.
+    #[test]
+    fn a_revoked_mandate_refuses_a_call_whose_rule_asks_for_none() {
+        use crate::agent::action_evaluator::{preflight, ActionEnvelope, ActionEvaluator, ReferenceEvaluator, Rule};
+        let (ak, hk) = keys();
+        let auth = authority(&ak, &hk);
+        let evaluator: std::sync::Arc<dyn ActionEvaluator> = std::sync::Arc::new(
+            ReferenceEvaluator::new("rev-1").with_catalogue("cat", "1").map_action(OP, "*").allow(Rule::new("*", OP, "*")),
+        );
+        let decided = |p: Option<&PresentedMandate>| {
+            let mut env = ActionEnvelope::builder(CALLER, NodeId::new("127.0.0.1", 9).unwrap(), OP, RES)
+                .mapping(evaluator.mapping(OP, RES)).validity(1_000, 10_000).build();
+            env.mandate = auth.assess(CALLER, OP, RES, &DIGEST, p, 2_000, Some(FLEET), &none()).binding;
+            preflight(Some(&evaluator), &env, 2_000)
+        };
+        let presented = present(&ak, &hk, mandate(1, 50_000), &DIGEST);
+        auth.offer_checkpoint(&checkpoint(&ak, 1, 1_000, &[]), 1_000, Some(FLEET), &none());
+        assert!(decided(Some(&presented)).is_ok(), "in force, it changes nothing");
+        auth.offer_checkpoint(&checkpoint(&ak, 2, 1_500, &["t1"]), 1_500, Some(FLEET), &none());
+        let refused = decided(Some(&presented)).expect_err("a revoked mandate");
+        assert_eq!((refused.reason(), refused.json_rpc_code()), ("action_denied", -32030));
+        assert_eq!(refused.error_data()["detail"], "mandate_revoked", "{}", refused.error_data());
+        assert!(decided(None).is_ok(), "the same call without the mandate");
     }
 
     /// **The canonical-arguments vector** the SDKs pin: the gateway's digest of `{"text":"dispatch"}` —
@@ -2474,10 +2498,10 @@ pub(crate) mod tests {
         // Past the window on the clock passed in (the HLC is not consulted here at all).
         assert!(matches!(a.assess(CALLER, OP, RES, &digest, Some(&g1), 20_001, Some(FLEET), &members).binding.unwrap().state,
             MandateState::Refused(MandateRefusal::OutOfWindow { .. })));
-        // Revoked: not established, by name.
+        // Revoked: refused, by name.
         let _ = a.offer_checkpoint(&checkpoint(2, &["r1"], 6_000, "grant:r1"), 6_000, Some(FLEET), &members);
         assert!(matches!(a.assess(CALLER, OP, RES, &digest, Some(&g1), 6_000, Some(FLEET), &members).binding.unwrap().state,
-            MandateState::Unknown(ref why) if why.contains("revoked")));
+            MandateState::Refused(MandateRefusal::Revoked { ref term }) if term == "r1"));
         assert_eq!(a.assess(CALLER, OP, RES, &digest, Some(&g2), 6_000, Some(FLEET), &members).binding.unwrap().state, MandateState::Established, "the other grant stands");
     }
 }

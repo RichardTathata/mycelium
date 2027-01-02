@@ -402,6 +402,10 @@ export class CalleeRefusedError extends Error {
   get mayHaveRun(): boolean {
     return this.reason === "cancelled";
   }
+  /** The mandate or grant presented is revoked and will never be admitted again: send the call without it, or with a new one. */
+  get mandateRevoked(): boolean {
+    return (this.data as { detail?: unknown } | null)?.detail === "mandate_revoked";
+  }
 }
 
 /** A stream refused `403 protected_kind` at open, as the typed error; any other refusal stays the generic one. */

@@ -62,9 +62,9 @@
           "elapsed_ms": 530
         },
         {
-          "name": "a mandate: established at the execution authority, then not established once a checkpoint revokes its term",
+          "name": "a mandate: established at the execution authority, then refused once a checkpoint revokes its term",
           "ok": true,
-          "detail": "unit pantry: holder token:test-faults/pantry, scope main-hall, tools/call on tool:pantry.stock@127.0.0.1:31895; established true; checkpoint Accepted; after: Some(Unknown(\"the appointment is revoked\"))",
+          "detail": "unit pantry: holder token:test-faults/pantry, scope main-hall, tools/call on tool:pantry.stock@127.0.0.1:31895; established true; checkpoint Accepted; after: Some(Refused(Revoked { term: \"test-faults-t1\" }))",
           "elapsed_ms": 10
         }
       ],

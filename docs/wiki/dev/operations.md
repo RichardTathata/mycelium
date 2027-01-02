@@ -211,8 +211,7 @@ it and stopped dialling). `replay` records each unit's node alone on a current-t
 fleet recorded together on one kernel diverged at seq 14 — `writer/forward` to one peer recorded, to the other
 replayed — because frame arrival between nodes is outside the seams (inventory §3.1.1); stated on the page. `revoke` lifts row Q's three
 in-process verifiers from `lib_tests.rs` (the KV arm, the handshake, identity chaining) and adds the mandate half
-through `ExecutionAuthority` (a revoked term reads `MandateState::Unknown("the appointment is revoked")`, not a
-refusal). `policy-diff` decides the declaration's call set at the command's own enforcement point (`preflight` + an
+through `ExecutionAuthority` (a revoked term reads `MandateState::Refused(Revoked)`). `policy-diff` decides the declaration's call set at the command's own enforcement point (`preflight` + an
 `AeEvidence` per call into a journal under the run's directory) and re-decides each journal record under the
 proposed revision; a `[[rule]]`'s resource is matched as written (no `@provider` suffix). **Found by it, fixed:** a governed member that went dark held
 the floor — `grp/{group}/{node}` is written once at join and withdrawn only by the graceful sweep (#627), so after a
