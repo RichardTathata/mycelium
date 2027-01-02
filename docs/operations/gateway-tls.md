@@ -86,6 +86,9 @@ is refused the same way. The operator certificate is read once at `start()`; to 
 restart. The node-cert gateway presents the current identity at every handshake, so after `rotate_identity` it serves
 the new certificate at once.
 
+**A gateway without TLS serves the payload in the clear.** The ticket is still the caller's, shown by its signature under `[tls]`, but whoever can change traffic between the two
+hosts can read and change the payload.
+
 A fetch whose certificate does not verify fetches nothing, and a fetch is never retried in plaintext; nor is a status
 other than 2xx, or a payload over `max_bulk_payload_bytes` (default 64 MiB), handed to the handler. Each such refusal
 is logged with its reason and counted (`SystemStats::bulk_fetches_refused`, `mycelium_bulk_fetches_refused_total{reason}`)

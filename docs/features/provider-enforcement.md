@@ -73,11 +73,12 @@ confirmed stop, checked against the class's bound. CI runs it.
   that claimed the grant keeps it spent, §104), and counted in
   `mycelium_provider_call_mandate_refusals_total{cause}`) or `mandate_lapsed_before_run` (the
   preflight permitted on an established mandate and the re-assessment that registers the work no longer finds it
-  established — a revocation in between refuses the call rather than running it unregistered; it answers as
-  *authority not established*, `data.detail` `mandate_lapsed_before_run`, and the evidence journal records that
+  established, so the call is refused rather than run unregistered; it answers as
+  *authority not established*, `data.detail` `mandate_lapsed_before_run`, or, where the mandate was revoked in between, as a revoked mandate is
+  answered at the preflight: `action_denied`, `data.detail` `mandate_revoked`; and the evidence journal records that
   nothing ran, `execution: none`, beside the permit, as it does after an `at_capacity` refusal of a permit; under a
   seat claim that window can be a consensus round long). The catalogue's `mandate_lapsed_before_run` is the wire
-  `detail` under the reason `authority_not_established`. With
+  `detail` under the reason `authority_not_established`, except for a revocation. With
   enforcement off no authority is checked; an attached cohort budget still verifies the caller context and admits by
   cohort.
 - **Guarantee:** [`prov.enforcement`](../reference/guarantee-catalogue.md#prov.enforcement).
@@ -123,7 +124,7 @@ confirmed stop, checked against the class's bound. CI runs it.
   ([`key-less-principal-is-bound-to-its-gateway`](../operations/what-is-proven.md#key-less-principal-is-bound-to-its-gateway) bounds what a rule for a key-less client proves against a member that frames an envelope). The wasm host's MCP
   bridge hands an admitted tool call to its component inside the process, so `/mcp` → tool → component is decided
   once at the provider, as the client; no call "from this node" is exempt, and a frame that names the provider as
-  its sender is decided as `node:{provider}`. A cohort budget counts these calls, with enforcement off too.
+  its sender is decided as `node:{provider}`, or refused before that under `[tls]` where nothing shows that the provider sent it. A cohort budget counts these calls, with enforcement off too.
 - **What a stopped call is answered.** Once the authority has asked a running `skill.invoke`, `mcp.invoke` or `llm.invoke` to
   stop, its caller is answered `cancelled`, whatever the receiver replies then, a result it finished meanwhile included; the
   caller's gateway records `unknown`. The reply of a hosted capability (`cap.invoke/…`) and of a registered door kind passes
@@ -134,7 +135,8 @@ confirmed stop, checked against the class's bound. CI runs it.
   payload carries no causal fields, so the exposure policy reads a direct call as a root; a
   capability whose namespace or name holds `@` is refused `malformed_call` at an enforcing provider; and a
   component's own `mesh.emit` of a `cap.invoke/…` kind its host listed is a member's call like any other —
-  decided at the provider that receives it as `node:{the emitting node}`. `wire-check`'s authority overlay reads
+  decided at the provider that receives it as `node:{the emitting node}`; under `[tls]` it is refused before that, since
+  [nothing shows that the node called](../guide/09-security.md#whose-call-it-is). `wire-check`'s authority overlay reads
   an edge to a hosted component as this door decides it — `cap.invoke` on `cap:{ns}/{name}`, for the calling node
   — since 2026-11-18 ([ledger](../operations/what-is-proven.md#wire-check-reads-a-hosted-edge-as-its-provider-decides)).
 - **Not built: two receivers no decision is made at** (#785's review, 2026-11-14):

@@ -315,8 +315,8 @@ const york = { city: "York" };
 const g3 = await issued(york);
 await supervisor.grantRevoke(g3.row.agent, g3.row.request, { reason: "exit run", signer: decider });
 const revoked = await refusal(() => mcp.callTool("get_weather", york, { grant: g3.grant }));
-expectReason(revoked, "authority_not_established", "a revoked grant");
-if (!JSON.stringify(revoked.data ?? {}).includes("revoked")) fail(`the revoked grant names no revocation: ${JSON.stringify(revoked.data)}`);
+expectReason(revoked, "action_denied", "a revoked grant");
+if (revoked.data?.detail !== "mandate_revoked") fail(`the revoked grant names no revocation: ${JSON.stringify(revoked.data)}`);
 console.log(`a revoked grant: REFUSED — ${reason(revoked)}, the grant's term revoked`);
 
 // ── A newer certificate supersedes the older key ─────────────────────────────

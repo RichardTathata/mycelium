@@ -2403,9 +2403,8 @@ async fn do_snapshot(
         Ok(()) => crate::framing::make_gossip_update(
             node_id, default_ttl, opacity_key, bytes::Bytes::new(), true, hlc,
         ),
-        Err(_) => crate::framing::make_gossip_update_stamped(
-            node_id, default_ttl, opacity_key, bytes::Bytes::new(), true, hlc.tick_logical(),
-        ),
+        // Nor a number: it goes by the mark's own. Neither leaves this node, so no peer compares the two.
+        Err(_) => crate::framing::GossipUpdate { value: bytes::Bytes::new(), is_tombstone: true, timestamp: hlc.tick_logical(), ..raise_upd },
     };
     apply_and_notify(kv_state, &lower_upd);
     crate::ops::count_local_write(true);

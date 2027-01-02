@@ -65,8 +65,8 @@ class ActionRefusedError(A2aError):
     authorisation slice exists to keep, and it has to survive the trip to a caller:
 
     ``action_denied`` (-32030)
-        An authority decided **no**. A prohibition matched. Do not retry; the answer will not
-        change until the policy does.
+        An authority decided **no**: a prohibition matched, or the mandate presented does not admit the call. Do not retry; the
+        answer will not change until the policy or the mandate does. :attr:`mandate_revoked` names the one case to ask anew for.
 
     ``authority_not_established`` (-32031)
         **Nobody decided.** No clause covered the action, a fact could not be established, the
@@ -99,6 +99,11 @@ class ActionRefusedError(A2aError):
     def denied(self) -> bool:
         """An authority decided no."""
         return self.reason == self.DENIED
+
+    @property
+    def mandate_revoked(self) -> bool:
+        """The mandate or grant presented is revoked and will never be admitted again: send the call without it, or with a new one."""
+        return self.data.get("detail") == "mandate_revoked"
 
     @property
     def authority_not_established(self) -> bool:

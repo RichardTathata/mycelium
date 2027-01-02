@@ -2279,21 +2279,6 @@ pub struct GossipConfig {
     #[serde(default)]
     pub consensus_require_electorate: bool,
 
-    /// **Write the electorate group each consensus acceptance is made in, and have this node's carry ballots ask
-    /// for it** (critique plan CR30, `docs/design/consensus-electorate.md` §8.3). When `true`: this node's acceptor
-    /// writes its durable record in the `0x05` shape — the acceptance with the group it was made in — so the group
-    /// survives a restart; and a migration this node completes asks each promiser where its acceptance was made
-    /// and, when every report names its group, hears only acceptances made in the successor, so a member of both
-    /// electorates no longer hands the successor an acceptance its predecessor outvoted. When a report's group is
-    /// unknown the carry hears every report, as before. `false` (the default; still off at 2.44.0, and no release
-    /// is set for its flip: critique plan row CR30) writes the record as 2.40.0 did and carries as 2.40.0 did. Every node from 2.41.0 keeps the
-    /// group in memory, **reads** both record shapes and answers the question whatever this says; a release before
-    /// 2.41.0 reads a `0x05` record as no record and ignores the question, so turn it on only once every node is
-    /// at 2.41.0 or later — on the node that completes the migration and on every member of both electorates —
-    /// and do not downgrade below it afterwards. Env `GOSSIP_CONSENSUS_RECORD_ACCEPTANCE_GROUP`. No field-level
-    /// `#[serde(default)]`: a file that does not name the key takes the struct's default, whatever it becomes.
-    pub consensus_record_acceptance_group: bool,
-
     /// **The electorate group the cluster-scoped exclusive verbs decide in** — `distributed_lock`,
     /// `LockService`, `consistent_set`, `/gateway/overlay/lock/acquire`, `/gateway/overlay/consistent/set`
     /// and the `/gateway/overlay/log/group/subscribe` claim. `None` (default) proposes to the whole
@@ -2795,7 +2780,6 @@ impl Default for GossipConfig {
             domain_profile:                DomainProfile::Open,
             profile:                       None,
             consensus_require_electorate:  false,
-            consensus_record_acceptance_group: false,
             consensus_electorate:          None,
             egress:                        EgressPolicy::default(),
             egress_credentials:            Vec::new(),
@@ -3565,6 +3549,13 @@ impl GossipConfig {
             None,
         ),
         (
+            "consensus_record_acceptance_group",
+            "GOSSIP_CONSENSUS_RECORD_ACCEPTANCE_GROUP",
+            "A node always writes the electorate group of each acceptance, and a migration always asks for it. Delete the \
+             setting",
+            Some("true"),
+        ),
+        (
             "kv_require_signed_frames",
             "GOSSIP_KV_REQUIRE_SIGNED_FRAMES",
             "It did nothing. With [tls] a node refuses every unsigned write that is gossiped to it, and without [tls] none, whatever \
@@ -3724,7 +3715,6 @@ impl GossipConfig {
     ("GOSSIP_EGRESS_CREDENTIALS", "egress_credentials"),
     ("GOSSIP_PROFILE", "profile"),
     ("GOSSIP_CONSENSUS_REQUIRE_ELECTORATE", "consensus_require_electorate"),
-    ("GOSSIP_CONSENSUS_RECORD_ACCEPTANCE_GROUP", "consensus_record_acceptance_group"),
     ("GOSSIP_CONSENSUS_ELECTORATE", "consensus_electorate"),
     ("GOSSIP_DOMAIN_PROFILE", "domain_profile"),
     ("GOSSIP_LOCALITY_PATH", "locality_path"),
@@ -4044,9 +4034,6 @@ impl GossipConfig {
         }
         if let Ok(v) = env::var("GOSSIP_CONSENSUS_REQUIRE_ELECTORATE") {
             self.consensus_require_electorate = matches!(v.trim(), "1" | "true" | "yes" | "on");
-        }
-        if let Ok(v) = env::var("GOSSIP_CONSENSUS_RECORD_ACCEPTANCE_GROUP") {
-            self.consensus_record_acceptance_group = matches!(v.trim(), "1" | "true" | "yes" | "on");
         }
         if let Ok(v) = env::var("GOSSIP_CONSENSUS_ELECTORATE") {
             let v = v.trim();
@@ -5159,6 +5146,17 @@ mod tests {
         let e = GossipConfig::parse_file_text("gateway_accept_unnamed_decisions = true\n").map(|_| ()).expect_err("a removed key was not refused").to_string();
         assert!(e.contains("decision_names_nothing") && e.contains("no opt-out"), "{e}");
         GossipConfig::parse_file_text("gateway_accept_unnamed_decisions = false\n").expect("what every node does");
+        // What every node now does starts; the opt-out does not.
+        let (key, var) = ("consensus_record_acceptance_group", "GOSSIP_CONSENSUS_RECORD_ACCEPTANCE_GROUP");
+        let _unset = EnvGuard(&_lock, var, std::env::var(var).ok());
+        GossipConfig::parse_file_text(&format!("{key} = true\n")).expect("what every node does");
+        set_test_env(&_lock, var, Some("true"));
+        GossipConfig::default().apply_env_overrides().expect("what every node does");
+        set_test_env(&_lock, var, Some("false"));
+        let of_env = GossipConfig::default().apply_env_overrides().expect_err("a removed variable was not refused").to_string();
+        let of_file = GossipConfig::parse_file_text(&format!("{key} = false\n")).map(|_| ()).expect_err("a removed key was not refused").to_string();
+        for e in [of_env, of_file] { assert!(e.contains(key) && e.contains("always writes the electorate group"), "{e}"); }
+        set_test_env(&_lock, var, None);
         let (_, unknown) = GossipConfig::parse_file_text("consensus_votes_to_propose = false\nlater_key = 1\n").expect("a misspelt key is not refused");
         assert_eq!(unknown, ["consensus_votes_to_propose", "later_key"]);
     }

@@ -51,6 +51,12 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   environment that still names the switch refuses the start, at any value:** delete `consensus_votes_to_proposer` and
   `GOSSIP_CONSENSUS_VOTES_TO_PROPOSER` first. There is no opt-out: an electorate whose voters cannot dial its proposer
   pays the flood. A voter sends one frame a vote, `VoteForValue`; `VoteWithLocality` is gone. **Source break:** the `GossipConfig` field.
+- **Breaking: `consensus_record_acceptance_group`** (critique plan CR30). Every node writes the electorate group each acceptance was made in, and
+  the node that completes a migration always asks for it, so a successor that shares a member with its predecessor no longer decides a
+  value the predecessor outvoted because one node was set differently. **A configuration file or an environment
+  (`GOSSIP_CONSENSUS_RECORD_ACCEPTANCE_GROUP`) that still sets it to `false` refuses the start; `true` starts, and is logged as having no
+  effect.** [Three cases are left](docs/features/consensus-electorates.md#what-a-migration-does-not-cover). The consensus message `CarryPrepare` is
+  gone. **Source break:** the `GossipConfig` field.
 - **`persisted` is removed from a consensus commit: the receipt is the only durability answer** (2026-12-25,
   `deprecations.md` §263). Gone from `ConsensusResult::Committed`, from the JSON of
   `POST /gateway/overlay/consistent/set` and `POST /gateway/consensus/cross_group_propose`, and from `CommitResult` in
@@ -262,6 +268,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A removed node says so of itself**, as an error in its own log, with what to do; it ran on in silence.
 - **`mycelium doctor` lists nothing about single sign-on on a node without `[oidc]`**, and judges the node's certificate by its file, before the start
   (`id.revocation_authority`).
+- **Breaking: a revoked mandate or grant is denied** (`deprecations.md` §319). Under the `ReferenceEvaluator` a call that presents a revoked one is refused also where the rule asks for
+  none: send it without, or with a new one. Each door answers `action_denied` (`-32030`) with `data.detail` `mandate_revoked`, where it said
+  `authority_not_established`; the evidence record says `deny`, `prove_denials` lists it, and both SDKs have `mandate_revoked` / `mandateRevoked`.
 - **Breaking: a provider's refusal is an error, and never the call's result** (`deprecations.md` §317). `POST /gateway/rpc/call` answered `200` with `"ok": true` and the
   refusal as the result, and the reliable emit said `acknowledged`. It is `403` with the provider's `reason` now, `409` for a call that was stopped while it ran,
   `CalleeRefusedError` in both SDKs and `RpcError::Refused` in Rust. What a program answers is its result, whatever it looks like. New:
@@ -528,6 +537,13 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (`GET /gateway/identity/revoke`, new, scope `identity:write`). `tls issue --force` prints the key it replaces, and `tls revoke` asks before it
   notes the newest key on the CA's list for a node, which the node may sign with now (`--yes` in a script). JSON: `public_key` in `tls show`, `replaced_key` in `tls issue --force`, `node` in `identity revoke`.
 - **A revocation of an identity key is counted within a few passes, whatever else members write**: the CA's, and a node's own.
+- **The number of a call cannot be worked out from others.** Whoever holds it can answer the call, and a callee sees the numbers of every call it gets. They came from a generator whose
+  next number follows from the ones before. Under `tls` they come from a secret of the process now, as do those of signals, writes, bulk payloads, handles, A2A tasks and scheduled runs.
+- **Breaking: under `[tls]` a call counts only where its sender is shown** (`deprecations.md` §313). A call from a node that serves no HTTP carried no proof of its sender: a member
+  could call in that node's name, past role checks and caller lists. Now the connection it came on shows the sender, or a signature does, and a node signs a call only where it goes
+  by other nodes. A request built by hand as a signal is refused. Counted in `/stats` `calls_refused_by_caller`. A node that changes its key makes its connections anew,
+  and a call to a provider that has missed the caller's certificate brings it along.
+  A bulk call that is refused ends in `BulkError::Refused` (new) with the reason. **Source break:** `Signal` literals (`straight`).
 - **A federated call that the partner does not know the end of is no longer recorded as failed** (#1226, `deprecations.md`
   §296). Every error a partner answered was `ClientError::Refused`: a provider that did not answer in time, or a call
   stopped while it ran, was recorded `failed` and answered `delivery: "refused"`, and a caller could send it again. It is

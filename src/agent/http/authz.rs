@@ -698,7 +698,7 @@ pub(crate) enum Preflight {
     /// `mandate_established`: the envelope this permit was decided on carried a mandate binding the enforcement point
     /// found **established** (and the door enforces rather than observes). A door that registers the work afterwards
     /// re-assesses the mandate, and when this is `true` a re-assessment that is no longer established refuses the
-    /// call (the provider's `mandate_lapsed_before_run`): the revocation is known before the handler runs.
+    /// call (the provider's `mandate_lapsed_before_run`, or `mandate_revoked`): what changed is known before the handler runs.
     ///
     /// `cancellable`: the permit was decided by a **cancellable** rule (`Decision::cancellable`, identity-and-lifecycle
     /// I4, D-2). The provider's registration reads it: without an established `call:` mandate the call is refused.

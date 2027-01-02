@@ -624,7 +624,7 @@ mod tests {
         let peer = NodeId::new("127.0.0.1", 7001).unwrap();
         let req = |kind: &str| crate::signal::Signal {
             kind: Arc::from(kind), scope: crate::signal::SignalScope::Individual(peer.clone()),
-            payload: Bytes::new(), sender: peer.clone(), nonce: 1, process: 0, named: 0
+            payload: Bytes::new(), sender: peer.clone(), nonce: 1, process: 0, named: 0, straight: true
         };
         assert!(may_carry("sys.call-cancel.v1", ControlFrame::Request, &peer));
         assert!(!may_carry("mcp.invoke", ControlFrame::Request, &peer));

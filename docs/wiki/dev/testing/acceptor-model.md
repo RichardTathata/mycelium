@@ -55,27 +55,26 @@ fixed, node 0 a bystander to the migration's own steps). Ledger:
 `docs/operations/what-is-proven.md#carry-across-overlapping-electorates-keeps-value`.
 
 **The fix, #787 (critique plan CR30), and the model of it (2026-11-15).** Every acceptance carries the group it
-was made in, and a carry whose carrier has `consensus_record_acceptance_group` on asks each promiser where its
+was made in, and a carry asks each promiser where its
 acceptance was made and hears by `carry_hears`: when every report names a group of the successor's lineage, only
 the successor's; otherwise every report, as before. The model calls all of it — `prepare_slot_tagged` reports
 where the acceptance was made and leaves it on the acceptor, `claim_envelope_in` records it, `carry_hears` sits
 in the phase-1 wrapper where `prepare_phase` puts it — and `MigrationModel::recording` says which nodes record.
-A node that does not keeps `Unknown`: in the engine that is a node before 2.41.0, or one restarted from a record
-written without the group (memory keeps the group from 2.41.0 whatever the switch says), and its carry does not
-ask.
+Every node does, in the engine and in the
+model's configurations; a node that does not keeps `Unknown`, its carry does not ask, and it is a planted fault.
 
 | Recording | Configuration | Result | Test |
 |---|---|---|---|
-| everyone | `overlap` | holds, 584,220 states | `with_every_node_recording_a_carry_between_overlapping_electorates_keeps_the_predecessors_value` |
-| everyone | `contended`, ballots to 2 | holds, 7,938,958 | `with_every_node_recording_a_contended_migration_keeps_one_value` |
+| everyone | `overlap` | holds, 584,220 states | `a_carry_between_overlapping_electorates_keeps_the_predecessors_value` |
+| everyone | `contended`, ballots to 2 | holds, 7,938,958 | `a_migration_carries_the_value_two_contending_proposers_decided` |
 | everyone | `contended`, ballots to 3 | holds, 110,929,684, 486 s on twelve cores | run once by hand, 2026-11-15; not in CI |
 | all but the stale member (1); carrier a shared member holding the chosen value | `overlap_shared_carrier` | holds: one report is `Unknown`, the carry hears all of them, and the carrier's own copy of the chosen value is the highest — the reviewer's R6c | `with_the_stale_acceptance_unrecorded_a_carrier_holding_the_chosen_value_falls_back_and_keeps_it` |
-| nobody (the default in 2.41.0) | `overlap` | **breaks**, the finding | `with_the_switch_off_a_carry_adopts_a_stale_acceptance_of_an_overlapping_member_and_the_groups_decide_two_values` (expects it) |
+| nobody (planted) | `overlap` | **breaks**, the finding | `planted_with_nobody_recording_a_carry_adopts_a_stale_acceptance_of_an_overlapping_member_and_the_groups_decide_two_values` (expects it) |
 | all but the stale member (1); carrier node 3 | `overlap` | **breaks**: the fallback is the old rule, and the quorum {3, 1} hears `v1`@1 alone — the bound `carry_hears` states | `with_the_stale_acceptance_unrecorded_a_carry_falls_back_to_the_old_rule_and_the_finding_stands` (expects it) |
 
-Run once by hand and not pinned: `rolling` and `stalled_carry` with everyone recording hold (4,277,735 and
-13,549,301 — the same counts as with nobody recording: where an acceptance was made is a function of what was
-accepted, at these bounds, so recording adds no state); `overlap` with every node but the carrier recording breaks
+`rolling` and `stalled_carry` explore 4,277,735 and
+13,549,301 states, the same counts as with nobody recording (where an acceptance was made is a function of what was
+accepted, at these bounds, so recording adds no state). Run once by hand and not pinned: `overlap` with every node but the carrier recording breaks
 (the carrier's carry does not ask). Both planted wrapper faults were seen failing first: with `carry_hears` left out
 of the wrapper, and with `claim_envelope_in` given `Unknown`, the bridge tests and the every-node `overlap` run fail.
 

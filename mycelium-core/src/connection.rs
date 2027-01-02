@@ -453,6 +453,39 @@ fn judge_applied_record(ctx: &CoreCtx, (node, key): &(NodeId, [u8; 32]), path: &
     }
 }
 
+/// **Take the certificate record that a call of `of`'s brings**, before the call is handed on, so that this node can check whose it is. A caller adds it to the next copy
+/// where it heard that its key is not known here: who passes records on does so once, and who misses one waits for the next exchange of state.
+///
+/// Only a record that proves itself as one from a connection does: this fleet's CA made it, it names `of`, and the call is signed with its key. A check costs signatures and
+/// is asked for by whoever sends the call, so it comes out of this connection's `allowance`; with none left the call is judged as if it had brought nothing.
+///
+/// **Nothing newer and nothing ended is undone.** An ended key is not looked at. A record that stands at its path and proves itself stays; only an empty place, or one with
+/// something else in it, is written, under this node's own time and not one the caller names: just past what is there, which a member may have dated ahead. Then the key is judged like any other.
+#[cfg(feature = "tls")]
+async fn take_record_of_a_call(ctx: &CoreCtx, of: &NodeId, brought: crate::tls::Brought, allowance: &mut crate::bounds::ProofAllowance, wal: Option<&Arc<crate::persistence::WalHandle>>) {
+    let crate::tls::Brought { record, signed_by } = brought;
+    let Ok(key) = crate::tls::NodeRecord::parse(&record).map(|r| r.identity.key) else { return };
+    if ctx.trusted_keys(of).contains(&key) || ctx.is_key_revoked(of, &key) || ctx.removed.is_node_removed(of) || ctx.removed.is_key_removed(&key) {
+        return;
+    }
+    if !allowance.take(crate::sim_seam::mono_now_ns()) { return; }
+    ctx.transport_bounds.call_records_checked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let rest = format!("{of}/{}", key.iter().map(|b| format!("{b:02x}")).collect::<String>());
+    if !certificate_record_proves_itself(ctx, &rest, &record) || !signed_by(&key) { return; }
+    let path = format!("{}{rest}", crate::signal::kv_ns::IDENTITY_CERT);
+    let over = ctx.kv_state.store.pin().get(path.as_str()).map_or(0, |e| e.timestamp.saturating_add(1));
+    let held = stored(ctx, &path).filter(|held| certificate_record_proves_itself(ctx, &rest, held));
+    let record = match held {
+        Some(held) => held,
+        None => {
+            let update = GossipUpdate { nonce: ANTI_ENTROPY_NONCE, sender: ctx.node_id.id_hash(), ttl: 1, is_tombstone: false, timestamp: ctx.hlc.tick().max(over), key: Arc::from(path.as_str()), value: record.clone() };
+            apply_inbound_then_append(wal, &ctx.kv_state, &update, Origin::Sender(update.sender), ctx.node_id.as_str(), ctx.node_id.id_hash(), &ctx.sys_namespace_violations, None).await;
+            record
+        }
+    };
+    judge_applied_record(ctx, &(of.clone(), key), &path, &record);
+}
+
 /// The node whose revocation `update` carries, where the record **proves itself** ([`crate::tls::RevocationProof`]) and the frame is that node's own: the
 /// one kind of write taken from a frame whose signature this node cannot check. A node says that its old key has ended under its new one, and a
 /// peer that lacks the new key's certificate could otherwise not read it: it would go on trusting the old key until its next state pull.
@@ -617,6 +650,9 @@ pub async fn handle_connection(
     let mut signer_mismatch_warn = crate::bounds::WarnGate::default();
     #[cfg(feature = "tls")]
     let mut proof_allowance = crate::bounds::ProofAllowance::default();
+    // One of their own for records that calls bring: an honest relay passes calls on unread, and junk in them must not use up what a genuine revocation needs.
+    #[cfg(feature = "tls")]
+    let mut call_allowance = crate::bounds::ProofAllowance::default();
     // Its own gate (#624's review, finding 4): a 2.32 peer's stream of bare signatures must not use up the
     // minute's warning a signer mismatch or a revoked key would have had.
     #[cfg(feature = "tls")]
@@ -1313,6 +1349,17 @@ pub async fn handle_connection(
                     continue;
                 }
                 stamp_alive(&task_ctx, sender.id_hash());
+                // Before the call is handed on, and it alone: every other kind of frame has its record from the connection it came on.
+                #[cfg(feature = "tls")]
+                if addressed_here && sender != node_id && let Some(brought) = tls.as_ref().and_then(|t| t.call_reader()).and_then(|read| read(&kind, &payload)) {
+                    take_record_of_a_call(&task_ctx, &sender, brought, &mut call_allowance, wal.as_ref()).await;
+                }
+                // A request with no signature counts on its sender's own connection alone, and only while the key that made the connection is the
+                // sender's: a session outlives the end of its key.
+                #[cfg(feature = "tls")]
+                let straight = tls.is_none() || addressed_here && its_own() && session_key.as_ref().is_some_and(|k| task_ctx.trusted_keys(&sender).contains(k));
+                #[cfg(not(feature = "tls"))]
+                let straight = true;
                 // The two kinds about names end here, for no handler and no relay.
                 if addressed_here && is_question {
                     crate::ops::emit_answer(&task_ctx, Arc::from(crate::process::PROCESS_IS), sender, from, task_ctx.names.answer(&[]));
@@ -1322,7 +1369,7 @@ pub async fn handle_connection(
                     // A call of this node's waits for it, and is told; or this node asked. Else it is any member's word, and changes nothing by itself.
                     let name = payload.clone();
                     let told = task_ctx.reply_interceptor.as_ref()
-                        .is_some_and(|claim| claim(&Signal { kind, scope, payload, sender: sender.clone(), nonce, process: from, named: to }));
+                        .is_some_and(|claim| claim(&Signal { kind, scope, payload, sender: sender.clone(), nonce, process: from, named: to, straight }));
                     if told {
                         task_ctx.names.turned_away.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     } else if !task_ctx.names.answered_question(&sender, from, &name)
@@ -1368,7 +1415,7 @@ pub async fn handle_connection(
                     if admit {
                         let raw_signal = Signal {
                             kind: Arc::clone(&kind), scope: scope.clone(),
-                            payload: payload.clone(), sender: sender.clone(), nonce, process: from, named: to,
+                            payload: payload.clone(), sender: sender.clone(), nonce, process: from, named: to, straight,
                         };
                         // When ordered delivery is enabled and the signal carries an
                         // hlc_seq, route through the reorder buffer; otherwise deliver

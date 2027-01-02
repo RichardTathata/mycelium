@@ -529,7 +529,7 @@ mod tests {
         let prepare = encode_consensus_msg(&ConsensusMsg::PrepareTerm { slot: Arc::from(slot), ballot: 1, proposer: p.clone() });
         tx_propose.send(crate::Signal {
             kind: Arc::from(consensus_kind::PROPOSE), scope: SignalScope::Group(Arc::from("h")), payload: prepare,
-            sender: forger, nonce: 1, process: 0, named: 0
+            sender: forger, nonce: 1, process: 0, named: 0, straight: true
         }).await.unwrap();
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
         while !x.task_ctx.consensus_accepted.pin().contains_key(slot) {
@@ -555,7 +555,7 @@ mod tests {
         for (n, (scope, msg)) in msgs.into_iter().chain([tail]).enumerate() {
             tx_propose.send(crate::Signal {
                 kind: Arc::from(consensus_kind::PROPOSE), scope, payload: encode_consensus_msg(&msg),
-                sender: forger.clone(), nonce: n as u64 + 1, process: 0, named: 0
+                sender: forger.clone(), nonce: n as u64 + 1, process: 0, named: 0, straight: true
             }).await.unwrap();
         }
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);

@@ -126,13 +126,12 @@ CONSENSUS = {
     'propose-in': variant(8, SLOT, u64(5), VALUE, PROPOSER, ELECTORATE),
     'stale-electorate': variant(9, SLOT, VOTER, ELECTORATE),
     'carry-manifest-request': variant(10, OLD, NEW, PROPOSER, opt(SLOT), u64(8)),
-    'carry-prepare': variant(11, SLOT, u64(5), PROPOSER, ELECTORATE, OLD),
-    'carry-propose': variant(12, SLOT, u64(5), VALUE, PROPOSER, ELECTORATE, OLD),
-    'carry-manifest-page': variant(13, OLD, NEW, VOTER, opt(None), u64(8), seq([MANIFEST_ENTRY]), flag(True)),
-    'carry-prepare-tagged': variant(14, SLOT, u64(5), PROPOSER, ELECTORATE, OLD),
-    'prepare-ack-tagged': variant(15, SLOT, u64(5), VOTER, u64(4), opt(D1), opt(None), flag(True), opt(None), IN_OLD, u64(0x1122334455667788)),
-    'prepare-ack-tagged-no-group': variant(15, SLOT, u64(5), VOTER, u64(4), opt(D1), opt(None), flag(True), opt(None), NO_GROUP, u64(0x1122334455667788)),
-    'prepare-ack-tagged-unknown': variant(15, SLOT, u64(5), VOTER, u64(0), opt(None), opt(None), flag(False), opt(None), UNKNOWN, u64(0x1122334455667788)),
+    'carry-propose': variant(11, SLOT, u64(5), VALUE, PROPOSER, ELECTORATE, OLD),
+    'carry-manifest-page': variant(12, OLD, NEW, VOTER, opt(None), u64(8), seq([MANIFEST_ENTRY]), flag(True)),
+    'carry-prepare-tagged': variant(13, SLOT, u64(5), PROPOSER, ELECTORATE, OLD),
+    'prepare-ack-tagged': variant(14, SLOT, u64(5), VOTER, u64(4), opt(D1), opt(None), flag(True), opt(None), IN_OLD, u64(0x1122334455667788)),
+    'prepare-ack-tagged-no-group': variant(14, SLOT, u64(5), VOTER, u64(4), opt(D1), opt(None), flag(True), opt(None), NO_GROUP, u64(0x1122334455667788)),
+    'prepare-ack-tagged-unknown': variant(14, SLOT, u64(5), VOTER, u64(0), opt(None), opt(None), flag(False), opt(None), UNKNOWN, u64(0x1122334455667788)),
 }
 # The message, its signer, and the carried signature: suite 1, an 8-byte key hint, 64 bytes. Not a signature of anything:
 # what is signed is pinned in tests/fixtures/sig-v3/consensus__message.json.

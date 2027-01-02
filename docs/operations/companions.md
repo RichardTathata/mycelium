@@ -69,8 +69,8 @@ what is each one's own is below.
 - **When two clocks are more than ten minutes apart** (twice [`max_clock_drift_ms`](../reference/configuration.md#max_clock_drift_ms)) a node no longer takes
   [what the one that is ahead writes](../features/gossip-kv.md). That one sees the other store and is not seen by it. So **the store that is ahead does not serve while another that could is there**:
   it hands over all it holds, with what is out with workers, and mirrors. Nobody can tell from two clocks which one is right: beside one that is an hour slow, the slow one serves.
-  - **On a node with an HTTP port it cannot hand over,** with `[tls]` or without: such a node dates its calls, and one dated more than five minutes ahead is refused
-    (`calls_refused_by_caller` on [`/stats`](observability.md#reading-stats): `stale`, or `unknown_signer` under `[tls]`). Then
+  - **Under `[tls]`, or on a node with an HTTP port, it cannot hand over:** there a call says when it was made, and one dated more than five minutes ahead is refused
+    (`stale` in `calls_refused_by_caller` on [`/stats`](observability.md#reading-stats)). Then
     - beside a store that is **slow, both serve** until the clock is set. Each gives out what it holds: an item that both had may be handed out twice, and what is put into one the other does not have;
     - a store that is **fast does not serve, and is no copy** of the one that does: it holds what it had before, or nothing.
 

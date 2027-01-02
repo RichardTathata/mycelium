@@ -82,7 +82,6 @@ use tokio::sync::oneshot;
 use tracing::warn;
 
 use super::TaskCtx;
-use super::rpc::PendingReply;
 
 // ── Ticket ────────────────────────────────────────────────────────────────────
 
@@ -373,10 +372,14 @@ impl BulkTransport {
 
     /// Stages `payload` under `nonce` and returns a [`StagedGuard`] that
     /// removes the entry on drop (cancellation-safe cleanup).
-    fn stage(&self, nonce: u64, payload: Bytes) -> StagedGuard<'_> {
+    pub(crate) fn stage(&self, nonce: u64, payload: Bytes) -> StagedGuard<'_> {
         self.staging.pin().insert(nonce, payload);
         StagedGuard { nonce, staging: &self.staging }
     }
+
+    /// How many payloads are held (tests).
+    #[cfg(all(test, feature = "gateway", feature = "tls"))]
+    pub(crate) fn staged_count(&self) -> usize { self.staging.len() }
 
     /// Returns the staged payload for `nonce`, without removing it.
     pub fn get(&self, nonce: u64) -> Option<Bytes> {
@@ -420,7 +423,7 @@ impl BulkTransport {
 
 // ── RAII guard ────────────────────────────────────────────────────────────────
 
-struct StagedGuard<'a> {
+pub(crate) struct StagedGuard<'a> {
     nonce:   u64,
     staging: &'a papaya::HashMap<u64, Bytes>,
 }
@@ -444,6 +447,8 @@ pub enum BulkError {
     CalleeRestarted,
     /// The target is full and did not run the call: it may be sent again ([`RpcError::Busy`](crate::RpcError::Busy)).
     Busy,
+    /// The target refused the call for who made it, and says why; nothing was fetched and nothing ran ([`RpcError::Refused`](crate::RpcError::Refused)).
+    Refused(Box<crate::Refusal>),
     /// The caller does not have an HTTP server port configured.
     ///
     /// Set `GossipConfig::http_port` before starting the agent, or call
@@ -465,6 +470,7 @@ impl std::fmt::Display for BulkError {
             BulkError::Timeout    => f.write_str("bulk_call timed out — no reply from target"),
             BulkError::Busy => f.write_str("the target is full and did not run the bulk_call; it may be sent again"),
             BulkError::CalleeRestarted => f.write_str("bulk_call unanswered — the target restarted; its last process may have run the call, its new one did not"),
+            BulkError::Refused(r) => write!(f, "the target refused the bulk_call ({}): {}", r.reason, r.message),
             BulkError::NoHttpPort => f.write_str("bulk_call requires an http_port in GossipConfig"),
             BulkError::PayloadTooLarge { limit, len } =>
                 write!(f, "bulk_call payload of {len} bytes exceeds max_bulk_payload_bytes ({limit}); nothing was sent"),
@@ -507,30 +513,46 @@ pub(crate) async fn bulk_call_ctx(
     }
 
     let begun = mycelium_core::sim_seam::mono_instant();
+    // Asked before the ticket is signed: the signature is for that process.
     let name = super::rpc::name_for(ctx, &target, timeout).await;
-    let timeout = timeout.saturating_sub(mycelium_core::sim_seam::mono_instant().saturating_duration_since(begun));
-
-    // Registered before the ticket leaves, as `rpc_call_framed` does: a provider on this node can answer first.
-    let reply = PendingReply::register(ctx, &target, || fastrand::u64(1..));
-    let nonce = reply.nonce();
-
-    // Stage the payload; _guard removes it on any exit (timeout, cancel, success).
-    let _guard = ctx.bulk_transport.stage(nonce, payload);
-
-    let ticket = encode_ticket(nonce, http_port, ctx.bulk_transport.https(), &kind);
-
-    let wait_ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
-    super::rpc::goes_to(ctx, &target, nonce, name);
-    mycelium_core::ops::emit_signal_while_awaited(ctx, Arc::from(signal_kind::INVOKE_BULK), target.clone(), ticket, wait_ms, name);
-    #[cfg(test)]
-    super::rpc::after_emit::run(&ctx.node_id);
-
-    let deadline = tokio::time::Instant::now() + timeout;
-    reply.wait(deadline).await.map_err(|e| match e {
+    let said = encode_ticket(0, http_port, ctx.bulk_transport.https(), &kind).split_off(8);
+    // Signed under `[tls]`, as every call of a node with a gateway is: whoever serves it is told who calls, and fetches from there.
+    let framed = if super::gateway_caller::shows_who_calls(ctx) { super::gateway_caller::frame_self(ctx, &target, signal_kind::INVOKE_BULK, said) } else { said };
+    let tickets = Tickets { payload, name, staged: Vec::new() };
+    super::gateway_caller::bulk_until_known(ctx, target, framed, tickets, timeout, begun).await.map_err(|e| match e {
         super::rpc::RpcError::CalleeRestarted => BulkError::CalleeRestarted,
         super::rpc::RpcError::Busy => BulkError::Busy,
+        super::rpc::RpcError::Refused(r) => BulkError::Refused(r),
         _ => BulkError::Timeout,
     })
+}
+
+/// The tickets of one call, one for each copy that is sent, and the payload, held for each under its number until the call ends.
+pub(crate) struct Tickets<'a> {
+    payload: Bytes,
+    /// The process the call is for, where the ticket is not signed for one.
+    name: mycelium_core::framing::CallName,
+    staged: Vec<StagedGuard<'a>>,
+}
+
+impl<'a> Tickets<'a> {
+    /// Send `framed` under `nonce`, registered before: a provider on this node can answer first. `again`: the same has been sent under another.
+    pub(crate) fn send(&mut self, ctx: &'a TaskCtx, target: &NodeId, nonce: u64, framed: &Bytes, wait: Duration, again: bool) {
+        use mycelium_core::framing::CallName;
+        let name = match super::gateway_caller::named_in(framed).unwrap_or(self.name) {
+            CallName::Process(process) if again => CallName::Again(process),
+            name => name,
+        };
+        self.staged.push(ctx.bulk_transport.stage(nonce, self.payload.clone()));
+        let mut ticket = BytesMut::with_capacity(8 + framed.len());
+        ticket.put_u64_le(nonce);
+        ticket.put(&framed[..]);
+        let wait_ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
+        super::rpc::goes_to(ctx, target, nonce, name);
+        mycelium_core::ops::emit_signal_while_awaited(ctx, Arc::from(signal_kind::INVOKE_BULK), target.clone(), ticket.freeze(), wait_ms, name);
+        #[cfg(test)]
+        super::rpc::after_emit::run(&ctx.node_id);
+    }
 }
 
 /// The `INVOKE_BULK` receiver a `bulk_serve` reads, registered by the caller before it spawns
@@ -591,8 +613,21 @@ where
     F: Fn(NodeId, Bytes) -> Fut + Send + Sync + 'static,
     Fut: std::future::Future<Output = Bytes> + Send + 'static,
 {
-    let Some(ticket) = decode_ticket(&sig.payload) else { return };
+    let req = super::rpc::RpcRequest::from(sig.clone());
+    let plain = {
+        let mut b = BytesMut::from(sig.payload.get(..8).unwrap_or_default());
+        b.put(req.payload());
+        b.freeze()
+    };
+    let Some(ticket) = decode_ticket(&plain) else { return };
+    // Each serve loop of this node reads every ticket: only the one that serves the kind judges it, once.
     if ticket.kind != kind.as_ref() { return; }
+    if super::gateway_caller::shows_who_calls(ctx) && let Err(e) = super::gateway_caller::verify_received(ctx, &req) {
+        warn!(kind = %ticket.kind, sender = %sig.sender, "bulk_serve: refused, nothing is fetched: {e}");
+        // A replay is not answered: the original may have run.
+        if !e.unanswered() { super::rpc::rpc_refuse_ctx(ctx, &req, super::rpc::caller_refusal_body(&e)); }
+        return;
+    }
     let nonce = ticket.nonce;
     let https = ticket.https;
     let url = fetch_url(&sig.sender, &ticket);

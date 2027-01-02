@@ -739,18 +739,23 @@ pub mod fuzz_internals {
     /// payload so that bytes it wrote as envelope reappear as application input, or the reverse.
     /// That is the smuggling property the raw-emission guard depends on.
     pub fn caller_frame_classify(data: &[u8]) -> bool {
-        use crate::agent::gateway_caller::{split_frame, Frame, MAX_ENVELOPE_BYTES};
+        use crate::agent::gateway_caller::{split_frame, Frame, MAX_ENVELOPE_BYTES, RECORD_ROOM};
         let bytes = bytes::Bytes::copy_from_slice(data);
         match split_frame(&bytes) {
             Frame::Framed { envelope, app } => {
                 // 5-byte magic + 2-byte length, then the envelope, then the rest.
                 const HDR: usize = 7;
-                assert!(envelope.len() <= MAX_ENVELOPE_BYTES, "envelope exceeded its own bound");
+                assert!(envelope.len() <= MAX_ENVELOPE_BYTES + RECORD_ROOM, "envelope exceeded its own bound");
                 assert_eq!(
                     HDR + envelope.len() + app.len(),
                     data.len(),
                     "framing lost or invented bytes"
                 );
+                true
+            }
+            Frame::Own { app, .. } => {
+                // The same header, then two numbers of eight bytes, then the rest.
+                assert_eq!(7 + 16 + app.len(), data.len(), "framing lost or invented bytes");
                 true
             }
             Frame::Unframed(rest) => {
@@ -994,6 +999,10 @@ mod late_joiner_tests;
 
 #[cfg(all(test, feature = "tls"))]
 mod restarted_tls_tests;
+
+/// Under `[tls]` a request counts as its sender's only where the connection or a signature shows it.
+#[cfg(all(test, feature = "tls"))]
+mod own_connection_tests;
 
 #[cfg(test)]
 mod inbound_room_tests;

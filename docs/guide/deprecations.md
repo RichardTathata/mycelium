@@ -256,8 +256,10 @@ the notice.
 | 309 | an application that signs or checks data of its own with `GossipAgent::sign_with_identity`, `verify_signed_by`, `tls::sign_bytes` or `tls::verify_bytes` | 3.0.0 | sign with `GossipAgent::sign_app`, check with `sig::verify_app`, and sign stored data again | the compiler, for the first two; search for the `tls` ones |
 | 310 | **a node with `on_unreadable = "quarantine"` that takes part in decisions** | 3.0.0 (#1246) | leave `refuse` on a node that votes; after a quarantine retire the node and take in a new one under a new name ([§310](#310-a-node-that-set-its-files-aside-votes-no-more-300)) | no |
 | 312 | **every node whose clock is not kept in step**; Rust code that reads `Hlc::decision_now_ms`, or calls a check of a mandate with a number it does not name the type of; a program that gives `valid_from_ms` a time ahead of its own clock | 3.0.0 | run NTP on each node and watch `clock_set_back` in `/stats`; pass `GossipAgent`'s own moment or a `u64` ([§312](#312-a-node-decides-by-its-own-clock-300)) | **No** |
+| 313 | **an application under `[tls]` that builds a request itself as a signal** instead of calling `rpc_call`; code that builds a `Signal` | 3.0.0 | call `rpc_call` ([§313](#313-under-tls-a-call-counts-only-where-its-sender-is-shown-300)) | the literal only |
 | 315 | an exporter that refuses a field it does not know in an evidence record; code that names `mandate::LifecycleEvent` | 3.0.0 | let the exporter read `errors`; drop the type, nothing wrote one ([§315](#315-an-evidence-record-says-what-could-not-be-established-300)) | **Yes** for the type; **no** for the field |
 | 317 | **a client of `/gateway/rpc/call`, scatter or the reliable emit that reads a refusal from the reply's bytes, or takes each `200` for a call that ran**; Rust code that does the same with `rpc_call`; a skill whose output is an object of `error` and `reason` | 3.0.0 | read the status, or catch `CalleeRefusedError`; match `RpcError::Refused`; refuse with `rpc_refuse` ([§317](#317-a-providers-refusal-is-an-error-and-never-the-calls-result-300)) | **No** |
+| 319 | **a client that presents a revoked mandate or grant to a call whose rule asks for none**; a client, alert or report that knows a revocation by `authority_not_established` or by its sentence | 3.0.0 | send the call without it, or with a new one; read `data.detail` `mandate_revoked` ([§319](#319-a-revoked-mandate-is-denied-and-not-merely-not-established-300)) | no |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -2750,6 +2752,8 @@ changes.
 
 ## 84. A provider refuses a call whose mandate was revoked after its preflight and before its registration: *authority not established*, `mandate_lapsed_before_run` (2.40.0)
 
+**Amended in 3.0.0:** a mandate that was *revoked* in that time is answered `action_denied` with `mandate_revoked` ([§319](#319-a-revoked-mandate-is-denied-and-not-merely-not-established-300)).
+
 With provider enforcement on, a protected call presented under a mandate (a grant, or any scoped mandate the node's
 execution authority verifies) is decided by the provider's preflight, then registered as running work so the
 authority's sweep can stop it if the mandate lapses. The registration asks the authority again. Before this release, a
@@ -4179,6 +4183,9 @@ or not another member has first deleted the marker's key.
 ## 107. A carry asks where each acceptance was made, behind `consensus_record_acceptance_group`; off by default (2.41.0, critique plan CR30, #787)
 
 *Numbered 107: §105 and §106 were taken by #785 and #786.*
+
+**Closed in 3.0.0:** every node writes the group and every carry asks for it. The switch is removed: a file or an environment that
+sets it to anything but `true` refuses the start.
 
 A migration (§34) moves who decides from a retired electorate to its successor by carrying each slot the retired
 one may have decided. **When the two electorates share a member, the successor could decide a value the
@@ -14383,6 +14390,26 @@ a `u64` still fits.
 
 - ***Check:*** `curl -s http://NODE:HTTP_PORT/stats | jq .clock_set_back`: `0`. A node where it rises has a clock that jumps.
 - **Code:** `mycelium-core/src/decision_clock.rs`, `Hlc::moment`.
+## 313. Under `[tls]` a call counts only where its sender is shown (3.0.0)
+
+A provider took a call with no envelope for the act of the node it names, where that node serves no HTTP: what said otherwise was an entry of the shared store, which any member can
+write over. Now the connection or a signature shows it, or the call is refused: [whose call it is](09-security.md#whose-call-it-is).
+
+| | Without `[tls]` | With `[tls]` |
+|---|---|---|
+| a call by `rpc_call`, and all that is built on it | as before | as before for the application |
+| a call by `bulk_call` | as before | signed. A provider that refuses it says why: `BulkError::Refused`, a new variant. One that does not hold the caller's key yet is asked again for some seconds, as by `rpc_call` |
+| two `bulk_serve` of one kind on a node | both run a call | one runs it |
+| a request built by hand: a signal whose payload begins with a number, sent by `emit`, by `MeshHandle::request` to a kind that `rpc_rx` serves, or by a hosted component's `mesh.emit` | taken, as before | refused: `missing` |
+| `Signal` | has the field `straight`: the way it came shows its sender | the same |
+| a call from a node whose clock is ahead by more than `max_clock_drift_ms` | as before | refused: `stale`, as a gateway's, also where the provider does not hold its key |
+| a call that waits unread while its sender makes 65,536 others to the same node, of any kind | as before | dropped, and its caller has `Timeout`, as a gateway's |
+
+**Will the compiler tell me?** For a `Signal` literal only.
+
+- ***Check:*** `curl -s http://NODE:HTTP_PORT/stats | jq .calls_refused_by_caller`: `missing` and `sender_not_shown` stay as they are while your fleet works. After a node
+  has changed its key a few `sender_not_shown` can come, each of a call that is sent again and runs.
+- **Code:** `src/agent/gateway_caller.rs` (`OwnCall`, `verify_at`), `mycelium-core/src/connection.rs` (`straight`).
 
 ## 315. An evidence record says what could not be established (3.0.0)
 
@@ -14419,7 +14446,37 @@ answer an error with its `reason`, and not a reply that cannot be read. `myceliu
 holder that refuses is no damaged copy. New: `ServiceHandle::rpc_refuse`, with which an application refuses in the same way; the skill runner and
 `mycelium-guardrails` do, for a caller who is not on their list (`unauthorized`).
 
+**Not so yet for `mcp.invoke` and `llm.invoke` between Rust members:** the tool loop and the built-in model provider word a refusal in an ordinary reply, as
+before. `rpc_call` gives `Ok` with it, and `scatter_gather` counts it in `min_ok`, so read those two kinds' replies for an `error`.
+
 **Will the compiler tell me?** No. `RpcError` and `GatewayDispatchError` may gain variants.
 
 - ***Check:*** no client of yours looks for `"error"` in what a call returned in order to learn that it was refused.
 - **Code:** `src/agent/rpc.rs` (`Refusal`, `rpc_refuse_ctx`), `src/agent/http/authz.rs` (`dispatch_refused`).
+
+## 319. A revoked mandate is denied, and not merely not established (3.0.0)
+
+**A call that presents a revoked mandate or grant where the rule asks for none ran before, and is refused now.** Whoever presents a mandate asks to be
+judged by it. Send the call without it, or with a new one.
+
+A revocation was answered as what nobody could decide, so a client tried again, and a denial report did not have it.
+
+| | Before | Now |
+|---|---|---|
+| a call under a revoked mandate or grant, at each door | `authority_not_established`, `-32031`; the sentence alone said *revoked* | `action_denied`, `-32030`, with `data.detail` `mandate_revoked` |
+| one revoked between a provider's preflight and the start of the work | `authority_not_established`, `mandate_lapsed_before_run` | the same answer as above; nothing ran |
+| the evidence record | `indeterminate` | `deny`; `prove_denials` lists it |
+| `mycelium_ae_preflight_refusals_total` | `reason="authority_not_established"` | `reason="action_denied"` |
+| both SDKs | the sentence | `mandate_revoked` / `mandateRevoked` on `ActionRefusedError` and `CalleeRefusedError` |
+
+What could not be confirmed stays `authority_not_established`: no fresh word from the authority, or a key where something else than the signed
+revocation was written. So does the gateway's own mandate for a call that may be cancelled (`call_mandate_not_established`, `cause: revoked`).
+
+**Where it does not reach.** The refusal before any rule is the `ReferenceEvaluator`'s. An evaluator of your own sees the revoked mandate in
+`envelope.mandate` and decides; a provider that enforces stops such a call all the same, before the work starts. The failed event of a streamed `/a2a`
+send has the sentence and no `data`. A call stopped between preflight and start leaves its permit and `execution: none` in the journal, which
+`prove_denials` does not list.
+
+**Will the compiler tell me?** No.
+
+- **Code:** `src/agent/gateway_authority.rs` (`assess`), `src/agent/action_evaluator.rs` (`Decision::detail`, `MANDATE_REVOKED`), `src/agent/provider_enforcement.rs` (`admit_after`).

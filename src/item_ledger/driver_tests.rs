@@ -890,7 +890,7 @@ fn certs_for(scene: &str, tls: bool) -> Option<std::path::PathBuf> {
 }
 
 /// **Where two stores an hour apart can hand over, and where not** (`docs/operations/companions.md`, "When a clock is wrong"). A store with items serves, and an empty one
-/// joins it. A node with an HTTP port dates its calls, and the other refuses them: beside a slow store both serve, and a fast one is no copy. In each the one that is ahead
+/// joins it. Under `[tls]`, or from a node with an HTTP port, a call says when it was made and by whom, and the other store refuses it: beside a slow store both serve, and a fast one is no copy. In each the one that is ahead
 /// says so, and a caller finds the one that has the items or has been given them.
 #[cfg(feature = "gateway")]
 fn stores_an_hour_apart(tls: bool, port: bool, hands_over: bool) {
@@ -913,13 +913,14 @@ fn stores_an_hour_apart(tls: bool, port: bool, hands_over: bool) {
         } else {
             let stands = if off < 0 { [Stand::Serving, Stand::Serving] } else { [Stand::Serving, Stand::Mirror] };
             wait(&format!("the two stand so: {what}"), || [a.stand(), b.stand()] == stands && ahead.status().ahead_of.is_some());
-            wait("the one that is behind refuses the other's calls", || behind.agent.task_ctx.caller_refusals.to_json().as_object().is_some_and(|by| !by.is_empty()));
+            wait("the one that is behind refuses the other's calls for their date", || behind.agent.task_ctx.caller_refusals.to_json().get("stale").is_some());
             for _ in 0..20 {
                 assert_eq!([a.stand(), b.stand()], stands, "{what}");
                 assert!(a.live() == ids && b.live().is_empty(), "{what}");
                 std::thread::sleep(LOOK);
             }
             wait("a caller finds the one with the items", || c.finds() == Some(x.clone()));
+            eprintln!("{what}: refused by a {}, by b {}", a.agent.task_ctx.caller_refusals.to_json(), b.agent.task_ctx.caller_refusals.to_json());
         }
         assert!(ahead.status().ahead_of.is_some_and(|(of, _)| of == behind.id) && behind.status().ahead_of.is_none(), "{what}");
         assert!(ahead.shop.warned.lock().unwrap().iter().any(|w| matches!(w, Warning::ClockAhead { .. })), "{what}");
@@ -931,8 +932,14 @@ fn stores_an_hour_apart(tls: bool, port: bool, hands_over: bool) {
 
 #[cfg(all(feature = "gateway", feature = "tls"))]
 #[test]
-fn stores_an_hour_apart_under_tls_keep_every_item_and_one_serves() {
-    stores_an_hour_apart(true, false, true);
+fn stores_an_hour_apart_under_tls_do_not_hand_over() {
+    stores_an_hour_apart(true, false, false);
+}
+
+#[cfg(feature = "gateway")]
+#[test]
+fn stores_an_hour_apart_on_plain_nodes_keep_every_item_and_one_serves() {
+    stores_an_hour_apart(false, false, true);
 }
 
 #[cfg(feature = "gateway")]

@@ -208,10 +208,8 @@ match agent.request_authorized(&req, &authorized_callers) {
 }
 ```
 
-Empty allowlist = open. A direct in-mesh call is admitted if its sender is listed by NodeId or holds a listed role. **The sender is
-proven only where the call comes in a signed envelope**
-([when it does](../operations/rbac.md#7-gateway-caller-identity--who-a-provider-sees-behind-a-gateway-call)), and the sender of a signal never
-is. A call a **gateway** dispatched for an
+Empty allowlist = open. A direct in-mesh call is admitted if its sender
+is listed by NodeId or holds a listed role. Under `[tls]` the sender is proven before that: [whose call it is](#whose-call-it-is). A call a **gateway** dispatched for an
 HTTP/SDK client carries a node-attested `GatewayCaller` (v3 item 7) and is judged by the
 *client's principal* — issuer-qualified: `oidc:{issuer}/{subject}`, `token:{issuer}/#{i}`,
 `token:{issuer}/legacy`, `token:{issuer}/{name}` for a named token, or `anonymous`
@@ -221,6 +219,25 @@ listing the gateway node admits none of its clients (that was the confused deput
 `request_authorized` is the one to use anywhere a gateway can reach. SkillRunner wires
 this in automatically from the `[policy] authorized_callers` field of a `.skill.toml`;
 `docs/operations/rbac.md` §7 has the refusals.
+
+<a id="whose-call-it-is"></a>**Whose call it is, under `[tls]`.** A provider takes a call for its sender's act in two cases, and refuses every other, counted in `/stats`
+`calls_refused_by_caller` as `sender_not_shown`, or `missing` for bytes that do not say they are a call:
+
+| The call | What shows the sender |
+|---|---|
+| came on a connection the sender made | the certificate of that connection names the node, and its key still counts at that moment: not ended, and the node not removed |
+| came another way, or from a node that serves HTTP | the sender's signature over the call, for this provider and its process |
+
+A node signs its own call only when that is needed: a call that has to go by other nodes is signed when it turns to them. `rpc_call` and everything built on it do this by themselves.
+A provider takes a call once, whether it comes signed or not. So it refuses one dated ahead of its clock by more than `max_clock_drift_ms` (`stale`: set the clocks right), and drops one that waited unread
+while its sender made 65,536 others to it.
+**The first call after a node has joined, or has changed its key,** can reach a provider that does not know the key yet. The provider refuses it, and the caller sends it again with its
+certificate record in the call, at most five times within 3.1 seconds: as a rule the second copy gets through, a tenth of a second later. Give such a call a timeout of two seconds or more. A call
+whose payload fills the frame, within 64 KiB of 10 MiB, has no room for the record: it is refused until the provider has it by gossip, and the caller's log says so.
+A request built by hand as a signal is refused under `[tls]`, since a gateway's client can have its gateway send one, and a hosted component its node.
+**Not proven:** who wrote an **answer**: a node that passes it on can change it or make one up, a refusal
+too, and the call still does not run twice; the sender of a signal that is no
+call, and the sender a [mailbox event](cookbook.md#actorevent-mailboxes) names. Without `[tls]` no sender is proven.
 
 **3. OAuth2 scope gateway ACLs.** Map bearer tokens to `resource:verb` scopes;
 each `/gateway/**` route requires one (deny-by-default → `admin`):

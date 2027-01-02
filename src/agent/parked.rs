@@ -46,6 +46,8 @@ pub(super) struct ParkedFrame {
     pub(super) until:       Option<u64>,
     /// It is a reply ([`ForwardHint::Reply`]).
     pub(super) reply:       bool,
+    /// What relays are given in its place, if it is not signed.
+    pub(super) sealed:      Option<mycelium_core::framing::Sealed>,
 }
 
 impl ParkedFrame {
@@ -143,7 +145,7 @@ mod tests {
     use super::*;
 
     fn frame(len: usize, since: Option<u64>) -> ParkedFrame {
-        ParkedFrame { data: Bytes::from(vec![0; len]), sender_hash: 1, hint: ForwardHint::All, name: None, nameless: false, since, until: None, reply: false }
+        ParkedFrame { data: Bytes::from(vec![0; len]), sender_hash: 1, hint: ForwardHint::All, name: None, nameless: false, since, until: None, reply: false, sealed: None }
     }
 
     #[test]

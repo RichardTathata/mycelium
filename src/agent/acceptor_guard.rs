@@ -67,7 +67,7 @@ static MEMORY_EMPTY: AtomicU64 = AtomicU64::new(0);
 static PROMISES_FORGOTTEN: AtomicU64 = AtomicU64::new(0);
 static GROUPS_REWRITTEN: AtomicU64 = AtomicU64::new(0);
 
-/// Copies of this node's own acceptor record that named **another group** for the acceptance its memory holds —
+/// Copies of this node's own acceptor record that named **another group, or none,** for the acceptance its memory holds —
 /// the same ballot and value, made somewhere else (critique plan CR30). No answer of this node's says that: the
 /// record was rewritten by another member. Counted each time (`mycelium_acceptor_guard_total{event="group_rewritten"}`)
 /// and the record written back from memory — unless the slot is withheld, whose record is the repaired one and is
@@ -79,13 +79,14 @@ pub(crate) fn acceptor_record_groups_rewritten() -> u64 {
     GROUPS_REWRITTEN.load(Ordering::Relaxed)
 }
 
-/// Whether `copy` holds the acceptance `held` holds — one ballot, one value — and says it was made somewhere else,
-/// both knowing where. A copy whose group is unknown is an older record of the same acceptance, not a rewrite.
+/// Whether `copy` holds the acceptance `held` holds — one ballot, one value — and does not say it was made where `held` was. A copy
+/// that does not say where is a rewrite too: a node that knows the group writes it with the acceptance. Where memory does not know it,
+/// nothing is called a rewrite: there is nothing to put back.
 fn group_rewritten(copy: &AcceptorSlot, held: &AcceptorSlot) -> bool {
     use crate::consensus::MadeIn;
     match (&copy.accepted, &held.accepted) {
         (Some((cb, ca)), Some((hb, ha))) => cb == hb && ca.digest() == ha.digest()
-            && copy.made_in != MadeIn::Unknown && held.made_in != MadeIn::Unknown && copy.made_in != held.made_in,
+            && held.made_in != MadeIn::Unknown && copy.made_in != held.made_in,
         _ => false,
     }
 }
@@ -345,7 +346,7 @@ pub(crate) fn repair_own_record(ctx: &Arc<TaskCtx>, slot: &str, merged: &Accepto
     let stored = ctx.kv_state.store.pin().get(key.as_str()).and_then(|e| e.data.clone()).and_then(|b| decode_acceptor(&b));
     let fresh = merge_records(merged, &now);
     let record = match stored { Some(stored) => merge_records(&stored, &fresh), None => fresh };
-    let upd = engine.kv_set_returning(key, engine.acceptor_record(&record));
+    let upd = engine.kv_set_returning(key, crate::consensus::encode_acceptor(&record));
     engine.wal_try(&upd);
 }
 
@@ -498,8 +499,9 @@ mod rev787 {
     /// counts it (`acceptor_record_groups_rewritten`) and hands memory's record back to be rewritten, without
     /// withholding the slot — no answer was forgotten. What the forged record would do if it were read at a start
     /// instead: named for an **ancestor** of the successor, a carry whose every report is the lineage's does not
-    /// hear the acceptance; named for an unrelated group, or for no group, the carry hears everything, as before
-    /// 2.41.0. An older copy of the same acceptance, with the group unknown, is not a rewrite. **On a withheld slot
+    /// hear the acceptance; named for an unrelated group, for no group, or in the older shape that does not say, the carry hears
+    /// everything. Seen failing first for the older shape: it was neither counted nor put back. A node whose memory does not know the group
+    /// learns it from no copy. **On a withheld slot
     /// nothing is handed back** (the confirm round, G1): memory there is older than the repaired record.
     #[test]
     fn rev787_a_forged_made_in_is_counted_and_put_back() {
@@ -514,10 +516,10 @@ mod rev787 {
         let report = (4u64, [9u8; 32], None);
         let lineage: Vec<Arc<str>> = vec![Arc::from("new"), Arc::from("old")];
         assert_eq!(carry_hears(vec![report.clone()], std::slice::from_ref(&held.made_in), "new", &lineage).len(), 1);
-        for (forged_in, heard_after_a_restart) in [(MadeIn::Group(Arc::from("old")), 0), (MadeIn::Group(Arc::from("zzz")), 1), (MadeIn::NoGroup, 1)] {
+        for (forged_in, heard_after_a_restart) in [(MadeIn::Group(Arc::from("old")), 0), (MadeIn::Group(Arc::from("zzz")), 1), (MadeIn::NoGroup, 1), (MadeIn::Unknown, 1)] {
             let before = acceptor_record_groups_rewritten();
             let forged = encode_acceptor(&AcceptorSlot { made_in: forged_in.clone(), ..held.clone() });
-            assert_eq!(forged[0], 0x05);
+            assert_eq!(forged[0], if forged_in == MadeIn::Unknown { 0x04 } else { 0x05 });
             let repaired = compare_own_record(&memory, &withheld, "s", &forged).expect("detected: the record is put back");
             assert_eq!(repaired.made_in, held.made_in, "from memory");
             assert!(acceptor_record_groups_rewritten() > before, "counted");
@@ -526,9 +528,10 @@ mod rev787 {
             assert_eq!(carry_hears(vec![report.clone()], std::slice::from_ref(&back.made_in), "new", &lineage).len(), heard_after_a_restart);
         }
         let before = acceptor_record_groups_rewritten();
-        let older = encode_acceptor(&AcceptorSlot { made_in: MadeIn::Unknown, ..held.clone() });
-        assert!(compare_own_record(&memory, &withheld, "s", &older).is_none());
-        assert_eq!(acceptor_record_groups_rewritten(), before, "an older record of the same acceptance is not a rewrite");
+        memory.pin().insert(Arc::from("s"), AcceptorSlot { made_in: MadeIn::Unknown, ..held.clone() });
+        assert!(compare_own_record(&memory, &withheld, "s", &encode_acceptor(&held)).is_none(), "memory does not know it: nothing to put back");
+        assert_eq!(memory.pin().get("s").map(|s| s.made_in.clone()), Some(MadeIn::Unknown), "nor to learn from a copy");
+        memory.pin().insert(Arc::from("s"), held.clone());
         // Withheld: counted, and nothing handed back to be written.
         withheld.pin().insert(Arc::from("s"));
         let forged = encode_acceptor(&AcceptorSlot { made_in: MadeIn::Group(Arc::from("old")), ..held.clone() });

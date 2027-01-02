@@ -56,7 +56,8 @@ This feature is turned on in code, through `agent.service()`.
   it has not ended (`read_ahead`), so a busy worker's backlog still reaches the node's admission. Stream names are
   128 random bits.
 - [`scatter_gather`](../../src/agent/service_handle.rs): the targets, the kind, the payload, a timeout and `min_ok`. Any
-  reply counts toward `min_ok`, a provider's refusal body included, and a target listed twice is called twice and can
+  result counts toward `min_ok`, and a [refusal](#a-request-the-node-could-not-send) does not. **Except for `mcp.invoke` and `llm.invoke`**: the tool loop and the
+  built-in model provider word theirs in an ordinary reply, which counts, so look for an `error` in it. A target listed twice is called twice and can
   count twice; with `min_ok = 0` it returns at the first reply, or, if none comes, `Ok` of nothing once every call has
   timed out.
 - [`bulk_call`](../../src/agent/service_handle.rs) and [`bulk_serve`](../../src/agent/service_handle.rs) (`bulk_serve`
@@ -167,7 +168,8 @@ reconnect backoff, which drops what it takes) the request goes through a shard a
   [what-is-proven](../operations/what-is-proven.md#a-call-runs-in-the-process-it-names).
 - **Counted** on `GET /stats` as `rpc_requests`: `direct` (handed to the target's writer), `room_waits` (of those,
   after waiting for room), `via_shard` and `via_shard_unconnected` (no connected writer; the second, a writer without
-  a socket), `not_sent`.
+  a socket), `not_sent`. Calls made *to* this node that do not show their sender are in `calls_refused_by_caller`
+  ([whose call it is](../guide/09-security.md#whose-call-it-is); gate: `src/own_connection_tests.rs`).
 - **To a target that restarted, or that this node does not know yet,** a request or a reply goes out all the same: on a new
   connection when the old one has closed, or once a route appears: within 10 s for a reply, while the caller waits for a
   request ([signal mesh](signal-mesh.md)).

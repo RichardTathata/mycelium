@@ -495,7 +495,7 @@ shared acceptor memory, and its listener answers the same `PROPOSE` from its que
 record of another value, say), that refusal and a remote member's vote reach `collect_one_ballot` in either order. Its
 `select!` is `biased` and polls votes first. A remote vote read first makes a quorum with the proposer's own claim. A
 test that pins "the refusal ends the ballot" pins one interleaving. Assert what both keep. CI met the other order once
-in `with_the_group_unrecorded_a_recarry_…`. Its refusal path ended *not decided*, and the vote path ended
+in `where_the_group_is_not_known_a_recarry_…`. Its refusal path ended *not decided*, and the vote path ended
 `Superseded` at the live record, so the migration completed with a conflict. `hold_proposals` on the proposer's own
 node forces the vote-first order (`…_whose_own_refusal_is_late_…`). Dropping the remote member's vote frames at the
 proposer (a frame filter on `VoteForValue`, letting its promises through) forces the

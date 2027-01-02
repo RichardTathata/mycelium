@@ -143,7 +143,7 @@ refuses every later one, so no value of the retired group is chosen after the re
 **tagged with the group a claim passed through** (`AcceptorSlot::groups`, record tag `0x04`, restored at start), which
 is what a retired member's **manifest** enumerates (`CarryManifestRequest`/`Page`, paged, after `close_for_carry`); a
 successor member unions a strict majority's manifests into the carry set, carries each slot with one `propose_carry`
-ballot (`CarryPrepare`/`CarryPropose`, admitted per predecessor, never stopping at a live record) and decides the
+ballot (`CarryPrepareTagged`/`CarryPropose`, admitted per predecessor, never stopping at a live record) and decides the
 completion `electorate/{g}/carried/{p}` (`Completion`, certified), before which an ordinary proposal on the successor
 is refused at the door and every acceptor (`migration_complete`) and after which the predecessor is never read. A
 group retires only once every predecessor is complete or dropped (`retirable`, checked by every acceptor at the
@@ -157,17 +157,17 @@ CR30, 2026-11-14, #787): the acceptor memory is one record per slot whatever gro
 electorates holds its predecessor acceptance in the record it answers the successor from, and a carry adopted one
 the predecessor had outvoted. `AcceptorSlot::made_in` (`MadeIn::{Unknown, NoGroup, Group}`) is set at every claim
 on every node (`ConsensusEngine::made_in`, from the gate) and read in the promise's own `compute`
-(`prepare_slot_tagged`). **The carrier decides, not the acceptor**: with `consensus_record_acceptance_group` a
+(`prepare_slot_tagged`). **The carrier decides, not the acceptor**: a
 carry sends `CarryPrepareTagged`, each promiser answers `PrepareAckTagged` with what it holds and where it was made,
 and `carry_hears` runs over the whole quorum, the carrier's own memory included — every report made in a group of
 the successor's lineage (`ConsensusEngine::lineage`: the successor and the ancestors whose verified electorates
 the carrier holds): only the successor's; any unknown, outside every group, or naming a group outside the lineage:
-all of them, as before. The switch also writes the group to
-the record (tag `0x05`; a node at 2.40.1 or earlier reads it as no record, hence off by default in 2.41.0). Two shapes not to
+all of them. The group is in
+the record with the acceptance (tag `0x05`), on every node. Two shapes not to
 return to: a rule on ballots at the proposer (ballots of two groups do not compare — counting the manifest's
 acceptance as a report lets a re-carry replace the successor's own decision), and a filter at the acceptor (it
 cannot see the other reports; hiding a recorded predecessor acceptance while an unrecorded one is heard decided
-the outvoted value where the old rule did not — #787's review, F1). A carry that asks adopts nothing from a refusal
+the outvoted value where the old rule did not — #787's review, F1). A carry adopts nothing from a refusal
 (the refusal of a proposal is a separate read of memory, and carries no group). A manifest still reports the
 member's one record whichever group made it.
 No lock was added — the caches are papaya maps and sets. A dead member lowers the group's fault tolerance until the
@@ -915,6 +915,23 @@ provider has answered), `test_rpc_timeout` and `a_cancelled_call_leaves_nothing_
 on cancellation), `a_registration_removes_only_its_own_entry` (a forced collision),
 `a_reply_emitted_by_the_awaiting_emitter_reaches_a_caller_on_this_node`, and
 `a_probe_dropped_mid_flight_leaves_nothing_pending`.
+
+## A call sent again has the id of its first copy (2027-01-02)
+
+Under `[tls]` a node's own call goes unsigned on its own connection, where the certificate shows the sender, and signed by any other road
+(`gateway_caller::OwnCall`). Both forms carry one time and one id, and the provider admits those once per sender (`ReplayWindows::once`). **The refusal that
+makes a caller send again is not proven**: answers are unsigned, and a relay can make one up after the call has run. So never let a copy go out under a new
+id, and never send a form that the provider cannot hold against the first. The window compares frames, too: two receivers of a kind that read one frame both
+have the call.
+
+**A copy sent after `unknown_signer` brings the caller's certificate record** (`Envelope::nr`, `connection::take_record_of_a_call`). Whoever passes records on does so once, and who misses one
+waits for the next exchange of state: 1 of 144 starts of four nodes ended with a callee that refused every call by relays for a minute. It travels in the call, since a relay that holds the
+record would not pass it on by itself. It is taken at the connection, before the call is handed on: its checks come out of an allowance that the
+connection has for calls alone, since honest relays pass calls on unread and junk in them would use up what revocations need; it must name the caller and
+be for the key that signed the call; it fills an empty place or one that holds no genuine record, under the receiver's own time, just past what stands there; an ended key and a removed member bring nothing.
+
+What decides is how the call came, not what it says: `Signal::straight` is set by the connection, and by the node's own call path for a call to itself. A signal
+that `mesh().emit` sends is never `straight` on its own node, since its bytes can be somebody else's (a hosted component's). Tests: `src/own_connection_tests.rs`.
 
 ## A standing watch subscribes before its snapshot, and wakes from the clock read it judged at (2026-12-15)
 

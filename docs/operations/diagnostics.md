@@ -250,8 +250,8 @@ alertable scalar, the snapshot field is the relational detail, and the diagnosis
   `consensus_split_undeterminable`, and is **not** on the split gauge or its alert. Honest failovers after a holder died without releasing land there too, so read that counter as a report.
   A smaller `max_clock_drift_ms` narrows the window.
 - **Expected trips that are not lies:**
-  - two merged defaults, a 2.32.0 member, and CR30's carry gap with `consensus_record_acceptance_group` off, wherever
-    this node holds both records;
+  - two merged defaults, and a migration that [carried an outvoted value](../features/consensus-electorates.md#what-a-migration-does-not-cover),
+    wherever this node holds both records;
   - a partition longer than the grace (the row notes the marker if it comes later; the count stands);
   - this node's clock lagging its peers by more than `max_clock_drift_ms`. Each row carries the drift bound and this
     node's `kv_future_stamps`.
@@ -667,7 +667,7 @@ a forgery, or a write by hand.
 **The acceptor's memory guard** (`GET /stats` → `electorate_persistence_refused`,
 `acceptor_memory_empty_for_electorate`, `acceptor_promises_forgotten`, `consensus_votes_without_persistence`; `mycelium_acceptor_guard_total{event}`). The
 event `group_rewritten` (the metric only, 2.41.0) counts a copy of this node's own acceptor record that named another
-electorate group for an acceptance the node holds — a record it did not write, since an acceptor record is unsigned
+electorate group, or none, for an acceptance the node holds — a record it did not write, since an acceptor record is unsigned
 and any member can overwrite it; the node writes its record back from memory and withholds nothing (on a slot already withheld it writes nothing:
 the record there is the repaired one). That write is last-writer-wins like any other, so a copy stamped ahead of this
 node's clock, within the drift bound, outlasts it until the clock catches up — watch

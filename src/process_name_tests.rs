@@ -190,8 +190,18 @@ async fn a_relay_cannot_take_the_name_off_under_tls() {
     let served = Arc::new(AtomicUsize::new(0));
     serve(b, &served);
     let mine = b.task_ctx.names.mine();
-    let pass_on = |nonce, to| mycelium_core::framing::dispatch_gossip_try_send(&c.task_ctx.gossip_txs, signal(b.node_id(), &a, nonce, to, ECHO, b"\x01\0\0\0\0\0\0\0hello"),
-        c.node_id().id_hash(), mycelium_core::framing::ForwardHint::Individual(b.node_id().clone()), &c.task_ctx.kv_state.dropped_frames);
+    // Signed by the caller, as a call is that goes by relays; the signature names B's process.
+    let ready = until(Duration::from_secs(20), || mycelium_core::ops::known_process(&nodes[0].task_ctx, b.node_id()) == Some(mine)).await;
+    let mut call = 1u64.to_le_bytes().to_vec();
+    call.extend_from_slice(&crate::agent::gateway_caller::frame_self(&nodes[0].task_ctx, b.node_id(), ECHO, Bytes::from_static(b"hello")));
+    let pass_on = |nonce, to| {
+        let frame = match signal(b.node_id(), &a, nonce, to, ECHO, b"") {
+            WireMessage::Signal { ttl, nonce, from, to, sender, scope, kind, hlc_seq, .. } => WireMessage::Signal { ttl, nonce, from, to, sender, scope, kind, payload: Bytes::from(call.clone()), hlc_seq },
+            m => m,
+        };
+        mycelium_core::framing::dispatch_gossip_try_send(&c.task_ctx.gossip_txs, frame, c.node_id().id_hash(), mycelium_core::framing::ForwardHint::Individual(b.node_id().clone()),
+            &c.task_ctx.kv_state.dropped_frames)
+    };
     let refused = || b.task_ctx.names.refused.load(Ordering::Relaxed);
     assert!(pass_on(11, 0));
     let was_refused = until(Duration::from_secs(20), || refused() == 1).await;
@@ -206,6 +216,7 @@ async fn a_relay_cannot_take_the_name_off_under_tls() {
     // The sender's own word, on its own connection.
     let own = try_call(&nodes[0], b.node_id(), Duration::from_secs(20)).await;
     for n in &nodes { n.shutdown().await; }
+    assert!(ready, "setup: the caller knows B's name");
     assert!(was_refused && ran_unnamed == 0, "TWICE: a relay took the name off");
     assert!(ran_named, "LOST: a call a relay passed on under the right name");
     assert!(ended, "TWICE: a relay passed on a call with no name");
@@ -301,17 +312,24 @@ async fn a_clock_set_back_does_not_bring_the_last_processs_name_back() {
     serve(b, &served);
     let ready = until_answered(a, &last).await;
     let known = || mycelium_core::ops::known_process(&a.task_ctx, &last);
-    // The last process started an hour from now; this one now.
-    let now = b.task_ctx.hlc.decision_now_ms();
-    b.task_ctx.names.draw(now + 3_600_000);
-    let (old, old_record) = (b.task_ctx.names.mine(), mycelium_core::ops::process_record(&b.task_ctx));
-    b.task_ctx.names.draw(now);
     let key = format!("sys/process/{last}");
     // Written again while the caller does not hold it: B writes its own record over another, and the caller may hear of B's first.
-    let holds_old = || { let held = a.kv().get(&key).is_some_and(|v| v == old_record); if !held { let _ = c.kv().set(key.clone(), old_record.clone()); } held };
-    let believed = until(Duration::from_secs(20), || holds_old() && known() == Some(old)).await;
-    let first = try_call(a, &last, Duration::from_secs(20)).await;
-    let learned = known();
+    let holds = |record: &Bytes| { let held = a.kv().get(&key).is_some_and(|v| v == *record); if !held { let _ = c.kv().set(key.clone(), record.clone()); } held };
+    let (mut believed, mut now, mut old, mut old_record, mut first, mut learned) = (false, 0, 0, Bytes::new(), Ok(Bytes::new()), None);
+    // A call of the node's own can go out under the old name as soon as it believes that, and be told before this looks or calls: then once more, with another old name.
+    for _ in 0..8 {
+        // The last process started an hour from now; this one now.
+        now = b.task_ctx.hlc.decision_now_ms();
+        b.task_ctx.names.draw(now + 3_600_000);
+        (old, old_record) = (b.task_ctx.names.mine(), mycelium_core::ops::process_record(&b.task_ctx));
+        b.task_ctx.names.draw(now);
+        believed = until(Duration::from_secs(5), || holds(&old_record) && known() == Some(old)).await;
+        if !believed { continue; }
+        first = try_call(a, &last, Duration::from_secs(20)).await;
+        learned = known();
+        if first.is_err() { break; }
+    }
+    let holds_old = || holds(&old_record);
     let again = until(Duration::from_secs(20), holds_old).await;
     let (kept, next) = (known(), try_call(a, &last, Duration::from_secs(20)).await);
     // One that only sends, and waits for nothing: the refusals name another process, so it asks.

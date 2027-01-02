@@ -106,16 +106,15 @@ one of three questions. The end-to-end run is a test in
   `GET /gateway/explain` and `POST /gateway/kv/quorum` ask their peers the same way. The wiki's curator
   decides again, on the gateway node: a `Membership::Allowlist` entry that names the gateway admits every client the
   route's scope lets through.
-- **Not built: a raw emission before the marker arrives, and any bare frame under another node's name.** A mesh signal is not
-  signed, and a bare frame carries no statement to check. A provider refuses a bare RPC-shaped frame from a gateway only
-  while it holds that gateway's caller-context marker. Without it — not yet arrived, or deleted by a member until the
-  gateway writes it back — it reads a frame a client sent through `/gateway/signal/emit` or `/gateway/shard/emit`
-  (`mesh:write`) as the gateway node's own call. Any member can send such a frame under the name of a node whose marker promises no
-  statement. Kinds the raw routes refuse are not affected by the first; the second reaches every kind.
+- **A client cannot call as its gateway, nor a member as another node**, under `[tls]`: a provider takes a call for a node's own act only where the connection or a signature
+  [shows it](../guide/09-security.md#whose-call-it-is). Gate: `a_client_cannot_call_as_its_gateway` and `a_member_cannot_call_as_another`, in
+  [`src/own_connection_tests.rs`](../../src/own_connection_tests.rs). **Not without `[tls]`**: there a provider knows a gateway by its caller-context marker alone, and any member can send
+  a call under another node's name.
 - **Not built:** the gateway attests who its client is; it does not authenticate the client beyond the credential it
   presented, and the presented mandate rides beside the context, carried, not verified, until the provider verifies
   it ([rbac § 7](../operations/rbac.md#7-gateway-caller-identity--who-a-provider-sees-behind-a-gateway-call)).
-- **A call refused `unknown_signer` is sent again.** A provider trusts a gateway's key by the gateway's certificate record. A
+- **A call refused `unknown_signer` is sent again.** A provider trusts a gateway's key by the gateway's certificate record. From the second copy on the call
+  brings that record, so it does not hang on who passed it on ([the first call](../guide/09-security.md#whose-call-it-is)). A
   call that comes straight from the gateway comes behind that record; one to a provider that has just joined can cross a third
   node and overtake it, and is refused before anything runs. The gateway sends the same signed envelope again, after waits of
   0.1, 0.2, 0.4, 0.8 and 1.6 s and as far as the call's own timeout allows. A provider that knows the key by then serves the

@@ -428,7 +428,7 @@ pub(crate) struct ElectorateTag {
     /// **A carry ballot** (migration step 3, `agent::migration`), naming the retired predecessor it carries from:
     /// the value is that predecessor's acceptance, proposed into this group whatever this node's decision records
     /// say about the slot — the committed-but-unpropagated value is exactly what a carry exists to bring over — and
-    /// admitted, at the door and at every acceptor (`CarryPrepare` / `CarryPropose`), once that predecessor's
+    /// admitted, at the door and at every acceptor (`CarryPrepareTagged` / `CarryPropose`), once that predecessor's
     /// retirement is visible, before the completion. `None` for every other proposal.
     pub(crate) carry:  Option<Arc<str>>,
 }
@@ -753,19 +753,8 @@ pub(crate) enum ConsensusMsg {
         after:     Option<Arc<str>>,
         nonce:     u64,
     },
-    /// A successor's **carry ballot** (migration step 3): [`PrepareIn`](Self::PrepareIn) naming the retired
-    /// `predecessor` the value is carried from, so an acceptor can admit it once that predecessor's retirement to the
-    /// group is visible — before the completion, which an ordinary `PrepareIn` waits for. Answered like `PrepareIn`.
-    CarryPrepare {
-        slot:        Arc<str>,
-        ballot:      u64,
-        proposer:    NodeId,
-        epoch:       u64,
-        electorate:  [u8; 32],
-        predecessor: Arc<str>,
-    },
-    /// [`ProposeIn`](Self::ProposeIn) for a carry ballot, naming the predecessor as [`CarryPrepare`](Self::CarryPrepare)
-    /// does. Answered like `ProposeIn`.
+    /// [`ProposeIn`](Self::ProposeIn) for a carry ballot, naming the predecessor as
+    /// [`CarryPrepareTagged`](Self::CarryPrepareTagged) does. Answered like `ProposeIn`.
     CarryPropose {
         slot:        Arc<str>,
         ballot:      u64,
@@ -787,10 +776,11 @@ pub(crate) enum ConsensusMsg {
         entries:   Vec<ManifestEntry>,
         done:      bool,
     },
-    /// [`CarryPrepare`](Self::CarryPrepare) from a carrier that decides over **where each reported acceptance was
-    /// made** (critique plan CR30): the same promise is asked, and it is answered with
-    /// [`PrepareAckTagged`](Self::PrepareAckTagged). Sent by a carrier with
-    /// `GossipConfig::consensus_record_acceptance_group`; one without sends `CarryPrepare`.
+    /// A successor's **carry ballot** (migration step 3): [`PrepareIn`](Self::PrepareIn) naming the retired
+    /// `predecessor` the value is carried from, so an acceptor can admit it once that predecessor's retirement to the
+    /// group is visible — before the completion, which an ordinary `PrepareIn` waits for. The same promise is asked, and
+    /// it is answered with [`PrepareAckTagged`](Self::PrepareAckTagged): the carrier decides over **where each reported
+    /// acceptance was made** (critique plan CR30).
     CarryPrepareTagged {
         slot:        Arc<str>,
         ballot:      u64,
@@ -1487,7 +1477,7 @@ impl ConsensusEngine {
     /// contradict. `true` when there is nothing to record or nothing was promised (no WAL).
     async fn persist_acceptor(&self, slot: &Arc<str>) -> bool {
         let key = accepted_key(&self.task_ctx.node_id, slot);
-        let read = || self.task_ctx.consensus_accepted.pin().get(slot).map(|s| self.acceptor_record(s));
+        let read = || self.task_ctx.consensus_accepted.pin().get(slot).map(encode_acceptor);
         let mut written: Option<GossipUpdate> = None;
         {
             // Serialised with every other writer of this node's acceptor records — the listener, the
@@ -2017,11 +2007,11 @@ impl ConsensusEngine {
         let mut value = if carry_ballot.is_some() { value } else { carry.own.encode() };
         end.proposes(self, &slot, &carry.own, lease_ms.is_some(), quorum_size);
         let own_bytes = value.clone();
-        // A carry that asks where each acceptance was made (CR30) starts every ballot from the envelope it carries,
+        // A carry (CR30) starts every ballot from the envelope it carries,
         // and adopts only what that ballot's phase 1 hears: a value a refusal reported, or one an earlier ballot's
         // phase 1 adopted and this node never accepted, is no acceptance of the successor's. (What this node did
         // accept at an earlier ballot is in its own memory, made in the successor, and phase 1 hears it.)
-        let carried = (carry_ballot.is_some() && self.asks_tagged()).then(|| value.clone());
+        let carried = carry_ballot.is_some().then(|| value.clone());
 
         // Extract the group name once for `sys/topology-override/{group}` lookups
         // and for completing the TopologyUnsatisfied return.
@@ -3122,10 +3112,7 @@ impl ConsensusEngine {
     }
 
     /// **Where an acceptance claimed through `gate` is made** — what the claim keeps beside it in memory (CR30):
-    /// the gate's electorate group, or none. Kept by every node from 2.41.0, whatever
-    /// `GossipConfig::consensus_record_acceptance_group` says; that switch decides whether it reaches the durable
-    /// record ([`acceptor_record`](Self::acceptor_record)) and whether this node's own carry asks for it
-    /// ([`asks_tagged`](Self::asks_tagged)).
+    /// the gate's electorate group, or none. It goes into the durable record with the acceptance ([`encode_acceptor`]).
     pub(crate) fn made_in(&self, gate: Option<&Gate>) -> MadeIn {
         gate.map_or(MadeIn::NoGroup, |g| MadeIn::Group(Arc::clone(&g.group)))
     }
@@ -3148,27 +3135,6 @@ impl ConsensusEngine {
             at += 1;
         }
         named
-    }
-
-    /// Whether this node's carry ballots ask where each reported acceptance was made
-    /// ([`ConsensusMsg::CarryPrepareTagged`]) and decide by it ([`carry_hears`]):
-    /// `GossipConfig::consensus_record_acceptance_group`. Off (the default in 2.41.0), a carry is the 2.40.0 carry,
-    /// message for message.
-    pub(crate) fn asks_tagged(&self) -> bool {
-        self.task_ctx.config.consensus_record_acceptance_group
-    }
-
-    /// This node's durable acceptor record for `state`. While the node does not write an acceptance's group
-    /// (`consensus_record_acceptance_group` off) the record is the 2.40.0 shape, so the group — known in memory —
-    /// is unknown after the next start. That holds for a group read back from a `0x05` record written while the
-    /// switch was on, too: the record it is next written to is the older shape, **and the group is then gone for
-    /// good**, while memory keeps it until the next start.
-    pub(crate) fn acceptor_record(&self, state: &AcceptorSlot) -> Bytes {
-        if self.task_ctx.config.consensus_record_acceptance_group || state.made_in == MadeIn::Unknown {
-            encode_acceptor(state)
-        } else {
-            encode_acceptor(&AcceptorSlot { made_in: MadeIn::Unknown, ..state.clone() })
-        }
     }
 
     /// Closes the retired electorate `d` for good on this node — through the gate, after any ordinary claim in
@@ -3541,7 +3507,7 @@ impl ConsensusEngine {
     /// `proposed` is the proposal's value as it arrived — a decision envelope (`true`, row A) or a legacy value —
     /// and `None` for a prepare.
     ///
-    /// `carry` names the predecessor a `CarryPrepare` / `CarryPropose` carries from (migration step 3): admitted
+    /// `carry` names the predecessor a `CarryPrepareTagged` / `CarryPropose` carries from (migration step 3): admitted
     /// once that predecessor's retirement to this group is visible here; an ordinary proposal on a successor is
     /// admitted only once every predecessor has retired and every carry is complete (steps 1 and 4) — fail closed
     /// at the acceptor as at the door.
@@ -4107,9 +4073,9 @@ impl ConsensusEngine {
         let floor = self.floor(slot);
         // This node's own promise passes the electorate's gate like any other claim (P2 round 2, finding 1).
         let gate = tag.map(|t| &t.gate);
-        // A carry ballot of a node that asks (CR30) keeps, beside each report, where the acceptance was made — this
+        // A carry ballot (CR30) keeps, beside each report, where the acceptance was made — this
         // node's own among them — and decides what it hears once the quorum has answered (`carry_hears`).
-        let tagged = tag.filter(|t| t.carry.is_some() && self.asks_tagged()).map(|t| Arc::clone(&t.gate.group));
+        let tagged = tag.filter(|t| t.carry.is_some()).map(|t| Arc::clone(&t.gate.group));
         let mut made_in: Vec<MadeIn> = Vec::new();
         match self.claim_gated(gate, || prepare_slot_tagged(&self.task_ctx.consensus_accepted, slot, ballot, me.id_hash(), floor)) {
             None => return Phase1::Closed,
@@ -4144,10 +4110,6 @@ impl ConsensusEngine {
                     slot: Arc::clone(slot), ballot, proposer: me.clone(), epoch: t.epoch, electorate: t.digest,
                     predecessor: t.carry.clone().unwrap_or_default(),
                 },
-                Some(t) if t.carry.is_some() => ConsensusMsg::CarryPrepare {
-                    slot: Arc::clone(slot), ballot, proposer: me.clone(), epoch: t.epoch, electorate: t.digest,
-                    predecessor: t.carry.clone().unwrap_or_default(),
-                },
                 Some(t) => ConsensusMsg::PrepareIn {
                     slot: Arc::clone(slot), ballot, proposer: me.clone(), epoch: t.epoch, electorate: t.digest,
                 },
@@ -4165,7 +4127,7 @@ impl ConsensusEngine {
                     // With a quorum's promises it waited for clocks that agree, and goes by what it has.
                     _ = &mut sleep => if ready(&promisers) { break } else { return Phase1::Short(promisers.len().saturating_sub(1)) },
                     Some(sig) = vote_rx.recv() => {
-                        // A carry that asked for the group counts only the tagged answer; any other, only the
+                        // A carry counts only the tagged answer; any other, only the
                         // untagged one — the two are never mixed in one quorum.
                         let ack = match self.decode_verify(&sig) {
                             Some(ConsensusMsg::PrepareAckTerm {
@@ -4873,7 +4835,7 @@ impl Rivals {
             if !sig.payload.windows(slot.len().max(1)).any(|w| w == slot.as_bytes()) { continue; }
             let Some(
                 ConsensusMsg::PrepareTerm { slot: s, ballot, proposer } | ConsensusMsg::PrepareIn { slot: s, ballot, proposer, .. }
-                | ConsensusMsg::CarryPrepare { slot: s, ballot, proposer, .. } | ConsensusMsg::CarryPrepareTagged { slot: s, ballot, proposer, .. },
+                | ConsensusMsg::CarryPrepareTagged { slot: s, ballot, proposer, .. },
             ) = engine.decode_verify(&sig) else { continue };
             if &*s == slot && proposer != engine.task_ctx.node_id { self.highest = self.highest.max((ballot, proposer.id_hash())); }
         }
@@ -5025,7 +4987,6 @@ fn signer_authorized(msg: &ConsensusMsg, signer: &NodeId) -> bool {
         ConsensusMsg::ProposeIn { proposer, .. }     => proposer == signer,
         ConsensusMsg::StaleElectorate { voter, .. }  => voter == signer,
         ConsensusMsg::CarryManifestRequest { proposer, .. } => proposer == signer,
-        ConsensusMsg::CarryPrepare { proposer, .. } => proposer == signer,
         ConsensusMsg::CarryPropose { proposer, .. } => proposer == signer,
         ConsensusMsg::CarryManifestPage { voter, .. } => voter == signer,
         ConsensusMsg::CarryPrepareTagged { proposer, .. } => proposer == signer,
@@ -5417,8 +5378,8 @@ pub(crate) struct AcceptorSlot {
 #[cfg(feature = "consensus")]
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum MadeIn {
-    /// Not known: accepted by a release before 2.41.0, or read back at a start from a record older than `0x05` —
-    /// which is every record of a node that does not write the group (`consensus_record_acceptance_group` off).
+    /// Not known: read back from a record that does not name it (a shape older than `0x05`), which this release
+    /// reads and never writes for an acceptance of its own.
     #[default]
     Unknown,
     /// Outside any electorate group — a cluster-scoped, cross-group or ungoverned group proposal.
@@ -6225,13 +6186,6 @@ pub(crate) async fn run_consensus_listener(
                         }
                         continue;
                     }
-                    Some(ConsensusMsg::CarryPrepare { slot, ballot, proposer, epoch, electorate, predecessor }) => {
-                        match ctx.electorate_admits(&sig.scope, &slot, Some((epoch, electorate)), &proposer, None, Some(&predecessor)) {
-                            Ok(gate) => { ctx.warm_electorate_route(&sig.scope, &proposer); answer_prepare(&ctx, slot, ballot, (proposer, sig.process), gate, false).await },
-                            Err(own) => refuse_stale(&ctx, slot, proposer, own),
-                        }
-                        continue;
-                    }
                     Some(ConsensusMsg::CarryPrepareTagged { slot, ballot, proposer, epoch, electorate, predecessor }) => {
                         match ctx.electorate_admits(&sig.scope, &slot, Some((epoch, electorate)), &proposer, None, Some(&predecessor)) {
                             Ok(gate) => { ctx.warm_electorate_route(&sig.scope, &proposer); answer_prepare(&ctx, slot, ballot, (proposer, sig.process), gate, true).await },
@@ -6814,7 +6768,6 @@ mod consensus_msg_auth_tests {
             M::ProposeIn { slot: slot(), ballot: 5, envelope: v.clone(), proposer: proposer.clone(), epoch: 4, electorate: d3 },
             M::StaleElectorate { slot: slot(), voter: voter.clone(), epoch: 4, electorate: d3 },
             M::CarryManifestRequest { group: old(), successor: new(), proposer: proposer.clone(), after: Some(slot()), nonce: 8 },
-            M::CarryPrepare { slot: slot(), ballot: 5, proposer: proposer.clone(), epoch: 4, electorate: d3, predecessor: old() },
             M::CarryPropose { slot: slot(), ballot: 5, envelope: v, proposer: proposer.clone(), epoch: 4, electorate: d3, predecessor: old() },
             M::CarryManifestPage { group: old(), successor: new(), voter: voter.clone(), after: None, nonce: 8, entries: vec![entry], done: true },
             M::CarryPrepareTagged { slot: slot(), ballot: 5, proposer, epoch: 4, electorate: d3, predecessor: old() },
@@ -6832,11 +6785,11 @@ mod consensus_msg_auth_tests {
             assert_eq!(format!("{:?}", decode_consensus_msg(&written)), format!("{:?}", Some(msg)), "{name}");
             numbers.insert(u32::from_le_bytes(written[..4].try_into().unwrap()));
         }
-        assert!(numbers.iter().copied().eq(0..16), "{numbers:?}");
+        assert!(numbers.iter().copied().eq(0..15), "{numbers:?}");
         // …and the last one here: no message has the next number.
-        let next = Bytes::from([&16u32.to_le_bytes()[..], &[0; 200]].concat());
+        let next = Bytes::from([&15u32.to_le_bytes()[..], &[0; 200]].concat());
         let why = mycelium_core::serde_fixint::from_slice::<ConsensusMsg>(&next).unwrap_err().to_string();
-        assert!(why.contains("16"), "a message of number 16 is not pinned: {why}");
+        assert!(why.contains("15"), "a message of number 15 is not pinned: {why}");
 
         #[cfg(feature = "tls")]
         {
@@ -7258,10 +7211,6 @@ mod consensus_msg_auth_tests {
     /// **The `0x05` acceptor record** (CR30): an acceptance with the group it was made in — an electorate group, or
     /// none — round-trips, with and without tags and with the value or only its digest; an acceptance whose group is
     /// not recorded writes the record 2.40.0 wrote, byte for byte; a malformed one is no record.
-    ///
-    /// **A release before 2.41.0 reads `0x05` as no record at all**: its `decode_acceptor` accepts a 40-byte legacy
-    /// record or a first byte of `0x02`, `0x03` or `0x04` and nothing else (the match below is that release's). So a
-    /// node writes `0x05` only when told to (`GossipConfig::consensus_record_acceptance_group`).
     #[test]
     fn an_acceptor_record_carries_the_group_its_acceptance_was_made_in() {
         let env = crate::consensus_life::Envelope::new(

@@ -166,11 +166,13 @@ unreachable. Retry against the same node, or resolve a different provider via
 
 **A provider's refusal is a reply, not an `RpcError`.** With provider enforcement on, a refused protected call
 answers with a body naming its `reason` (`{"error", "reason", "data"}`, or a JSON-RPC error on an MCP tool call); the
-reasons are the [`provider.enforcement`](../reference/rule-catalogue.md#providerenforcement) rule's. One of them,
-an *authority not established* refusal (JSON-RPC `-32031`, `data.reason` `authority_not_established`) whose
-`data.detail` is **`mandate_lapsed_before_run`**: the preflight permitted the call on an established mandate, and the
-mandate was revoked, expired or superseded before the work was registered, so nothing ran. Not retryable with the
-same mandate — obtain a current one ([deprecations §84](deprecations.md#84-a-provider-refuses-a-call-whose-mandate-was-revoked-after-its-preflight-and-before-its-registration-authority-not-established-mandate_lapsed_before_run-2400)).
+reasons are the [`provider.enforcement`](../reference/rule-catalogue.md#providerenforcement) rule's. Two of them
+are about the mandate the call presented:
+- **`data.detail` `mandate_revoked`**, under `action_denied` (`-32030`): the mandate is revoked. Nothing ran, and it will never be
+  admitted again. Send the call without it, or with a new one. Both SDKs have it as `mandate_revoked` / `mandateRevoked` on the error.
+- **`data.detail` `mandate_lapsed_before_run`**, under `authority_not_established` (`-32031`): the preflight permitted the call on an
+  established mandate, and the mandate expired, was superseded or could no longer be confirmed before the work was registered, so nothing ran. Not
+  retryable with the same mandate — obtain a current one.
 
 ---
 
@@ -260,6 +262,9 @@ is only returned when the input itself is malformed.
 #[non_exhaustive]
 pub enum BulkError {
     Timeout,                                 // no bulk.result before the deadline
+    CalleeRestarted,                         // the target restarted meanwhile: unknown, as Timeout
+    Busy,                                    // the target is full and did not run it
+    Refused(Box<Refusal>),                   // the target refused it for who called; nothing ran
     NoHttpPort,                              // caller has no http_port configured in GossipConfig
     PayloadTooLarge { limit: u64, len: u64 }, // over this node's max_bulk_payload_bytes; nothing sent
 }
@@ -269,16 +274,20 @@ pub enum BulkError {
 
 **Recoverability:**
 - `Timeout` — **not always transient, so a retry is not always right.** The responder sends a
-  `bulk.result` only when its handler ran; every reason it did not reaches the caller as this one
-  timeout. Transient: the responder was slow, its handler limit was full, the network dropped the
+  `bulk.result` only when its handler ran; a reason that is none of the others below reaches the
+  caller as this timeout. Transient: the responder was slow, its handler limit was full, the network dropped the
   ticket. **Permanent until something changes:** the payload is over the *responder's*
   `max_bulk_payload_bytes`; the caller's gateway certificate does not verify at the responder
   (another CA, no IP SAN for the caller's address, a revoked key); the responder has no roots for an
   `https` ticket; the responder predates R7 and drops an `https` ticket; the caller's
   `/bulk/{id}` answers something other than 2xx. The responder logs each with its reason and counts
   it (`SystemStats::bulk_fetches_refused`, `mycelium_bulk_fetches_refused_total{reason}`) — look
-  there before retrying a call that keeps timing out. A typed refusal sent back to the caller is
-  **not built**: it would be a new reply on the wire (external review R7, `deprecations.md` §80).
+  there before retrying a call that keeps timing out. That the *fetch* was refused is **not** sent
+  back to the caller.
+- `Refused` — `reason` says why, as for `rpc_call`. `unknown_signer`: the target does not hold this
+  node's key yet; the call has been sent again for some seconds already, so try later. Any other
+  reason stays until the configuration, the key or the clock is put right.
+- `Busy` — nothing ran; send it again. `CalleeRestarted` — it may have run.
 - `NoHttpPort` — configuration error; set `GossipConfig::http_port` before
   starting the agent. This will always fail until the config is fixed.
 - `PayloadTooLarge` — the payload is over the caller's own `max_bulk_payload_bytes`; nothing was

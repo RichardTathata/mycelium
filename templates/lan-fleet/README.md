@@ -31,7 +31,8 @@ machine's address, and first give the directory to the image's user, since `setu
 **Change a node's file here, and copy it.** What is changed on the machine alone is lost with the next copy.
 
 **Another node.** Add its line to `nodes.conf` and run `setup` again. The new one gets a directory and finds the others, and has the authorities' keys
-(`membership_authorities`, `capability_authorities`) that the others have here. Every other node keeps its
+(`membership_authorities`, `capability_authorities`) that the others have here. If one of those has none, `setup` says which, and if they differ it adds
+nothing until they are the same. Every other node keeps its
 own, with one line of its `node.toml` written again: `gateways`, the nodes whose word it takes for the name of a client. Copy that file to each
 machine and start the node again; until then it refuses what a program on the new machine asks of it. A list that you have shortened stays as it is.
 **A node that is lost or stolen:** [revoke its key](https://github.com/RichardTathata/mycelium/blob/{{MYCELIUM_TAG}}/docs/operations/cert-rotation.md).
