@@ -120,7 +120,7 @@ guarantees()   { curl -skf --max-time 10 -H "authorization: Bearer $TOKEN" "http
 # in the report and enforced or not applicable on this node. The count is the profile's own, read from the report
 # (`.profile.required`), not pinned here: the revision is what pins the set.
 profile_met()  { guarantees "$1" | jq -e '
-    .started and .profile.name == "secure-multi-domain" and .profile.revision == 4 and .profile.selected
+    .started and .profile.name == "secure-multi-domain" and .profile.revision == 5 and .profile.selected
     and ((.profile.required | length) as $n | $n > 0
          and ([.profile.required[] as $r | .entries[] | select(.id == $r) | .resolution.state]
               | length == $n and all(. == "enforced" or . == "not_applicable")))
