@@ -416,9 +416,9 @@ embedding process it also holds the member's key (Boundary A, once per agent).
     Per-partner budgets are consumer-side only (plan §6.7, the RA slice; open). *Mitigated for a declared population:
     H6, in force below.*
 - *Mitigations in force:*
-  - **Attribution, in part.** mTLS admission names the population. Live KV writes, consensus messages, calls in an envelope and audit
-    records are signed by a member key, and so attributable even where they are not preventable. Signals, other calls and entries that
-    arrive through anti-entropy are not signed.
+  - **Attribution, in part.** mTLS admission names the population. Live KV writes, consensus messages, calls that go by other nodes or come from a gateway, and audit
+    records are signed by a member key, and so attributable even where they are not preventable. A call straight from its caller is shown by the connection, to
+    its callee alone. Signals and entries that arrive through anti-entropy are not signed.
   - **Observability by membership.** The boundary controls acting, not receiving, so an observer member with
     `mesh:read` receives the population's coordination as it happens. This is the substrate's strongest property
     against H. It holds only for coordination that uses the substrate, and only for a reader that looks.

@@ -66,7 +66,7 @@ fn request_from(sender: &NodeId, kind: &str, framed: Bytes) -> super::rpc::RpcRe
         scope: crate::signal::SignalScope::Individual(sender.clone()),
         payload: buf.freeze(),
         sender: sender.clone(),
-        nonce: 7, process: 0, named: 0
+        nonce: 7, process: 0, named: 0, straight: true
     })
 }
 
