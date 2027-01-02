@@ -567,15 +567,17 @@ async fn a_members_records_outlive_its_certificate() {
     assert!(taken_back, "a removed member's key and a stolen one count for nothing, ended or not: {then:?}");
 }
 
-/// **A clock that ran ahead while a node signed for itself costs it nothing for long**: the certificate made then is dated ahead, and no peer believes it
-/// before that date. Once the clock is right, the next round makes another and publishes it.
+/// **A clock that ran ahead while a node signed for itself costs it one restart**: the certificate made then is dated ahead, and no peer believes it
+/// before that date. Once the clock is right, the next round makes another. What the node writes is stamped ahead until its restart, so that one reaches its peers only
+/// then; meanwhile they trust the node by the record they have.
 ///
 /// Seen failing first: the node kept the one dated ahead, since it ends later, and its peers trusted it for nothing.
 #[tokio::test]
 async fn a_running_node_gives_up_a_certificate_dated_ahead() {
     let dir = fresh("ahead");
     let (ib, b) = started(config(alloc_port(), beside(&dir), vec![], None)).await;
-    let (_, n) = started(config(alloc_port(), beside(&dir), vec![ib], None)).await;
+    let cfg = config(alloc_port(), beside(&dir), vec![ib], None);
+    let (_, n) = started(cfg.clone()).await;
     let issued = || NodeRecord::parse(&n.task_ctx.tls.get().unwrap().node_record()).unwrap().identity.issued_ms.unwrap();
     let first = within(20, || trusts(&b, &n)).await;
     step(320 * DAY as i64);
@@ -584,10 +586,12 @@ async fn a_running_node_gives_up_a_certificate_dated_ahead() {
     let ahead = issued();
     renewal::round(&n.task_ctx);
     let (right, now) = (issued(), wall_now_ms());
-    let path = revocation::cert_record_key(&n.node_id, &n.identity_public_key().unwrap());
-    let presented = n.task_ctx.tls.get().unwrap().node_record();
-    let published = within(10, || b.kv().get(&path).as_deref() == Some(&presented[..])).await;
     let trusted = trusts(&b, &n);
+    n.shutdown().await;
+    let (_, n) = started(cfg).await;
+    let path = revocation::cert_record_key(&n.node_id, &n.identity_public_key().unwrap());
+    let presented = || n.task_ctx.tls.get().unwrap().node_record();
+    let published = within(20, || b.kv().get(&path).as_deref() == Some(&presented()[..]) && trusts(&b, &n)).await;
     n.shutdown().await;
     b.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
