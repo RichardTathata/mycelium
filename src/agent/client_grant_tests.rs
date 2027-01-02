@@ -1850,7 +1850,8 @@ async fn an_issue_never_lowers_a_later_checkpoint() {
     let earlier: crate::mandate::authority::SignedRevocationCheckpoint = serde_json::from_slice(&mycelium_core::ops::kv_get(&a.task_ctx, &format!("grant/{segment_hex}/{}/checkpoint", requests[0])).unwrap()).unwrap();
     let mut cp = earlier.checkpoint;
     cp.scope = format!("{}{}", crate::mandate::grant::GRANT_SCOPE_PREFIX, requests[1]);
-    cp.revoked = std::iter::once(crate::mandate::TermId::new(&requests[1]).unwrap()).collect();
+    // It names nothing: a node reads at once what arrives and revokes something, and would refuse the issue at an earlier door, before it is decided.
+    cp.revoked.clear();
     let later = bytes::Bytes::from(serde_json::to_vec(&crate::mandate::test_sign::checkpoint(&a.task_ctx.tls.get().unwrap().signing_key(), cp, a.fleet_id().unwrap())).unwrap());
     let beside = format!("grant/{segment_hex}/{}/checkpoint", requests[1]);
     assert!(a.kv().set(beside.clone(), later));
