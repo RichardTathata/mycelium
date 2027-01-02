@@ -1177,7 +1177,7 @@ pub(crate) async fn gateway_rpc_call_with_mandate(
     let stop = || super::call_cancel::not_to_be_sent(ctx, minted_term.as_deref());
     #[cfg(not(all(feature = "gateway", feature = "tls")))]
     let stop = || false;
-    let sent = call_until_known(ctx, target, kind, framed, timeout, &stop).await.map_err(dispatch_error);
+    let sent = call_until_known(ctx, target, std::sync::Arc::clone(&kind), framed, timeout, &stop).await.map_err(dispatch_error);
     // #864: a call that never left this node will not run; its term is revoked on disk, as one cancelled before
     // it was sent is, so the window it opened does not admit it later. Nothing to forward: nothing was sent.
     // §9 O17: `not_sent` is true whether or not the revocation is on disk yet, so the answer waits for it no
@@ -1191,7 +1191,7 @@ pub(crate) async fn gateway_rpc_call_with_mandate(
     }
     // #753: every copy was refused for want of this node's key, and the call was cancelled before another: its caller is told
     // that, not the refusal it could do nothing about.
-    if unknown_signer_refused(&sent) && stop() {
+    if unknown_signer_refused(&kind, &sent) && stop() {
         refused("cancelled_before_sent");
         return Err(GatewayDispatchError::CancelledBeforeSent);
     }
@@ -1246,8 +1246,8 @@ pub(crate) async fn call_as_itself(ctx: &TaskCtx, target: NodeId, kind: std::syn
         return Err(super::rpc::RpcError::NotSent);
     }
     let mut answer = first.wait(deadline).await;
-    let not_shown = refused_as(&answer, &CallerError::NotShown);
-    if not_shown || refused_as(&answer, &CallerError::UnknownSigner) {
+    let not_shown = refused_as(&kind, &answer, &CallerError::NotShown);
+    if not_shown || refused_as(&kind, &answer, &CallerError::UnknownSigner) {
         let refused = Refused { nonce, refusal: answer, at_once: not_shown };
         answer = send_until_known(ctx, target, kind, own.sealed.bytes(), Way::Request, Some(refused), timeout, || false, begun).await;
     }
@@ -1305,7 +1305,7 @@ async fn send_until_known<'a>(
     // One for the call, and looked at first: a flood of refusals neither moves it nor hides it.
     let deadline = sleep(left());
     tokio::pin!(deadline);
-    let mut copies = Copies { replies: super::rpc::Replies::new(ctx, &target), newest: 0, newest_refused: false, refusal: None };
+    let mut copies = Copies { kind: std::sync::Arc::clone(&kind), replies: super::rpc::Replies::new(ctx, &target), newest: 0, newest_refused: false, refusal: None };
     let mut waits = UNKNOWN_SIGNER_RESEND_MS.into_iter().map(Duration::from_millis);
     let mut at_once = true;
     if let Some(r) = refused {
@@ -1357,6 +1357,7 @@ async fn send_until_known<'a>(
 
 /// The copies [`call_until_known`] has sent, and what came back.
 struct Copies<'a> {
+    kind: std::sync::Arc<str>,
     replies: super::rpc::Replies<'a>,
     /// The copy sent last, and whether it was refused. Each one before it was, or it would not have been sent.
     newest: usize,
@@ -1382,7 +1383,7 @@ impl Copies<'_> {
         if answer == Err(RpcError::Busy) && let Some(refusal) = &self.refusal {
             return Some(refusal.clone());
         }
-        if !refused_as(&answer, &CallerError::UnknownSigner) && !refused_as(&answer, &CallerError::NotShown) {
+        if !refused_as(&self.kind, &answer, &CallerError::UnknownSigner) && !refused_as(&self.kind, &answer, &CallerError::NotShown) {
             return Some(answer);
         }
         self.newest_refused |= copy == self.newest;
@@ -1402,35 +1403,38 @@ impl Copies<'_> {
 
 /// [`refused_as`] for [`CallerError::UnknownSigner`], as a gateway has the answer.
 #[cfg(any(feature = "gateway", test))]
-fn unknown_signer_refused(sent: &Result<Bytes, GatewayDispatchError>) -> bool {
+fn unknown_signer_refused(kind: &str, sent: &Result<Bytes, GatewayDispatchError>) -> bool {
     match sent {
-        Ok(reply) => reply_refuses_as(reply, &CallerError::UnknownSigner),
+        Ok(reply) => reply_refuses_as(kind, reply, &CallerError::UnknownSigner),
         Err(GatewayDispatchError::Refused(r)) => r.reason == CallerError::UnknownSigner.code(),
         Err(_) => false,
     }
 }
 
 /// Is `answer` a receive boundary's refusal for `why`: the node's own, by its kind, or one in a form of its own ([`reply_refuses_as`])?
-fn refused_as(answer: &Result<Bytes, RpcError>, why: &CallerError) -> bool {
+fn refused_as(kind: &str, answer: &Result<Bytes, RpcError>, why: &CallerError) -> bool {
     match answer {
         Err(RpcError::Refused(r)) => r.reason == why.code(),
-        Ok(reply) => reply_refuses_as(reply, why),
+        Ok(reply) => reply_refuses_as(kind, reply, why),
         Err(_) => false,
     }
 }
 
-/// Is `answer` a receive boundary's refusal for `why` (one with nothing of the call's in its text) in a form of its own: the MCP
-/// tool loop's, or `llm.invoke`'s?
-fn reply_refuses_as(answer: &[u8], why: &CallerError) -> bool {
+/// Is `answer` a receive boundary's refusal for `why` (one with nothing of the call's in its text) in a form of its own? The MCP tool loop and `llm.invoke`
+/// have one. **Under any other kind it is an application's answer, whatever its words**: taken for a refusal it would have the call sent again.
+fn reply_refuses_as(kind: &str, answer: &[u8], why: &CallerError) -> bool {
+    use crate::signal::signal_kind::{LLM_INVOKE, MCP_INVOKE};
     // Every one of them is short; a large answer is not parsed.
-    if answer.len() > 4_096 {
+    if ![MCP_INVOKE, LLM_INVOKE].contains(&kind) || answer.len() > 4_096 {
         return false;
     }
     let Ok(v) = serde_json::from_slice::<serde_json::Value>(answer) else { return false };
-    let code = why.code();
-    let says = |t: &serde_json::Value| t.as_str().is_some_and(|t| t.starts_with("caller context refused"));
-    v["error"]["code"] == -32022 && says(&v["error"]["message"]) && v["error"]["data"]["reason"] == code
-        || v["error"] == "caller_context_refused" && v["detail"] == why.to_string()
+    if kind == LLM_INVOKE {
+        return v["error"] == "caller_context_refused" && v["detail"] == why.to_string();
+    }
+    v["error"]["code"] == -32022
+        && v["error"]["message"].as_str().is_some_and(|t| t.starts_with("caller context refused"))
+        && v["error"]["data"]["reason"] == why.code()
 }
 
 /// The dispatch's error for an RPC error: `NotSent` is the gateway's own fact (#864); every other is the provider's
@@ -3363,18 +3367,21 @@ mod tests {
     #[test]
     fn a_refusal_that_has_a_call_sent_again_is_recognised_at_each_door() {
         for (e, other) in [(CallerError::UnknownSigner, CallerError::BadSignature), (CallerError::NotShown, CallerError::UnknownSigner)] {
-            let is = |answer: Result<Bytes, RpcError>| refused_as(&answer, &e);
-            let says = |v: serde_json::Value| is(Ok(Bytes::from(v.to_string())));
+            let is = |kind: &str, answer: Result<Bytes, RpcError>| refused_as(kind, &answer, &e);
+            let says = |kind: &str, v: serde_json::Value| is(kind, Ok(Bytes::from(v.to_string())));
             let node = |e: &CallerError| Err(RpcError::Refused(Box::new(super::super::rpc::Refusal::new(e.code(), e.to_string()))));
             let mcp = |e: &CallerError| serde_json::json!({"jsonrpc": "2.0", "id": 7,
                 "error": {"code": -32022, "message": format!("caller context refused: {e}"), "data": {"reason": e.code()}}});
             let llm = |e: &CallerError| serde_json::json!({"error": "caller_context_refused", "detail": e.to_string()});
-            assert!(is(node(&e)) && !is(node(&other)), "rpc_rx and the serve stream");
-            assert!(says(mcp(&e)) && says(llm(&e)), "the tool loop and llm.invoke");
-            assert!(!is(Ok(super::super::rpc::caller_refusal_body(&e).into())), "the same words as a result");
-            assert!(!says(mcp(&other)) && !says(llm(&other)));
-            assert!(!says(serde_json::json!({"result": mcp(&e)})) && !says(serde_json::json!({"reason": e.code()})), "a tool's own answer");
-            assert!(!is(Ok(Bytes::from_static(e.code().as_bytes()))) && !is(Ok(Bytes::new())) && !is(Err(RpcError::Timeout)));
+            let (tool, prompt, bulk) = (crate::signal::signal_kind::MCP_INVOKE, crate::signal::signal_kind::LLM_INVOKE, crate::signal::signal_kind::INVOKE_BULK);
+            for kind in ["depot.count", tool, prompt, bulk] {
+                assert!(is(kind, node(&e)) && !is(kind, node(&other)), "the node's own, {kind}");
+                assert!(!is(kind, Ok(super::super::rpc::caller_refusal_body(&e).into())), "the same words as a result, {kind}");
+                assert_eq!((says(kind, mcp(&e)), says(kind, llm(&e))), (kind == tool, kind == prompt), "each form under its own kind alone, {kind}");
+                assert!(!says(kind, mcp(&other)) && !says(kind, llm(&other)));
+                assert!(!says(kind, serde_json::json!({"result": mcp(&e)})) && !says(kind, serde_json::json!({"reason": e.code()})), "a tool's own answer, {kind}");
+                assert!(!is(kind, Ok(Bytes::from_static(e.code().as_bytes()))) && !is(kind, Ok(Bytes::new())) && !is(kind, Err(RpcError::Timeout)));
+            }
         }
     }
 
