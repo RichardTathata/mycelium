@@ -11,4 +11,4 @@ keywords = ["testing", "determinism", "replay", "simulation"]
 categories = ["development-tools::testing"]
 
 [dependencies]
-sha2 = "0.10"
+sha2 = "0.11"

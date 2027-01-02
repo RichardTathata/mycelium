@@ -35,6 +35,8 @@ compile_error!(
      shipped build may carry — test builds only"
 );
 
+/// The values that reach the store at the keys somebody observes.
+pub mod arrivals;
 pub mod codec;
 pub mod config;
 pub mod serde_fixint;
@@ -42,7 +44,9 @@ pub mod connection;
 pub mod context;
 pub mod control_lane;
 pub mod error;
+pub mod frames;
 pub mod framing;
+pub mod decision_clock;
 pub mod hlc;
 // The replay seams (item 6 PR 3) — production's route to the deterministic kernel. (A plain comment: see `consent_key`.)
 pub mod sim_seam;
@@ -60,11 +64,13 @@ pub mod node_id;
 pub mod ops;
 pub mod persistence;
 pub mod process;
+pub mod busy;
 pub mod rate;
 pub mod receipt;
 pub mod outbound;
 pub mod owner_only;
 pub mod removal;
+pub mod route_ask;
 pub mod schema_handle;
 pub mod seen;
 pub mod self_connect;

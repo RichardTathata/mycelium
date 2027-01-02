@@ -50,6 +50,32 @@ struct Opts {
     a2a: bool,
     /// `max_store_entries`, when set.
     cap: usize,
+    /// `max_clock_drift_ms`, when set.
+    drift_ms: Option<u64>,
+    /// The gate's own scope has an operator, [`OPERATOR`], whose key this node trusts.
+    operator: bool,
+    /// The life of the grant that is issued across; and whether the issuing node's clock is moved ahead before it issues.
+    ttl_secs: Option<u64>,
+    moved: bool,
+    /// The issuing node's own clock was ahead by this, and is right again, before it issues.
+    was_ahead_ms: u64,
+}
+
+const OPERATOR: &str = "operator:acme";
+fn operator_key() -> ed25519_dalek::SigningKey {
+    ed25519_dalek::SigningKey::from_bytes(&[91u8; 32])
+}
+
+/// What any member can send: a write stamped as far ahead as a stamp goes. `from` does not apply it.
+fn stamp_ahead(from: &GossipAgent, key: &str) {
+    let u = crate::framing::make_gossip_update_stamped(from.node_id(), 5, Arc::from(key), bytes::Bytes::from_static(b"x"), false, u64::MAX);
+    let msg = crate::framing::local_kv_wire_msg(&from.task_ctx, u);
+    crate::framing::dispatch_gossip_try_send(&from.task_ctx.gossip_txs, msg, from.node_id().id_hash(), crate::framing::ForwardHint::All, &from.task_ctx.kv_state.dropped_frames);
+}
+
+/// How far the clock that orders `n`'s writes is ahead of its wall clock: what a stamp from elsewhere moves.
+fn ahead_ms(n: &GossipAgent) -> u64 {
+    mycelium_core::hlc::physical_ms(n.task_ctx.hlc.tick()).saturating_sub(mycelium_core::sim_seam::wall_now_ms())
 }
 
 async fn node_with(http_port: u16, opts: Opts) -> (Arc<GossipAgent>, std::path::PathBuf, Arc<AtomicUsize>) {
@@ -81,11 +107,15 @@ async fn node_with(http_port: u16, opts: Opts) -> (Arc<GossipAgent>, std::path::
         });
     }
     cfg.max_store_entries = opts.cap;
+    if let Some(ms) = opts.drift_ms {
+        cfg.max_clock_drift_ms = ms;
+    }
     cfg.gateway_identity_issuer = Some("gw".into());
     cfg.gateway_named_tokens = vec![
         GatewayNamedToken::new("alice", "alice-secret", vec!["grant:read".into(), "grant:issue".into(), "mcp:invoke".into()]),
         GatewayNamedToken::new("bob", "bob-secret", vec!["grant:read".into(), "grant:issue".into(), "kv:write".into()]),
     ];
+    cfg.persistence.get_or_insert_with(crate::test_util::memory);
     let a = GossipAgent::new(id.clone(), cfg);
     #[cfg(feature = "a2a")]
     let a = if opts.a2a { a.with_a2a() } else { a };
@@ -121,6 +151,11 @@ async fn node_with(http_port: u16, opts: Opts) -> (Arc<GossipAgent>, std::path::
     if opts.fleet_grants {
         entitlements.entitle_grants_from_fleet();
     }
+    let mut external = TrustedExternalIssuers::new();
+    if opts.operator {
+        entitlements.entitle("unused", PrincipalId::new(OPERATOR).unwrap());
+        external.trust(crate::knowledge::IssuerId::new(OPERATOR).unwrap(), operator_key().verifying_key().to_bytes()).unwrap();
+    }
     let freshness_ms = opts.freshness_ms.unwrap_or(120_000);
     let gate = ExecutionGate::strict(
         ResourceAuthority::new("unused", 1),
@@ -129,7 +164,7 @@ async fn node_with(http_port: u16, opts: Opts) -> (Arc<GossipAgent>, std::path::
         FreshnessPolicy { freshness_ms, interval_ms: freshness_ms / 4, delivery_ms: freshness_ms / 12 },
     )
     .unwrap();
-    a.with_execution_authority(Arc::new(ExecutionAuthority::new(gate, GrantVerifier::new(entitlements), TrustedExternalIssuers::new())));
+    a.with_execution_authority(Arc::new(ExecutionAuthority::new(gate, GrantVerifier::new(entitlements), external)));
     a.with_provider_enforcement();
     a.start().await.unwrap();
     crate::agent::grant_test_signer::register(&a, &opts.cert_dir.clone().unwrap_or_else(|| dir.join("tls")));
@@ -780,6 +815,8 @@ struct GrantedAcross {
     /// The grant's key, `grant/{agent}/{request}`, and what B presents.
     key: String,
     mandate: serde_json::Value,
+    /// Just before the grant was issued.
+    issued: std::time::Instant,
 }
 
 /// What a member writes at the grant's revocation key: something, or a deletion.
@@ -816,9 +853,15 @@ impl GrantedAcross {
         let agent_b = crate::agent::gateway_caller::node_principal(b.node_id());
         assert!(until(|| !crate::store::scan_kv_prefix(&a.task_ctx.kv_state, &format!("grant/{agent_b}/")).is_empty(), Duration::from_secs(10)).await, "B's request reached A");
         crate::agent::grant_test_signer::past_the_start_fence(http[0]);
-        let request = issue_pending(Arc::clone(&a), http[0], agent_b.clone()).await;
+        if at_a.moved {
+            stamp_ahead(&b, "app/ahead");
+            assert!(until(|| ahead_ms(&a) > 0, Duration::from_secs(10)).await);
+        }
+        a.task_ctx.hlc.decides().at(mycelium_core::sim_seam::wall_now_ms() + at_a.was_ahead_ms);
+        let issued = std::time::Instant::now();
+        let request = issue_pending_for(Arc::clone(&a), http[0], agent_b.clone(), at_a.ttl_secs).await;
         let mandate = waiting.await.unwrap().expect("B's agent verified A's grant").expect("a grant");
-        Self { a, b, ran_at_b, http, opts: [at_a, at_b], cert_dir, key: format!("grant/{agent_b}/{request}"), mandate }
+        Self { a, b, ran_at_b, http, opts: [at_a, at_b], cert_dir, key: format!("grant/{agent_b}/{request}"), mandate, issued }
     }
     async fn know(x: &GossipAgent, y: &GossipAgent) {
         let knows = |x: &GossipAgent, n: &NodeId| x.task_ctx.peer_keys.pin().get(n).is_some_and(|k| !k.is_empty());
@@ -999,6 +1042,100 @@ async fn a_member_that_never_stops_writing_hides_no_revocation() {
         assert!(ended(&during) && ended(&after), "{case}; {during}; {after}");
         assert!(put_right, "the issuing node writes both again: {case}");
     }
+}
+
+/// **Work under way is stopped while a member writes over the revocation without a pause** (the delay under a flood, 2027-01-01): at the
+/// provider it writes the grant's first checkpoint back and deletes at the revocation key, every 0.2 ms, so that the issuer's signature is
+/// hardly ever in the store when that is read; and with the latest stamp there is, so that it never wins there. The call under way ends
+/// with an error, long before its tool is done. Seen failing first: with the flood the signature was not read within 40 s, in six of seven runs.
+/// Where it never wins, the work ends without the reader of arrivals too, seconds later and by accident: the issuing node's next write takes the
+/// member's stamp, which moves this node's clock on by the drift bound (five minutes), past the end of this short grant. Hence the count.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn work_under_way_is_stopped_while_a_member_writes_over_the_revocation() {
+    for never_wins in [false, true] {
+        let f = GrantedAcross::up_as(|_, b| (b.slow_ms, b.freshness_ms) = (60_000, Some(2_000))).await;
+        let (b, mandate) = (Arc::clone(&f.b), f.mandate.clone());
+        let call = tokio::spawn(async move { b.service().rpc_call_with_mandate(b.node_id().clone(), "mcp.invoke", serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "deploy", "arguments": GrantedAcross::args()}}).to_string().into_bytes(), &mandate, &format!("tool:deploy@{}", b.node_id()), Duration::from_secs(50)).await });
+        let running = until(|| f.b.task_ctx.execution_authority.get().unwrap().running_count() == 1, Duration::from_secs(10)).await;
+        let (first, stop) = (f.first_checkpoint(), Arc::new(std::sync::atomic::AtomicBool::new(false)));
+        let hammer = {
+            let (b, stop, [checkpoint, revoked]) = (Arc::clone(&f.b), Arc::clone(&stop), ["checkpoint", "revoked"].map(|r| f.at(r)));
+            let latest = move |key: &str, value: &'static [u8]| crate::store::apply_and_notify(&b.task_ctx.kv_state, &crate::framing::make_gossip_update_stamped(b.node_id(), 1, Arc::from(key), bytes::Bytes::from_static(value), false, u64::MAX));
+            let kv = f.b.kv();
+            if never_wins {
+                latest(&checkpoint, b"~");
+                latest(&revoked, b"~");
+            }
+            tokio::spawn(async move {
+                while !never_wins && !stop.load(Ordering::Relaxed) {
+                    let _ = kv.set(checkpoint.clone(), first.clone());
+                    let _ = kv.delete(revoked.clone());
+                    tokio::time::sleep(Duration::from_micros(200)).await;
+                }
+            })
+        };
+        let status = f.revoke().await.0;
+        let ended = until(|| f.b.task_ctx.execution_authority.get().unwrap().running_count() == 0, Duration::from_secs(40)).await;
+        let told = f.b.task_ctx.execution_authority.get().unwrap().told_on_arrival.load(Ordering::Relaxed);
+        stop.store(true, Ordering::Relaxed);
+        hammer.await.unwrap();
+        let said = tokio::time::timeout(Duration::from_secs(10), call).await;
+        let ran = f.ran_at_b.load(Ordering::SeqCst);
+        f.down().await;
+        assert!(running && matches!(status, 200 | 503), "{never_wins}: {running} {status}");
+        assert!(ended && ran == 0, "{never_wins}: the work under way goes on, ended {ended}, ran {ran}");
+        assert!(matches!(&said, Ok(Ok(reply)) if reply.as_ref().map_or(true, |r| String::from_utf8_lossy(r).contains("error"))), "{never_wins}: {said:?}");
+        // By what told it, and not by how soon it ended: see above.
+        assert!(!never_wins || told == 1, "the work ended, and its revocation was not read as it arrived");
+    }
+}
+
+/// **A revocation that comes before its grant is taken from the store**: the reader of arrivals leaves it, for it does not know the grant yet, and
+/// the reader of the store offers it. The grant's first checkpoint, when that comes, changes nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_revocation_that_comes_before_its_grant_is_taken_from_the_store() {
+    let f = GrantedAcross::up().await;
+    let issuer = f.member().await;
+    let authority = f.b.task_ctx.execution_authority.get().unwrap();
+    let base = "grant/x/not-heard-of";
+    let revocation = crate::agent::grant_revocations::sign(&issuer.task_ctx, base, issuer.task_ctx.hlc.decision_now_ms()).unwrap();
+    let mut first = revocation.checkpoint.clone();
+    (first.seq, first.revoked) = (1, Default::default());
+    let tls = issuer.task_ctx.tls.get().unwrap();
+    let first = crate::mandate::authority::SignedRevocationCheckpoint::sign(first, &mycelium_core::sig::SecretKey::ed25519(&tls.signing_key()), tls.fleet()).unwrap();
+    assert!(issuer.kv().set(format!("{base}/revoked"), serde_json::to_vec(&revocation).unwrap()));
+    let taken = until(|| authority.knows_revoked(&revocation.checkpoint), Duration::from_secs(20)).await;
+    let told = authority.told_on_arrival.load(Ordering::Relaxed);
+    assert!(issuer.kv().set(format!("{base}/checkpoint"), serde_json::to_vec(&first).unwrap()));
+    let came = until(|| f.b.kv().get(&format!("{base}/checkpoint")).is_some(), Duration::from_secs(20)).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let (still, newest) = (authority.knows_revoked(&revocation.checkpoint), authority.holds_checkpoint(&revocation.checkpoint.authority, &revocation.checkpoint.scope, 2));
+    issuer.shutdown().await;
+    f.down().await;
+    assert!(taken && told == 0, "taken {taken}, {told} told on arrival");
+    assert!(came && still && newest, "{came} {still} {newest}");
+}
+
+/// **A revocation of a grant nobody issued takes no room here for having arrived** (the view keeps what was verified): a member signs records of
+/// its own, at a key that names another grant, and at the key of one this node has not heard of. The last is found in the store, as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_made_up_revocation_is_not_kept_for_having_arrived() {
+    let f = GrantedAcross::up().await;
+    let c = f.member().await;
+    let authority = f.b.task_ctx.execution_authority.get().unwrap();
+    let (_, before, _) = authority.view_sizes();
+    let made_up = |i: u32| bytes::Bytes::from(serde_json::to_vec(&crate::agent::grant_revocations::sign(&c.task_ctx, &format!("grant/x/made-up-{i}"), c.task_ctx.hlc.moment().wall_ms).unwrap()).unwrap());
+    for i in 0..50 {
+        assert!(c.kv().set("grant/x/another/checkpoint", made_up(i)));
+    }
+    assert!(c.kv().set("grant/x/made-up-50/checkpoint", made_up(50)));
+    let grew = until(|| authority.view_sizes().1 > before, Duration::from_secs(20)).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let (_, after, _) = authority.view_sizes();
+    let told = authority.told_on_arrival.load(Ordering::Relaxed);
+    c.shutdown().await;
+    f.down().await;
+    assert!(grew && after == before + 1 && told == 0, "{before} -> {after}, {told} told on arrival");
 }
 
 /// **A revocation that arrived is not undone by what a member writes and a restart of the provider** (#1167, the reviewer's probe), the
@@ -1210,10 +1347,10 @@ async fn only_the_issuers_revocation_stops_work_under_way() {
         said.push(call.await.unwrap());
         sm.transition(ExecutionState::Idle).await.ok();
     }
-    let taken = format!("grant/{agent}/r-taken");
-    let record = serde_json::json!({"schema": "mycelium.grant-request/1", "request": "r-taken", "agent": agent, "node": a.node_id().to_string(), "tool": "deploy", "operation": "tools/call",
-        "resource": format!("tool:deploy@{}", a.node_id()), "arguments": {}, "arguments_digest": crate::agent::action_evaluator::hex32(&crate::arguments_digest(&serde_json::json!({}))), "requested_at_ms": 1, "expires_at_ms": u64::MAX / 2});
-    assert!(a.kv().set(taken.clone(), bytes::Bytes::from(serde_json::to_vec(&record).unwrap())) && a.kv().set(format!("{taken}/revoked"), bytes::Bytes::from_static(b"{}")));
+    let record = serde_json::json!({"schema": "mycelium.grant-request/1", "node": a.node_id().to_string(), "tool": "deploy", "operation": "tools/call",
+        "resource": format!("tool:deploy@{}", a.node_id()), "arguments": {}, "arguments_digest": crate::agent::action_evaluator::hex32(&crate::arguments_digest(&serde_json::json!({}))), "requested_at_ms": 1, "expires_at_ms": 4_000_000_000_000u64});
+    let taken = crate::agent::grant_requests::write_for_test(&a.task_ctx, 1, record).unwrap();
+    assert!(a.kv().set(format!("{taken}/revoked"), bytes::Bytes::from_static(b"{}")));
     crate::agent::grant_test_signer::past_the_start_fence(http_port);
     let issue = supervisor(http_port, "alice-secret", reqwest::Method::POST, &format!("/gateway/{}", taken.replacen("grant/", "grants/", 1)), Some(serde_json::json!({"decision": "issue"}))).await;
     a.shutdown().await;
@@ -1221,6 +1358,56 @@ async fn only_the_issuers_revocation_stops_work_under_way() {
     assert!(said[1].is_err(), "the issuer's did not: {:?}", said[1]);
     assert_eq!(ran.load(Ordering::SeqCst), 1);
     assert_eq!((issue.0, issue.1["error"].as_str()), (409, Some("revocation_key_taken")), "{}", issue.1);
+}
+
+/// **An agent keeps its request in the store while it waits**: a member writes over it three times and removes it once, and each time
+/// the agent writes the same request again, at once the first time and then after 1, 2 and 4 seconds at most; the supervisor's issue on it
+/// lets the call run. Left overwritten to the end, the agent is told so when its window ends. Seen failing first: the request stayed
+/// overwritten, and the agent waited its window out without a word of it.
+#[tokio::test]
+async fn an_agent_writes_its_request_again_over_what_a_member_put_there() {
+    let http_port = alloc_port();
+    let (a, _journal, _ran) = node_with(http_port, Opts::default()).await;
+    let agent = crate::agent::gateway_caller::node_principal(a.node_id());
+    let args = serde_json::json!({"env": "prod"});
+    let wait = |window_ms: u64| {
+        let (sm, args) = (a.agent_state_machine(policy(window_ms)), args.clone());
+        tokio::spawn(async move {
+            sm.transition(ExecutionState::Planning).await.unwrap();
+            sm.transition_invoking("deploy", &args).await
+        })
+    };
+    let asked = |a: &GossipAgent| crate::agent::grant_requests::open(&a.task_ctx, "grant/", a.task_ctx.hlc.decision_now_ms()).into_iter().next();
+    let waiting = wait(30_000);
+    assert!(until(|| asked(&a).is_some(), Duration::from_secs(5)).await);
+    let (key, record) = asked(&a).unwrap();
+    for n in 0..4 {
+        assert!(if n == 3 { a.kv().delete(key.to_string()) } else { a.kv().set(key.to_string(), bytes::Bytes::from_static(b"{}")) });
+        assert!(until(|| asked(&a).is_some_and(|(_, r)| r == record), Duration::from_secs(7)).await, "written again, time {n}");
+    }
+    let request = issue_pending(Arc::clone(&a), http_port, agent).await;
+    let granted = waiting.await.unwrap();
+    // Another call, whose request is never left alone.
+    let args = serde_json::json!({"env": "staging"});
+    let sm = a.agent_state_machine(policy(2_500));
+    sm.transition(ExecutionState::Planning).await.unwrap();
+    let (a2, stop) = (Arc::clone(&a), Arc::new(std::sync::atomic::AtomicBool::new(false)));
+    let stopped = Arc::clone(&stop);
+    let member = tokio::spawn(async move {
+        while !stopped.load(Ordering::SeqCst) {
+            for (k, _) in crate::agent::grant_requests::open(&a2.task_ctx, "grant/", a2.task_ctx.hlc.decision_now_ms()) {
+                assert!(a2.kv().set(k.to_string(), bytes::Bytes::from_static(b"{}")));
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    });
+    let told = sm.transition_invoking("deploy", &args).await;
+    stop.store(true, Ordering::SeqCst);
+    member.await.unwrap();
+    a.shutdown().await;
+    assert!(matches!(granted, Ok(Some(_))) && key.ends_with(&request), "{granted:?}");
+    let told = told.unwrap_err().to_string();
+    assert!(told.contains("the request was no longer there as this node asked it, and it was written again 2 times"), "{told}");
 }
 
 /// **A restarted agent re-waits on its pending request; an expired one asks again** (the row's rev 0.4 exit). The
@@ -1435,6 +1622,13 @@ async fn a_streamed_a2a_task_waiting_for_a_grant_reports_input_required_with_the
         assert_eq!(before, after, "the stream says nothing of it");
         let last = after.rsplit("\"state\":\"").next().and_then(|rest| rest.split('"').next());
         assert_eq!(last, Some("input-required"), "the task waits, and that is the last the stream said: {after}");
+        // Then a member writes over the request, and the agent writes it again: the task waits on, and says so.
+        assert!(a2.kv().set(key.clone(), bytes::Bytes::from_static(b"{}")));
+        assert!(until(|| crate::agent::grant_requests::at(&a2.task_ctx, &key).is_some(), Duration::from_secs(5)).await, "the agent writes its request again");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let after = streamed.lock().unwrap().clone();
+        let last = after.rsplit("\"state\":\"").next().and_then(|rest| rest.split('"').next());
+        assert_eq!(last, Some("input-required"), "the task still waits: {after}");
         issue_pending(a2, http_port, principal2).await
     });
     let mut stream = reqwest::Client::new()
@@ -1550,6 +1744,7 @@ async fn a_grant_is_bound_to_its_policy_revision_and_consumed_by_its_commit() {
     });
     cfg.gateway_identity_issuer = Some("gw".into());
     cfg.gateway_named_tokens = vec![GatewayNamedToken::new("alice", "alice-secret", vec!["grant:read".into(), "grant:issue".into()])];
+    cfg.persistence.get_or_insert_with(crate::test_util::memory);
     let a = Arc::new(GossipAgent::new(id.clone(), cfg));
     let tool = format!("tool:deploy@{id}");
     let node_principal = crate::agent::gateway_caller::node_principal(&id);
@@ -1616,6 +1811,9 @@ async fn a_grant_is_bound_to_its_policy_revision_and_consumed_by_its_commit() {
 
 /// Wait for a fresh (unanswered, unconsumed) request under the agent, issue it as the supervisor, return its id.
 async fn issue_pending(a: Arc<GossipAgent>, http_port: u16, agent_principal: String) -> String {
+    issue_pending_for(a, http_port, agent_principal, None).await
+}
+async fn issue_pending_for(a: Arc<GossipAgent>, http_port: u16, agent_principal: String, ttl_secs: Option<u64>) -> String {
     let prefix = format!("grant/{agent_principal}/");
     let fresh = |a: &GossipAgent| -> Option<String> {
         let entries = crate::store::scan_kv_prefix(&a.task_ctx.kv_state, &prefix);
@@ -1628,7 +1826,7 @@ async fn issue_pending(a: Arc<GossipAgent>, http_port: u16, agent_principal: Str
     };
     assert!(until(|| fresh(&a).is_some(), Duration::from_secs(5)).await, "a fresh request is written");
     let request = fresh(&a).unwrap();
-    let (status, body) = supervisor(http_port, "alice-secret", reqwest::Method::POST, &format!("/gateway/grants/{agent_principal}/{request}"), Some(serde_json::json!({"decision": "issue"}))).await;
+    let (status, body) = supervisor(http_port, "alice-secret", reqwest::Method::POST, &format!("/gateway/grants/{agent_principal}/{request}"), Some(ttl_secs.map_or_else(|| serde_json::json!({"decision": "issue"}), |s| serde_json::json!({"decision": "issue", "ttl_secs": s})))).await;
     assert_eq!(status, 200, "{body}");
     request
 }
@@ -2093,7 +2291,7 @@ async fn the_agents_wait_does_not_reuse_a_request_asked_before_i3() {
     let old = key.rsplit('/').next().unwrap().to_string();
     let mut record: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     record["arguments_digest"] = serde_json::json!(legacy);
-    assert!(a.kv().set(key.to_string(), bytes::Bytes::from(serde_json::to_vec(&record).unwrap())));
+    assert!(a.kv().set(key.to_string(), crate::agent::grant_requests::resigned(&a.task_ctx, &record)));
     drop(sm);
     let sm = a.agent_state_machine(policy(30_000));
     sm.transition(ExecutionState::Planning).await.unwrap();
@@ -2255,4 +2453,155 @@ async fn the_agents_wait_reads_a_grant_copied_from_another_request_as_absent() {
     })
     .await
     .expect("bounded");
+}
+
+/// **A member's stamp does not stop the work of standing mandates, nor have calls under them refused** (the decision clock, 2027-01-01). One
+/// member sends a write stamped far ahead every half second; the operator says every half second that the right stands. Not so today: for as long as
+/// the member writes, each word of the operator reads as old.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_members_stamp_does_not_stop_work_under_a_standing_mandate() {
+    use crate::mandate::authority::{AuthorizedWork, RevocationCheckpoint};
+    use crate::mandate::{Mandate, TermId};
+    let cert_dir = std::env::temp_dir().join(format!("decision-clock-{}", alloc_port()));
+    let _ = std::fs::remove_dir_all(&cert_dir);
+    let opts = |bootstrap, operator| Opts { cert_dir: Some(cert_dir.clone()), bootstrap, operator, freshness_ms: Some(2_000), drift_ms: Some(5_000), ..Opts::default() };
+    let (n, ..) = node_with(alloc_port(), opts(vec![], true)).await;
+    let (member, ..) = node_with(alloc_port(), opts(vec![n.node_id().clone()], false)).await;
+    GrantedAcross::know(&n, &member).await;
+    let (authority, fleet) = (Arc::clone(n.task_ctx.execution_authority.get().unwrap()), n.fleet_id().unwrap());
+    let wall = mycelium_core::sim_seam::wall_now_ms;
+    let (said, stop) = (Arc::new(AtomicUsize::new(0)), Arc::new(std::sync::atomic::AtomicBool::new(false)));
+    let operator = tokio::spawn({ let (n, said) = (Arc::clone(&n), Arc::clone(&said)); async move { loop {
+        let c = RevocationCheckpoint { authority: PrincipalId::new(OPERATOR).unwrap(), scope: "unused".into(), seq: said.load(Ordering::SeqCst) as u64 + 1, issued_at_ms: wall(), revoked: Default::default() };
+        n.offer_revocation_checkpoint(&crate::mandate::test_sign::checkpoint(&operator_key(), c, fleet));
+        said.fetch_add(1, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    } } });
+    assert!(until(|| said.load(Ordering::SeqCst) > 0, Duration::from_secs(5)).await);
+    let me = crate::agent::gateway_caller::node_principal(n.node_id());
+    let (operation, resource) = ("tools/call", format!("tool:deploy@{}", n.node_id()));
+    let of_work = crate::agent::gateway_authority::mandate_operation(operation, &resource);
+    let m = Mandate { holder: PrincipalId::new(&me).unwrap(), established_by: PrincipalId::new(OPERATOR).unwrap(), purpose: "standing work".into(), scope: "unused".into(), operations: vec![of_work.clone()], epoch: 1, term: TermId::new("t1").unwrap(), valid_from_ms: 0, valid_until_ms: wall() + 600_000 };
+    let args = GrantedAcross::args();
+    let proof = n.prove_possession(&m, &crate::possession_request(operation, &resource, &crate::arguments_digest(&args))).unwrap();
+    let presented = crate::PresentedMandate::new(crate::mandate::test_sign::grant(&operator_key(), m.clone(), fleet), &proof);
+    let stands = || {
+        let a = authority.assess_arguments(&me, operation, &resource, &args, Some(&presented), n.task_ctx.hlc.decision_now_ms(), Some(fleet), &crate::agent::gateway_member_keys(&n.task_ctx));
+        matches!(a.binding.map(|b| b.state), Some(crate::agent::action_evaluator::MandateState::Established))
+    };
+    let ctx = Arc::clone(&n.task_ctx);
+    let work = authority.begin(AuthorizedWork::new(of_work, Some(m), u64::MAX), Arc::new(move || ctx.hlc.decision_now_ms()));
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    let before = (stands(), work.is_cancelled(), ahead_ms(&n));
+    let writer = tokio::spawn({ let (member, stop) = (Arc::clone(&member), Arc::clone(&stop)); async move { let mut i = 0; while !stop.load(Ordering::Relaxed) {
+        i += 1;
+        stamp_ahead(&member, &format!("app/ahead-{i}"));
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    } } });
+    assert!(until(|| ahead_ms(&n) > 0 || work.is_cancelled(), Duration::from_secs(5)).await || ahead_ms(&n) == 0);
+    let (mut refused, mut ahead, began) = (0, 0, std::time::Instant::now());
+    for _ in 0..100 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        refused += usize::from(!stands());
+        ahead = ahead.max(ahead_ms(&n));
+    }
+    let wrote_for = began.elapsed();
+    let cancelled = work.is_cancelled();
+    stop.store(true, Ordering::Relaxed);
+    writer.await.unwrap();
+    let quiet = std::time::Instant::now();
+    let again = until(stands, Duration::from_secs(20)).await.then(|| quiet.elapsed());
+    println!("FIGURES standing: before {before:?}; while the member wrote for {wrote_for:?}: refused {refused} of 100, work stopped {cancelled}, the clock up to {ahead} ms ahead; stands again {again:?} after the last write");
+    operator.abort();
+    drop(work);
+    member.shutdown().await;
+    n.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
+    assert_eq!(before, (true, false, 0));
+    assert!(ahead > 1_000, "the premise: the stamps came, and moved the clock that orders writes, by {ahead} ms");
+    assert!(refused == 0 && !cancelled, "refused {refused} of 100, the work stopped: {cancelled}");
+}
+
+/// **A grant lasts as long as it was given for**, also where a member's stamp moved the clock of the node that issues it (the decision clock,
+/// 2027-01-01). Not so today: it lasts longer by what the clock was moved. Measured by the work under it, which is stopped when the grant ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_grant_lasts_as_long_as_it_was_given_for_whatever_a_member_stamps() {
+    let mut lasted = Vec::new();
+    for moved in [false, true] {
+        let f = GrantedAcross::up_as(|a, b| {
+            (a.ttl_secs, a.moved) = (Some(6), moved);
+            (a.drift_ms, b.drift_ms) = (Some(10_000), Some(10_000));
+            (b.slow_ms, b.freshness_ms) = (120_000, Some(2_000));
+        }).await;
+        let (b, mandate) = (Arc::clone(&f.b), f.mandate.clone());
+        let call = tokio::spawn(async move { b.service().rpc_call_with_mandate(b.node_id().clone(), "mcp.invoke", serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "deploy", "arguments": GrantedAcross::args()}}).to_string().into_bytes(), &mandate, &format!("tool:deploy@{}", b.node_id()), Duration::from_secs(50)).await });
+        let authority = f.b.task_ctx.execution_authority.get().unwrap();
+        let ran = until(|| authority.running_count() == 1, Duration::from_secs(5)).await;
+        let ahead = (ahead_ms(&f.a), ahead_ms(&f.b));
+        let ended = until(|| authority.running_count() == 0, Duration::from_secs(45)).await;
+        let took = f.issued.elapsed();
+        println!("FIGURES grant of 6 s, issuer's clock moved {moved}: ran {ran}, ended {ended}, {took:?} after its issue; ahead then, issuer and provider: {ahead:?} ms");
+        call.abort();
+        f.down().await;
+        lasted.push((moved, ran, ended, took));
+    }
+    for (moved, ran, ended, took) in lasted {
+        assert!(ran && ended && took < Duration::from_secs(9), "moved {moved}: ran {ran}, ended {ended}, after {took:?}");
+    }
+}
+
+/// **What a node issues is dated by its clock as it is**, and not by the highest time it has read: that was five seconds ahead, and the grant does not
+/// begin in five seconds, nor last five seconds longer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_a_node_issues_is_dated_by_its_clock_as_it_is() {
+    let f = GrantedAcross::up_as(|a, _| (a.ttl_secs, a.was_ahead_ms) = (Some(6), 5_000)).await;
+    let after = mycelium_core::sim_seam::wall_now_ms();
+    let held = f.a.task_ctx.grant_decisions_spent.issued(&f.key, 0).expect("the issuer remembers it");
+    let (from, until) = (held.mandate.valid_from_ms, held.mandate.valid_until_ms);
+    f.down().await;
+    assert!(from <= after && until == from + 6_000, "from {from}, until {until}, issued before {after}");
+}
+
+/// The wall clock of this test's thread, moved; back to what it was when this goes.
+struct Clock;
+impl Clock {
+    fn moved(ms: i64) -> Self {
+        mycelium_core::sim_seam::step_wall_clock_for_test(ms);
+        Self
+    }
+}
+impl Drop for Clock {
+    fn drop(&mut self) {
+        mycelium_core::sim_seam::step_wall_clock_for_test(0);
+    }
+}
+
+/// **A clock set back brings back nothing that had ended**: while the node runs, and over a restart as late as its journals say it was. **A node that
+/// keeps no journal does not know it after a restart**, which the page on clocks states. The node and this test are on one thread, and share its clock.
+#[tokio::test]
+async fn a_clock_set_back_brings_back_no_grant_that_had_ended() {
+    for persist in [true, false] {
+        let (cert_dir, port) = (std::env::temp_dir().join(format!("clock-back-{}", alloc_port())), alloc_port());
+        let _ = std::fs::remove_dir_all(&cert_dir);
+        let _ = std::fs::remove_dir_all(std::env::temp_dir().join(format!("x3-grant-{port}")));
+        let opts = Opts { cert_dir: Some(cert_dir.clone()), gossip_port: Some(port), persist, ..Opts::default() };
+        let (n, ..) = node_with(alloc_port(), opts.clone()).await;
+        let t = mycelium_core::sim_seam::wall_now_ms();
+        let of = PrincipalId::new("operator:acme").unwrap();
+        let m = crate::mandate::Mandate { holder: of.clone(), established_by: of, purpose: "a test".into(), scope: "grant:r1".into(), operations: vec![], epoch: 1, term: crate::mandate::TermId::new("r1").unwrap(), valid_from_ms: t - 1_000, valid_until_ms: t + 600_000 };
+        let counts = |n: &GossipAgent| m.is_current(n.task_ctx.hlc.moment());
+        let mut seen = vec![counts(&n)];
+        let _clock = Clock::moved(1_200_000);
+        seen.push(counts(&n));
+        // Something is written after it ended, so that the journal knows.
+        n.task_ctx.grant_uses.record_use("grant/a/r2/used/provider", "u", n.task_ctx.hlc.moment(), t + 1_300_000).await.unwrap();
+        let _clock = Clock::moved(0);
+        seen.push(counts(&n));
+        GrantedAcross::stopped(n).await;
+        let (n, ..) = node_with(alloc_port(), opts).await;
+        seen.push(counts(&n));
+        GrantedAcross::stopped(n).await;
+        let _ = std::fs::remove_dir_all(&cert_dir);
+        assert_eq!(seen, [true, false, false, !persist], "persist {persist}: at first, when it has ended, after the clock went back, after a restart");
+    }
 }

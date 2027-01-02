@@ -103,7 +103,8 @@ pub struct ConsensusConfig {
     /// other. Two proposers sleeping for independent durations in `[0, N)` ms will
     /// rarely collide on the next retry; the first to wake succeeds.
     ///
-    /// `0` disables jitter (not recommended outside tests). Default: `50`.
+    /// `0` disables jitter (not recommended outside tests). Default: `250`, several times a ballot whose promises and votes go to disk
+    /// before they are answered; with less, rivals stay in step until their ballots are spent. Nothing waits after the last ballot, nor a proposal that wins its first.
     pub ballot_retry_jitter_ms: u64,
 
     /// When `true`, group members that have a fresh `is_opaque: true` pheromone
@@ -139,7 +140,7 @@ pub struct ConsensusConfig {
 
     /// When `true`, `group_propose` calls [`suggest_leader`](crate::ConsensusHandle::suggest_leader)
     /// before entering the ballot loop. If the suggested leader is not this node, an additional
-    /// deferral of `ballot_retry_jitter_ms` is applied, giving the healthier peer a window to
+    /// deferral of `ballot_retry_jitter_ms`, 50 ms at most, is applied, giving the healthier peer a window to
     /// win the first ballot unopposed.
     ///
     /// Uses [`SENDER_LOG_WINDOW`](crate::signal::SENDER_LOG_WINDOW) as the `max_age` for
@@ -195,7 +196,7 @@ impl Default for ConsensusConfig {
             max_ballots:             3,
             rival_wait:              Duration::MAX,
             counted_here:            false,
-            ballot_retry_jitter_ms:  50,
+            ballot_retry_jitter_ms:  250,
             count_opaque_as_absent:  false,
             abstain_when_opaque:     false,
             use_trust_slices:        false,
@@ -1459,6 +1460,9 @@ impl ConsensusEngine {
                 current = after;
             }
         }
+        if written.is_some() && self.task_ctx.config.persistence.is_none() {
+            crate::agent::acceptor_guard::note_votes_forgotten_at_restart(&self.task_ctx, slot);
+        }
         match written {
             // An unknown is answered as a failure is: by not answering. The record may land later; a node that then
             // remembers a promise nobody heard refuses more than it must, never less.
@@ -1896,7 +1900,7 @@ impl ConsensusEngine {
         // This node's own promise and vote count toward the quorum below; on a slot whose forgotten promise was
         // detected they are withheld like any other answer (`acceptor_guard`).
         if crate::agent::acceptor_guard::withheld(&self.task_ctx, &slot) {
-            return Err(crate::agent::acceptor_guard::withheld_timeout(slot, 0, quorum_size));
+            return Err(crate::agent::acceptor_guard::withheld_timeout(&self.task_ctx, slot, 0, quorum_size));
         }
         // Register for BOUNDARY_TRANSPARENT signals so we can re-evaluate quorum
         // mid-ballot when previously-opaque members become available.
@@ -1984,7 +1988,7 @@ impl ConsensusEngine {
             end.ballots = _attempt + 1;
             // Re-checked per ballot: a slot withheld while this proposal ran ends it here, before its own promise.
             if crate::agent::acceptor_guard::withheld(&self.task_ctx, &slot) {
-                return Err(crate::agent::acceptor_guard::withheld_timeout(slot, _attempt, quorum_size));
+                return Err(crate::agent::acceptor_guard::withheld_timeout(&self.task_ctx, slot, _attempt, quorum_size));
             }
             if let Some(existing) = self.live_digest(&slot)
                 && superseded_by_live(&existing, &value) {
@@ -2062,7 +2066,7 @@ impl ConsensusEngine {
             };
             if let Some(floor) = retry_floor {
                 if last == LastAttempt::Contended && _attempt + 1 < config.max_ballots { self.stand_back(&slot, (ballot, floor), &mut rivals, end).await; }
-                ballot_retry_pause(config.ballot_retry_jitter_ms).await;
+                if _attempt + 1 < config.max_ballots { ballot_retry_pause(config.ballot_retry_jitter_ms).await; }
                 let Some(next) = next_ballot(floor.max(self.read_ballot(&ballot_key)).max(ballot)) else {
                     return Err(self.ballots_exhausted(slot, _attempt + 1, quorum_size));
                 };
@@ -2091,7 +2095,7 @@ impl ConsensusEngine {
             let floor = self.floor(&slot);
             // And before this node's own vote: withheld since the prepare phase began means no vote (finding 5).
             if crate::agent::acceptor_guard::withheld(&self.task_ctx, &slot) {
-                return Err(crate::agent::acceptor_guard::withheld_timeout(slot, _attempt + 1, quorum_size));
+                return Err(crate::agent::acceptor_guard::withheld_timeout(&self.task_ctx, slot, _attempt + 1, quorum_size));
             }
             // Through the electorate's gate, inside the same `compute` as the claim (P2 round 2, finding 1): a
             // superseding genesis adopted here since the door ends this proposal, by name.
@@ -2242,7 +2246,7 @@ impl ConsensusEngine {
             }
 
             if nack_ballot > 0 && _attempt + 1 < config.max_ballots { self.stand_back(&slot, (ballot, nack_ballot), &mut rivals, end).await; }
-            ballot_retry_pause(config.ballot_retry_jitter_ms).await;
+            if _attempt + 1 < config.max_ballots { ballot_retry_pause(config.ballot_retry_jitter_ms).await; }
             let Some(next) = next_ballot(nack_ballot.max(self.read_ballot(&ballot_key)).max(ballot)) else {
                 return Err(self.ballots_exhausted(slot, _attempt + 1, quorum_size));
             };
@@ -3119,6 +3123,8 @@ impl ConsensusEngine {
     /// did not reach the disk: the member then reports nothing.
     pub(crate) async fn close_for_carry(&self, d: &ElectorateDecl) -> bool {
         use crate::agent::electorate::{retire_cert_key, retire_slot};
+        // A node that forgot what it accepted reports nothing: an empty manifest would say that it accepted nothing (`acceptor_guard`, detection 4).
+        if crate::agent::acceptor_guard::may_vote(&self.task_ctx).is_err() { return false; }
         if self.retirement_view(&d.group).is_none() { return false; }
         let slot: Arc<str> = Arc::from(retire_slot(&d.group).as_str());
         let gate = Gate { group: Arc::from(d.group.as_str()), slot: Arc::clone(&slot), epoch: d.epoch, kind: GateKind::Retire };
@@ -3757,7 +3763,7 @@ impl ConsensusEngine {
             .sum();
 
         if crate::agent::acceptor_guard::withheld(&self.task_ctx, &slot) {
-            return Err(crate::agent::acceptor_guard::withheld_timeout(slot, 0, quorum_required));
+            return Err(crate::agent::acceptor_guard::withheld_timeout(&self.task_ctx, slot, 0, quorum_required));
         }
 
         let ballot_key = format!("{}{}", consensus_ns::BALLOT,    &*slot);
@@ -3814,7 +3820,7 @@ impl ConsensusEngine {
         for _attempt in 0..config.max_ballots {
             end.ballots = _attempt + 1;
             if crate::agent::acceptor_guard::withheld(&self.task_ctx, &slot) {
-                return Err(crate::agent::acceptor_guard::withheld_timeout(slot, _attempt, quorum_required));
+                return Err(crate::agent::acceptor_guard::withheld_timeout(&self.task_ctx, slot, _attempt, quorum_required));
             }
             for gs in group_states.values_mut() { gs.begin_attempt(); }
 
@@ -3857,7 +3863,7 @@ impl ConsensusEngine {
             };
             if let Some(floor) = retry_floor {
                 if last == LastAttempt::Contended && _attempt + 1 < config.max_ballots { self.stand_back(&slot, (ballot, floor), &mut rivals, end).await; }
-                ballot_retry_pause(config.ballot_retry_jitter_ms).await;
+                if _attempt + 1 < config.max_ballots { ballot_retry_pause(config.ballot_retry_jitter_ms).await; }
                 let Some(next) = next_ballot(floor.max(self.read_ballot(&ballot_key)).max(ballot)) else {
                     return Err(self.ballots_exhausted(slot, _attempt + 1, quorum_required));
                 };
@@ -3984,7 +3990,7 @@ impl ConsensusEngine {
                 }
 
             if nack_ballot > 0 && _attempt + 1 < config.max_ballots { self.stand_back(&slot, (ballot, nack_ballot), &mut rivals, end).await; }
-            ballot_retry_pause(config.ballot_retry_jitter_ms).await;
+            if _attempt + 1 < config.max_ballots { ballot_retry_pause(config.ballot_retry_jitter_ms).await; }
             // Adopt before retrying: a value an acceptor already holds outranks ours.
             if let Some((ab, v, is_env)) = learned.take()
                 && ab >= adopted_from

@@ -71,7 +71,7 @@ async fn a_call_for_another_process_is_refused_with_this_ones_name() {
 }
 
 /// Four nodes, the last outside the first one's forwarding set for as long as the guard lives: the first's calls to it go by two relays.
-async fn by_relays(tune: impl Fn(&mut crate::GossipConfig) + Copy) -> (Vec<Arc<GossipAgent>>, Vec<u16>, tokio::task::JoinHandle<()>) {
+pub(crate) async fn by_relays(tune: impl Fn(&mut crate::GossipConfig) + Copy) -> (Vec<Arc<GossipAgent>>, Vec<u16>, tokio::task::JoinHandle<()>) {
     let ports: Vec<u16> = (0..4).map(|_| alloc_port()).collect();
     let mut nodes = Vec::new();
     for i in 0..4 { nodes.push(node(ports[i], &others(&ports, i), |c| {
@@ -82,10 +82,12 @@ async fn by_relays(tune: impl Fn(&mut crate::GossipConfig) + Copy) -> (Vec<Arc<G
     assert!(until(Duration::from_secs(60), || nodes.iter().all(|a| a.peers().len() == 3)).await, "the fleet never formed");
     let (a, last) = (Arc::clone(&nodes[0]), id(ports[3]));
     let set: Arc<[NodeId]> = vec![id(ports[1]), id(ports[2])].into();
+    // No direct link either: the target refuses this node alone.
+    let dial = mycelium_core::writer::test_dial_key(&a.task_ctx.kv_state.dropped_frames, last.as_str());
+    mycelium_core::writer::TEST_DIAL_TO.pin().insert(dial, id(crate::test_util::refusing_port()).to_socket_addr());
+    mycelium_core::writer::evict_peer_writer(&a.peer_writers, &last);
     let keeper = tokio::spawn(async move { loop {
         a.peer_list_tx.send_if_modified(|l| **l != *set && { *l = Arc::clone(&set); true });
-        // No direct link either.
-        mycelium_core::writer::evict_peer_writer(&a.peer_writers, &last);
         tokio::time::sleep(Duration::from_millis(5)).await;
     } });
     (nodes, ports, keeper)
@@ -305,13 +307,12 @@ async fn a_clock_set_back_does_not_bring_the_last_processs_name_back() {
     let (old, old_record) = (b.task_ctx.names.mine(), mycelium_core::ops::process_record(&b.task_ctx));
     b.task_ctx.names.draw(now);
     let key = format!("sys/process/{last}");
-    let write_back = || c.kv().set(key.clone(), old_record.clone());
-    let _ = write_back();
-    let believed = until(Duration::from_secs(20), || known() == Some(old)).await;
+    // Written again while the caller does not hold it: B writes its own record over another, and the caller may hear of B's first.
+    let holds_old = || { let held = a.kv().get(&key).is_some_and(|v| v == old_record); if !held { let _ = c.kv().set(key.clone(), old_record.clone()); } held };
+    let believed = until(Duration::from_secs(20), || holds_old() && known() == Some(old)).await;
     let first = try_call(a, &last, Duration::from_secs(20)).await;
     let learned = known();
-    let _ = write_back();
-    let _ = until(Duration::from_secs(1), || known() == Some(old)).await;
+    let again = until(Duration::from_secs(20), holds_old).await;
     let (kept, next) = (known(), try_call(a, &last, Duration::from_secs(20)).await);
     // One that only sends, and waits for nothing: the refusals name another process, so it asks.
     a.task_ctx.names.answered(&last, old, now + 3_600_000);
@@ -323,7 +324,8 @@ async fn a_clock_set_back_does_not_bring_the_last_processs_name_back() {
     let mine = b.task_ctx.names.mine();
     keeper.abort();
     for n in &nodes { n.shutdown().await; }
-    assert!(ready && believed, "precondition: the caller believes the last process's record");
+    assert!(ready, "precondition: calls by relays are answered");
+    assert!(believed && again, "precondition: the caller believes the last process's record ({believed}), and holds it again after the refusal ({again})");
     assert_eq!((first, learned, kept), (Err(RpcError::CalleeRestarted), Some(mine), Some(mine)));
     assert!(next.is_ok(), "LOST: {next:?}");
     assert!(one_way, "LOST for good: signals nobody waits for");

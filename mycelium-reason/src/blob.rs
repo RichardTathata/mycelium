@@ -607,6 +607,12 @@ mod tests {
         (dir, s)
     }
 
+    /// The digest stays what it is, whatever version of `sha2` computes it: taken with 0.10.9.
+    #[test]
+    fn a_blobs_address_is_pinned() {
+        assert_eq!(BlobId::of(b"hello blob").to_hex(), "e997afd18e5f6be004fc193aed2c90291e68ab2c7599a62538c935b7fca6ab0f");
+    }
+
     /// #564: a refusal from the provider's RPC layer — caller context, provider enforcement — is not a bad copy; it is
     /// a holder that could not be asked. A damaged copy and forged bytes stay corrupt; a JSON blob is still a blob.
     #[test]

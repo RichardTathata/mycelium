@@ -195,8 +195,8 @@ fn an_advance_passes_a_completion_of_the_hop_before_it_and_not_of_its_own() {
     let up = l.apply(live(at(0, 5, 1), Text("next", 4)));
     assert!(up.changed && up.ticket.is_some_and(|t| t.at == at(0, 5, 1)) && up.conflict.is_none());
     assert_eq!((l.done_runs(), l.live_len()), (2, 1), "the run parts around the item");
-    assert!(!l.apply(done(0, 0, 10, 0)).ended.gt(&0), "done at hop 0 does not end an item at hop 1");
-    assert_eq!(l.apply(done(0, 5, 1, 1)).ended, 1);
+    assert!(l.apply(done(0, 0, 10, 0)).ended.is_empty(), "done at hop 0 does not end an item at hop 1");
+    assert_eq!(l.apply(done(0, 5, 1, 1)).ended.len(), 1);
     assert!(!l.apply(live(at(0, 5, 1), Text("next", 4))).changed, "done stands above every content of its hop");
     assert_eq!(l.body(at(0, 5, 1)), None);
     set(&mut l, live(at(0, 5, 3), Text("later", 4)));
@@ -1009,7 +1009,7 @@ fn a_ticket_whose_item_went_on_was_finished_or_was_replaced_is_passed_over() {
         lane.arrive(l.apply(live(at(0, c, 0), low.clone())).ticket.unwrap());
     }
     lane.arrive(l.apply(live(at(0, 0, 1), low.clone())).ticket.unwrap()); // went on
-    assert_eq!(l.apply(done(0, 1, 1, 0)).ended, 1); // finished
+    assert_eq!(l.apply(done(0, 1, 1, 0)).ended.len(), 1); // finished
     lane.arrive(l.apply(live(at(0, 2, 0), high)).ticket.unwrap()); // replaced
     assert_eq!(lane.tickets(), 6);
     let got: Vec<ItemRef> = std::iter::from_fn(|| lane.next(|t| if l.value(t.at.id) == Some(t.value()) { Offer::Take } else { Offer::Drop })).map(|t| t.at).collect();

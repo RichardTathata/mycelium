@@ -9,7 +9,7 @@
 
 use bytes::Bytes;
 use mycelium::{GossipAgent, GossipConfig, NodeId};
-use mycelium_tuple_space::{TupleConfig, TupleRole, TupleSpace};
+use mycelium_tuple_space::{ItemRef, TupleConfig, TupleRole, TupleSpace};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -83,10 +83,10 @@ async fn keyed_join_over_the_gateway() {
         .post(format!("{url}/gateway/tuple/put"))
         .json(&serde_json::json!({ "ns": "join", "stage": "po", "key": "inv-7", "payload_b64": b64(b"purchase-order") }))
         .send().await.expect("matching put").json().await.expect("put json");
-    let matched_id = resp["id"].as_u64().expect("id");
+    let matched_id = resp["id"].as_str().expect("id");
 
     let claimed = consumer.await.expect("consumer task");
-    assert_eq!(claimed["id"].as_u64(), Some(matched_id), "the keyed take claims the matching item");
+    assert_eq!(claimed["id"].as_str(), Some(matched_id), "the keyed take claims the matching item");
     assert_eq!(claimed["key"].as_str(), Some("inv-7"));
     assert_eq!(claimed["payload_b64"].as_str(), Some(b64(b"purchase-order").as_str()));
 
@@ -131,18 +131,24 @@ async fn primary(ns: &str, wal: Option<&Path>, high_watermark: u32) -> (Arc<Goss
     )
     .await
     .expect("tuple space");
+    for _ in 0..200 {
+        if ts.is_primary() {
+            break; // what follows looks at the primary's own counts
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     (agent, ts)
 }
 
 fn temp_wal(name: &str) -> PathBuf {
     let tag = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
     let p = std::env::temp_dir().join(format!("mts-er7-{}-{name}-{tag}.log", std::process::id()));
-    let _ = std::fs::remove_file(&p);
+    let _ = std::fs::remove_dir_all(&p);
     p
 }
 
 /// Takes every item under `key` on `stage`, acking each, until a take times out; returns the ids in order.
-async fn drain_key(ts: &TupleSpace, stage: &str, key: &str) -> Vec<u64> {
+async fn drain_key(ts: &TupleSpace, stage: &str, key: &str) -> Vec<ItemRef> {
     let mut ids = Vec::new();
     while let Ok((id, _)) = ts.take_by_key(stage, key, Duration::from_millis(300)).await {
         ts.ack(id).await.expect("ack");
@@ -171,7 +177,7 @@ async fn two_outputs_under_one_key_are_both_claimable() {
     }
     ts.shutdown().await;
     agent.shutdown().await;
-    let _ = std::fs::remove_file(&wal);
+    let _ = std::fs::remove_dir_all(&wal);
 
     // Through complete_keyed: two inputs advanced into one keyed output.
     let wal = temp_wal("complete-keyed");
@@ -191,7 +197,7 @@ async fn two_outputs_under_one_key_are_both_claimable() {
     }
     ts.shutdown().await;
     agent.shutdown().await;
-    let _ = std::fs::remove_file(&wal);
+    let _ = std::fs::remove_dir_all(&wal);
 }
 
 /// R11-03: a WAL holding two live records under one key recovers both on a reopen.
@@ -211,7 +217,7 @@ async fn a_reopened_wal_with_two_same_key_items_serves_both() {
     assert_eq!(depth_of(&ts, "inv"), 0);
     ts.shutdown().await;
     agent.shutdown().await;
-    let _ = std::fs::remove_file(&wal);
+    let _ = std::fs::remove_dir_all(&wal);
 }
 
 /// Polls until `n` workers are parked on `stage`, for up to two seconds.

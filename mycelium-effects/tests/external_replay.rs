@@ -21,6 +21,7 @@ use mycelium_sim::{Kernel, Sources};
 fn ledger_path(tag: &str) -> std::path::PathBuf {
     let p = std::env::temp_dir().join(format!("mycelium-x5r-{tag}-{}.sqlite", std::process::id()));
     let _ = std::fs::remove_file(&p);
+    mycelium::effects::history::declare_new(&p).unwrap();
     p
 }
 

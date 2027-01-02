@@ -186,7 +186,7 @@ pub fn rule_attribute() -> (&'static str, CapValue) {
 }
 
 /// Whether a node has anybody to hear: peers it was given, or one that has found it (issue #1176).
-pub fn has_peers(agent: &crate::GossipAgent) -> bool {
+pub(crate) fn has_peers(agent: &crate::GossipAgent) -> bool {
     !agent.config().bootstrap_peers.is_empty() || !agent.peers().is_empty()
 }
 
@@ -194,7 +194,7 @@ pub fn has_peers(agent: &crate::GossipAgent) -> bool {
 /// at least 2 s, and at least twice the reconnect backoff when it [`has_peers`], given to it or not — a node restarted under its old address
 /// is sent nothing by a peer until that peer's backoff, up to half as long again, ends. The backoff is the live one,
 /// which a governor can change, and this node's own: a peer with a longer one is not covered.
-pub fn settle(agent: &crate::GossipAgent, refresh: std::time::Duration) -> std::time::Duration {
+pub(crate) fn settle(agent: &crate::GossipAgent, refresh: std::time::Duration) -> std::time::Duration {
     let base = (refresh * 2).max(std::time::Duration::from_secs(2));
     if !has_peers(agent) {
         return base;
@@ -213,7 +213,7 @@ pub fn settle(agent: &crate::GossipAgent, refresh: std::time::Duration) -> std::
 /// end at twice the settle: it then acts on what it sees, so neither an unreachable peer nor candidates that keep
 /// arriving can leave the ring without a holder.
 #[derive(Debug, Default)]
-pub struct FirstLook {
+pub(crate) struct FirstLook {
     last: Option<(bool, Vec<NodeId>)>,
 }
 
@@ -230,46 +230,6 @@ impl FirstLook {
     }
 }
 
-/// A node's watch on the stamp of its own advertisement (issue #1176). Stamps follow the furthest clock in the cluster, and
-/// one more than three refreshes ahead of a node's wall clock does not resolve there. With no advertisement resolving,
-/// every candidate looks alone and every primary looks gone, so none may elect itself or promote until the clocks agree.
-#[derive(Debug, Default)]
-pub struct ClockWatch {
-    said: Option<u64>,
-}
-
-/// How often a node held back by a clock says so.
-const CLOCK_SAID_EVERY_MS: u64 = 60_000;
-
-impl ClockWatch {
-    /// `Some` while `agent`'s own advertisement under `key` (its KV key) is stamped too far ahead of its wall clock to
-    /// elect: how far, and whether to log it now, which is at once and then each minute.
-    ///
-    /// The bound is two refreshes, not the three at which it stops resolving. A stamp is up to one refresh old, so
-    /// between three and four each advertisement resolves for part of its interval only, and two candidates can each see
-    /// itself and not the other.
-    pub fn look(&mut self, agent: &crate::GossipAgent, key: &str, refresh: std::time::Duration) -> Option<(std::time::Duration, bool)> {
-        let stamp = agent.task_ctx.kv_state.store.pin().get(key).filter(|e| e.data.is_some()).map(|e| e.timestamp)?;
-        let now = mycelium_core::sim_seam::wall_now_ms();
-        let ahead = std::time::Duration::from_millis(crate::hlc::physical_ms(stamp).saturating_sub(now));
-        if ahead <= refresh * 2 {
-            return None;
-        }
-        let since = self.said.map(|at| now.abs_diff(at));
-        let say = since.is_none_or(|ms| ms >= CLOCK_SAID_EVERY_MS);
-        if say {
-            self.said = Some(now);
-        }
-        Some((ahead, say))
-    }
-}
-
-/// Of several holders of one ring, the one its callers use, and so the one an operator keeps: the first by the **text** of
-/// its node id, which puts `10.0.0.10:7100` before `10.0.0.9:7100`.
-pub fn first_by_text(holders: impl IntoIterator<Item = NodeId>) -> Option<NodeId> {
-    holders.into_iter().min_by_key(|n| n.to_string())
-}
-
 /// What a holder has seen of other holders of its ring (issue #1176).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RivalStats {
@@ -283,7 +243,7 @@ pub struct RivalStats {
 /// A holder's watch for other holders. An advertisement outlives its node by up to three refreshes, so a holder counts
 /// once its advertisement was written again after the first look that saw it.
 #[derive(Debug, Default)]
-pub struct RivalWatch {
+pub(crate) struct RivalWatch {
     /// Each other holder at the last look: how often its advertisement had been written at the first, and whether it counts.
     seen: Vec<(NodeId, u64, bool)>,
     detected: u64,
@@ -467,30 +427,6 @@ mod tests {
         assert_eq!(settle(&a, s(1)), s(12), "raised while it runs");
     }
 
-    /// A candidate is held back while its own advertisement is stamped more than two refreshes ahead, and says so at once
-    /// and then each minute, not at each look.
-    #[tokio::test]
-    async fn a_candidate_is_held_back_by_a_clock_ahead() {
-        use mycelium_core::sim_seam::step_wall_clock_for_test as step;
-        let s = std::time::Duration::from_secs;
-        let agent = crate::GossipAgent::new(node(9), crate::GossipConfig::default());
-        let key = "cap/127.0.0.1:9/tuple/x.candidate";
-        let mut watch = ClockWatch::default();
-        assert_eq!(watch.look(&agent, key, s(10)), None, "no advertisement");
-        step(25_000);
-        let _ = agent.kv().set(key, bytes::Bytes::from_static(b"ad"));
-        step(0);
-        let (ahead, say) = watch.look(&agent, key, s(10)).expect("held back");
-        assert!(say && ahead > s(24) && ahead <= s(25), "{ahead:?} {say}");
-        assert_eq!(watch.look(&agent, key, s(20)), None, "within two refreshes");
-        assert!((0..100).all(|_| watch.look(&agent, key, s(10)).is_some_and(|(_, say)| !say)), "said once");
-        step(-61_000);
-        assert!(watch.look(&agent, key, s(10)).is_some_and(|(_, say)| say), "and again after a minute");
-        step(6_000);
-        assert_eq!(watch.look(&agent, key, s(10)), None, "the clock has caught up");
-        step(0);
-    }
-
     /// Neither wait outlasts twice the settle: a peer that never answers, or a view that never holds still.
     #[test]
     fn a_first_look_ends() {
@@ -502,13 +438,6 @@ mod tests {
         }
         assert!(deaf.ready(s(30), s(15), false, vec![node(1)]));
         assert!(moving.ready(s(30), s(15), true, vec![node(1), node(200)]));
-    }
-
-    #[test]
-    fn the_holder_to_keep_is_the_first_by_text() {
-        let at = |host: &str| NodeId::new(host, 7100).unwrap();
-        assert_eq!(first_by_text([at("10.0.0.9"), at("10.0.0.10")]), Some(at("10.0.0.10")));
-        assert_eq!(first_by_text([]), None);
     }
 
     /// Issue #1176: another holder counts once its advertisement is written again after the first look that saw it, an

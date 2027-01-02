@@ -562,7 +562,7 @@ pub(crate) fn validate_and_merge_identity_with_revocations(
             conflict_counter.fetch_add(1, Ordering::Relaxed);
             tracing::warn!(
                 node = %node,
-                "rejected sys/identity: no proof and require_identity_proofs is set (Phase 3)"
+                "a record of this node's keys that the node has not signed: not taken (require_identity_proofs). Once from a node that is starting is normal"
             );
             return;
         }

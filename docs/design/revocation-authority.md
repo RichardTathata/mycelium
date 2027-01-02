@@ -57,7 +57,7 @@ for an old key has a new serial and the same first issue, so it never lifts the 
 - A certificate whose issuance is later than `wall_now_ms` plus the skew bound gives no standing. It is counted
   (`identity_cert_future` on `/stats`, with a warning naming the node) and re-judged at the next fold.
   - The skew bound is `max_clock_drift_ms`, or 300 s when that is 0.
-  - `wall_now_ms` is used rather than `decision_now_ms`, because a peer frame can push the HLC forward without bound.
+  - `wall_now_ms`, as for everything that is asked whether it has begun.
 
 **Anchored versus legacy.**
 - A node with a valid record is **anchored**. Its trusted keys are **exactly its anchored keys that it has not
@@ -269,6 +269,11 @@ The following limits are stated in the `rotate_identity_on_compromise` / `revoke
 ## 7. Cost
 
 - **Parse before verifying.** A path that disagrees with its body is dropped with no signature check.
+- **A record that comes in a frame whose signature cannot be checked is judged by itself** (`revocation::proves_itself`): up to five signature checks, by
+  the connection that read it. A connection has 64 such checks at once and then four a second (`bounds::ProofAllowance`); past them the frame is dropped like
+  any other whose signature is not good. What was found genuine is remembered, and no signature is checked again. In
+  an unoptimised build a junk record took 0.8 ms and a genuine one 1.1 ms the first time, so 64 at once are about 50 ms. Nothing that fails is stored or passed on, so junk comes
+  only from who made it, and takes nothing from a genuine record on another connection.
 - **Each record is checked once.** What the signature said is remembered by the hash of the path and the bytes, so a record seen again
   costs a hash. After a change of roots the chains of the two certificates are judged again and no signature on the revocation or their
   endorsements; a record that no CA here signed is tried again only when the CA keys have changed.

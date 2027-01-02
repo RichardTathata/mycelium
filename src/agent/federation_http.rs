@@ -57,8 +57,17 @@ pub(crate) struct FederatedIdentity {
     pub(crate) principal: String,
 }
 
-fn refuse(status: StatusCode, message: impl Into<String>) -> Response {
-    (status, Json(json!({ "error": message.into() }))).into_response()
+/// A refusal at this domain's own gateway, **before anything is sent** to a partner.
+pub(crate) fn refuse(status: StatusCode, message: impl Into<String>) -> Response {
+    (status, Json(nothing_sent(json!({ "error": message.into() })))).into_response()
+}
+
+/// `body`, a refusal made before a federated call could reach the partner, saying so. Only for one that is: a caller that reads it sends the
+/// call again.
+pub(crate) fn nothing_sent(mut body: serde_json::Value) -> serde_json::Value {
+    body["sent"] = json!(false);
+    body["delivery"] = json!("none");
+    body
 }
 
 /// A refusal of the edge's own, made before a door reads the request. Its `reason` is what tells the calling domain that

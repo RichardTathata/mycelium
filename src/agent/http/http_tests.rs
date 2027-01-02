@@ -341,6 +341,50 @@ async fn test_http_stats_responds() {
     agent.shutdown().await;
 }
 
+/// **`GET /stats` serves every field of `SystemStats`**, read from the struct's own text, so that one left out of its serialization fails here
+/// by name. A loop that ended while the node runs is on `/stats`, `/health` and `/metrics`.
+#[tokio::test]
+async fn stats_serves_every_field_and_a_dead_loop_is_seen() {
+    // Fields that `/stats` does not serve, each with its reason.
+    const LEFT_OUT: &[(&str, &str)] = &[
+        #[cfg(not(feature = "consensus"))]
+        ("consensus_split_decisions", "a build without `consensus` cannot raise it"),
+        #[cfg(not(feature = "consensus"))]
+        ("consensus_split_decisions_pending", "a build without `consensus` cannot raise it"),
+        #[cfg(not(feature = "consensus"))]
+        ("consensus_same_value_other_identity", "a build without `consensus` cannot raise it"),
+    ];
+    let source = include_str!("../mod.rs");
+    let fields = source.split_once("\npub struct SystemStats {\n").unwrap().1.split_once("\n}\n").unwrap().0;
+    let fields: Vec<&str> = fields.lines().filter_map(|l| l.strip_prefix("    pub ")?.split_once(':').map(|(name, _)| name)).collect();
+    assert!(fields.len() > 60, "the struct's text was not read: {fields:?}");
+
+    let (gossip, http) = (alloc_port(), alloc_port());
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = gossip;
+    cfg.http_port = Some(http);
+    let agent = GossipAgent::new(NodeId::new("127.0.0.1", gossip).unwrap(), cfg);
+    agent.start().await.unwrap();
+    let get = async |path: &str| reqwest::get(format!("http://127.0.0.1:{http}{path}")).await.unwrap().text().await.unwrap();
+    let json = async |path: &str| serde_json::from_str::<serde_json::Value>(&get(path).await).unwrap();
+    let stats = json("/stats").await;
+    let missing: Vec<&str> = fields.iter().copied().filter(|f| stats.get(f).is_none() && !LEFT_OUT.iter().any(|(l, _)| l == f)).collect();
+    assert!(missing.is_empty(), "not on /stats, and not named as left out: {missing:?}");
+    assert_eq!((&stats["dead_shards"], &stats["gc_alive"], &stats["health_monitor_alive"]), (&serde_json::json!(0), &true.into(), &true.into()));
+    assert!(stats["consensus_signal_drops"].is_object(), "by kind and door, as before");
+
+    let loops = &agent.task_ctx.loops;
+    for ended in [&loops.shards[0], &loops.gc, &loops.health_monitor] { ended.store(false, std::sync::atomic::Ordering::Relaxed); }
+    let (stats, health) = (json("/stats").await, json("/health").await);
+    for (at, seen) in [("/stats", &stats), ("/health", &health["loops"])] {
+        assert_eq!((&seen["dead_shards"], &seen["gc_alive"], &seen["health_monitor_alive"]), (&serde_json::json!(1), &false.into(), &false.into()), "{at}");
+    }
+    assert_eq!(health["status"], "ok", "the process is alive; the body says what in it is not");
+    agent.shutdown().await;
+    let stopped = agent.system_stats();
+    assert!(stopped.gc_alive && stopped.health_monitor_alive && stopped.dead_shards == 0, "a stop kills no loop");
+}
+
 /// Providers currently resolvable for `(scrape, worker)` on this gateway.
 async fn provider_count(client: &reqwest::Client, base: &str) -> usize {
     let v: serde_json::Value = client
@@ -1794,6 +1838,12 @@ async fn regression_node_level_routes_require_bearer_when_token_set() {
         let r = client.get(format!("{base}{path}")).send().await.unwrap();
         assert_ne!(r.status(), 401, "{path} is public (M16 edge criterion)");
     }
+    // An SDK reads the API's generation here before its first call. Not the version: whoever reaches the port reads this.
+    let health = client.get(format!("{base}/health")).send().await.unwrap().text().await.unwrap();
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&health).unwrap()["api"], super::node::API_GENERATION, "{health}");
+    assert!(!health.contains(env!("CARGO_PKG_VERSION")), "{health}");
+    let major: u32 = env!("CARGO_PKG_VERSION_MAJOR").parse().unwrap();
+    assert!(major <= super::node::API_GENERATION, "a new major version has a new API_GENERATION, and the SDKs theirs");
     let r = client.get(format!("{base}/bulk/0000000000000001")).send().await.unwrap();
     assert_eq!(r.status(), 404, "/bulk/{{id}} is a nonce-capability URL: public, unknown nonce → 404");
 
@@ -3377,8 +3427,14 @@ async fn an_exclusive_outcome_at_the_gateway_needs_an_electorate_group() {
     let r = post("/overlay/elect", serde_json::json!({"group": "council"})).await.unwrap();
     assert_eq!(r.status(), 200);
     assert_eq!(r.json::<serde_json::Value>().await.unwrap()["leader"], agent.node_id().to_string());
-    let r = post("/overlay/lock/acquire", serde_json::json!({"name": "door", "ttl_secs": 5})).await.unwrap();
-    assert_eq!(r.status(), 200, "the lock decides in the fleet's electorate");
+    // A single try answers 409 when its ballots ran out on a slow disk; where it decides is the claim, and a wrong place is a 403.
+    let by = tokio::time::Instant::now() + Duration::from_secs(60);
+    let (status, said) = loop {
+        let r = post("/overlay/lock/acquire", serde_json::json!({"name": "door", "ttl_secs": 5})).await.unwrap();
+        let (status, said) = (r.status(), r.text().await.unwrap());
+        if status != 409 || tokio::time::Instant::now() >= by { break (status, said); }
+    };
+    assert_eq!(status, 200, "the lock decides in the fleet's electorate: {said}");
 
     // A changed roster (an embedded write, a stranger) is not declared: membership is frozen. Nothing recorded.
     let stranger = NodeId::new("127.0.0.1", alloc_port()).unwrap();
@@ -4026,9 +4082,8 @@ async fn raw_routes_require_a_companion_kinds_family_scope() {
         ("blackboard.board.read", "board:read", "board-write"),
         ("blackboard.board.depth", "board:read", "raw-only"),
         ("tuple.work.depth",     "tuple:read",  "tuple-write"),
-        // The replica-sync reads (#714's review, round 2): the write scope read the whole board through `snapshot`.
-        ("blackboard.board.snapshot", "board:read", "board-write"),
-        ("tuple.work.wal_replay", "tuple:read",  "tuple-write"),
+        ("blackboard.board.reach", "board:read", "board-write"),
+        ("tuple.work.reach",     "tuple:read",  "tuple-write"),
         ("blackboard.board",     "board:write", "board-read"),   // a malformed kind under the prefix: the write scope
     ];
     for (kind, scope, token) in cases {

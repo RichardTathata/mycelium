@@ -24,16 +24,17 @@ NS="ts13"
 # that budget cannot observe the gateway's answer — it can only report its own impatience, as
 # curl exit 28 or HTTP 000, with no status code and no body to diagnose from.
 #
-#   discovery   resolve_primary_blocking waits up to 3 × cap_refresh; the demo sets
-#               cap_refresh = 2 s (examples/three_node_demo.rs), so 6 s.
+#   discovery   a put or an ack waits up to 10 × cap_refresh for a primary, a take for its own timeout or
+#               3 × cap_refresh, whichever is longer; the demo sets cap_refresh = 2 s
+#               (examples/three_node_demo.rs), so 20 s and 6 s. A node that was not heard from is first asked
+#               whether it can be reached, 2 s.
 #   put/ack/    one rpc_call with a fixed 10 s deadline (mycelium-tuple-space/src/lib.rs).
 #   depth
 #   take        one rpc_call at timeout_secs + 5 s — the handler parks up to timeout_secs and
 #               the pad lets the park, not the transport, decide.
 #
-# Worst case is therefore 6 + 10 = 16 s for a put, an ack or a depth, and 6 + (TAKE_PARK + 5)
-# for a take. This scenario previously allowed 5 s against put's 16 s and exactly 10 s against
-# take's 16 s, so any request frame lost to an outbound-writer reconnect backoff — routine right
+# Worst case is therefore 20 + 2 + 10 = 32 s for a put or an ack, and 6 + 2 + (TAKE_PARK + 5)
+# for a take. This scenario once allowed 5 s for a put and exactly 10 s for a take, so any request frame lost to an outbound-writer reconnect backoff — routine right
 # after scenarios 03/04/05 restart node-a, the whole cluster and node-c — failed the run with an
 # undiagnosable transport error instead of the gateway's reply. Two of the three main runs on
 # 2026-09-15 died that way, once on a put and once on take #9.
@@ -46,9 +47,9 @@ NS="ts13"
 # The rule binds single-shot assertions, which fail the run outright. The short deadlines left
 # inside `poll_until` probes below are deliberate and correct: there the retry *is* the recovery,
 # so a lost frame costs one iteration rather than the scenario.
-CLIENT_MAX=20      # > 16 s: discovery + a 10 s tuple RPC
+CLIENT_MAX=35      # > 32 s: discovery + a 10 s tuple RPC
 TAKE_PARK=5        # the take's server-side park
-TAKE_MAX=20        # > 6 + TAKE_PARK + 5
+TAKE_MAX=20        # > 6 + 2 + TAKE_PARK + 5
 
 b64() { printf '%s' "$1" | base64 | tr -d '\n'; }
 
@@ -92,7 +93,7 @@ for i in $(seq 0 9); do
     fi
     put_ids="$put_ids $(jq -r '.id' /tmp/put_body.json)"
 done
-put_count=$(echo "$put_ids" | tr ' ' '\n' | grep -c '^[0-9]' || true)
+put_count=$(echo "$put_ids" | tr ' ' '\n' | grep -c '^[0-9a-f]\{32\}\.0$' || true)
 assert_eq "$put_count" 10 "10 puts must return 10 ids"
 
 take_ids=""
@@ -117,8 +118,8 @@ for i in $(seq 0 9); do
     take_ids="$take_ids $(jq -r '.id' /tmp/take_body.json)"
 done
 # Every put id was taken exactly once (set equality, order-independent).
-sorted_put=$(echo "$put_ids"  | tr ' ' '\n' | grep '^[0-9]' | sort -n | tr '\n' ',')
-sorted_take=$(echo "$take_ids" | tr ' ' '\n' | grep '^[0-9]' | sort -n | tr '\n' ',')
+sorted_put=$(echo "$put_ids"  | tr ' ' '\n' | grep '^[0-9a-f]' | sort | tr '\n' ',')
+sorted_take=$(echo "$take_ids" | tr ' ' '\n' | grep '^[0-9a-f]' | sort | tr '\n' ',')
 assert_eq "$sorted_take" "$sorted_put" "taken ids must equal put ids"
 
 # ── Phase III: in-flight accounting ──────────────────────────────────────────
@@ -129,7 +130,7 @@ assert_eq "$inflight" 10 "all taken items must be in-flight before ack"
 
 for id in $take_ids; do
     curl -sf --max-time "$CLIENT_MAX" -X POST -H "Content-Type: application/json" \
-        -d "{\"ns\":\"$NS\",\"id\":$id}" "${H_B}/gateway/tuple/ack" > /dev/null
+        -d "{\"ns\":\"$NS\",\"id\":\"$id\"}" "${H_B}/gateway/tuple/ack" > /dev/null
 done
 inflight_after() {
     local n
@@ -160,7 +161,7 @@ poll_until 30 counters_visible || {
 }
 
 # ── Phase V: empty take → 408 (blocking-pull contract) ───────────────────────
-# 1 s park + 5 s pad + up to 6 s discovery = 12 s server-side; the old 10 s here could not see
+# 1 s park + 5 s pad + up to 8 s discovery = 14 s server-side; the old 10 s here could not see
 # the 408 it asserts on.
 status=$(curl -s -o /dev/null -w "%{http_code}" --max-time "$CLIENT_MAX" \
     -X POST -H "Content-Type: application/json" \

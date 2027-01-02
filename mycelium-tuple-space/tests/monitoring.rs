@@ -127,3 +127,43 @@ async fn pressure_pheromone_hysteresis() {
     ts.shutdown().await;
     agent.shutdown().await;
 }
+
+/// What a node publishes goes when its space stops, and what a life that was killed left goes when the next one starts, in any role: an
+/// operator would read a primary, and its rivals, that are not there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_an_earlier_life_published_is_gone() {
+    let agent = start_agent(mycelium::test_util::alloc_port()).await;
+    let base = format!("sys/tuple/{}/old/", agent.node_id());
+    let left = ["role", "rivals/now", "pressure/s", "stage/s/depth"];
+    let published = || agent.kv().scan_prefix(&base).len();
+    for role in [TupleRole::Primary, TupleRole::Client] {
+        for what in left {
+            assert!(agent.kv().set(format!("{base}{what}"), Bytes::from_static(b"1")));
+        }
+        let mut cfg = TupleConfig::default();
+        cfg.namespace = Arc::from("old");
+        cfg.role = role;
+        cfg.cap_refresh = Duration::from_millis(200);
+        let ts = TupleSpace::new(Arc::clone(&agent), cfg).await.expect("ts");
+        let stale = || left[1..].iter().filter(|what| agent.kv().get(&format!("{base}{what}")).is_some()).count();
+        for _ in 0..200 {
+            if stale() == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(stale(), 0, "{role:?}");
+        if role == TupleRole::Primary {
+            for _ in 0..100 {
+                if published() > 0 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            assert!(published() > 0);
+        }
+        ts.shutdown().await;
+        assert_eq!(published(), 0, "{role:?}");
+    }
+    agent.shutdown().await;
+}

@@ -147,6 +147,7 @@ pub(crate) async fn complete_outcome(ctx: &Arc<TaskCtx>, group: &str) -> Result<
         return Err(ElectorateError::NotDecided(format!("{group} has no electorate visible here yet")));
     };
     if !d.contains(&ctx.node_id) { return Err(ElectorateError::NotAMember); }
+    super::acceptor_guard::may_vote(ctx)?;
     if let Some(r) = engine.retirement_view(group) {
         return Err(ElectorateError::Retired { successor: r.successor.clone() });
     }
@@ -425,6 +426,21 @@ async fn carry_slot(engine: &ConsensusEngine, ctx: &Arc<TaskCtx>, d: &Electorate
             Ok(Carried::Conflict)
         }
         other => Err(format!("slot {slot}: the carry ballot in {} did not decide: {other:?}", d.group)),
+    }
+}
+
+#[cfg(test)]
+mod carry_set_pin_tests {
+    use super::*;
+
+    /// The completion of a carry names this digest, and a member compares it with its own: a new value is a change of format. Taken with
+    /// `sha2` 0.10.9, and the same by Python's `hashlib` from the layout.
+    #[test]
+    fn the_digest_of_a_carry_set_is_pinned() {
+        let best = |ballot| Highest { ballot, digest: [1; 32], value: None, is_envelope: false, above: 0, tagged: false };
+        let set = BTreeMap::from([(Arc::from("lock/b"), best(300)), (Arc::from("lock/a"), best(7))]);
+        let hex: String = carry_set_digest(&set).iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(hex, "45f24b8fadeeeecd42d9fa2b85dcdf64aacf44765ecd78bd0b9e6bb45fb13bc2");
     }
 }
 

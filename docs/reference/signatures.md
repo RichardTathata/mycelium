@@ -132,6 +132,7 @@ fleet does not compile.
 | `membership/removal` | pair | fleet |
 | `identity/role` | Ed25519 | fleet |
 | `identity/process` | Ed25519 | fleet |
+| `call/busy` | Ed25519 | fleet |
 | `audit/record` | Ed25519 | fleet |
 | `audit/checkpoint` | pair | fleet |
 | `capability/policy` | pair | fleet |
@@ -139,6 +140,7 @@ fleet does not compile.
 | `call/envelope` | Ed25519 | fleet |
 | `call/client` | Ed25519 | fleet |
 | `call/window` | Ed25519 | fleet |
+| `grant/request` | Ed25519 | fleet |
 | `grant/decision-service` | Ed25519 | fleet |
 | `grant/decision-consent` | P-256 | fleet |
 | `grant/use` | Ed25519 | fleet |
@@ -301,7 +303,7 @@ and can be copied. In Rust, use `mycelium-agentfacts`: `SignedFacts::from_served
 ## Names set aside
 
 Set aside for records that do not exist in this form, and signable by nothing: `kv/entry`, `mesh/message`,
-`mesh/bulk-ticket`, `swim/datagram`, `group/join`, `grant/request`, `catalogue/withdrawal`, `operator/setting`,
+`mesh/bulk-ticket`, `swim/datagram`, `group/join`, `catalogue/withdrawal`, `operator/setting`,
 `audit/anchor`.
 
 ## What a caller envelope signs
@@ -332,6 +334,12 @@ mandate, the client's own signature and an exchanged token prove themselves; wha
 `sys/process/{node}` holds the name in 16 hexadecimal digits, the start in decimal and the signature in base64, a space between each two. One that does not
 verify under a key the reader trusts for the node its key names is read as absent, and counted (`GET /stats` `process_names.records_refused`).
 
+## What a node that is full signs
+
+`call/busy`: `text` the node ‖ `u64` its process ‖ `text` the caller ‖ `u64` the caller's process ‖ `u32` how many calls ‖ for each the `u64` nonce of its frame,
+which is its correlation nonce. The signal `sys.call-busy.v1` carries the number, the nonces and the signature in base64. One that does not verify is ignored, and counted
+(`GET /stats` `busy_calls.refused`).
+
 ## What a node's own call and grant records sign
 
 `text` and integers are as above.
@@ -339,6 +347,7 @@ verify under a key the reader trusts for the node its key names is read as absen
 | Domain | Payload, in order |
 |---|---|
 | `call/window` | `text` the gateway, as `node:{id}` · `text` the term · `u64` the end of the window (ms) |
+| `grant/request` | the record without `sig`, as RFC 8785 writes it |
 | `grant/use` | one byte, `1` for a use and `2` for a release · `text` the grant, `{holder}/{term}` as the record's key names it · `text` the door, `gateway` or `provider` · `text` the door's node · `text` the use · `u64` made at (ms) · `u64` the end of the grant's window (ms) |
 | `grant/refusal` | `text` the request, `{holder}/{request}` as the record's key names it · `text` the node that answered · `text` the principal that refused · `text` the reason · `u64` made at (ms) |
 

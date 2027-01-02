@@ -52,7 +52,7 @@ pub const WIRE_VERSION: u8 = 13;
 /// followed by the signed bytes of every vector in `tests/fixtures/sig-v3/`: a changed signed layout is another digest too. In the
 /// log at a node's start and on `GET /stats` (`wire_digest`), so two builds that both say 13 can be told apart. It is not on the
 /// wire, and no peer checks it.
-pub const WIRE_DIGEST: &str = "1a6646a4ee8c";
+pub const WIRE_DIGEST: &str = "d4bdacbedd97";
 
 /// What a refusal of a frame or a datagram of another version tells the operator to do.
 pub(crate) fn version_hint(received: u8, spoken: u8) -> &'static str {
@@ -240,6 +240,42 @@ fn individual_scope_at(frame: &[u8]) -> Option<usize> {
     let len = u64::from_le_bytes(frame.get(SENDER_AT..SENDER_AT + 8)?.try_into().ok()?);
     let scope_at = usize::try_from(len).ok()?.checked_add(SENDER_AT + 8)?;
     (frame.get(scope_at..scope_at.checked_add(4)?) == Some(&2u32.to_le_bytes()[..])).then_some(scope_at)
+}
+
+/// The sender an encoded signal names, as the wire spells it.
+pub(crate) fn sent_by(frame: &[u8]) -> Option<&[u8]> {
+    const SENDER_AT: usize = SIGNAL_TO_OFFSET + 8;
+    if frame.get(..4)? != &4u32.to_le_bytes()[..] { return None; }
+    let len = usize::try_from(u64::from_le_bytes(frame.get(SENDER_AT..SENDER_AT + 8)?.try_into().ok()?)).ok()?;
+    frame.get(SENDER_AT + 8..(SENDER_AT + 8).checked_add(len)?)
+}
+
+/// What a frame says of the connection it arrived on: whether its sender uses it as a member of the mesh, or to call this node.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Carried {
+    /// Neither: a certificate record handed over at a connect, or a `Ping` that names no peers, which a writer dials with.
+    Nothing,
+    /// A request or a reply (an `Individual` signal) addressed to this node.
+    Call,
+    /// Anything else: writes, state, a member's `Ping`, signals for others.
+    Mesh,
+}
+
+/// [`Carried`], read from an encoded frame's header without decoding it. `me` is this node's id as the wire spells it.
+pub(crate) fn carried(frame: &[u8], me: &str) -> Carried {
+    let word = |at: usize| frame.get(at..at + 8).and_then(|b| b.try_into().ok()).map(u64::from_le_bytes).and_then(|n| usize::try_from(n).ok());
+    let text = |at: usize| word(at).and_then(|n| frame.get(at + 8..(at + 8).checked_add(n)?));
+    // `Data`: tag, nonce, sender, ttl, tombstone, timestamp, then the key.
+    const KEY_AT: usize = TTL_OFFSET + 1 + 1 + 8;
+    match frame.get(..4).and_then(|t| t.try_into().ok()).map(u32::from_le_bytes) {
+        Some(0) if frame.get(TTL_OFFSET) == Some(&1)
+            && text(KEY_AT).is_some_and(|k| k.starts_with(crate::signal::kv_ns::IDENTITY_CERT.as_bytes())) => Carried::Nothing,
+        // `Ping`: tag, sender, then how many peers it names.
+        Some(1) if word(4).and_then(|n| word(n.checked_add(12)?)) == Some(0) => Carried::Nothing,
+        // `Signal`: the scope's tag, then its node.
+        Some(4) if individual_scope_at(frame).and_then(|at| text(at + 4)) == Some(me.as_bytes()) => Carried::Call,
+        _ => Carried::Mesh,
+    }
 }
 
 /// A single key-value record carried inside `WireMessage::StateResponse`.
@@ -488,6 +524,12 @@ pub enum ForwardHint {
     /// straight road, and by relays only under the name [`CallName`] says. With a caller that waits until an instant (monotonic
     /// nanoseconds), a shard that has no route for it holds it no longer than that.
     Own(crate::node_id::NodeId, CallName, Option<u64>),
+    /// [`Individual`](Self::Individual), for a reply of this node's own: a link may be opened for it, to a node this one has reason to
+    /// know or that has just called over its own connection. Its target is whoever a request named as its sender.
+    Reply(crate::node_id::NodeId),
+    /// This node's own request or reply, given up unsent by its target's writer at a first contact that failed or was slow: to every
+    /// target but that one, or to nobody. It names its process.
+    Relays(crate::node_id::NodeId),
 }
 
 /// Which process a call of this node's own names if it leaves by relays ([`process`](crate::process)). Chosen once for each call, before it is signed.
@@ -673,6 +715,33 @@ pub fn is_connection_closed(e: &GossipError) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **What each kind of frame says of its connection**, read from the bytes the encoder writes.
+    #[test]
+    fn a_frame_says_whether_its_connection_carries_calls_or_the_mesh() {
+        let id = |p: u16| NodeId::new("127.0.0.1", p).unwrap();
+        let (me, other) = (id(7001), id(7002));
+        let at = |m: &WireMessage| carried(&crate::codec::wire_to_bytes(m), &me.to_string());
+        let signal = |scope| WireMessage::Signal { ttl: 3, nonce: 9, from: 1, to: 0, sender: other.clone(), scope, kind: "k".into(), payload: Bytes::from_static(b"p"), hlc_seq: None };
+        let data = |key: &str, ttl| WireMessage::Data(GossipUpdate { nonce: 7, sender: 8, ttl, is_tombstone: false, timestamp: 1, key: key.into(), value: Bytes::from_static(b"v") });
+        let ping = |known: Vec<NodeId>| WireMessage::Ping { sender: other.clone(), known_peers: known };
+        use crate::signal::SignalScope as S;
+        let record = format!("{}127.0.0.1:7002/ab", crate::signal::kv_ns::IDENTITY_CERT);
+        for (what, m, says) in [
+            ("a call to this node", signal(S::Individual(me.clone())), Carried::Call),
+            ("a call to another, relayed", signal(S::Individual(other.clone())), Carried::Mesh),
+            ("a cluster signal", signal(S::Cluster), Carried::Mesh),
+            ("a group signal", signal(S::Group("g".into())), Carried::Mesh),
+            ("the sender's certificate record", data(&record, 1), Carried::Nothing),
+            ("a record passed on", data(&record, 4), Carried::Mesh),
+            ("a write", data("a/key", 1), Carried::Mesh),
+            ("a ping to dial with", ping(vec![]), Carried::Nothing),
+            ("a member's ping", ping(vec![me.clone()]), Carried::Mesh),
+            ("a state request", WireMessage::StateRequest { sender: other.clone(), store_hash: 0, bucket_hashes: vec![] }, Carried::Mesh),
+            ("a state answer", WireMessage::StateResponse { entries: vec![] }, Carried::Mesh),
+        ] { assert_eq!(at(&m), says, "{what}"); }
+        for n in 0..60 { let _ = carried(&crate::codec::wire_to_bytes(&signal(S::Individual(me.clone())))[..n.min(40)], &me.to_string()); }
+    }
     use bytes::{Bytes, BytesMut};
     use std::sync::Arc;
     use tokio::{io::AsyncWriteExt, net::{TcpListener, TcpStream}};

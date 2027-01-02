@@ -33,12 +33,11 @@ pub enum GossipError {
     #[error("Configuration conflict: '{field_a}' and '{field_b}' — {reason}")]
     FieldConflict { field_a: &'static str, field_b: &'static str, reason: String },
 
-    /// The configured `node_id` does not match the resolved bind address.
+    /// The configured `node_id` does not match the address the configuration gives the node.
     ///
-    /// The node ID encodes the bind address and port; they must be identical.
-    /// Recreate the `NodeId` using the actual bind address, or fix `bind_address` /
-    /// `bind_port` so they match.
-    #[error("node_id '{node_id}' does not match bind address '{bind_addr}'")]
+    /// The node ID is that address and port: `advertise_address`, or else `bind_address`, with `bind_port`. Build it with
+    /// `GossipConfig::node_id()`, or fix the fields so they match.
+    #[error("node_id '{node_id}' does not match the address the configuration gives the node, '{bind_addr}'")]
     NodeIdMismatch { node_id: String, bind_addr: String },
 
     /// A gossip frame exceeds the maximum allowed size (`MAX_FRAME_BYTES`).

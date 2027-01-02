@@ -61,7 +61,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 tuples.namespace = Arc::from("observed");
                 tuples.role = if i == 0 { TupleRole::Primary } else { TupleRole::Client };
                 tuples.cap_refresh = Duration::from_secs(2);
-                tuples.heartbeat_interval = Duration::from_secs(1);
                 tuples
             },
         )

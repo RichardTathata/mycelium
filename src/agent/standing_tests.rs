@@ -223,52 +223,70 @@ async fn a_removal_reaches_the_others_whatever_was_written_at_its_place() {
     assert_eq!(left, [removal], "one copy is left");
 }
 
-/// **No member keeps a node from a removal by writing other things all the time.** At every pass there are new values before it in the
-/// order of the keys: small ones that are no record, long ones, and more records that name the listed key than one pass checks. The
-/// removal counts after some passes all the same, and so does a policy.
+/// **A removal counts within a few passes, whatever else is written, and so does a policy**: with 100, 250 and 2,000 others of each that are
+/// new at every pass and sort just before it, and with junk and long values beside them.
+///
+/// **The limit.** At every pass the record has one chance in four at least, whichever came before: a pass checks 64 of those that wait, or
+/// a quarter of the pile where that is more. So one of the two is not counted after 60 passes with a chance below 2 * (3/4)^60, 7 in 10^8.
 #[test]
 fn a_stream_of_new_values_holds_up_no_removal_and_no_policy() {
-    let ctx = crate::agent::bare_task_ctx_for_tests();
     let f = mycelium_core::sig::FleetId::from_bytes([3; 32]).unwrap();
     let id = *crate::test_util::authority(OPERATOR).secret().public().id();
-    ctx.identity_ledger.standing.lists_for_test(f, &[id], &[id]);
-    let put = |key: &str, value: Vec<u8>| {
-        let _ = mycelium_core::ops::kv_set(&ctx, Arc::from(key), Bytes::from(value));
-    };
     let gone: NodeId = "99.0.0.9:7000".parse().unwrap();
-    let removal = removal_by(OPERATOR, f, &gone, vec![]);
-    let policy = policy_by(OPERATOR, f, ("zzz", "zzz"), &["a"], 1_000);
-    for r in [&removal, &policy] {
-        put(&r.path(), r.encode());
-    }
-    // In the right form, by the listed key as they say, and with a signature over something else.
+    let (removal, policy) = (removal_by(OPERATOR, f, &gone, vec![]), policy_by(OPERATOR, f, ("zzz", "zzz"), &["a"], 1_000));
+    // In the right form, by the listed key as they say, and with a signature over something else. Each sorts after the one before.
     let forged = |n: u32| {
-        let mut r = removal.clone();
+        let (mut r, mut p) = (removal.clone(), policy.clone());
         if let crate::Statement::Removal(s) = &mut r.statement {
-            (s.node, s.issued_at_ms) = (NodeId::new("10.0.0.1", 1).unwrap(), n as u64);
+            s.node = NodeId::new(&format!("98.{}.{}.{}", 100 + n / 22_500, 100 + n / 150 % 150, 100 + n % 150), 7000).unwrap();
         }
-        r
+        if let crate::Statement::Policy(s) = &mut p.statement {
+            s.namespace = format!("zzy{n:08}");
+        }
+        [r, p]
     };
+    let (first, second) = (forged(149), forged(150));
+    assert!(first[0].path() < second[0].path() && second[0].path() < removal.path() && first[1].path() < second[1].path() && second[1].path() < policy.path(), "setup");
     let long = vec![7u8; 200_000];
-    let mut passes = 0;
-    let done = (1..=8u32).any(|pass| {
-        for i in 0..150 {
-            put(&format!("sys/membership/removed/!{i:03}"), (pass * 1_000 + i).to_le_bytes().to_vec());
-            put(&format!("sys/capauthz/!{i:03}/x"), (pass * 1_000 + i).to_le_bytes().to_vec());
-            let r = forged(pass * 1_000 + i);
+    for each_pass in [100u32, 250, 2_000] {
+        let ctx = crate::agent::bare_task_ctx_for_tests();
+        ctx.identity_ledger.standing.lists_for_test(f, &[id], &[id]);
+        let put = |key: &str, value: Vec<u8>| {
+            let _ = mycelium_core::ops::kv_set(&ctx, Arc::from(key), Bytes::from(value));
+        };
+        for r in [&removal, &policy] {
             put(&r.path(), r.encode());
         }
-        put("sys/membership/removed/!long", [&pass.to_le_bytes()[..], &long].concat());
-        passes = pass;
-        standing::ingest(&ctx);
-        // Policies are read only in a build that enforces them.
-        #[cfg(feature = "compliance")]
-        let policy_counts = standing::policy(&ctx, "zzz", "zzz") == standing::Policy::Roles(vec!["a".into()]);
-        #[cfg(not(feature = "compliance"))]
-        let policy_counts = true;
-        ctx.removed.is_node_removed(&gone) && policy_counts
-    });
-    assert!(done, "HELD UP: after {passes} passes");
+        let checked = || ctx.identity_ledger.standing.checked.load(Relaxed);
+        let mut last: Vec<String> = Vec::new();
+        let passes = (1..=60u32).find(|pass| {
+            for path in std::mem::take(&mut last) {
+                let _ = mycelium_core::ops::kv_delete(&ctx, path.into());
+            }
+            for i in 0..each_pass {
+                let n = pass * each_pass + i;
+                if i < 50 {
+                    put(&format!("sys/membership/removed/!{i:03}"), n.to_le_bytes().to_vec());
+                    put(&format!("sys/capauthz/!{i:03}/x"), n.to_le_bytes().to_vec());
+                }
+                for r in forged(n) {
+                    put(&r.path(), r.encode());
+                    last.push(r.path());
+                }
+            }
+            put("sys/membership/removed/!long", [&pass.to_le_bytes()[..], &long].concat());
+            let before = checked();
+            standing::ingest(&ctx);
+            assert!(checked() - before >= 2 * u64::from((each_pass / 4).max(64)), "FEWER than a quarter of each pile in one pass");
+            // Policies are read only in a build that enforces them.
+            #[cfg(feature = "compliance")]
+            let policy_counts = standing::policy(&ctx, "zzz", "zzz") == standing::Policy::Roles(vec!["a".into()]);
+            #[cfg(not(feature = "compliance"))]
+            let policy_counts = true;
+            ctx.removed.is_node_removed(&gone) && policy_counts
+        });
+        assert!(passes.is_some(), "HELD UP: after 60 passes with {each_pass} others of each new at every one");
+    }
 }
 
 /// **Copies that a member wrote at the last stamp there is are cleared once, and stay away.**
@@ -328,6 +346,145 @@ async fn each_keys_removal_is_kept_for_itself() {
     assert!(said.in_force, "its own key's latest");
     assert!(!older.in_force, "an earlier one of the same key, and it says so");
     assert_eq!(after, [gone], "BACK: the new key's removal went with the old key");
+}
+
+/// **When an authority's key goes off the list, a capability it had closed stays closed** at a node that had counted that, over a restart,
+/// until a listed key has spoken: not opened in the gap, and not by what a member writes. One that the old key had opened, and one
+/// that only junk speaks of, are open. A node without that journal knows nothing of it, and there it is open.
+#[cfg(feature = "compliance")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_policy_by_a_key_that_is_off_the_list_keeps_its_capability_closed() {
+    use standing::Policy;
+    let dir = fresh("lapsed");
+    let port = alloc_port();
+    let cfg = |list: &[u8]| {
+        let mut cfg = config(port, &dir, vec![], list);
+        cfg.persistence = Some(kept(&dir));
+        cfg
+    };
+    let (ia, a) = started(cfg(&[OPERATOR])).await;
+    for (name, roles, at) in [("closed", &["cook"][..], 1_000), ("opened", &["cook"][..], 1_000), ("opened", &[][..], 1_001)] {
+        a.carry_standing_record(&policy_by(OPERATOR, fleet(&a), ("grid", name), roles, at).to_text()).unwrap();
+    }
+    let ledger = Arc::clone(&a.task_ctx.identity_ledger);
+    let on_disk = within(10, || ledger.standing.all_on_disk_for_test()).await;
+    a.shutdown().await;
+
+    let of = |n: &GossipAgent, name: &str| standing::policy(&n.task_ctx, "grid", name);
+    let (_, a) = started(cfg(&[NEXT])).await;
+    let _ = a.kv().set("sys/capauthz/grid/junk/x", b"junk".to_vec());
+    let _ = a.kv().set("sys/capauthz/grid/closed/x", b"junk".to_vec());
+    let junk = within(10, || of(&a, "junk") == Policy::Ignored).await;
+    let gap = (of(&a, "closed"), of(&a, "opened"));
+    let (_, b) = started(config(alloc_port(), &dir, vec![ia], &[NEXT])).await;
+    let met = within(20, || of(&b, "junk") == Policy::Ignored).await;
+    let elsewhere = of(&b, "closed");
+    let again = policy_by(NEXT, fleet(&a), ("grid", "closed"), &["driver"], 1_002);
+    a.carry_standing_record(&again.to_text()).unwrap();
+    let said = of(&a, "closed");
+    let everywhere = within(20, || of(&b, "closed") == Policy::Roles(vec!["driver".into()])).await;
+    a.shutdown().await;
+    b.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(on_disk && met, "setup: {on_disk} {met}");
+    assert!(junk, "CLOSED, or not counted: by junk alone");
+    assert_eq!(gap, (Policy::Closed, Policy::Ignored), "(what the old key had closed, what it had opened): the old records are still in the store");
+    assert_eq!(elsewhere, Policy::Ignored, "a node that never counted it");
+    assert_eq!(said, Policy::Roles(vec!["driver".into()]), "once the next key has spoken");
+    assert!(everywhere);
+}
+
+/// **A member that deletes a policy and writes junk in its place gains what a deletion gains, and no more.** He does both again and again,
+/// at every copy he sees. At the node that knows the policy it holds all the time. A newcomer is open for as long as he catches every
+/// copy before it is read there; when he stops, the next round closes it.
+#[cfg(feature = "compliance")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_policy_deleted_and_replaced_by_junk_comes_back_with_the_next_round() {
+    use standing::Policy;
+    let dir = fresh("pair");
+    let (ia, a) = started(config(alloc_port(), &dir, vec![], &[OPERATOR])).await;
+    let policy = policy_by(OPERATOR, fleet(&a), ("grid", "forecast"), &["cook"], 1_000);
+    a.carry_standing_record(&policy.to_text()).unwrap();
+    let stands = Policy::Roles(vec!["cook".into()]);
+    let of = |n: &GossipAgent| standing::policy(&n.task_ctx, "grid", "forecast");
+    let strike = |nodes: &[&GossipAgent]| {
+        for n in nodes {
+            for (path, bytes) in crate::store::scan_kv_prefix(&n.task_ctx.kv_state, "sys/capauthz/grid/forecast/") {
+                if bytes.len() > 10 {
+                    planted(nodes, &path, None, u64::MAX);
+                }
+            }
+        }
+        planted(nodes, "sys/capauthz/grid/forecast/x", Some(b"junk"), crate::hlc::pack(mycelium_core::sim_seam::wall_now_ms(), 0));
+    };
+    strike(&[&a]);
+    let (_, b) = started(config(alloc_port(), &dir, vec![ia], &[OPERATOR])).await;
+    let junk_there = within(20, || of(&b) == Policy::Ignored).await;
+    let (mut held, mut rounds, mut learnt) = (true, 0, false);
+    while rounds < 20 && !learnt {
+        rounds += 1;
+        standing::republish(&a.task_ctx);
+        for _ in 0..100 {
+            strike(&[&a, &b]);
+            held &= of(&a) == stands;
+            learnt |= of(&b) == stands;
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+    }
+    println!("under his hand: the newcomer learnt it: {learnt}, after {rounds} rounds (a minute apart in life)");
+    standing::republish(&a.task_ctx);
+    let after = within(20, || of(&b) == stands).await;
+    a.shutdown().await;
+    b.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(junk_there, "setup: the newcomer is open, and counts the junk");
+    assert!(held, "OPENED: at the node that knows it");
+    assert!(after, "STILL OPEN: a round after he stopped");
+}
+
+/// **A node that lost its journal** has a policy again from its own store, before it takes a connection; one that lost both has it from the
+/// first member it reaches, and is open until then.
+#[cfg(feature = "compliance")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_node_without_its_journal_has_the_policy_from_a_copy() {
+    use standing::Policy;
+    let dir = fresh("no-journal");
+    let (ia, a) = started(config(alloc_port(), &dir, vec![], &[OPERATOR])).await;
+    let mut cfg = config(alloc_port(), &dir, vec![ia], &[OPERATOR]);
+    cfg.persistence = Some(kept(&dir));
+    let (ib, b) = started(cfg.clone()).await;
+    a.carry_standing_record(&policy_by(OPERATOR, fleet(&a), ("grid", "forecast"), &["cook"], 1_000).to_text()).unwrap();
+    let stands = Policy::Roles(vec!["cook".into()]);
+    let of = |n: &GossipAgent| standing::policy(&n.task_ctx, "grid", "forecast");
+    let knew = within(20, || of(&b) == stands && b.task_ctx.identity_ledger.standing.all_on_disk_for_test()).await;
+    b.shutdown().await;
+    drop(b);
+    let (journal, store) = (dir.join("data/identity/revocations.journal"), dir.join("data").join(ib.to_string()).join("kv"));
+    let lost = std::fs::remove_file(&journal).is_ok();
+    // What it has when its start returns, with no member to ask.
+    let mut alone = cfg.clone();
+    alone.bootstrap_peers = vec![];
+    a.shutdown().await;
+    let (_, b) = started(alone.clone()).await;
+    let from_its_store = of(&b);
+    b.shutdown().await;
+    drop(b);
+
+    let both = std::fs::remove_file(&journal).is_ok() && ["wal.bin", "snapshot.bin"].into_iter().filter(|f| std::fs::remove_file(store.join(f)).is_ok()).count() > 0;
+    let (ic, c) = started(config(alloc_port(), &dir, vec![], &[OPERATOR])).await;
+    c.carry_standing_record(&policy_by(OPERATOR, fleet(&c), ("grid", "forecast"), &["cook"], 1_000).to_text()).unwrap();
+    cfg.bootstrap_peers = vec![ic];
+    let began = std::time::Instant::now();
+    let (_, b) = started(cfg).await;
+    let at_once = of(&b);
+    let again = within(20, || of(&b) == stands).await;
+    println!("without journal and store: at the start {at_once:?}, in force after {:?}", began.elapsed());
+    b.shutdown().await;
+    c.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(knew && lost && both, "setup: {knew} {lost} {both}");
+    assert_eq!(from_its_store, stands, "OPEN at its start, with the record in its own store");
+    assert!(again, "never from a member");
 }
 
 /// **Nodes that list different keys do not write over each other**, and a store that is full says so instead of keeping it quiet.

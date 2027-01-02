@@ -1,6 +1,6 @@
 //! **Who may provide a capability, at every resolver door.** Each door is fed one unauthorised advertiser (a peer with no signed
-//! role claim) beside a control, and every one gives the same answer: a policy that a listed authority signed is applied; where
-//! only one stands that none did, nobody qualifies; and a node that lists no authority ignores them all, and counts them.
+//! role claim) beside a control, and every one gives the same answer: a policy that a listed authority signed is applied, and
+//! what none did is read as absent, and counted.
 
 use crate::capability::{CapEntry, CapFilter, Capability, WiringStatus};
 use crate::node_id::NodeId;
@@ -139,13 +139,11 @@ fn a_policy_signed_by_a_configured_authority_is_applied_at_every_door() {
     assert_eq!(doors(&ctx), OPEN, "lifted");
 }
 
-/// **A policy that no listed authority signed closes the capability at every door**, where none that one did is known: by a pair
-/// this node does not list, for another fleet, copied from another capability's path, in the form 2.x wrote, or no record at
-/// all. So a member can block a capability, which is counted, and cannot open one.
-///
-/// Fails where one that does not verify is read as none.
+/// **What no listed authority signed is read as absent at every door, and counted**: a policy by a pair this node does not list, for
+/// another fleet, copied from another capability's path, in the form 2.x wrote, or no record at all. So no member closes a capability,
+/// and the authority's own policy beside it is applied.
 #[test]
-fn a_policy_that_no_listed_authority_signed_closes_the_capability() {
+fn what_no_listed_authority_signed_is_as_none_and_is_counted() {
     let elsewhere = mycelium_core::sig::FleetId::from_bytes([4; 32]).unwrap();
     let record = |by, fleet, cap| bytes::Bytes::from(crate::test_util::policy_by(by, fleet, cap, &["gpu-provider"], now()).encode());
     for (what, value) in [
@@ -160,32 +158,65 @@ fn a_policy_that_no_listed_authority_signed_closes_the_capability() {
         seed_requirement(&ctx);
         configure_authority(&ctx, true);
         put_policy(&ctx, value);
-        assert_eq!(doors(&ctx), SHUT, "{what}");
-        assert!(handle(&ctx).resolve(&CapFilter::new("compute", "queue")).is_empty(), "{what}");
+        assert_eq!(doors(&ctx), OPEN, "CLOSED by a member: {what}");
         assert!(unsigned_count(&ctx) > 0, "{what}: counted");
-        // The authority's own opens it again, and stands from then on.
-        put_policy(&ctx, policy(LISTED, &[], now()));
-        assert_eq!(doors(&ctx), OPEN, "{what}: then the authority's");
+        put_policy(&ctx, policy(LISTED, &["gpu-provider"], now()));
+        assert_eq!(doors(&ctx), SHUT, "{what}: then the authority's");
     }
 }
 
-/// **A policy that waits behind a pile is not taken for none**: its capability is closed until it has been read.
+/// **A policy of a listed authority that is dated ahead of this node's clock closes the capability** until that time: no member can have made
+/// it, and the clock that is wrong may be this node's. Where an earlier policy is in force, that stands. One by another key that is dated
+/// ahead is as none.
 #[test]
-fn a_policy_not_read_yet_closes_the_capability() {
-    let ctx = super::bare_task_ctx_for_tests();
-    seed(&ctx);
-    seed_requirement(&ctx);
-    configure_authority(&ctx, true);
+fn a_listed_authoritys_policy_dated_ahead_closes_the_capability() {
+    let hour = now() + 3_600_000;
+    let fed = |values: &[bytes::Bytes]| {
+        let ctx = super::bare_task_ctx_for_tests();
+        seed(&ctx);
+        seed_requirement(&ctx);
+        configure_authority(&ctx, true);
+        values.iter().for_each(|v| put_policy(&ctx, v.clone()));
+        doors(&ctx)
+    };
+    assert_eq!(fed(&[policy(LISTED, &["gpu-provider"], hour)]), SHUT, "OPEN: with a listed key's policy there");
+    assert_eq!(fed(&[policy(LISTED, &[], hour)]), SHUT, "its time has not come, whatever it says");
+    assert_eq!(fed(&[policy(LISTED, &["gpu-provider"], hour), policy(LISTED, &[], now())]), OPEN, "the one in force stands");
+    assert_eq!(fed(&[policy(LISTED, &[], now()), policy(LISTED, &["gpu-provider"], hour)]), OPEN, "and whichever came first");
+    assert_eq!(fed(&[policy(8, &["gpu-provider"], hour)]), OPEN, "CLOSED: by an unlisted key");
+}
+
+/// **A policy that waits behind a pile is as one that has not arrived**: the capability is open until it has been read, and nothing is counted
+/// for it.
+#[test]
+fn a_policy_not_read_yet_is_as_one_that_has_not_arrived() {
+    let ctx0 = super::bare_task_ctx_for_tests();
+    configure_authority(&ctx0, true);
     for i in 0..100 {
         let r = forged(("a", &i.to_string()));
-        put(&ctx, &r.path(), r.encode().into());
+        put(&ctx0, &r.path(), r.encode().into());
     }
-    let genuine = policy(LISTED, &[], now());
-    put(&ctx, &crate::StandingRecord::decode(&genuine).unwrap().path(), genuine);
-    assert!(super::standing::ingest(&ctx), "setup: it waits");
-    assert_eq!(doors(&ctx), SHUT, "OPENED: by what nobody has read");
-    read_all(&ctx);
-    assert_eq!(doors(&ctx), OPEN, "read, and it lets everybody");
+    let genuine = policy(LISTED, &["gpu-provider"], now());
+    put(&ctx0, &crate::StandingRecord::decode(&genuine).unwrap().path(), genuine);
+    // Which of them a pass checks is drawn: until one leaves the genuine one waiting.
+    let waits = (0..60).any(|_| {
+        let ctx = super::bare_task_ctx_for_tests();
+        seed(&ctx);
+        seed_requirement(&ctx);
+        configure_authority(&ctx, true);
+        for (path, bytes) in crate::store::scan_kv_prefix(&ctx0.kv_state, "sys/capauthz/") {
+            put(&ctx, &path, bytes);
+        }
+        assert!(super::standing::ingest(&ctx), "setup: some wait");
+        let now = doors(&ctx);
+        assert!(now == OPEN || now == SHUT, "{now:?}");
+        now == OPEN && unsigned_count(&ctx) == 0
+    });
+    assert!(waits, "COUNTED or CLOSED: what nobody has read");
+    seed(&ctx0);
+    seed_requirement(&ctx0);
+    read_all(&ctx0);
+    assert_eq!(doors(&ctx0), SHUT, "read, and applied");
 }
 
 /// **What a member writes over a policy, or in place of it, changes nothing at a node that has read it**: junk, an earlier policy

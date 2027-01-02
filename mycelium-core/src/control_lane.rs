@@ -457,6 +457,7 @@ impl ControlLane {
             individual_drops: None,
             // A lane tells nobody whether the peer is gone.
             gone_at_most: std::time::Duration::ZERO,
+            calls: None,
         };
         let backoff = lane_backoff(ctx.hot.reconnect_backoff_secs(ctx.config.reconnect_backoff_secs), ctx.config.reconnect_backoff_secs);
         let tls = ctx.tls.get().cloned();

@@ -574,15 +574,16 @@ async fn a_replaced_key_counts_for_a_revocation_up_to_its_end_and_a_stolen_one_f
     for city in ["Brest", "Vannes", "Lorient"] {
         asked.push(ask_and_issue(http_port, &serde_json::json!({"city": city})).await);
     }
+    asked.iter().for_each(|(r, _)| a.task_ctx.grant_decisions_spent.forget_for_test(r["key"].as_str().unwrap()));
+    a.rotate_identity(Duration::from_millis(50)).await.expect("rotated");
+    let retired = || crate::agent::gateway_caller::own_retired_keys(&a.task_ctx).into_iter().find(|(k, _)| k == old.verifying_key().as_bytes()).map(|(_, until)| until);
+    assert!(until(|| retired().is_some(), Duration::from_secs(20)).await);
+    // Asked under the new key: a request that the old one signed is none any more.
     let mut open = Vec::new();
     for city in ["Nantes", "Rennes"] {
         let (_, r) = http(http_port, "fc-secret", reqwest::Method::POST, "/gateway/grants/request", Some(serde_json::json!({"tool": TOOL, "arguments": {"city": city}}))).await;
         open.push(r);
     }
-    asked.iter().for_each(|(r, _)| a.task_ctx.grant_decisions_spent.forget_for_test(r["key"].as_str().unwrap()));
-    a.rotate_identity(Duration::from_millis(50)).await.expect("rotated");
-    let retired = || crate::agent::gateway_caller::own_retired_keys(&a.task_ctx).into_iter().find(|(k, _)| k == old.verifying_key().as_bytes()).map(|(_, until)| until);
-    assert!(until(|| retired().is_some(), Duration::from_secs(20)).await);
     let ended = retired().unwrap();
     // A grant's record under the old key, made at `at`.
     let date = |(asked, grant): &(serde_json::Value, crate::mandate::grant::SignedMandateGrant), at: u64| {
@@ -996,6 +997,124 @@ async fn a_grant_is_given_back_when_the_gateway_refused_before_sending() {
     assert!(matches!(after_timeout, Preflight::Refuse(_)), "spent after the timeout");
 }
 
+/// **A one-use grant does not run twice by a made-up refusal**: while the call under it runs at the provider, a member that knows its nonce fills the
+/// provider's queue and sends the nonce in the gateway's name. The use stays spent. Before, the provider signed that the call had not run, the use was given
+/// back, and the grant admitted a second run. A provider that is full in truth gives it back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_grant_in_use_is_not_given_back_by_a_made_up_refusal() {
+    use crate::agent::gateway_caller::GatewayDispatchError;
+    use crate::agent::http::{ae_preflight, release_grant_claim_after, Preflight};
+    const WORK: &str = "t.granted";
+    let dir = scratch("busy-forged");
+    let http_port = alloc_port();
+    let (a, _) = started(&dir, http_port).await;
+    let join = async |tag: &str| {
+        let n = Node { certs: dir.join("tls"), bootstrap: vec![a.node_id().clone()], authority: false, port: None };
+        started_as(&dir.join(tag), alloc_port(), &n, false).await.0
+    };
+    let (b, c) = (join("b").await, join("c").await);
+    let met = crate::restarted_peer_tests::until(Duration::from_secs(60), || [&a, &b, &c].iter().all(|n| n.peers().len() == 2)).await;
+    assert!(met, "precondition: the three know each other");
+    let key = forecaster_key(&a, &dir);
+    let args = serde_json::json!({"city": "Nantes"});
+    let (asked, grant) = ask_and_issue(http_port, &args).await;
+    let resource = asked["resource"].as_str().unwrap().to_string();
+    let params = serde_json::json!({"_meta": presented(&grant, &resource, &args, &key)});
+    let caller = crate::agent::gateway_caller::ResolvedPrincipal { principal: FORECASTER.into(), scopes: vec!["mcp:invoke".into()], subject_token: None };
+    let ctx = Arc::clone(&a.task_ctx);
+    let permit = || ae_preflight(&ctx, Some(&caller), "tools/call", &resource, &args, &params, "gateway:mcp/tools/call");
+    let call = || {
+        let (a, b) = (Arc::clone(&a), b.node_id().clone());
+        tokio::spawn(async move {
+            // Under this node's own caller context: a provider that knows the node has one refuses a call without.
+            a.service().rpc_call(b, WORK, bytes::Bytes::from_static(b"{}"), Duration::from_secs(60)).await.map_err(|e| match e {
+                crate::RpcError::Busy => GatewayDispatchError::Busy,
+                e => GatewayDispatchError::Rpc(e),
+            })
+        })
+    };
+    crate::callee_busy_tests::reached(&a, &b).await;
+    let mut rx = b.service().rpc_rx(WORK);
+    let first = permit().await;
+    let calling = call();
+    let req = tokio::time::timeout(Duration::from_secs(60), rx.recv()).await.unwrap().unwrap();
+    crate::callee_busy_tests::has_a_running_call_refused(&c, &a, &b, WORK, req.nonce()).await;
+    b.service().rpc_respond(&req, br#"{"jsonrpc":"2.0","id":1,"result":{"content":[]}}"#.to_vec());
+    let forged = release_grant_claim_after(&ctx, &first, &calling.await.unwrap()).await;
+    let again = permit().await;
+    // The queue is full still: the next call is refused in truth, under another grant.
+    let (asked, grant) = ask_and_issue(http_port, &args).await;
+    let (params, resource) = (serde_json::json!({"_meta": presented(&grant, asked["resource"].as_str().unwrap(), &args, &key)}), asked["resource"].as_str().unwrap().to_string());
+    let second = ae_preflight(&ctx, Some(&caller), "tools/call", &resource, &args, &params, "gateway:mcp/tools/call").await;
+    let truth = release_grant_claim_after(&ctx, &second, &call().await.unwrap()).await;
+    for n in [&a, &b, &c] { n.shutdown().await; }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(matches!(&first, Preflight::Proceed { grant_claim: Some(_), .. }), "precondition: the first call holds the use");
+    assert_eq!(forged, None, "TWICE: the use of a call that runs was given back");
+    assert!(matches!(again, Preflight::Refuse(_)), "TWICE: a second run was admitted");
+    assert!(matches!(&second, Preflight::Proceed { grant_claim: Some(_), .. }), "precondition: {}", describe(&second));
+    assert_eq!(truth.as_deref(), Some("busy"), "a call the provider did not run gives its use back");
+}
+
+/// **Nor by the provider's next process**, which does not know what the one before it ran.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_grant_in_use_is_not_given_back_by_a_provider_that_restarted() {
+    use crate::agent::gateway_caller::GatewayDispatchError;
+    use crate::agent::http::{ae_preflight, release_grant_claim_after, Preflight};
+    const WORK: &str = "t.granted";
+    let dir = scratch("busy-restarted");
+    let http_port = alloc_port();
+    let (a, _) = started(&dir, http_port).await;
+    let join = async |tag: &str, port: u16| {
+        let n = Node { certs: dir.join("tls"), bootstrap: vec![a.node_id().clone()], authority: false, port: Some(port) };
+        started_as(&dir.join(tag), alloc_port(), &n, false).await.0
+    };
+    let pb = alloc_port();
+    let (b, c) = (join("b", pb).await, join("c", alloc_port()).await);
+    let met = crate::restarted_peer_tests::until(Duration::from_secs(60), || [&a, &b, &c].iter().all(|n| n.peers().len() == 2)).await;
+    assert!(met, "precondition: the three know each other");
+    let key = forecaster_key(&a, &dir);
+    let args = serde_json::json!({"city": "Nantes"});
+    let (asked, grant) = ask_and_issue(http_port, &args).await;
+    let resource = asked["resource"].as_str().unwrap().to_string();
+    let params = serde_json::json!({"_meta": presented(&grant, &resource, &args, &key)});
+    let caller = crate::agent::gateway_caller::ResolvedPrincipal { principal: FORECASTER.into(), scopes: vec!["mcp:invoke".into()], subject_token: None };
+    let ctx = Arc::clone(&a.task_ctx);
+    let permit = || ae_preflight(&ctx, Some(&caller), "tools/call", &resource, &args, &params, "gateway:mcp/tools/call");
+    let call = || {
+        let (a, b) = (Arc::clone(&a), b.node_id().clone());
+        tokio::spawn(async move {
+            // Under this node's own caller context: a provider that knows the node has one refuses a call without.
+            a.service().rpc_call(b, WORK, bytes::Bytes::from_static(b"{}"), Duration::from_secs(60)).await.map_err(|e| match e {
+                crate::RpcError::Busy => GatewayDispatchError::Busy,
+                e => GatewayDispatchError::Rpc(e),
+            })
+        })
+    };
+    crate::callee_busy_tests::reached(&a, &b).await;
+    let mut rx = b.service().rpc_rx(WORK);
+    let first = permit().await;
+    let calling = call();
+    let req = tokio::time::timeout(Duration::from_secs(60), rx.recv()).await.unwrap().unwrap();
+    let nonce = req.nonce();
+    drop((req, rx));
+    b.shutdown().await;
+    drop(b);
+    let b = join("b", pb).await;
+    let _unread = b.service().rpc_rx(WORK);
+    let met = crate::restarted_peer_tests::until(Duration::from_secs(60), || b.peers().len() == 2 && c.connected_peers().contains(b.node_id())).await;
+    assert!(met, "precondition: the new process is met");
+    crate::callee_busy_tests::has_a_running_call_refused(&c, &a, &b, WORK, nonce).await;
+    let ended = calling.await.unwrap();
+    let given_back = release_grant_claim_after(&ctx, &first, &ended).await;
+    let again = permit().await;
+    for n in [&a, &b, &c] { n.shutdown().await; }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(matches!(&first, Preflight::Proceed { grant_claim: Some(_), .. }), "precondition: the first call holds the use");
+    assert_eq!(given_back, None, "TWICE: the use of a call that ran was given back, which ended {ended:?}");
+    assert!(matches!(again, Preflight::Refuse(_)), "TWICE: a second run was admitted");
+}
+
 /// **A companion's door gives a grant's use back when the gateway refused before sending** (deprecations §181). A route a
 /// companion mounts runs the gateway's preflight through `GossipAgent::gateway_preflight` — which claims a single-use
 /// grant's use as `/mcp` does — and reports the dispatch through `gateway_record_execution`. The gateway's own refusal
@@ -1216,7 +1335,7 @@ async fn a_request_asked_before_i3_is_not_reused_and_its_grant_is_refused_at_the
     let request_key = first["key"].as_str().unwrap().to_string();
     let mut record: serde_json::Value = serde_json::from_slice(&mycelium_core::ops::kv_get(&a.task_ctx, &request_key).unwrap()).unwrap();
     record["arguments_digest"] = serde_json::json!(legacy);
-    assert!(a.kv().set(request_key.clone(), bytes::Bytes::from(serde_json::to_vec(&record).unwrap())));
+    assert!(a.kv().set(request_key.clone(), crate::agent::grant_requests::resigned(&a.task_ctx, &record)));
     let (_, again) = ask().await;
     // An issue on the pre-I3 request, the decision naming the record as it stands (the legacy digest, byte for byte).
     let old = first["request"].as_str().unwrap_or_default().to_string();
@@ -1683,7 +1802,7 @@ fn a_node_without_an_identity_cannot_verify_a_signed_decision() {
     assert_eq!(got.map_err(|e| e.code()), Err("decision_unverifiable"));
 }
 
-/// **No grant is issued on a request whose id is not one this library could have made** (#1219): a member wrote the request, and a provider
+/// **No grant is issued on a request whose id is not one this library could have made** (#1219): a node signed the request, and a provider
 /// would not remember the deletion at so long a key. One of 256 bytes is issued. Seen failing first: `200` for each.
 #[tokio::test]
 async fn no_grant_is_issued_on_a_request_id_of_another_form() {
@@ -1691,12 +1810,14 @@ async fn no_grant_is_issued_on_a_request_id_of_another_form() {
     let segment_hex = crate::agent::gateway_authority::grant_holder_segment(FORECASTER);
     let record: serde_json::Value = serde_json::from_slice(&mycelium_core::ops::kv_get(&a.task_ctx, &format!("grant/{segment_hex}/{}", requests[0])).unwrap()).unwrap();
     let shown = asked_block(&requests[0]).unwrap();
+    let of_this_node = crate::agent::grant_requests::id(1, a.node_id(), "");
+    let longest = format!("{of_this_node}{}", "x".repeat(256 - of_this_node.len()));
     let mut answers = Vec::new();
-    for id in ["x".repeat(257), "caf\u{e9}".into(), "a b".into(), "x".repeat(256)] {
+    for id in ["x".repeat(257), "caf\u{e9}".into(), "a b".into(), longest] {
         let mut planted = record.clone();
         planted["request"] = id.as_str().into();
         ASKED.lock().unwrap().insert(id.clone(), shown.clone());
-        assert!(a.kv().set(format!("grant/{segment_hex}/{id}"), bytes::Bytes::from(planted.to_string())));
+        assert!(a.kv().set(format!("grant/{segment_hex}/{id}"), crate::agent::grant_requests::resigned(&a.task_ctx, &planted)));
         answers.push(code(&post_decision(http_port, "treasurer-secret", &id, serde_json::json!({"decision": "issue", "ttl_secs": 60})).await));
     }
     a.shutdown().await;
@@ -1729,7 +1850,8 @@ async fn an_issue_never_lowers_a_later_checkpoint() {
     let earlier: crate::mandate::authority::SignedRevocationCheckpoint = serde_json::from_slice(&mycelium_core::ops::kv_get(&a.task_ctx, &format!("grant/{segment_hex}/{}/checkpoint", requests[0])).unwrap()).unwrap();
     let mut cp = earlier.checkpoint;
     cp.scope = format!("{}{}", crate::mandate::grant::GRANT_SCOPE_PREFIX, requests[1]);
-    cp.revoked = std::iter::once(crate::mandate::TermId::new(&requests[1]).unwrap()).collect();
+    // It names nothing: a node reads at once what arrives and revokes something, and would refuse the issue at an earlier door, before it is decided.
+    cp.revoked.clear();
     let later = bytes::Bytes::from(serde_json::to_vec(&crate::mandate::test_sign::checkpoint(&a.task_ctx.tls.get().unwrap().signing_key(), cp, a.fleet_id().unwrap())).unwrap());
     let beside = format!("grant/{segment_hex}/{}/checkpoint", requests[1]);
     assert!(a.kv().set(beside.clone(), later));
@@ -1738,6 +1860,9 @@ async fn an_issue_never_lowers_a_later_checkpoint() {
     a.shutdown().await;
     let journal = journal_of(&dir);
     let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(revoked.0, 200, "{}", revoked.1);
+    assert_eq!(code(&answer), (409, Some("already_revoked".into())), "MONOTONIC: {}", answer.1);
+    assert_eq!(held["checkpoint"]["seq"].as_u64(), Some(2), "the later checkpoint stands: {held}");
     use crate::agent::action_evaluator::{Execution, RecordKind};
     // The refused issue's own decision: the `Decided` record whose signed body names the second request.
     let second = journal
@@ -1747,9 +1872,6 @@ async fn an_issue_never_lowers_a_later_checkpoint() {
         .expect("the refused issue was decided");
     let executions: Vec<Execution> = journal.iter().filter(|r| r.kind == RecordKind::Execution && r.operation_id == second).map(|r| r.execution).collect();
     assert_eq!(executions, vec![Execution::None], "RECORDED: the refused issue's execution, nothing ran");
-    assert_eq!(revoked.0, 200, "{}", revoked.1);
-    assert_eq!(code(&answer), (409, Some("already_revoked".into())), "MONOTONIC: {}", answer.1);
-    assert_eq!(held["checkpoint"]["seq"].as_u64(), Some(2), "the later checkpoint stands: {held}");
 }
 
 
@@ -1782,14 +1904,13 @@ async fn a_relayed_signed_decision_the_policy_refuses_is_refused_with_the_decide
     assert_eq!((decided[0].subject.as_str(), decided[0].decision), (AUDITOR, DecisionKind::Indeterminate), "SUBJECT: the decider is the actor refused");
 }
 
-/// **Every return after a permit records an execution** (#756's review, L1). A node with an execution authority and
-/// no identity (`[tls]` unset) decides an issue — the evaluator permits the treasurer — and cannot sign it: `403
-/// no_identity`, and the decision's execution is recorded `None`, nothing ran. Through the door the `grant` fault class
-/// uses: such a node judges no client certificate, so its route refuses a decision signed or not (checked too). Seen failing first with the return
-/// recording nothing.
+/// **A node without an identity has no requests, so it issues nothing** (`[tls]` unset): a request is the signed word of the node that
+/// asked, and such a node can check none. The record a member wrote there is answered `unknown_request`, and the evaluator is not asked.
+/// Through the door the `grant` fault class uses: such a node judges no client certificate, so its route refuses a decision signed or not
+/// (checked too).
 #[tokio::test]
-async fn an_issue_the_node_cannot_sign_records_that_nothing_ran() {
-    use crate::agent::action_evaluator::{Execution, RecordKind};
+async fn a_node_without_an_identity_has_no_requests_to_issue_on() {
+    use crate::agent::action_evaluator::RecordKind;
     let dir = scratch("no-identity");
     let http_port = alloc_port();
     let (id, mut cfg) = config(&dir, http_port, &Node { certs: dir.join("tls"), bootstrap: vec![], authority: true, port: None });
@@ -1819,10 +1940,8 @@ async fn an_issue_the_node_cannot_sign_records_that_nothing_ran() {
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(code(&unsigned), (403, Some("decision_unsigned".into())), "{}", unsigned.1);
     assert_eq!(signed.1["error"], "decision_unverifiable", "{}", signed.1);
-    assert!(answer.contains("no_identity"), "{answer}");
-    let decided = journal.iter().find(|r| r.kind == RecordKind::Decided && evaluated(r) && r.operation == "grant.issue").map(|r| r.operation_id.clone()).expect("the issue was decided");
-    let executions: Vec<Execution> = journal.iter().filter(|r| r.kind == RecordKind::Execution && r.operation_id == decided).map(|r| r.execution).collect();
-    assert_eq!(executions, vec![Execution::None], "RECORDED: nothing ran");
+    assert!(answer.contains("unknown_request"), "{answer}");
+    assert!(!journal.iter().any(|r| r.kind == RecordKind::Decided && evaluated(r) && r.operation == "grant.issue"), "the evaluator was asked");
 }
 
 /// Critique plan row CR2 (first PR): the use marker a member cannot re-arm, at the door that made the use and at a
@@ -1841,6 +1960,10 @@ mod consent_decision;
 /// record. A child module, for this file's fleet and decision helpers.
 #[path = "grant_shown_tests.rs"]
 mod grant_shown;
+
+/// A grant request, signed by the node that asked. A child module, for this file's fleet.
+#[path = "grant_request_tests.rs"]
+mod grant_request;
 
 /// Identity-and-lifecycle I7-S, PR 2: the spent-decision memory and the start fence. A child module, for this file's
 /// fleet and decision helpers.

@@ -43,6 +43,8 @@ services:
     hostname: seed
     entrypoint: ["sh", "-c", "MYCELIUM_HOSTNAME=$(hostname -I | awk '{print $1}') exec /usr/local/bin/mycelium-demo"]
     environment:
+      # gossip without TLS, which a node refuses beyond one machine unless this says it is meant: this network is private
+      GOSSIP_ALLOW_PLAINTEXT_MESH: "1"
       MYCELIUM_ROLE:              node
       MYCELIUM_PORT:              "57000"
       MYCELIUM_HTTP_PORT:         "8300"
@@ -67,6 +69,7 @@ services:
     hostname: mgmt
     entrypoint: ["sh", "-c", "MYCELIUM_HOSTNAME=$(hostname -I | awk '{print $1}') exec /usr/local/bin/mycelium-demo"]
     environment:
+      GOSSIP_ALLOW_PLAINTEXT_MESH: "1"
       MYCELIUM_ROLE:              mgmt
       MYCELIUM_PORT:              "57000"
       MYCELIUM_HTTP_PORT:         "8300"
@@ -86,6 +89,7 @@ services:
       dockerfile: docker/Dockerfile
     entrypoint: ["sh", "-c", "MYCELIUM_HOSTNAME=$(hostname -I | awk '{print $1}') exec /usr/local/bin/mycelium-demo"]
     environment:
+      GOSSIP_ALLOW_PLAINTEXT_MESH: "1"
       MYCELIUM_ROLE:              node
       MYCELIUM_PORT:              "57000"
       MYCELIUM_HTTP_PORT:         "8300"

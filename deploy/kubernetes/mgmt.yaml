@@ -33,6 +33,10 @@ spec:
             - { name: gossip, containerPort: 57000 }
             - { name: dashboard, containerPort: 8090 }
           env:
+            # Gossip without TLS, which a node refuses beyond one machine unless this says it is meant. Remove it
+            # and mount certificates before this is more than a demonstration (README, "does not include").
+            - name: GOSSIP_ALLOW_PLAINTEXT_MESH
+              value: "1"
             - name: MYCELIUM_ROLE
               value: "mgmt"
             - name: MYCELIUM_PORT

@@ -61,6 +61,7 @@ this page is the index + the gate.
 
 > `mycelium doctor` answers for this section: `gw.not_open`, `gw.exposed_closed`, `gw.token_tables`, `gw.oidc`,
 > `gw.tls`, `gw.caller_profile`, `ae.authorised_at_seam`, `ae.recorded_before_dispatch`, `prov.enforcement`,
+> `prov.gateways_named`,
 > `a2a.admission`, `authz.execution_authority`, `authz.durable_epochs`, `egress.allow_list`, `egress.credentials`,
 > `cons.safety_profile`; an evaluator or an authority attached in code is outside its view and reads `not_configured`
 > until the node starts.
@@ -75,14 +76,14 @@ this page is the index + the gate.
 - ☐ **Start under the `secure-single-domain` profile** (`profile = "secure-single-domain"` or
   `GOSSIP_PROFILE`). The node then **refuses to start** unless each of these resolves `enforced` (or
   `not_applicable` to its role), and names every one that does not, with what is missing and where to
-  read — rev 8: `mesh.tls` · `mesh.signed_writes` · `id.proofs_required` ·
+  read — rev 9: `mesh.tls` · `mesh.signed_writes` · `id.proofs_required` ·
   `gw.not_open` · `gw.exposed_closed` · `gw.extra_routes_auth` · `gw.tls` ·
-  `gw.caller_profile` · `ae.authorised_at_seam` · `ae.recorded_before_dispatch` · `prov.enforcement` ·
+  `gw.caller_profile` · `ae.authorised_at_seam` · `ae.recorded_before_dispatch` · `prov.enforcement` · `prov.gateways_named` ·
   `a2a.admission` · `authz.execution_authority` · `authz.durable_epochs` · `audit.chain` ·
   `egress.allow_list` · `persist.configured` · `persist.sync_mode` · `persist.unreadable_refused` ·
   `id.ca_key_off_node` · `cons.safety_profile` · `host.component_bounded` · `host.component_no_ambient` ·
   `host.install_signed` · `host.install_namespaced` · `stem.activation_confined` · `stem.activation_egress`. It needs a `compliance` + `tls` build (anything less reads `not_in_build` and
-  refuses). **Rev 8's addition** is `host.install_namespaced` — a signed install only within its publisher's binding
+  refuses). **Rev 9's addition** is `prov.gateways_named` — another node speaks for a client here only where `gateways` names it. **Rev 8's addition** is `host.install_namespaced` — a signed install only within its publisher's binding
   (`[hosts].publisher_namespaces`); it resolves on exactly what `host.install_signed` does, so rev 8 admits every node
   rev 7 admitted. **Rev 7's additions** are the capability host's three `host.*` ids and the stem's two `stem.activation_*`
   ids: a node that hosts no component and runs no `[[activation]]` (an embedded node, the `mycelium` binary, a stem with
@@ -102,7 +103,8 @@ this page is the index + the gate.
   `ca-cert.pem` (never `ca-key.pem`) in its `auto_cert_dir` → [cert-rotation.md § Issuing node
   certificates off-node](cert-rotation.md). A node holding the CA key also logs one warning at start naming the consequence (one compromised host mints every node's identity; revocation cannot recover it) unless it runs `profile = "dev"` (post-360 row T). A node that re-signs its own certificate with the CA key at
   start refuses to start under the profile, naming `id.ca_key_off_node`. **Rev 3's addition is a setting too:**
-  `cons.safety_profile` is `consensus_require_electorate = true` — a lock, a leader election or a consistent
+  `cons.safety_profile` is `consensus_require_electorate = true` (**leave the line out on a stem**, and in any build without `consensus`: it makes no proposals, so the profile reads `not_applicable` there, and the setting is
+  refused) — a lock, a leader election or a consistent
   write is then refused (`electorate_not_governed`) unless an **electorate group** decides it: declare each
   with `POST /gateway/govern/electorate` (`govern:write`, every member running the consensus listener), mark the one
   the cluster-scoped locks use `"exclusive_default": true` — once, only once every node runs P2. **An electorate's
@@ -125,6 +127,9 @@ this page is the index + the gate.
   are listed `not_verifiable_here` and are yours to evidence, with the partner's report. The edge and the clients are
   code attachments, so `mycelium doctor` cannot see them; read the running node's report →
   [federation § Starting under `secure-multi-domain`](federation.md#starting-under-secure-multi-domain).
+- ☐ **Gossip is mutual TLS** — a node whose mesh reaches beyond its own machine refuses to start without `[tls]`, unless
+  `allow_plaintext_mesh = true` (`GOSSIP_ALLOW_PLAINTEXT_MESH`), which warns once at start and leaves `mesh.tls` unmet, so
+  this profile refuses it. **Check that no production node sets it.** → [mesh mTLS](../features/mesh-mtls.md).
 - ☐ **Gateway is not open** — the HTTP gateway has **no auth by default**, and serves that open gateway
   **only on loopback**: a non-loopback `http_addr` (`0.0.0.0`, `::`, a LAN address) with no credential
   model **refuses to start**, naming `http_addr` (2.32.0; plan `post-360-hardening.md` row P1),

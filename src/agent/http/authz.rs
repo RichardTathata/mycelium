@@ -30,6 +30,13 @@ pub(super) async fn gateway_auth(
     request: Request,
     next: Next,
 ) -> Response {
+    // A federated call refused here never left this domain, and says so.
+    #[cfg(feature = "tls")]
+    let federated = request.extensions().get::<axum::extract::MatchedPath>().is_some_and(|m| m.as_str().starts_with("/gateway/federation/"));
+    #[cfg(feature = "tls")]
+    let said = |body: serde_json::Value| if federated { super::federation_http::nothing_sent(body) } else { body };
+    #[cfg(not(feature = "tls"))]
+    let said = |body: serde_json::Value| body;
     let cfg = &ctx.agent_ctx.config;
     let legacy = cfg.gateway_auth_token.as_deref();
 
@@ -85,14 +92,14 @@ pub(super) async fn gateway_auth(
     let Some(presented) = presented else {
         return (
             StatusCode::UNAUTHORIZED,
-            Json(json!({"error": "authentication required"})),
+            Json(said(json!({"error": "authentication required"}))),
         ).into_response();
     };
 
     let Some((principal, scopes)) = resolve_bearer(&ctx, presented).await else {
         return (
             StatusCode::UNAUTHORIZED,
-            Json(json!({"error": "authentication required"})),
+            Json(said(json!({"error": "authentication required"}))),
         ).into_response();
     };
     // I5: an OIDC user's own bearer rides with the principal, for this gateway to exchange — never forwarded.
@@ -111,7 +118,7 @@ pub(super) async fn gateway_auth(
         if let Some(alt) = matched_path.as_deref().and_then(alternative_scope) {
             body["or_scope"] = json!(alt);
         }
-        return (StatusCode::FORBIDDEN, Json(body)).into_response();
+        return (StatusCode::FORBIDDEN, Json(said(body))).into_response();
     };
 
     // External review 2026-10-31 F1 (plan R1, D1): a raw route carrying a companion's kind is a second door to that
@@ -749,7 +756,7 @@ pub(crate) fn pre_execution_refusal(bytes: &[u8]) -> Option<String> {
         return None;
     }
     let reason = v["error"]["data"]["reason"].as_str()?;
-    (reason.starts_with("client_signature_") || reason.starts_with("client_key_") || reason == "stale" || reason == "unknown_signer")
+    (reason.starts_with("client_signature_") || reason.starts_with("client_key_") || reason == "stale" || reason == "unknown_signer" || [gateway_caller::TOKEN_OF_ANOTHER_GATEWAY, gateway_caller::NOT_A_NAMED_GATEWAY].contains(&reason))
         .then(|| reason.to_string())
 }
 
@@ -773,6 +780,8 @@ pub(crate) async fn release_grant_claim_after(ctx: &Arc<TaskCtx>, preflight: &Pr
         // The gateway's own refusals before it sent anything (#760's review, M2): an exchange at the IdP that yielded no
         // token, an envelope too large, a provider without the caller context, no context at all, a request never handed on (#864: `not_sent`). This gateway knows
         // nothing ran, so the use is given back without trusting any provider.
+        // With no `[tls]` any member can make up a provider's word that it was full, so there it gives nothing back.
+        Err(GatewayDispatchError::Busy) if ctx.tls.get().is_none() => return None,
         Err(e) if e.refused_before_sending() => e.reason().to_string(),
         Err(_) => return None,
     };
@@ -1264,10 +1273,9 @@ async fn ae_decide_verified(
     // Canonical arguments: RFC 8785 (JCS) since identity-and-lifecycle I3 (§9 O1), the form Rust, Python and
     // TypeScript reproduce byte for byte. A presented mandate was also tried against the pre-I3 form for I3's window;
     // since §9 O5 it is not (`deprecations.md` §241).
-    // `decision_now_ms`, not `current()`: this value decides whether a mandate has expired and
-    // whether a checkpoint is stale. `current()` never reads the wall clock, so on a node whose
-    // gossip has gone quiet — the partition case — it freezes and both checks fail OPEN.
-    let now_ms = ctx.hlc.decision_now_ms();
+    // For the mandate's end and its beginning; what this writes, and counts an actor's history back from, is dated by the wall clock.
+    let now = ctx.hlc.moment();
+    let now_ms = now.wall_ms;
     let arguments_digest = super::gateway_authority::arguments_digest(arguments);
 
     // Boundary H A1: with an execution authority attached, a presented grant
@@ -1277,14 +1285,14 @@ async fn ae_decide_verified(
         Some(authority) => {
             let assess = |presented: Option<&super::gateway_authority::PresentedMandate>| {
                 let fleet = super::super::fleet_of(ctx);
-                authority.assess_arguments(&actor, operation, resource, arguments, presented, now_ms, fleet, &super::gateway_member_keys(ctx))
+                authority.assess_arguments(&actor, operation, resource, arguments, presented, now, fleet, &super::gateway_member_keys(ctx))
             };
             match super::gateway_authority::Presented::read(params, &actor) {
                 super::gateway_authority::Presented::None => assess(None),
                 super::gateway_authority::Presented::Unread(finding) => finding,
                 super::gateway_authority::Presented::Mandate(p) => {
                     // A presented grant's checkpoint, from the KV, before it is assessed (adopter-surface X3, second PR).
-                    super::gateway_authority::feed_grant_checkpoint(ctx, authority, &p.grant.mandate, now_ms);
+                    super::gateway_authority::feed_grant_checkpoint(ctx, authority, &p.grant.mandate, now);
                     super::gateway_authority::unless_barred(ctx, &p.grant.mandate, assess(Some(&p)))
                 }
             }
@@ -1377,7 +1385,7 @@ async fn ae_decide_verified(
     };
     // The clock the history is read at is read *under* the gate: a call that read its clock before another
     // decided would otherwise count from an earlier instant than the permits admitted meanwhile.
-    let history_now = ctx.hlc.decision_now_ms().max(now_ms);
+    let history_now = ctx.hlc.moment().wall_ms.max(now_ms);
     let mut tries = 0;
     // Y5: whether the final decision is the evaluator's permit with the exposure gate applied — the gate is counted
     // once, for it; a decision that ends refused for another reason after the history retries counts nothing.
@@ -1799,7 +1807,8 @@ pub(crate) fn observed_execution(
         | Err(GatewayDispatchError::CallNotDurable)
         | Err(GatewayDispatchError::StoreFull)
         | Err(GatewayDispatchError::CancelledBeforeSent)
-        | Err(GatewayDispatchError::NotSent) => Execution::None,
+        | Err(GatewayDispatchError::NotSent)
+        | Err(GatewayDispatchError::Busy) => Execution::None,
         Err(_) => Execution::Unknown,
     }
 }
@@ -2098,6 +2107,8 @@ pub(super) fn dispatch_refused(e: GatewayDispatchError) -> Response {
         // #864: this gateway's own queue to the provider stayed full until the call's timeout — the node's state, not
         // the request's; nothing was sent, so a retry is safe.
         GatewayDispatchError::NotSent => StatusCode::SERVICE_UNAVAILABLE,
+        // The provider is full, and nothing ran.
+        GatewayDispatchError::Busy => StatusCode::SERVICE_UNAVAILABLE,
         // No answer to a call that was sent: unknown, never a refusal.
         GatewayDispatchError::Rpc(_) => StatusCode::GATEWAY_TIMEOUT,
         GatewayDispatchError::MissingContext | GatewayDispatchError::ProviderWithoutContext(_) => StatusCode::PRECONDITION_FAILED,

@@ -18,8 +18,7 @@
 //! with its own copy of the request record, field by field, and refuses a difference by name
 //! (`decision_names_another_request`, `http/grants.rs`): a member who rewrites the record after the decider read it
 //! no longer moves the decision onto another request. A consent decider's decision names the block or is refused
-//! (`decision_shown_missing`); a service's that names nothing is refused by default (`decision_names_nothing`;
-//! `gateway_accept_unnamed_decisions`, one release, counted, `deprecations.md` §123).
+//! (`decision_shown_missing`); a service's that names nothing is refused (`decision_names_nothing`).
 //!
 //! **The replay** (#813's review, F1, 2026-11-19; open from I3 until I7-S's second PR): the answer a replay "found"
 //! was `…/issued`, a KV record any member can tombstone — with it gone, the same signed body was admitted again within
@@ -538,8 +537,7 @@ pub(crate) enum DecisionRefusal {
     ShownUngraded,
     /// A consent decider's issue or refusal names nothing of what it was shown (I7-S, D1).
     ShownMissing,
-    /// A service decider's or a bearer's issue or refusal names nothing of what it saw, at a gateway that does not
-    /// accept such a decision (`gateway_accept_unnamed_decisions` unset, the default — I7-S, D2 and D4).
+    /// A service decider's or a bearer's issue or refusal names nothing of what it saw (I7-S, D4).
     NamesNothing,
     /// A revocation naming a block: a revocation names the grant at its path, not a request's content.
     ShownOnRevoke,
@@ -602,7 +600,7 @@ impl DecisionRefusal {
             Self::GradeNotAccepted(why) => why.clone(),
             Self::ShownUngraded => "signed.shown follows a grade: a decision naming what its decider saw names its grade too (a service's is `service`)".into(),
             Self::ShownMissing => "a consent principal's decision names what it was shown (signed.shown: tool, resource, arguments_digest, request_expires_at_ms), inside the signature".into(),
-            Self::NamesNothing => "the decision names nothing of what its decider saw: sign it naming the request record's tool, resource, arguments_digest and expires_at_ms (signed.shown); gateway_accept_unnamed_decisions admits such a decision, counted, for one release (deprecations.md §123)".into(),
+            Self::NamesNothing => "the decision names nothing of what its decider saw: sign it naming the request record's tool, resource, arguments_digest and expires_at_ms (signed.shown), as the SDKs' grant_decide(record, decision) does from the pending request".into(),
             Self::ShownOnRevoke => "a revocation names the grant at its path; it carries no `shown`".into(),
         }
     }
@@ -669,18 +667,16 @@ impl DecisionRefusals {
 
 /// What a decision's block refuses, before any key is used (identity-and-lifecycle I7-S): `shown` and `graded` say
 /// whether the body names a block and a grade, `consent` whether the decider is a consent principal. A revocation names none; an issue or refusal naming a block names a
-/// grade; a consent decider's issue or refusal names one; a service's that names none is refused unless
-/// this gateway accepts unnamed decisions (`gateway_accept_unnamed_decisions`, D2, counted where it is answered).
+/// grade; a consent decider's issue or refusal names one; a service's that names none is refused.
 #[cfg(all(feature = "gateway", feature = "tls"))]
-pub(crate) fn shown_refusal(ctx: &super::TaskCtx, shown: bool, graded: bool, consent: bool, decision: &str) -> Option<DecisionRefusal> {
+pub(crate) fn shown_refusal(shown: bool, graded: bool, consent: bool, decision: &str) -> Option<DecisionRefusal> {
     match (decision == "revoke", shown) {
         (true, true) => Some(DecisionRefusal::ShownOnRevoke),
         (true, false) => None,
         (false, true) if !graded => Some(DecisionRefusal::ShownUngraded),
         (false, true) => None,
         (false, false) if consent => Some(DecisionRefusal::ShownMissing),
-        (false, false) if !ctx.config.gateway_accept_unnamed_decisions => Some(DecisionRefusal::NamesNothing),
-        (false, false) => None,
+        (false, false) => Some(DecisionRefusal::NamesNothing),
     }
 }
 
@@ -724,7 +720,7 @@ pub(crate) fn verify_key(
         _ => {}
     }
     // What the decider saw (I7-S), as the body writes it, before any key is used.
-    if let Some(refusal) = shown_refusal(ctx, signed.shown.is_some(), signed.grade.is_some(), consent, decision) {
+    if let Some(refusal) = shown_refusal(signed.shown.is_some(), signed.grade.is_some(), consent, decision) {
         return Err(refusal);
     }
     let Some(tls) = ctx.tls.get() else { return Err(DecisionRefusal::Unverifiable) };
@@ -807,14 +803,14 @@ pub(crate) fn verify(
 /// What [`verify`] checks once the signature and the key's standing are established: the route's holder and request,
 /// this node, the decider's clock.
 #[cfg(all(feature = "gateway", feature = "tls"))]
-pub(crate) fn verify_targets(ctx: &super::TaskCtx, signed: &SignedDecision, holder: &str, request: &str, now_ms: u64) -> Result<(), DecisionRefusal> {
+pub(crate) fn verify_targets(ctx: &super::TaskCtx, signed: &SignedDecision, holder: &str, request: &str, now: impl Into<crate::mandate::Moment>) -> Result<(), DecisionRefusal> {
     if signed.agent != holder || signed.request != request {
         return Err(DecisionRefusal::Retargeted);
     }
     if signed.node != ctx.node_id.to_string() {
         return Err(DecisionRefusal::NotAddressedHere(signed.node.clone()));
     }
-    if !super::gateway_caller::client_issue_time_fresh(ctx, signed.t, now_ms) {
+    if !super::gateway_caller::client_issue_time_fresh(ctx, signed.t, now) {
         return Err(DecisionRefusal::Stale);
     }
     Ok(())

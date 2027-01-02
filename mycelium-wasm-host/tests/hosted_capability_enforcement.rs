@@ -185,7 +185,13 @@ async fn the_bridge_is_decided_once_and_a_direct_call_is_decided_as_the_member(h
     assert_eq!(h.ran(), 1, "RAN UNDECIDED: a member's direct call ran the component: {refused}");
     let reply: serde_json::Value = serde_json::from_str(&refused).unwrap_or_else(|_| panic!("a refusal, as JSON: {refused}"));
     assert!(reply["reason"].as_str().is_some_and(|r| !r.is_empty()), "{reply}");
-    let decided = h.provider_decisions(&tool);
+    // Nobody waits for the record of a refusal: its caller is answered at once, and it is written after.
+    let mut decided = h.provider_decisions(&tool);
+    for _ in 0..1_200 {
+        if decided.len() >= 2 { break; }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        decided = h.provider_decisions(&tool);
+    }
     assert_eq!(decided.len(), 2, "{decided:?}");
     assert!(decided[1].0 == node && decided[1].1 != DecisionKind::Permit, "decided as the node, and refused: {decided:?}");
 

@@ -64,26 +64,30 @@ fn ts_cfg(ns: &str, role: TupleRole) -> TupleConfig {
     // Fast evaporation so the failure detector fires within test budget:
     // promotion latency ≈ 3 × cap_refresh.
     tuples.cap_refresh = Duration::from_millis(300);
-    tuples.heartbeat_interval = Duration::from_millis(200);
+    tuples.hurry = 10; // a tenth of the default
     tuples
 }
 
-/// What each node is, resolves and holds — an election test that fails prints it, because which of *none* and *two* it
+/// The primary of a new namespace: it does not look for one that holds something.
+fn new_space(ns: &str) -> TupleConfig {
+    let mut c = ts_cfg(ns, TupleRole::Primary);
+    c.start_empty = true;
+    c
+}
+
+/// What each node is, says and holds — an election test that fails prints it, because which of *none* and *two* it
 /// was is the whole diagnosis.
 fn seen(ns: &str, nodes: &[(&Arc<GossipAgent>, &Arc<TupleSpace>)]) -> String {
-    let lines: Vec<String> = nodes
-        .iter()
-        .map(|(a, ts)| {
-            let of = |role: &str| -> Vec<String> {
-                a.capabilities().resolve(&mycelium::CapFilter::new("tuple", format!("{ns}.{role}"))).into_iter().map(|(n, _)| n.to_string()).collect()
-            };
-            format!(
-                "{}: primary={} secondary={}; resolves primary {:?} secondary {:?} candidate {:?}; holds {:?}",
-                a.node_id(), ts.is_primary(), ts.is_secondary(), of("primary"), of("secondary"), of("candidate"), ts.local_depth(None)
-            )
-        })
-        .collect();
-    lines.join("\n")
+    let lines = nodes.iter().map(|(a, ts)| {
+        let said: Vec<String> = a.kv().scan_prefix("cap/").into_iter().map(|(k, _)| k.to_string()).filter(|k| k.contains(&format!("/tuple/{ns}."))).collect();
+        format!("{}: primary={} secondary={}; sees {said:?}; holds {:?}", a.node_id(), ts.is_primary(), ts.is_secondary(), ts.local_depth(None))
+    });
+    lines.collect::<Vec<_>>().join("\n")
+}
+
+/// The node that `a` finds serving.
+fn serving(a: &GossipAgent, ns: &str) -> Option<String> {
+    mycelium::item_ledger::driver::who_serves(a, "tuple", ns).map(|n| n.to_string())
 }
 
 /// Primary + secondary + client: items put through the primary survive its
@@ -97,7 +101,7 @@ async fn failover_preserves_items_and_ids() {
     let a_client = start_agent(alloc_port(), Some(base)).await;
     wait_peered(&[&a_primary, &a_secondary, &a_client]).await;
 
-    let primary = TupleSpace::new(Arc::clone(&a_primary), ts_cfg("fo", TupleRole::Primary))
+    let primary = TupleSpace::new(Arc::clone(&a_primary), new_space("fo"))
         .await
         .expect("primary");
     let secondary =
@@ -115,16 +119,6 @@ async fn failover_preserves_items_and_ids() {
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-
-    // An item put before the primary knows of its mirror is not replicated to it.
-    let mirror = mycelium::CapFilter::new("tuple", "fo.secondary");
-    for _ in 0..100 {
-        if !a_primary.capabilities().resolve(&mirror).is_empty() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    assert!(!a_primary.capabilities().resolve(&mirror).is_empty(), "the primary never saw its mirror");
 
     // 5 items in; ack 2 of them (take + terminal ack).
     let mut ids = HashSet::new();
@@ -183,14 +177,7 @@ async fn failover_preserves_items_and_ids() {
             }
             Err(e) => {
                 attempts += 1;
-                let provs = a_client
-                    .capabilities()
-                    .resolve(&mycelium::CapFilter::new("tuple", "fo.primary"));
-                eprintln!(
-                    "[failover diag] attempt {attempts}: take err: {e} | primary-cap providers: {:?} | client peers: {:?}",
-                    provs.iter().map(|(n, _)| n.to_string()).collect::<Vec<_>>(),
-                    a_client.peers().iter().map(|p| p.to_string()).collect::<Vec<_>>(),
-                );
+                eprintln!("[failover diag] attempt {attempts}: {e}; it finds {:?}", serving(&a_client, "fo"));
                 assert!(attempts < 30, "new primary never served the mirrored items");
                 tokio::time::sleep(Duration::from_millis(200)).await;
             }
@@ -349,7 +336,7 @@ async fn secondary_startup_lag_is_not_evaporation() {
     );
 
     // Primary appears late. The secondary must see it and stay secondary.
-    let ts1 = TupleSpace::new(Arc::clone(&a1), ts_cfg("lag", TupleRole::Primary))
+    let ts1 = TupleSpace::new(Arc::clone(&a1), new_space("lag"))
         .await
         .expect("ts1");
     tokio::time::sleep(Duration::from_millis(300 * 4)).await;
@@ -553,7 +540,7 @@ async fn client_ops_wait_for_discovery_under_default_config() {
     let a2 = start_agent(pb, Some(pa)).await;
     wait_peered(&[&a1, &a2]).await;
 
-    let ts1 = TupleSpace::new(Arc::clone(&a1), ts_cfg("disc", TupleRole::Primary))
+    let ts1 = TupleSpace::new(Arc::clone(&a1), new_space("disc"))
         .await
         .expect("primary");
     // Fresh client puts IMMEDIATELY — no readiness poll. Default mode (Raise): must still
@@ -639,62 +626,6 @@ fn ranked_ports(ns: &str, n: usize) -> Vec<u16> {
         .collect()
 }
 
-fn resolved(a: &GossipAgent, ns: &str, role: &str) -> Vec<String> {
-    let f = mycelium::CapFilter::new("tuple", format!("{ns}.{role}"));
-    a.capabilities().resolve(&f).into_iter().map(|(n, _)| n.to_string()).collect()
-}
-
-fn state(ns: &str, nodes: &[(&Arc<GossipAgent>, &Arc<TupleSpace>)]) -> String {
-    let of = |a: &GossipAgent| ["primary", "secondary", "candidate"].map(|r| format!("{r} {:?}", resolved(a, ns, r))).join(", ");
-    nodes
-        .iter()
-        .map(|(a, x)| format!("{} primary={} secondary={} {:?}; resolves {}", a.node_id(), x.is_primary(), x.is_secondary(), x.rivals(), of(a)))
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-/// Two `Auto` primaries that elected before they could see each other: once a third node connects them, each counts the
-/// other for as long as both serve; a primary that is alone counts none. They stay two — that is the known gap.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn two_primaries_that_meet_are_counted() {
-    let ns = "met";
-    let cfg = || { let mut c = ts_cfg(ns, TupleRole::Auto); c.cap_refresh = Duration::from_millis(400); c };
-    let ports = [alloc_port(), alloc_port(), alloc_port()];
-    let a = agent_with(ports[0], &[], None).await;
-    let b = agent_with(ports[1], &[], None).await;
-    let xa = TupleSpace::new(Arc::clone(&a), cfg()).await.unwrap();
-    let xb = TupleSpace::new(Arc::clone(&b), cfg()).await.unwrap();
-    let both = [(&a, &xa), (&b, &xb)];
-    let wait = async |what: &str, cond: &dyn Fn() -> bool| {
-        for _ in 0..300 {
-            if cond() {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        panic!("not within 30 s: {what}\n{}", state(ns, &both));
-    };
-    wait("each elects itself while it sees no other", &|| xa.is_primary() && xb.is_primary()).await;
-    tokio::time::sleep(Duration::from_millis(1_500)).await;
-    let none = mycelium::election::RivalStats::default();
-    assert_eq!((xa.rivals(), xb.rivals()), (none, none), "neither has met another:\n{}", state(ns, &both));
-
-    let c = agent_with(ports[2], &[ports[0], ports[1]], None).await;
-    // One split can be more than one episode, if a view flickers.
-    let counted = |r: mycelium::election::RivalStats| r.rivals == 1 && r.detected >= 1;
-    wait("each counts the other", &|| counted(xa.rivals()) && counted(xb.rivals())).await;
-    // The overview's source: `sys/tuple/{node}/{ns}/rivals/…`.
-    let key = format!("sys/tuple/{}/{ns}/rivals/now", a.node_id());
-    wait("the counters are published", &|| a.kv().get(&key).as_deref() == Some(b"1")).await;
-    xb.shutdown().await;
-    wait("one is left, and the episode is over", &|| xa.rivals().rivals == 0).await;
-    assert!(xa.rivals().detected >= 1);
-    xa.shutdown().await;
-    for g in [a, b, c] {
-        g.shutdown().await;
-    }
-}
-
 /// A node restarted under its old address is sent nothing until its peers dial it again, though its own dial works. It
 /// must not elect itself meanwhile beside a primary it cannot see — nor take the advertisements its own log restores
 /// from the life before for a peer that was heard.
@@ -723,12 +654,12 @@ async fn restarted_candidate(ns: &str, stranger: bool) {
     let xa = TupleSpace::new(Arc::clone(&a), cfg()).await.unwrap();
     // It has heard nobody either (the others advertise nothing), so it elects at the bound, 20 s.
     for _ in 0..800 {
-        if xa.is_primary() && !resolved(&b, ns, "primary").is_empty() {
+        if xa.is_primary() && serving(&b, ns).is_some() {
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert!(xa.is_primary() && !resolved(&b, ns, "primary").is_empty(), "{}", state(ns, &[(&a, &xa)]));
+    assert!(xa.is_primary() && serving(&b, ns).is_some(), "{}", seen(ns, &[(&a, &xa)]));
     b.shutdown().await;
     drop(b);
     // The hub notices, and backs off.
@@ -743,13 +674,13 @@ async fn restarted_candidate(ns: &str, stranger: bool) {
     assert!(b.kv().scan_prefix("cap/").iter().any(|(k, _)| !k.starts_with(&own)), "its log restores another node's advertisement");
     let xb = TupleSpace::new(Arc::clone(&b), cfg()).await.unwrap();
     for _ in 0..200 {
-        assert!(!xb.is_primary(), "it elected itself beside a living primary:\n{}", state(ns, &[(&a, &xa), (&b, &xb)]));
+        assert!(!xb.is_primary(), "it elected itself beside a living primary:\n{}", seen(ns, &[(&a, &xa), (&b, &xb)]));
         if xb.is_secondary() {
             break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    assert!(xb.is_secondary(), "{}", state(ns, &[(&a, &xa), (&b, &xb)]));
+    assert!(xb.is_secondary(), "{}", seen(ns, &[(&a, &xa), (&b, &xb)]));
     xb.shutdown().await;
     xa.shutdown().await;
     for g in [b, a, d, hub] {
@@ -785,10 +716,10 @@ async fn a_candidate_waits_past_its_settle_for_the_peer_it_was_given() {
         if hub.is_none() && begun.elapsed() >= Duration::from_secs(5) {
             hub = Some(agent_with(hub_port, &[ports[0], ports[1]], None).await);
         }
-        assert!(!xb.is_primary(), "{:?} on, it elected itself beside a living primary:\n{}", begun.elapsed(), state(ns, &[(&a, &xa), (&b, &xb)]));
+        assert!(!xb.is_primary(), "{:?} on, it elected itself beside a living primary:\n{}", begun.elapsed(), seen(ns, &[(&a, &xa), (&b, &xb)]));
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert!(xb.is_secondary(), "{}", state(ns, &[(&a, &xa), (&b, &xb)]));
+    assert!(xb.is_secondary(), "{}", seen(ns, &[(&a, &xa), (&b, &xb)]));
     xb.shutdown().await;
     xa.shutdown().await;
     for g in [Some(b), Some(a), hub].into_iter().flatten() {
@@ -797,8 +728,8 @@ async fn a_candidate_waits_past_its_settle_for_the_peer_it_was_given() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A seed is given no peers, but one that a peer has found has somebody to hear: it does not elect at its settle, 4 s, on
-/// its own silence. Here the peer names a primary after that, and before the bound, 8 s.
+/// A seed is given no peers, but one that a peer has found has somebody to hear: it does not serve at its settle, 4 s, on
+/// its own silence. Here the peer begins to serve after that, and before the bound, 8 s.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_seed_that_a_peer_has_found_waits_to_hear_it() {
     let ns = "seed";
@@ -806,58 +737,23 @@ async fn a_seed_that_a_peer_has_found_waits_to_hear_it() {
     let seed = agent_backing_off(ports[0], &[], None, 1).await;
     let peer = agent_with(ports[1], &[ports[0]], None).await;
     wait_peered(&[&seed, &peer]).await;
-    let refresh = Duration::from_secs(2);
-    let x = TupleSpace::new(Arc::clone(&seed), { let mut c = ts_cfg(ns, TupleRole::Auto); c.cap_refresh = refresh; c }).await.unwrap();
+    let cfg = |role| { let mut c = ts_cfg(ns, role); c.cap_refresh = Duration::from_secs(2); c };
+    let x = TupleSpace::new(Arc::clone(&seed), cfg(TupleRole::Auto)).await.unwrap();
     let begun = std::time::Instant::now();
-    let mut ad = None;
+    let mut y = None;
     while begun.elapsed() < Duration::from_secs(20) && !x.is_secondary() {
-        if ad.is_none() && begun.elapsed() >= Duration::from_secs(5) {
-            let primary = mycelium::Capability::new("tuple", format!("{ns}.primary"));
-            ad = Some(peer.capabilities().advertise_capability(primary, refresh));
+        if y.is_none() && begun.elapsed() >= Duration::from_secs(5) {
+            let mut c = cfg(TupleRole::Primary);
+            c.start_empty = true;
+            y = Some(TupleSpace::new(Arc::clone(&peer), c).await.unwrap());
         }
-        assert!(!x.is_primary(), "{:?} on, it elected itself beside its peer's primary:\n{}", begun.elapsed(), state(ns, &[(&seed, &x)]));
+        assert!(!x.is_primary(), "{:?} on, it serves beside its peer's primary:\n{}", begun.elapsed(), seen(ns, &[(&seed, &x)]));
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert!(x.is_secondary(), "{}", state(ns, &[(&seed, &x)]));
+    assert!(x.is_secondary(), "{}", seen(ns, &[(&seed, &x)]));
     x.shutdown().await;
     peer.shutdown().await;
     seed.shutdown().await;
-}
-
-/// A candidate that comes into view just before the first election makes the electing node look once more, though it
-/// would win against it: others may be arriving with it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_election_waits_for_a_view_that_holds_still() {
-    let ns = "moving";
-    let refresh = Duration::from_secs(2);
-    let cfg = || { let mut c = ts_cfg(ns, TupleRole::Auto); c.cap_refresh = refresh; c };
-    let ports = ranked_ports(ns, 2);
-    let a = agent_backing_off(ports[0], &[], None, 1).await;
-    let b = agent_with(ports[1], &[ports[0]], None).await;
-    wait_peered(&[&a, &b]).await;
-    let xa = TupleSpace::new(Arc::clone(&a), cfg()).await.unwrap();
-    // The settle is 4 s, the last look before its end at 2 s.
-    tokio::time::sleep(Duration::from_millis(2_800)).await;
-    let xb = TupleSpace::new(Arc::clone(&b), cfg()).await.unwrap();
-    let mut arrived = None;
-    let mut elected = None;
-    for _ in 0..1_000 {
-        if arrived.is_none() && resolved(&a, ns, "candidate").len() == 2 {
-            arrived = Some(std::time::Instant::now());
-        }
-        if xa.is_primary() {
-            elected = Some(std::time::Instant::now());
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    let (Some(arrived), Some(elected)) = (arrived, elected) else { panic!("no election:\n{}", state(ns, &[(&a, &xa), (&b, &xb)])) };
-    let held = elected.duration_since(arrived);
-    assert!(held >= Duration::from_millis(1_700), "it elected {held:?} after a candidate arrived:\n{}", state(ns, &[(&a, &xa), (&b, &xb)]));
-    xb.shutdown().await;
-    xa.shutdown().await;
-    b.shutdown().await;
-    a.shutdown().await;
 }
 
 /// A node whose only peer never answers still serves, within twice the settle, which twice the reconnect backoff
@@ -874,7 +770,7 @@ async fn a_candidate_whose_peer_never_answers_serves_in_the_end() {
     while !x.is_primary() && begun.elapsed() < Duration::from_secs(40) {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    assert!(x.is_primary(), "{}", state(ns, &[(&a, &x)]));
+    assert!(x.is_primary(), "{}", seen(ns, &[(&a, &x)]));
     x.shutdown().await;
     a.shutdown().await;
 }

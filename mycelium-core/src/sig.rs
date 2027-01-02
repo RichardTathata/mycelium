@@ -368,6 +368,8 @@ registry! {
     IDENTITY_ROLE = "identity/role", Ed25519, Fleet, Live;
     /// The name of a node's process.
     IDENTITY_PROCESS = "identity/process", Ed25519, Fleet, Live;
+    /// The calls a node that is full did not run.
+    CALL_BUSY = "call/busy", Ed25519, Fleet, Live;
     /// One audit record.
     AUDIT_RECORD = "audit/record", Ed25519, Fleet, History;
     /// A checkpoint of an audit stream.
@@ -382,6 +384,8 @@ registry! {
     CALL_CLIENT = "call/client", Ed25519, Fleet, Live;
     /// The window a gateway opens for a call.
     CALL_WINDOW = "call/window", Ed25519, Fleet, Live;
+    /// A grant request, by the node that asked.
+    GRANT_REQUEST = "grant/request", Ed25519, Fleet, Live;
     /// A decision on a grant request, made by a service.
     GRANT_DECISION_SERVICE = "grant/decision-service", Ed25519, Fleet, Live;
     /// A decision on a grant request, made with a person's consent key.
@@ -448,7 +452,6 @@ pub const RESERVED_DOMAIN_NAMES: &[&str] = &[
     "mesh/bulk-ticket",
     "swim/datagram",
     "group/join",
-    "grant/request",
     "catalogue/withdrawal",
     "operator/setting",
     "audit/anchor",

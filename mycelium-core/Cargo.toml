@@ -71,6 +71,8 @@ toml = "0.7"
 # every other JSON reader does; without it an RFC 8785 arguments digest over some floats differs between an SDK and
 # the gateway (identity-and-lifecycle I3). Feature unification carries it to every crate that links this one; only
 # `scripts/check-serde-float-roundtrip.sh` sees a shipped build lose it (test builds get it from a dev-dependency).
+# The checksums of the files a node keeps (`frames`). In every build of `mycelium` already.
+sha2 = "0.11"
 serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
 socket2 = "0.5"
 parking_lot = "0.12"

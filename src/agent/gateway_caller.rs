@@ -118,6 +118,173 @@ pub fn legacy_token_principal(issuer: &str) -> String { format!("token:{issuer}/
 pub fn positional_token_principal(issuer: &str, index: usize) -> String { format!("token:{issuer}/#{index}") }
 /// The principal of a `gateway_named_tokens` entry: `token:{issuer}/{name}`.
 pub fn named_token_principal(issuer: &str, name: &str) -> String { format!("token:{issuer}/{name}") }
+/// The node a token principal is of: `token:{node}/…` where the issuer is a node's id, as it is by default. `None` for any other
+/// principal, and for an issuer that is a name (`gateway_identity_issuer`), which says nothing of the node it comes from.
+fn token_issuer_node(principal: &str) -> Option<NodeId> {
+    principal.strip_prefix("token:")?.split('/').next()?.parse().ok()
+}
+
+/// The name of [`CallerError::TokenOfAnotherGateway`].
+pub(crate) const TOKEN_OF_ANOTHER_GATEWAY: &str = "token_of_another_gateway";
+
+/// The name of [`CallerError::NotANamedGateway`].
+pub(crate) const NOT_A_NAMED_GATEWAY: &str = "not_a_named_gateway";
+
+/// Does `principal` name a node other than `via`, which sent it? A node speaks for itself alone, and no gateway for another node: refused
+/// at every provider, with a list of gateways or without.
+fn of_another_node(via: &NodeId, principal: &str) -> bool {
+    principal.starts_with("node:") && principal != node_principal(via)
+}
+
+/// Does an envelope of `via` that names a client need `via` to be a named gateway, and is it none? This node speaks for its own
+/// clients. Asked of an envelope whose signature holds: without [tls] no sender is known.
+fn from_no_named_gateway(ctx: &TaskCtx, via: &NodeId, principal: &str) -> bool {
+    via != &ctx.node_id && !principal.starts_with("node:") && !ctx.config.gateways.as_ref().is_some_and(|named| named.contains(via))
+}
+
+/// A name that a member wrote, for an answer or a log line: no control character, no line break, and no more of it than a reader needs.
+fn shown(principal: &str) -> String {
+    let mut out: String = principal.chars().take(128).flat_map(char::escape_debug).collect();
+    if principal.chars().nth(128).is_some() {
+        out.push('…');
+    }
+    out
+}
+
+/// Is such an envelope refused here, or taken and counted? Refused where the gateways are given, and where this node decides by the
+/// caller's name.
+fn unnamed_gateways_refused(ctx: &TaskCtx) -> bool {
+    #[cfg(all(feature = "gateway", feature = "tls"))]
+    if ctx.provider_enforcement.load(std::sync::atomic::Ordering::Acquire) {
+        return true;
+    }
+    ctx.config.gateways.is_some()
+}
+
+/// May `node` say that `principal` asked for something? The rule of a call, for a record that `node` signed.
+#[cfg(all(feature = "gateway", feature = "tls"))]
+pub(crate) fn may_speak_for(ctx: &TaskCtx, node: &NodeId, principal: &str) -> bool {
+    !of_another_node(node, principal)
+        && token_issuer_node(principal).is_none_or(|of| of == *node)
+        && !(unnamed_gateways_refused(ctx) && from_no_named_gateway(ctx, node, principal))
+}
+
+/// What a node says at its start, and `mycelium doctor` before it, that is given no gateways: whose word it takes for a client's name.
+pub(crate) fn no_gateways_named(ctx: &TaskCtx) -> Option<String> {
+    (ctx.config.gateways.is_none() && ctx.config.tls.is_some()).then(|| {
+        let then = if unnamed_gateways_refused(ctx) {
+            "provider enforcement is on and `gateways` is not set: this node refuses each call that another node sends for a client (not_a_named_gateway)"
+        } else {
+            "`gateways` is not set: this node takes a client's name from any member"
+        };
+        format!("{then}. Write the ids of the fleet's gateways into `gateways`, or `gateways = []` if no other node speaks for a client here")
+    })
+}
+
+/// What became of a call that named a client its sender does not speak for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Unvouched {
+    /// The sender is no named gateway, or named another node: refused.
+    Refused,
+    /// The sender is no named gateway, and this node takes the call.
+    Taken,
+    /// The token is another gateway's: refused.
+    OtherToken,
+}
+
+/// Calls that named a client their sender does not speak for, by the sender: `GET /stats` `calls_from_unnamed_gateways` and
+/// `calls_with_another_gateways_token`.
+#[derive(Default)]
+pub(crate) struct UnnamedGateways {
+    /// By sender, one count for each [`Unvouched`]. Past [`Self::MOST`] of them a new one is
+    /// counted in `others`.
+    by_node: papaya::HashMap<NodeId, [std::sync::atomic::AtomicU64; 3]>,
+    others: [std::sync::atomic::AtomicU64; 3],
+}
+
+impl UnnamedGateways {
+    const MOST: usize = 256;
+
+    fn note(&self, via: &NodeId, principal: &str, what: Unvouched) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let which = what as usize;
+        #[cfg(feature = "metrics")]
+        metrics::counter!("mycelium_calls_from_unnamed_gateways_total", "outcome" => match what {
+            Unvouched::Refused => "refused",
+            Unvouched::Taken => "taken",
+            Unvouched::OtherToken => "token_of_another_gateway",
+        }).increment(1);
+        let by_node = self.by_node.pin();
+        let before = if by_node.contains_key(via) || by_node.len() < Self::MOST {
+            by_node.get_or_insert_with(via.clone(), Default::default)[which].fetch_add(1, Relaxed)
+        } else {
+            self.others[which].fetch_add(1, Relaxed)
+        };
+        // A refusal is logged by the loop that answers it; a call that was taken says so once for each node.
+        if before == 0 && what == Unvouched::Taken {
+            tracing::warn!(%via, principal = shown(principal), "took a call for a client from a node that is not named as a gateway: set `gateways` to refuse the others");
+        }
+    }
+
+    #[cfg(any(feature = "gateway", test))]
+    fn counts(&self, which: usize) -> std::collections::BTreeMap<String, u64> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let others = self.others[which].load(Relaxed);
+        let by_node = self.by_node.pin();
+        let mut of: std::collections::BTreeMap<String, u64> =
+            by_node.iter().map(|(node, n)| (node.to_string(), n[which].load(Relaxed))).filter(|(_, n)| *n > 0).collect();
+        if others > 0 {
+            of.insert("others".into(), others);
+        }
+        of
+    }
+
+    #[cfg(any(feature = "gateway", test))]
+    pub(crate) fn to_json(&self) -> serde_json::Value {
+        let side = |which: usize| self.counts(which);
+        serde_json::json!({ "refused": side(Unvouched::Refused as usize), "taken": side(Unvouched::Taken as usize) })
+    }
+
+    /// The refusals of a token another gateway checked, by sender.
+    #[cfg(any(feature = "gateway", test))]
+    pub(crate) fn other_tokens(&self) -> serde_json::Value {
+        serde_json::json!(self.counts(Unvouched::OtherToken as usize))
+    }
+}
+
+/// The calls this node refused for who calls, by [`CallerError::code`]: `GET /stats` `calls_refused_by_caller`. Each name is one of this
+/// program's own, never a text from the frame, so a member adds none. A loop of an application's own is counted where it calls
+/// `receive_gateway_caller`, and not for what it reads of the request later.
+#[derive(Default)]
+pub(crate) struct CallerRefusals(papaya::HashMap<&'static str, std::sync::atomic::AtomicU64>);
+
+impl CallerRefusals {
+    pub(crate) fn note(&self, refused: &CallerError) {
+        self.0.pin().get_or_insert_with(refused.code(), Default::default).fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        #[cfg(feature = "metrics")]
+        metrics::counter!("mycelium_provider_caller_refusals_total", "reason" => refused.code()).increment(1);
+    }
+
+    #[cfg(any(feature = "gateway", test))]
+    pub(crate) fn to_json(&self) -> serde_json::Value {
+        self.0.pin().iter().map(|(why, n)| ((*why).to_string(), n.load(std::sync::atomic::Ordering::Relaxed).into())).collect::<serde_json::Map<_, _>>().into()
+    }
+}
+
+/// What a gateway says at its start, and `mycelium doctor` before it, whose `gateway_identity_issuer` is another node's id: each provider
+/// refuses what it sends for a token.
+#[cfg(feature = "gateway")]
+pub(crate) fn issuer_of_another_node(config: &crate::config::GossipConfig, node: &NodeId) -> Option<String> {
+    config.http_port?;
+    let issuer = config.gateway_identity_issuer.as_deref()?;
+    let of: NodeId = issuer.parse().ok()?;
+    (of != *node).then(|| format!(
+        "gateway_identity_issuer = \"{issuer}\" is another node's id, and this node is {node}: a provider refuses what this gateway sends for a \
+         token ({TOKEN_OF_ANOTHER_GATEWAY}), since only {issuer} vouches for its own. Give it a name that is no node's address, the same one on \
+         each gateway that shares its tokens, or leave it out"
+    ))
+}
+
 /// The principal of a `gateway_consent_principals` entry (identity-and-lifecycle I7): `consent:{issuer}/{name}` — the
 /// principal a consent certificate `mycelium-consent://{issuer}/{name}` names. It decides grants and presents no bearer.
 #[cfg(all(feature = "gateway", feature = "tls"))]
@@ -170,9 +337,10 @@ pub const CALLER_CONTEXT_MAX_AGE_MS: u64 = 300_000;
 /// none)? The provider's rule, read by the gateway's door as well (identity-and-lifecycle I1, #745's review) so a client
 /// with a skewed clock is refused before a grant it presents is spent.
 #[cfg(feature = "tls")]
-pub(crate) fn client_issue_time_fresh(ctx: &TaskCtx, issued_at_ms: u64, now_ms: u64) -> bool {
+pub(crate) fn client_issue_time_fresh(ctx: &TaskCtx, issued_at_ms: u64, now: impl Into<crate::mandate::Moment>) -> bool {
+    let now = now.into();
     let (behind, ahead) = client_issue_time_window(ctx);
-    now_ms.saturating_sub(issued_at_ms) <= behind && issued_at_ms.saturating_sub(now_ms) <= ahead
+    now.ended_ms.saturating_sub(issued_at_ms) <= behind && issued_at_ms.saturating_sub(now.wall_ms) <= ahead
 }
 
 /// The window [`client_issue_time_fresh`] admits an issue time in, as `(behind, ahead)` of this node's clock:
@@ -273,6 +441,23 @@ pub enum CallerError {
         /// The signature-verified sender of the frame.
         sender: NodeId,
     },
+    /// The envelope names a token of one node (`token:{node}/…`) and comes from another. Only the node that checked a token
+    /// vouches for it, so this is a member that names somebody else's client, or a gateway whose `gateway_identity_issuer` is
+    /// another node's id.
+    TokenOfAnotherGateway {
+        /// The node whose token the envelope names.
+        issuer: NodeId,
+        /// The signature-verified sender of the frame.
+        sender: NodeId,
+    },
+    /// The envelope names a client, and the node it comes from is none of the gateways this node is given
+    /// ([`GossipConfig::gateways`](crate::GossipConfig::gateways)).
+    NotANamedGateway {
+        /// The signature-verified sender of the frame.
+        sender: NodeId,
+        /// Whom the envelope names.
+        principal: String,
+    },
     /// This node has a `tls` identity (the mesh is authenticated) and the envelope is unsigned.
     Unsigned,
     /// The signer is not a key this node trusts for `via` (never learned, or revoked).
@@ -335,6 +520,8 @@ impl CallerError {
         match self {
             CallerError::Malformed(_) => "malformed",
             CallerError::ViaMismatch { .. } => "via_mismatch",
+            CallerError::TokenOfAnotherGateway { .. } => TOKEN_OF_ANOTHER_GATEWAY,
+            CallerError::NotANamedGateway { .. } => NOT_A_NAMED_GATEWAY,
             CallerError::Unsigned => "unsigned",
             CallerError::UnknownSigner => "unknown_signer",
             CallerError::BadSignature => "bad_signature",
@@ -378,6 +565,21 @@ impl std::fmt::Display for CallerError {
             CallerError::ViaMismatch { claimed, sender } => {
                 write!(f, "caller context names gateway {claimed} but the frame came from {sender}")
             }
+            CallerError::TokenOfAnotherGateway { issuer, sender } => write!(
+                f,
+                "caller context names a token of {issuer}, and {sender} sent it: only the gateway that checked a token vouches for it. \
+                 If {sender} is a gateway of yours, its `gateway_identity_issuer` is another node's id: give it a name that is no node's \
+                 address, the same one on each gateway that shares its tokens"
+            ),
+            CallerError::NotANamedGateway { sender, principal } if principal.starts_with("node:") => {
+                write!(f, "caller context names {}, and {sender} sent it: a node speaks for itself alone", shown(principal))
+            }
+            CallerError::NotANamedGateway { sender, principal } => write!(
+                f,
+                "caller context names {}, and {sender}, which sent it, is not named as a gateway here. If it is one of yours, add \
+                 \"{sender}\" to `gateways` in this node's configuration",
+                shown(principal)
+            ),
             CallerError::Unsigned => f.write_str("caller context is unsigned on an authenticated mesh"),
             CallerError::UnknownSigner => f.write_str("caller context signer is not a trusted key for the gateway"),
             CallerError::BadSignature => f.write_str("caller context signature does not verify"),
@@ -760,6 +962,9 @@ pub enum GatewayDispatchError {
     /// minted call's term is revoked on disk. Unlike [`Rpc`](Self::Rpc)`(Timeout)`, a negative: the fact is this
     /// gateway's own (`docs/design/gateway-own-flood.md`).
     NotSent,
+    /// **The provider is full and did not run the call** ([`RpcError::Busy`]): a negative, the provider's word, signed under `[tls]`. A minted call's term
+    /// is revoked, so that no copy still under way runs either.
+    Busy,
 }
 
 #[cfg(any(feature = "gateway", test))]
@@ -768,6 +973,7 @@ impl GatewayDispatchError {
     /// request is handed on — a failed exchange, an envelope too large, a provider without the caller context, no
     /// context, a minted term not durable, a full store, a cancel before the send, `not_sent` — so nothing ran at the
     /// provider and a grant's use a door claimed is given back (`release_grant_claim_after`, deprecations §181).
+    /// `true` for `Busy` too: the request was sent, and the provider says that it did not run it.
     /// `false` for `Rpc`: the request was handed on, and a timeout may have run. Exhaustive on purpose: a new variant
     /// must say which it is.
     #[cfg(feature = "gateway")]
@@ -779,6 +985,7 @@ impl GatewayDispatchError {
             | GatewayDispatchError::StoreFull
             | GatewayDispatchError::CancelledBeforeSent
             | GatewayDispatchError::NotSent
+            | GatewayDispatchError::Busy
             | GatewayDispatchError::ContextTooLarge
             | GatewayDispatchError::ProviderWithoutContext(_)
             | GatewayDispatchError::MissingContext => true,
@@ -797,6 +1004,7 @@ impl GatewayDispatchError {
             GatewayDispatchError::CancelledBeforeSent => -32026,
             GatewayDispatchError::StoreFull => -32027,
             GatewayDispatchError::NotSent => -32028,
+            GatewayDispatchError::Busy => -32029,
         }
     }
 
@@ -813,6 +1021,7 @@ impl GatewayDispatchError {
             GatewayDispatchError::CancelledBeforeSent => "cancelled_before_sent",
             GatewayDispatchError::StoreFull => "store_full",
             GatewayDispatchError::NotSent => "not_sent",
+            GatewayDispatchError::Busy => "busy",
         }
     }
 }
@@ -843,6 +1052,7 @@ impl std::fmt::Display for GatewayDispatchError {
             GatewayDispatchError::StoreFull => f.write_str(
                 "store_full: this gateway's store is at its live-entry cap and refused the call's call: mandate records, so the call is not sent; nothing ran",
             ),
+            GatewayDispatchError::Busy => f.write_str("the provider is full and did not run the call; it may be sent again"),
             GatewayDispatchError::NotSent => f.write_str(
                 "the call was not sent: this gateway's queue to the provider stayed full until the call's timeout; nothing ran",
             ),
@@ -903,7 +1113,7 @@ pub(crate) async fn gateway_rpc_call_with_mandate(
             return Err(GatewayDispatchError::Exchange(reason));
         }
     };
-    let now = ctx.hlc.decision_now_ms();
+    let now = ctx.hlc.moment().wall_ms;
     // I4, PR 2: under `gateway_mint_call_mandates`, a protected call carries the gateway's `call:` mandate for
     // it, minted once the envelope's id is drawn (the term is `c{n}`); its two records are on disk before the
     // envelope is sent, or nothing is sent.
@@ -956,11 +1166,11 @@ pub(crate) async fn gateway_rpc_call_with_mandate(
     // §9 O17: `not_sent` is true whether or not the revocation is on disk yet, so the answer waits for it no
     // longer than the cancel bound; the write runs on.
     #[cfg(all(feature = "gateway", feature = "tls"))]
-    if let (Err(GatewayDispatchError::NotSent), Some(term)) = (&sent, &minted_term) {
-        super::call_cancel::revoke_within_bound(ctx, term, "not_sent").await;
+    if let (Err(e @ (GatewayDispatchError::NotSent | GatewayDispatchError::Busy)), Some(term)) = (&sent, &minted_term) {
+        super::call_cancel::revoke_within_bound(ctx, term, e.reason()).await;
     }
-    if matches!(sent, Err(GatewayDispatchError::NotSent)) {
-        refused("not_sent");
+    if let Err(e @ (GatewayDispatchError::NotSent | GatewayDispatchError::Busy)) = &sent {
+        refused(e.reason());
     }
     // #753: every copy was refused for want of this node's key, and the call was cancelled before another: its caller is told
     // that, not the refusal it could do nothing about.
@@ -1084,6 +1294,8 @@ impl Copies<'_> {
     async fn answer(&mut self) -> Option<Result<Bytes, RpcError>> {
         let (copy, answer) = match self.replies.next().await {
             (copy, Ok(answer)) => (copy, answer),
+            // A copy that is not the first: that it was not run says nothing of those before, whose refusal stands.
+            (_, Err(RpcError::Busy)) if let Some(refusal) = &self.refusal => return Some(Ok(refusal.clone())),
             (_, Err(e)) => return Some(Err(e)),
         };
         if !refused_for_unknown_signer(&answer) {
@@ -1125,6 +1337,7 @@ fn refused_for_unknown_signer(answer: &[u8]) -> bool {
 fn dispatch_error(e: RpcError) -> GatewayDispatchError {
     match e {
         RpcError::NotSent => GatewayDispatchError::NotSent,
+        RpcError::Busy => GatewayDispatchError::Busy,
         other => GatewayDispatchError::Rpc(other),
     }
 }
@@ -1292,9 +1505,8 @@ pub(crate) fn frame_with_context_and_mandate(
     mandate: Option<&serde_json::Value>,
     resource: Option<&str>,
 ) -> Option<Bytes> {
-    // A caller envelope's issue time is checked against a lifetime by whoever receives it, so it
-    // must come from a clock that moves. See `Hlc::decision_now_ms`.
-    frame_with_context_at(ctx, target, kind, principal, scopes, app, mandate, resource, ctx.hlc.decision_now_ms())
+    // Dated by the wall clock: whoever receives it checks that against a lifetime, by a clock of its own.
+    frame_with_context_at(ctx, target, kind, principal, scopes, app, mandate, resource, ctx.hlc.moment().wall_ms)
 }
 
 /// [`frame_with_context_and_mandate`] at a given issue time — the one place an envelope is built.
@@ -1824,12 +2036,12 @@ pub(crate) fn signed_under(ctx: &TaskCtx, domain: &sig::Domain<sig::Fleet>, keys
 /// `Ok(None)`: no context — the sender acts for itself. `Ok(Some(_))`: a verified context.
 /// `Err(_)`: a context was present and must be **refused**; never treat the call as the node's.
 pub(crate) fn verify(ctx: &TaskCtx, req: &RpcRequest) -> Result<Option<GatewayCaller>, CallerError> {
-    verify_at(ctx, req, ctx.hlc.decision_now_ms())
+    verify_at(ctx, req, ctx.hlc.moment())
 }
 
-/// [`verify`] at `now_ms`: every clock comparison it makes — the envelope's freshness, an exchanged token's `iat`,
+/// [`verify`] at `now`: every clock comparison it makes — the envelope's freshness, an exchanged token's `iat`,
 /// `nbf` and `exp` — reads this one instant, which [`verify_received`] then admits at (#759's review, M1).
-fn verify_at(ctx: &TaskCtx, req: &RpcRequest, now_ms: u64) -> Result<Option<GatewayCaller>, CallerError> {
+fn verify_at(ctx: &TaskCtx, req: &RpcRequest, now: crate::mandate::Moment) -> Result<Option<GatewayCaller>, CallerError> {
     // Closure plan C5: a removed member is refused before any serve path, whatever it frames.
     if ctx.removed.is_node_removed(req.sender()) {
         return Err(CallerError::Removed);
@@ -1901,9 +2113,9 @@ fn verify_at(ctx: &TaskCtx, req: &RpcRequest, now_ms: u64) -> Result<Option<Gate
     // With no drift bound the future is still bounded — by the age bound, so a far-future envelope
     // (a re-dated replay on an unsigned mesh) is refused (#613's final review).
     let ahead_bound = if drift == 0 { CALLER_CONTEXT_MAX_AGE_MS } else { drift };
-    let too_far_ahead = env.t.saturating_sub(now_ms) > ahead_bound;
-    if now_ms.saturating_sub(env.t) > CALLER_CONTEXT_MAX_AGE_MS.saturating_add(drift) || too_far_ahead {
-        return Err(CallerError::Stale { issued_at_ms: env.t, now_ms });
+    let too_far_ahead = env.t.saturating_sub(now.wall_ms) > ahead_bound;
+    if now.ended_ms.saturating_sub(env.t) > CALLER_CONTEXT_MAX_AGE_MS.saturating_add(drift) || too_far_ahead {
+        return Err(CallerError::Stale { issued_at_ms: env.t, now_ms: now.ended_ms });
     }
 
     // Identity-and-lifecycle I1 (D1′): the client's own signature, checked before any cache — the binding, the
@@ -1916,16 +2128,31 @@ fn verify_at(ctx: &TaskCtx, req: &RpcRequest, now_ms: u64) -> Result<Option<Gate
         (Some(cs), Some(cn)) => {
             let signed = super::client_sig::check(ctx, &env.p, req.kind(), &req.payload(), env.r.as_deref(), cs, cn)
                 .map_err(|r| CallerError::ClientSignature(r.code()))?;
-            if !client_issue_time_fresh(ctx, signed.issued_at_ms, now_ms) {
-                return Err(CallerError::Stale { issued_at_ms: signed.issued_at_ms, now_ms });
+            if !client_issue_time_fresh(ctx, signed.issued_at_ms, now) {
+                return Err(CallerError::Stale { issued_at_ms: signed.issued_at_ms, now_ms: now.ended_ms });
             }
             Some(Box::new(signed))
         }
         _ => return Err(CallerError::ClientSignature("client_signature_malformed")),
     };
 
+    // A token is checked by one gateway, and that one vouches for it: any member can sign an envelope that names it. A client's own
+    // signature changes nothing here: no certificate names a node's id as the issuer (`tls::valid_client_segment`).
+    if let Some(issuer) = token_issuer_node(&env.p)
+        && issuer != via
+    {
+        return Err(CallerError::TokenOfAnotherGateway { issuer, sender: via });
+    }
+    if of_another_node(&via, &env.p) {
+        return Err(CallerError::NotANamedGateway { sender: via, principal: env.p });
+    }
+    // Before the envelope's id is kept, so that one refused here uses nothing up.
+    if matches!(attestation, CallerAttestation::Signed { .. }) && unnamed_gateways_refused(ctx) && from_no_named_gateway(ctx, &via, &env.p) {
+        return Err(CallerError::NotANamedGateway { sender: via, principal: env.p });
+    }
+
     // Identity-and-lifecycle I5: the OIDC user's exchanged token, or its absence on an action.
-    let exchanged = exchanged_token_at(ctx, req, &env, &attestation, now_ms)?;
+    let exchanged = exchanged_token_at(ctx, req, &env, &attestation, now)?;
 
     Ok(Some(GatewayCaller {
         exchanged,
@@ -1954,7 +2181,7 @@ fn exchanged_token_at(
     req: &RpcRequest,
     env: &Envelope,
     attestation: &CallerAttestation,
-    now_ms: u64,
+    now: crate::mandate::Moment,
 ) -> Result<Option<Box<ExchangedToken>>, CallerError> {
     #[cfg(not(feature = "compliance"))]
     {
@@ -1976,7 +2203,7 @@ fn exchanged_token_at(
         let CallerAttestation::Signed { signer } = attestation else {
             return Err(CallerError::ExchangedToken("ot_unverifiable"));
         };
-        super::exchanged_token::check(verifier, ot, &env.p, signer, now_ms, ctx.config.max_clock_drift_ms)
+        super::exchanged_token::check(verifier, ot, &env.p, signer, now, ctx.config.max_clock_drift_ms)
             .map(|t| Some(Box::new(t)))
             .map_err(CallerError::ExchangedToken)
     }
@@ -1986,31 +2213,45 @@ fn exchanged_token_at(
 /// replay window (post-360 row E). Call it exactly once per received frame (`rpc_rx`, the SDK serve
 /// stream, `llm.invoke`, the explain responder); everything that re-reads the request later calls
 /// [`verify`], which keeps no state. [`CallerError::Replayed`] must be dropped without an answer.
+///
+/// Every refusal is counted here by its name ([`CallerRefusals`]), but for the late second copy of a control request, which is none.
 pub(crate) fn verify_received(ctx: &TaskCtx, req: &RpcRequest) -> Result<Option<GatewayCaller>, CallerError> {
+    received(ctx, req).inspect_err(|e| if !late_twin(req, e) { ctx.caller_refusals.note(e) })
+}
+
+/// Is this the slow copy of a control request, which is sent twice?
+fn late_twin(req: &RpcRequest, e: &CallerError) -> bool {
+    matches!(e, CallerError::Replayed { .. }) && mycelium_core::control_lane::is_control_kind(req.kind())
+}
+
+fn received(ctx: &TaskCtx, req: &RpcRequest) -> Result<Option<GatewayCaller>, CallerError> {
     // One instant for the whole boundary: what verified a token unexpired is what the windows prune at (#759's review,
     // M1 — the exchanged token's `exp` was read against the system clock and its window pruned against the HLC, which a
     // peer can push ahead of it, so a token in its last moments was forgotten as it was admitted).
-    let now_ms = ctx.hlc.decision_now_ms();
+    let now = ctx.hlc.moment();
     // B1, M2: a control kind's request is sent twice (the control lane and the shared path, one encoded
     // frame), and the shared twin can arrive after the seen-set trimmed its nonce. Its `Replayed` is
     // counted as a late duplicate, so `caller_envelopes_replayed` stays a replay signal.
-    let control = mycelium_core::control_lane::is_control_kind(req.kind());
     let count = |e: &CallerError| {
-        if control && matches!(e, CallerError::Replayed { .. }) {
+        if late_twin(req, e) {
             ctx.control_lane.stats.late_duplicates.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             #[cfg(feature = "metrics")]
             metrics::counter!("gossip_control_late_duplicates_total").increment(1);
         } else if e.unanswered() {
             ctx.caller_replay.count_replay();
+        } else if let CallerError::NotANamedGateway { sender, principal } = e {
+            ctx.unnamed_gateways.note(sender, principal, Unvouched::Refused);
+        } else if let CallerError::TokenOfAnotherGateway { sender, .. } = e {
+            ctx.unnamed_gateways.note(sender, "", Unvouched::OtherToken);
         }
     };
-    let verified = verify_at(ctx, req, now_ms).inspect_err(count)?;
+    let verified = verify_at(ctx, req, now).inspect_err(count)?;
     if let Some(c) = &verified {
-        ctx.caller_replay.admit_uncounted(c, now_ms, ctx.config.max_clock_drift_ms).inspect_err(count)?;
+        ctx.caller_replay.admit_uncounted(c, now.forget_ms, ctx.config.max_clock_drift_ms).inspect_err(count)?;
         // Identity-and-lifecycle I1: the client's `cn`, once per (principal, key, instance).
         #[cfg(feature = "tls")]
         if let Some(signed) = &c.client_signed {
-            let horizon = now_ms.saturating_sub(CALLER_CONTEXT_MAX_AGE_MS.saturating_add(ctx.config.max_clock_drift_ms));
+            let horizon = now.back(CALLER_CONTEXT_MAX_AGE_MS.saturating_add(ctx.config.max_clock_drift_ms));
             let current = super::client_cert::current_mark(ctx, &c.principal).map(|m| m.key);
             match ctx.client_replay.admit(&c.principal, signed, current, horizon) {
                 Ok(()) => {}
@@ -2032,8 +2273,11 @@ pub(crate) fn verify_received(ctx: &TaskCtx, req: &RpcRequest) -> Result<Option<
         #[cfg(feature = "compliance")]
         if let Some(t) = &c.exchanged {
             ctx.exchanged_token_replay
-                .admit(&c.via, &c.principal, t, now_ms, ctx.config.max_clock_drift_ms)
+                .admit(&c.via, &c.principal, t, now, ctx.config.max_clock_drift_ms)
                 .map_err(|r| CallerError::ExchangedToken(r.code()))?;
+        }
+        if matches!(c.attestation, CallerAttestation::Signed { .. }) && from_no_named_gateway(ctx, &c.via, &c.principal) {
+            ctx.unnamed_gateways.note(&c.via, &c.principal, Unvouched::Taken);
         }
         // X4: counted here, once per request, after the envelope verified — a forged one moves nothing.
         if c.misplaced_causal {
@@ -2672,6 +2916,46 @@ mod tests {
             let forged = serde_json::to_vec(&forged).unwrap();
             let req = request_from(a.node_id(), "k", raw_frame(&forged, b"payload"));
             assert_eq!(verify(&a.task_ctx, &req), Err(CallerError::UnknownSigner));
+        }
+        a.shutdown().await;
+    }
+
+    /// Each refusal for who calls is counted once by its own name, a forged statement among them, and a call that is taken counts nothing.
+    #[cfg(feature = "tls")]
+    #[tokio::test]
+    async fn every_refusal_for_who_calls_is_counted_by_its_name() {
+        let a = agent(true);
+        a.start().await.unwrap();
+        let (me, other, now) = (a.node_id().clone(), NodeId::new("127.0.0.1", 1).unwrap(), a.task_ctx.hlc.decision_now_ms());
+        let app = Bytes::from_static(b"payload");
+        let made = |to: &NodeId, who: &str, at: u64| frame_with_context_at(&a.task_ctx, to, "k", who, &[], app.clone(), None, None, at).unwrap();
+        let rogue = |env: &mut serde_json::Value| {
+            let key = sig::SecretKey::ed25519(&ed25519_dalek::SigningKey::from_bytes(&[5u8; 32]));
+            let fleet = a.task_ctx.tls.get().unwrap().fleet();
+            env["sig"] = sig::sign(&sig::domain::CALL_ENVELOPE, fleet, &key, b"anything").unwrap().to_base64().into();
+        };
+        let good = made(&me, "oidc:idp/alice", now);
+        mycelium_core::ops::kv_set(&a.task_ctx, Arc::from(marker_key(&other).as_str()), Bytes::from_static(MARKER_PROMISES_ENVELOPES));
+        let cases = [
+            ("malformed", &me, raw_frame(b"not json", &app)),
+            ("via_mismatch", &other, good.clone()),
+            ("unsigned", &me, without_envelope_fields(&good, &["sig"])),
+            ("unknown_signer", &me, edit_envelope(&good, rogue)),
+            ("bad_signature", &me, edit_envelope(&good, |e| e["p"] = "oidc:idp/mallory".into())),
+            ("missing", &other, app.clone()),
+            ("stale", &me, made(&me, "oidc:idp/alice", now - 2 * 3_600_000 - a.task_ctx.config.max_clock_drift_ms)),
+            ("misaddressed", &me, made(&other, "oidc:idp/alice", now)),
+            (TOKEN_OF_ANOTHER_GATEWAY, &me, made(&me, "token:127.0.0.1:1/ops", now)),
+            (NOT_A_NAMED_GATEWAY, &me, made(&me, "node:127.0.0.1:1", now)),
+        ];
+        assert!(verify_received(&a.task_ctx, &request_from(&me, "k", good.clone())).is_ok());
+        assert_eq!(a.task_ctx.caller_refusals.to_json(), serde_json::json!({}), "a call that is taken");
+        let mut want = serde_json::Map::new();
+        for (why, sender, framed) in cases.into_iter().chain([("replayed", &me, good)]) {
+            let refused = verify_received(&a.task_ctx, &request_from(sender, "k", framed)).expect_err(why);
+            assert_eq!(refused.code(), why);
+            want.insert(why.into(), 1.into());
+            assert_eq!(a.task_ctx.caller_refusals.to_json(), serde_json::Value::from(want.clone()), "after {why}");
         }
         a.shutdown().await;
     }

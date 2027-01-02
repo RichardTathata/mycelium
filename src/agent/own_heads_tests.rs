@@ -226,3 +226,36 @@ async fn a_changed_byte_in_the_journal_refuses_to_sign() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// **A node started again over the same directory signs on, while the program still has the old agent**: `shutdown()` gives the
+/// journal back. The old agent knows its heads, signs no more, and does not open the file either if it never had.
+///
+/// Seen failing first: the new agent was refused the journal, "owned by another handle or process".
+#[tokio::test]
+async fn a_shutdown_gives_the_journal_back_while_the_old_agent_is_kept() {
+    let port = crate::test_util::alloc_port();
+    let dir = fresh("kept", port);
+    let old = agent(port, &dir, true);
+    old.start().await.unwrap();
+    let me = old.node_id().clone();
+    let first = head(&me, "s", 1, None);
+    let second = head(&me, "s", 2, Some(&first));
+    old.sign_knowledge_head(first.clone()).await.unwrap();
+    old.shutdown().await;
+
+    let new = agent(port, &dir, true);
+    new.start().await.unwrap();
+    let goes_on = new.sign_knowledge_head(second.clone()).await.map(|h| h.head.seq);
+    let refused = old.sign_knowledge_head(second).await.map(|h| h.head.seq);
+    let known = old.own_knowledge_heads().await.map(|h| h.len());
+    new.shutdown().await;
+
+    let unused = OwnHeads::default();
+    assert!(unused.close().await.is_none());
+    let opened_late = unused.all(Some(path(&dir, &me))).await.map(|h| h.len());
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(goes_on, Ok(2));
+    assert!(matches!(refused, Err(SignAsMemberError::NotKept(_))), "{refused:?}");
+    assert_eq!(known, Ok(1));
+    assert!(matches!(opened_late, Err(SignAsMemberError::NotKept(_))), "{opened_late:?}");
+}

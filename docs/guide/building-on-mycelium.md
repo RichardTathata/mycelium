@@ -42,12 +42,13 @@ mycelium-reason     = { git = "https://github.com/RichardTathata/mycelium", tag 
 > the `features = […]` array.
 
 Feature choice on the full crate:
-- **`default`** = `cli,gateway,consensus` — most integrators want this.
-- **`default-features = false`** drops the gateway (bare-metal / WASM / no-std host) — and such a build
-  refuses `http_port` / `[gateway_tls]` at `start()` rather than ignore them (2.25.0). Which feature
+- **`default`** = `cli,gateway,consensus,tls` — most integrators want this.
+- **`default-features = false`** drops the gateway and TLS (bare-metal / WASM / no-std host) — and such a build
+  refuses `http_port` / `[gateway_tls]` at `start()` rather than ignore them, and a mesh beyond one machine
+  unless `allow_plaintext_mesh` is set. Which feature
   each configuration field needs: [`reference/configuration.md`](../reference/configuration.md).
-- add **`tls`** for mTLS + signed consensus, **`metrics`** for a Prometheus endpoint,
-  **`a2a`** for Agent-to-Agent discovery.
+- **`tls`** is mTLS and signed consensus; name it where default features are off. Add **`metrics`** for a Prometheus
+  endpoint, **`a2a`** for Agent-to-Agent discovery.
 - add **`compliance`** (implies `gateway` + `tls`) for scoped and named gateway tokens, OIDC, the
   tamper-evident audit trail and identity roles — a build without it refuses those settings at start
   rather than ignoring them; **`llm`** for prompt skills over a node-local LLM backend; **`otel`** for

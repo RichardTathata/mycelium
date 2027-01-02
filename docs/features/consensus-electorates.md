@@ -85,6 +85,8 @@ in [`src/lib_tests.rs`](../../src/lib_tests.rs).
 
 ## What it guarantees, and what it does not
 
+- **A vote of the whole cluster counts every peer, also those that do not vote.** A node whose build has no `consensus` feature, as a stem, passes the messages on and never votes, and its peers count it
+  for the majority all the same. In a fleet with many stems such a vote may not be reachable: let an electorate decide, with members that vote.
 - **A re-proposal of the decided value is `AlreadyDecided`**, not `Superseded` (which means another value won) and
   not `Committed` (no ballot ran); the locks, `consistent_set` and the receipt path read it as they read
   `Superseded` (engineering review ER29).
@@ -96,7 +98,7 @@ in [`src/lib_tests.rs`](../../src/lib_tests.rs).
   proposal, which another proposer adopted and committed, is `Committed`; one of the same value from another proposal
   is `AlreadyDecided`; one of another value is `Superseded`. If its last ballot was refused, it waits for that decision up
   to `phase1_timeout`. `ConsensusConfig::rival_wait` bounds both waits together. The single tries of a lock
-  (`distributed_lock`, `try_lock`, the gateway's lock route) wait at most 1 s in all; a free lock nobody else wants, and one
+  (`distributed_lock`, `try_lock`, the gateway's lock route) wait for others at most 1 s in all, 1.5 s with the pauses between their ballots; a free lock nobody else wants, and one
   that is held, cost no wait. `LockService::lock` waits, and tries again after a contended `Timeout`, within its own
   `wait`. An own decision that is over, or that a later one replaced, is never reported as committed. **A lease renewal that
   was not decided is `Timeout`**, although the earlier term still stands: a leader that is told so keeps its lease's end.

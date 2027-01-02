@@ -114,6 +114,9 @@ pub(crate) enum DoorSettled {
     /// The record says how it ended: the answer is read from it (`canceled`, `-32002`, `-32001`), and a record still
     /// pending is answered `-32603` with this text — the `NotDurable` shape, **only for a write the disk refused**.
     Record(Arc<str>),
+    /// As `Record`, and where the record is still pending the answer carries `data.reason` `cancel_not_standing`: the cancel is made, and
+    /// another member writes over it in the KV ([`CancelRefusal::NotStanding`]).
+    NotStanding(Arc<str>),
     /// The outcome is not known here — the provider's answer to the forward was lost or forgotten, or the write's task
     /// ended without an answer (a panic, an abort): answered as at the bound, delivery-unknown, never the `NotDurable`
     /// shape (the lead's decision M1 on #1028's review, 2026-12-17, delegated: a timeout or an unknown is never a
@@ -655,6 +658,11 @@ pub(super) async fn forward_once(
 /// verifies it as the first. It is signed afresh at [`CANCEL_FORWARD_RESIGN_AFTER_MS`], before the provider would
 /// refuse it as stale.
 ///
+/// **And when the provider has restarted since it was signed.** An envelope names the process it is for, and the one this gateway knew of can have gone: then the
+/// provider's new process refuses the copy and says who it is, and the same bytes would be refused each time. So the next attempt is signed for that one, and
+/// goes out at once. That takes an answer to this attempt in the provider's name, which is not signed: a false one costs a new signature for an answer, and no
+/// more attempts than a provider that is silent, for only the first goes out at once. When the process it names started is not asked: a clock that was put right makes the one that is there look the older.
+///
 /// **A provider that does not know this node's key yet** refuses an attempt `unknown_signer` before it reads it (#753).
 /// That is no answer: the forward goes on, first after the waits a refused call is sent again after
 /// (`gateway_caller::UNKNOWN_SIGNER_RESEND_MS`), and the receipt is that refusal only if every attempt met it.
@@ -675,6 +683,8 @@ async fn forward(ctx: &Arc<TaskCtx>, target: NodeId, checkpoint: &SignedRevocati
     let resign_after = test_hooks::resign_after(&ctx.node_id).unwrap_or(CANCEL_FORWARD_RESIGN_AFTER_MS);
     // §9 O14: signed once, re-sent as the same bytes; signed again only near the provider's freshness bound.
     let mut signed: Option<(u64, Bytes)> = None;
+    // The process `signed` is for, as known then; and whether an attempt has gone out early for a new one.
+    let (mut signed_for, mut renamed) = (None, false);
     // A test stands in for a forward never sent: the receipt says `DeliveryUnknown` at once, and only the KV carries it.
     #[cfg(test)]
     test_hooks::forward_gate(&ctx.node_id).await;
@@ -719,10 +729,11 @@ async fn forward(ctx: &Arc<TaskCtx>, target: NodeId, checkpoint: &SignedRevocati
                 let framed = match &signed {
                     Some((at, framed)) if !needs_resign(*at, now_ms, resign_after) => framed.clone(),
                     _ => {
-                        if signed.is_some() {
+                        if sent > 0 {
                             stats.resigned.fetch_add(1, Ordering::Relaxed);
                         }
                         let _ = super::rpc::name_for(ctx, &target, Duration::from_millis(200)).await;
+                        signed_for = ctx.names.of(&target);
                         let framed = super::rpc::frame_own(ctx, &target, CANCEL_RPC_KIND, payload.clone());
                         signed = Some((now_ms, framed.clone()));
                         framed
@@ -766,6 +777,12 @@ async fn forward(ctx: &Arc<TaskCtx>, target: NodeId, checkpoint: &SignedRevocati
             First::Other(Event::Superseded) => {
                 superseded = true;
                 break;
+            }
+            First::Other(Event::Attempt(Ok((_, Err(super::rpc::RpcError::CalleeRestarted))))) => {
+                // An answer to an older attempt finds the newer one signed for that process already.
+                if ctx.names.of(&target) != signed_for && signed.take().is_some() && !std::mem::replace(&mut renamed, true) {
+                    retry = retry.take().map(|r| r.sooner(deadline_ms("authority/cancel-forward-retry", 1)));
+                }
             }
             First::Other(Event::Attempt(done)) => {
                 if let Ok((i, Ok(bytes))) = done {
@@ -1234,7 +1251,7 @@ pub(crate) const DOOR_MCP: &str = "mcp";
 /// nothing.
 pub(crate) type McpCallKey = (String, String, String);
 
-/// One entry: the call's handle and when it was registered (`hlc.decision_now_ms()`).
+/// One entry: the call's handle and when it was registered, by the monotonic clock.
 pub(crate) struct McpCall {
     sink: Arc<CallSink>,
     at_ms: u64,
@@ -1256,7 +1273,7 @@ pub(crate) struct McpCancels {
     pub(crate) cancelled: AtomicU64,
     /// Entries in `calls`, reserved before each insert: the cap's atomic half.
     count: std::sync::atomic::AtomicUsize,
-    /// When the last eviction scan ran (`hlc.decision_now_ms()`): at most one a second.
+    /// When the last eviction scan ran, by the monotonic clock: at most one a second.
     last_evict_ms: AtomicU64,
 }
 
@@ -1290,7 +1307,8 @@ impl Drop for McpRegistration {
 /// `call_mandate_ttl_secs`: that call runs and stops only at its window.
 pub(crate) fn register_mcp_call(ctx: &Arc<TaskCtx>, key: McpCallKey) -> Option<McpRegistration> {
     let t = &ctx.call_issuer.mcp_cancels;
-    let now = ctx.hlc.decision_now_ms();
+    // The monotonic clock: these are intervals of this process, and a wall clock that goes back would hold up the eviction until time caught up.
+    let now = mycelium_core::sim_seam::mono_now_ns() / 1_000_000;
     #[cfg(test)]
     let now = test_hooks::mcp_table_now(&ctx.node_id).unwrap_or(now);
     // The cap is a reservation (#799's review, L5): a place is taken before the insert, so concurrent registrations
@@ -1436,7 +1454,7 @@ pub(super) async fn answer(ctx: &TaskCtx, by: &PrincipalId, signed: &SignedRevoc
     if !ctx.provider_enforcement.load(Ordering::Acquire) {
         return json!({ "v": 1, "class": "not_registered" }).to_string().into_bytes();
     }
-    let now = ctx.hlc.decision_now_ms();
+    let now = ctx.hlc.moment();
     let class = match authority.hold_call_revocation(by, signed, now, super::fleet_of(ctx), &super::gateway_member_keys(ctx)) {
         CallRevocationHeld::Malformed => return refused(ctx, "malformed", "not a revoking checkpoint for one call: scope"),
         CallRevocationHeld::NotVerified => return refused(ctx, "not_verified", "the checkpoint does not verify under the issuing gateway's node key"),
@@ -1856,7 +1874,7 @@ pub(crate) mod test_hooks {
     }
 
     /// Per gateway node (#958): the time the `/mcp` table stamps its entries with and evicts by, in place of
-    /// `hlc.decision_now_ms()`, so a test fills the table at one instant and ages it past the window in one step —
+    /// the monotonic clock, so a test fills the table at one instant and ages it past the window in one step —
     /// however long the fill takes on the machine running it.
     pub(crate) static MCP_TABLE_NOW_MS: std::sync::LazyLock<papaya::HashMap<String, u64>> = std::sync::LazyLock::new(papaya::HashMap::new);
 

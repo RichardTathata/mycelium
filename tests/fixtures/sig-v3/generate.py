@@ -34,10 +34,10 @@ NONE, FLEET, ORIGIN = 0, 1, 2
 
 DOMAINS = [
     ('ca/key-endorsement', PAIR, FLEET), ('ca/key-revocation', PAIR, FLEET), ('ca/succession', PAIR, FLEET),
-    ('identity/revocation', PAIR, FLEET), ('membership/removal', PAIR, FLEET), ('identity/role', ED, FLEET), ('identity/process', ED, FLEET), ('audit/record', ED, FLEET),
+    ('identity/revocation', PAIR, FLEET), ('membership/removal', PAIR, FLEET), ('identity/role', ED, FLEET), ('identity/process', ED, FLEET), ('call/busy', ED, FLEET), ('audit/record', ED, FLEET),
     ('audit/checkpoint', PAIR, FLEET), ('capability/policy', PAIR, FLEET), ('consensus/message', ED, FLEET),
     ('call/envelope', ED, FLEET), ('call/client', ED, FLEET),
-    ('call/window', ED, FLEET), ('grant/decision-service', ED, FLEET), ('grant/decision-consent', P256, FLEET),
+    ('call/window', ED, FLEET), ('grant/request', ED, FLEET), ('grant/decision-service', ED, FLEET), ('grant/decision-consent', P256, FLEET),
     ('grant/use', ED, FLEET), ('grant/refusal', ED, FLEET), ('mandate/grant', ED, FLEET), ('mandate/possession', ED, FLEET),
     ('mandate/checkpoint', ED, FLEET), ('federation/call', ED, NONE), ('federation/catalogue', ED, NONE),
     ('federation/descriptor', ED, NONE), ('knowledge/member-record', ED, FLEET), ('knowledge/member-head', ED, FLEET),
@@ -247,6 +247,15 @@ def identity_process(p: dict) -> bytes:
     return text(p['node']) + struct.pack('<QQ', p['process'], p['started_ms'])
 
 
+# The word of a node that is full: the calls of one caller's that it did not run.
+BUSY = {'callee': '10.0.0.1:7946', 'process': 11072879113718690561, 'caller': '10.0.0.2:7946', 'caller_process': 7, 'calls': [1, 11072879113718690562]}
+
+
+def call_busy(b: dict) -> bytes:
+    return (text(b['callee']) + struct.pack('<Q', b['process']) + text(b['caller']) + struct.pack('<Q', b['caller_process'])
+            + struct.pack('<I', len(b['calls'])) + b''.join(struct.pack('<Q', c) for c in b['calls']))
+
+
 # A door's use of a grant, or its release. `grant` is the holder and the term as the record's key names them.
 GRANT_USE = {'kind': 'use', 'grant': 'bm9kZToxMC4wLjAuMzo3OTQ2/r1', 'door': 'gateway', 'node': '10.0.0.1:7946',
              'use': '00112233445566778899aabbccddeeff', 'at_ms': 1735214400123, 'until_ms': 1735218000000}
@@ -264,6 +273,18 @@ GRANT_REFUSAL = {'grant': 'bm9kZToxMC4wLjAuMzo3OTQ2/r1', 'node': '10.0.0.1:7946'
 
 def grant_refusal(r: dict) -> bytes:
     return b''.join(text(r[k]) for k in ('grant', 'node', 'issuer', 'reason')) + struct.pack('<Q', r['at_ms'])
+
+
+GRANT_REQUEST = {'schema': 'mycelium.grant-request/1', 'request': '0000000000000a01-10.0.0.1:7946-5d3c', 'agent': 'token:fleet/forecaster',
+                 'asked_by': 'node:10.0.0.1:7946', 'node': '10.0.0.3:7946', 'tool': 'weather.forecast', 'operation': 'tools/call',
+                 'resource': 'tool:weather.forecast@10.0.0.3:7946',
+                 'arguments_digest': hashlib.sha256(b'{"city":"Lyon"}').hexdigest(), 'arguments': {'city': 'Lyon'},
+                 'arguments_class': None, 'policy_revision': None, 'requested_at_ms': 1735214400123, 'expires_at_ms': 1735214460123}
+
+
+def grant_request(r: dict) -> bytes:
+    # RFC 8785 for these values: ASCII names and texts, and integers.
+    return json.dumps(r, sort_keys=True, separators=(',', ':')).encode()
 
 
 # A mandate, as its authority grants it, and that authority's statement of what it has revoked in the scope.
@@ -385,6 +406,7 @@ CONSENT = {**DECISION, 'decider': 'consent:fleet/richard', 'grade': 'tty'}
 STATED = {
     'call/envelope': (caller_envelope, [CALLER, {**CALLER, 'target_process': 0, 'scopes': [], 'resource': None, 'm': None, 'cm': None, 'cs': None, 'cn': None, 'ot': None}]),
     'identity/process': (identity_process, [PROCESS, {**PROCESS, 'process': 1, 'started_ms': 0}]),
+    'call/busy': (call_busy, [BUSY, {**BUSY, 'calls': [5]}]),
     'call/window': (call_window, [CALL_WINDOW, {**CALL_WINDOW, 'term': 'c7', 'valid_until_ms': 0}]),
     'mandate/grant': (mandate_grant, [GRANT, {**GRANT, 'holder': 'node:10.0.0.3:7946', 'scope': 'call:c7', 'term': 'c7', 'operations': []}]),
     'mandate/checkpoint': (mandate_checkpoint, [CHECKPOINT, {**CHECKPOINT, 'seq': 2, 'revoked': ['r1', 'r2']}]),
@@ -399,6 +421,7 @@ STATED = {
     'grant/decision-service': (decision, [DECISION, {**DECISION, 'decision': 'revoke', 'ttl_secs': None, 'reason': 'season over', 'grade': None, 'shown': None}]),
     'grant/decision-consent': (decision, [CONSENT, {**CONSENT, 'decision': 'refuse', 'ttl_secs': None, 'reason': 'not today'}]),
     'grant/use': (grant_use, [GRANT_USE, {**GRANT_USE, 'kind': 'release', 'door': 'provider'}]),
+    'grant/request': (grant_request, [GRANT_REQUEST, {**GRANT_REQUEST, 'arguments': {'withheld': 'data class household', 'bytes': 15}, 'arguments_class': 'household'}]),
     'grant/refusal': (grant_refusal, [GRANT_REFUSAL, {**GRANT_REFUSAL, 'issuer': 'consent:fleet/richard', 'reason': ''}]),
 }
 

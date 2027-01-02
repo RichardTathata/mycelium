@@ -56,10 +56,14 @@ pub(super) async fn gw_federation_catalog(
 #[cfg(feature = "tls")]
 pub(super) async fn gw_federation_connect(
     State(ctx): State<Arc<HttpCtx>>,
-    Json(body): Json<serde_json::Value>,
+    body: Result<Json<serde_json::Value>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
+    let Json(body) = match body {
+        Ok(body) => body,
+        Err(e) => return super::federation_http::refuse(e.status(), e.body_text()),
+    };
     let Some(domain) = body["domain"].as_str() else {
-        return (StatusCode::BAD_REQUEST, Json(json!({"error":"missing domain"}))).into_response();
+        return super::federation_http::refuse(StatusCode::BAD_REQUEST, "missing domain");
     };
     let client = match super::federation_http::client_for(&ctx.agent_ctx, domain) {
         Ok(c) => c,
@@ -87,12 +91,16 @@ pub(super) async fn gw_federation_call(
     State(ctx): State<Arc<HttpCtx>>,
     caller: Option<Extension<ResolvedPrincipal>>,
     headers: axum::http::HeaderMap,
-    Json(body): Json<serde_json::Value>,
+    body: Result<Json<serde_json::Value>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
+    let Json(body) = match body {
+        Ok(body) => body,
+        Err(e) => return super::federation_http::refuse(e.status(), e.body_text()),
+    };
     let caller = caller.map(|Extension(c)| c);
     super::mcp_bridge::note_misplaced_causal_headers(&ctx.agent_ctx, &headers, "federation");
     let (Some(domain), Some(export)) = (body["domain"].as_str(), body["export"].as_str()) else {
-        return (StatusCode::BAD_REQUEST, Json(json!({"error":"missing domain or export"}))).into_response();
+        return super::federation_http::refuse(StatusCode::BAD_REQUEST, "missing domain or export");
     };
     let text = body["text"].as_str().unwrap_or("");
     let repeatability = if body["repeatable"].as_bool().unwrap_or(false) {
@@ -126,10 +134,9 @@ pub(super) async fn gw_federation_call(
         // the client is touched, so no credential was minted and no byte left the process.
         return (
             StatusCode::FORBIDDEN,
-            Json(json!({
+            Json(super::federation_http::nothing_sent(json!({
                 "error": "policy", "detail": refusal.to_string(), "data": refusal.error_data(),
-                "sent": false, "delivery": "none",
-            })),
+            }))),
         )
             .into_response();
     }

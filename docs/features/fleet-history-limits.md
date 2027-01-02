@@ -14,6 +14,8 @@ the count stays per enforcement point, so an actor spread over N gateways can be
 - **Not when** a per-point limit is enough; the limit is above 1 024 in a window or the window is longer than 24
   hours (not established); or the exact scope cannot reach a quorum, or the tally's coverage cannot be established —
   a member without a fresh heartbeat, including any member not built with `gateway` and `tls` (both fail closed).
+- **A limit over a window is as good as the clock of the node that counts**: the window is counted back from it, and each call is dated by the clock
+  of the node that let it through. A clock that jumps ahead begins a new window ([clocks](../operations/confined-fleet.md)).
 
 ## Turn it on
 
@@ -25,6 +27,7 @@ This feature is turned on in code.
 - [`with_action_evaluator`](../../src/agent/mod.rs): attach the evaluator, and an evidence journal with
   `with_evidence_journal`, in a build with features `gateway` and `tls` (and `consensus`, a default, for the exact scope); without a journal every history view is
   unavailable.
+- [`persistence`](../reference/configuration.md#persistence): a node with a fleet-scoped rule does not start without it.
 - [`start_consensus_listener`](../../src/agent/consensus_handle.rs): a `FleetConsensus` seat is decided by a quorum
   of the electorate, or of the cluster when none is declared, and a node votes only while it runs a consensus
   listener. The proposer counts its own vote; the `mycelium` binary starts a listener, an embedding application
@@ -66,6 +69,11 @@ has no row for this feature. The end-to-end runs are tests in
 - **Contract:** the nine `fleet_*` cases and `PolicyClause::AllowAtMostAcross` in
   [`ae_contract.rs`](../../src/agent/ae_contract.rs), which a replacement evaluator must pass or decline
   ([guide 20 § Checking your evaluator against the contract](../guide/20-authorising-actions.md#checking-your-evaluator-against-the-contract)).
+- **Calls at the same moment, under the exact scope:** they compete for the same seat, and each of the nodes writes its promise and its vote to disk before it answers. A call that loses a ballot stands back for the one
+  that is ahead, waits up to a second and tries again, four times in all; one that then has no seat is refused as *not established*, which admits too few and never too many. Measured with a limit of three, with all nodes on one busy
+  laptop, whose disk took 10 to 31 ms a write and whose other work went on, 6 bursts each at 3 and at 5 gateways (nobody has measured it on servers; the time follows the disk's): of 12 calls at once every seat was taken, of 24 at
+  once 33 of the 36, of 48 at once 29 of 36, and one of the twelve bursts of 48 ended with nobody admitted. A burst is decided in one and a half to three seconds. Where more than that come at the same moment,
+  limit them at one gateway, or use the tally.
 - **Bounds:** at most `MAX_FLEET_SEATS` (1 024) and a window of at most `MAX_FLEET_WINDOW_MS` (24 hours), in
   [`action_evaluator.rs`](../../src/agent/action_evaluator.rs); outside them the rule is refused, not clamped
   ([deprecations §55](../guide/deprecations.md#55-a-fleet-limit-is-bounded-at-most-1-024-seats-a-window-of-at-most-24-hours-2370-post-360-plan-row-k2s-bounds)).

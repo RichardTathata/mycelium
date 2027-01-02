@@ -232,8 +232,7 @@ impl ObjectStoreFetcher {
             h.update(&piece);
             off += piece.len() as u64;
         }
-        let actual = ArtifactId::from_hex(&format!("{:x}", h.finalize())).map_err(|e| e.to_string())?;
-        Ok(Some(actual == *id))
+        Ok(Some(ArtifactId::from_bytes(h.finalize().into()) == *id))
     }
 }
 

@@ -259,9 +259,10 @@ async fn main() {
         use std::io::Write as _;
         let mut wal = std::fs::OpenOptions::new().append(true).open(kv_dir.join("wal.bin"))
             .expect("the keeper's WAL exists");
-        wal.write_all(&[50, 0, 0, 0, 1, 2, 3]).expect("write a torn frame");
+        let frame = mycelium_core::frames::LOG.frame(&[1; 50]).expect("a frame");
+        wal.write_all(&frame[..frame.len() - 47]).expect("write a torn frame");
     }
-    note("wrote a torn frame to wal.bin: a length prefix claiming 50 bytes, three present.");
+    note("wrote a torn frame to wal.bin: its header says 50 bytes, three are present.");
     let survivor = GossipAgent::new(
         NodeId::new("127.0.0.1", keeper_port).unwrap(),
         persisted_config(keeper_port, &keeper_dir, SyncMode::Async),

@@ -61,6 +61,7 @@ pub mod partition;
 pub mod restart;
 pub mod scenario_b;
 
+pub use mycelium_core::decision_clock::Moment;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -169,8 +170,9 @@ impl Mandate {
     }
 
     /// Is `now_ms` inside the validity window?
-    pub fn is_current(&self, now_ms: u64) -> bool {
-        now_ms >= self.valid_from_ms && now_ms <= self.valid_until_ms
+    pub fn is_current(&self, now: impl Into<Moment>) -> bool {
+        let now = now.into();
+        now.wall_ms >= self.valid_from_ms && now.ended_ms <= self.valid_until_ms
     }
 }
 
@@ -318,8 +320,9 @@ impl ResourceAuthority {
         &self,
         mandate: &Mandate,
         operation: &str,
-        now_ms: u64,
+        now: impl Into<Moment>,
     ) -> Result<(), MandateRefusal> {
+        let now = now.into();
         if mandate.epoch < self.installed_epoch {
             return Err(MandateRefusal::Superseded {
                 installed: self.installed_epoch,
@@ -332,9 +335,9 @@ impl ResourceAuthority {
                 mandate: mandate.scope.clone(),
             });
         }
-        if !mandate.is_current(now_ms) {
+        if !mandate.is_current(now) {
             return Err(MandateRefusal::OutOfWindow {
-                now_ms,
+                now_ms: now.ended_ms,
                 valid_until_ms: mandate.valid_until_ms,
             });
         }
@@ -343,38 +346,6 @@ impl ResourceAuthority {
         }
         Ok(())
     }
-}
-
-/// The three lifecycle events, **recorded separately**.
-///
-/// They have different consequences and conflating them loses the difference: a term that ran out
-/// is not a term that was taken away, and neither is the same as work authorized under the old
-/// epoch being voided.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum LifecycleEvent {
-    /// The term reached the end of its window.
-    RoleExpired {
-        /// Which appointment ended.
-        term: TermId,
-        /// When.
-        at_ms: u64,
-    },
-    /// The establishing authority withdrew it before its window ended.
-    PermissionWithdrawn {
-        /// Which appointment was withdrawn.
-        term: TermId,
-        /// Who withdrew it.
-        by: PrincipalId,
-        /// When.
-        at_ms: u64,
-    },
-    /// Work authorized under an old epoch is void.
-    OutstandingOperationsInvalidated {
-        /// The epoch whose authority no longer commits.
-        epoch: u64,
-        /// When.
-        at_ms: u64,
-    },
 }
 
 #[cfg(test)]
@@ -403,6 +374,14 @@ mod tests {
     }
 
     // ── the decisive invariant ───────────────────────────────────────────────────────────────
+
+    /// What has ended is asked of the highest time read, what has begun of the clock as it is.
+    #[test]
+    fn a_window_is_judged_by_two_readings() {
+        let m = Mandate { valid_from_ms: 1_500, valid_until_ms: 5_000, ..mandate(1, "term-1") };
+        let at = |ended_ms, wall_ms| m.is_current(Moment { ended_ms, wall_ms, ..0.into() });
+        assert_eq!([at(2_000, 1_499), at(2_000, 1_500), at(5_000, 1_500), at(5_001, 1_500)], [false, true, true, false]);
+    }
 
     /// **Once the resource has installed E2, nothing authorized only under E1 commits** — and the
     /// four ways a holder ordinarily gets a second chance are exactly the ones that must not work.
@@ -512,22 +491,6 @@ mod tests {
         assert_eq!(first.holder, second.holder, "same person");
         assert_ne!(first.term, second.term, "different appointment");
         assert_ne!(first.epoch, second.epoch, "and a later authority");
-    }
-
-    /// The three lifecycle events stay distinct, because they mean different things.
-    #[test]
-    fn the_three_lifecycle_events_are_not_interchangeable() {
-        let expired = LifecycleEvent::RoleExpired { term: tid("term-1"), at_ms: 100_000 };
-        let withdrawn = LifecycleEvent::PermissionWithdrawn {
-            term: tid("term-1"),
-            by: pid("owner"),
-            at_ms: 50_000,
-        };
-        let voided = LifecycleEvent::OutstandingOperationsInvalidated { epoch: 1, at_ms: 50_000 };
-
-        assert_ne!(expired, withdrawn, "a term that ran out is not one that was taken away");
-        assert_ne!(withdrawn, voided, "withdrawing authority is not voiding work done under it");
-        assert_ne!(expired, voided);
     }
 
     #[test]

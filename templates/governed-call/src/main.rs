@@ -12,7 +12,7 @@ use std::sync::{Arc, atomic::AtomicBool};
 use std::time::Duration;
 
 fn node(cfg: &GossipConfig) -> Result<Arc<GossipAgent>, Box<dyn std::error::Error>> {
-    Ok(Arc::new(GossipAgent::new(NodeId::new(&cfg.bind_address, cfg.bind_port)?, cfg.clone())))
+    Ok(Arc::new(GossipAgent::new(cfg.node_id()?, cfg.clone())))
 }
 
 #[tokio::main]

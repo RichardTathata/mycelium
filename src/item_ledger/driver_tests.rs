@@ -3,7 +3,7 @@
 
 use super::driver::*;
 use super::log_tests::{Fault, Left, Mem, Text, try_open};
-use super::role::{Claim, Doors, Part, Stand, Status, Warning, advert};
+use super::role::{Claim, Doors, Part, Reply, Request, Stand, Status, Warning, advert};
 use super::*;
 use crate::{GossipAgent, GossipConfig, NodeId};
 use std::collections::BTreeSet;
@@ -30,7 +30,7 @@ impl Companion<Text> for Shop {
         *self.lane.lock().unwrap() = lane;
         self.doors.lock().unwrap().push(doors.clone());
     }
-    fn arrived(&self, tickets: Vec<Ticket>) {
+    fn arrived(&self, _: &Store<Text>, tickets: Vec<Ticket>, _: Vec<ItemId>) {
         self.lane.lock().unwrap().join(tickets);
     }
     fn conflicts(&self, conflicts: Vec<Conflict>) {
@@ -62,12 +62,15 @@ struct Start {
     ahead_ms: i64,
     /// Its node's health interval. Of itself it asks nobody for state for up to half of it.
     health_secs: u64,
+    /// Its store starts once the advertisement of this node is there.
+    after: Option<NodeId>,
     config: Box<dyn Fn(&mut DriverConfig)>,
+    node: Box<dyn Fn(&mut GossipConfig)>,
 }
 
 impl Start {
     fn new(part: Part, peers: &[&NodeId]) -> Start {
-        Start { peers: peers.iter().map(|p| (*p).clone()).collect(), part, disk: None, ahead_ms: 0, health_secs: 10, config: Box::new(|_| {}) }
+        Start { peers: peers.iter().map(|p| (*p).clone()).collect(), part, disk: None, ahead_ms: 0, health_secs: 10, after: None, config: Box::new(|_| {}), node: Box::new(|_| {}) }
     }
     fn disk(self, disk: &Mem) -> Start {
         Start { disk: Some(disk.clone()), ..self }
@@ -93,6 +96,7 @@ impl One {
         config.bootstrap_peers = start.peers;
         config.reconnect_backoff_secs = 1;
         config.health_check_interval_secs = start.health_secs;
+        (start.node)(&mut config);
         let agent = Arc::new(GossipAgent::new(id.clone(), config));
         let mut store = DriverConfig::new("shop", "orders", start.part);
         store.look = LOOK;
@@ -101,6 +105,9 @@ impl One {
         let (a, s, name) = (Arc::clone(&agent), Arc::clone(&shop) as Arc<dyn Companion<Text>>, id.to_string());
         let task = runtime.spawn(async move {
             a.start().await.unwrap();
+            while start.after.as_ref().is_some_and(|other| !crate::agent::capability_ops::entries_of(&a.task_ctx.kv_state, "shop", |n| advert::is_of("orders", n)).iter().any(|e| e.0 == *other)) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
             match start.disk {
                 Some(disk) => StoreDriver::start_with(a, store, s, move || try_open(&disk)).await,
                 None => StoreDriver::start_with(a, store, s, move || Store::open(&name, None)).await,
@@ -770,6 +777,124 @@ fn a_clock_far_ahead_makes_nobody_blind() {
     assert!(status.iter().filter(|s| s.stand == Stand::Serving).count() == 1 && status.iter().all(|s| !s.blind));
 }
 
+/// A node without a store that plays one: it says what it is told to, and hands the test what it is asked.
+struct Played {
+    id: NodeId,
+    runtime: Runtime,
+    agent: Arc<GossipAgent>,
+    asked: std::sync::mpsc::Receiver<crate::RpcRequest>,
+    claim: Claim,
+}
+
+impl Played {
+    fn start(claim: Claim, peers: &[&NodeId]) -> Played {
+        let id = id();
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        let mut config = GossipConfig::default();
+        config.bind_address = "127.0.0.1".into();
+        config.bind_port = id.to_socket_addr().port();
+        config.bootstrap_peers = peers.iter().map(|p| (*p).clone()).collect();
+        config.reconnect_backoff_secs = 1;
+        let agent = Arc::new(GossipAgent::new(id.clone(), config));
+        let (tell, asked) = std::sync::mpsc::channel();
+        let a = Arc::clone(&agent);
+        runtime.block_on(async move {
+            a.start().await.unwrap();
+            let mut requests = a.service().rpc_rx("shop.orders.store");
+            tokio::spawn(async move {
+                while let Some(request) = requests.recv().await {
+                    let _ = tell.send(request);
+                }
+            });
+        });
+        Played { id, runtime, agent, asked, claim }
+    }
+
+    fn advertise(&self) {
+        let entry = crate::capability::CapEntry { capability: self.claim.to_capability("shop", "orders"), refresh_interval_ms: 60_000 };
+        let key = format!("cap/{}/shop/{}", self.id, advert::name_of("orders", self.claim.term));
+        let _in = self.runtime.enter();
+        let _ = self.agent.kv().set(key, entry.encode());
+    }
+
+    /// Tell `to` what this one is.
+    fn tell(&self, to: &NodeId) {
+        let message = wire::request::<Text>(&Request::State { claim: self.claim.clone(), list: false }).unwrap();
+        let (agent, to) = (Arc::clone(&self.agent), to.clone());
+        self.runtime.spawn(async move { agent.service().rpc_call(to, "shop.orders.store", message, Duration::from_secs(5)).await });
+    }
+
+    /// The next question what this one is, in less than half a look of the store that asks.
+    fn is_asked(&self, what: &str) -> crate::RpcRequest {
+        let by = Instant::now() + RARE / 2;
+        loop {
+            let request = self.asked.recv_timeout(by.saturating_duration_since(Instant::now())).unwrap_or_else(|_| panic!("not before the next regular look: {what}"));
+            if let Some(Request::State { .. }) = wire::read_request::<Text>(&request.payload()) {
+                return request;
+            }
+        }
+    }
+
+    fn answer(&self, request: &crate::RpcRequest) {
+        let reply = wire::reply::<Text>(&Reply::State { claim: self.claim.clone(), list: None }).unwrap();
+        self.agent.service().rpc_respond(request, reply);
+    }
+}
+
+/// Between two regular looks there is time for everything else.
+const RARE: Duration = Duration::from_secs(20);
+
+/// A store with a history that fills beside a played mirror, which has ended its pass: the last question to that one is out.
+fn asks_for_the_last_yes() -> (One, Played, crate::RpcRequest) {
+    let disk = Mem::new();
+    try_open(&disk).unwrap().0.put(Text("kept".into())).unwrap();
+    let holds = Claim { stand: Stand::Mirror, term: Some(Term::for_test(1_000, None, 1)), accepts: true, empty: false, held: 1, whole: true, ..Claim::opening(false) };
+    let mut mirror = Played::start(holds, &[]);
+    mirror.advertise();
+    let start = Start::new(Part::Primary, &[&mirror.id]).disk(&disk.after_a_kill()).config(|c| c.look = RARE);
+    let a = One::start(&id(), Start { after: Some(mirror.id.clone()), ..start });
+    // as a mirror does, this one learns from the advertisement that the store fills
+    wait("it fills", || a.sees(&a.id).is_some_and(|c| c.stand == Stand::Filling));
+    (mirror.claim.follows, mirror.claim.ended) = (Some(a.id.clone()), Some(a.store().read(|_, ids| ids.term())));
+    mirror.advertise();
+    wait("it is seen", || a.sees(&mirror.id).is_some_and(|c| c.ended.is_some()));
+    // what it was asked before is no last question: the store may have asked as it began to fill
+    while let Ok(earlier) = mirror.asked.recv_timeout(LOOK) {
+        mirror.answer(&earlier);
+    }
+    mirror.tell(&a.id);
+    let last = mirror.is_asked("whether it is still so");
+    (a, mirror, last)
+}
+
+/// The machine asks for a look as the last yes comes, and the driver looks then, and not when the next look is due.
+#[test]
+fn a_store_that_fills_opens_at_the_last_yes_and_not_at_the_next_regular_look() {
+    let (a, mirror, last) = asks_for_the_last_yes();
+    assert_eq!(a.stand(), Stand::Filling);
+    let begun = Instant::now();
+    mirror.answer(&last);
+    wait("it serves", || a.stand() == Stand::Serving);
+    assert!(begun.elapsed() < RARE / 2, "{:?}", begun.elapsed());
+}
+
+/// As the last yes comes, a message lies there unread: another serves, which this node sees no advertisement of. It reads that first, and follows.
+#[test]
+fn what_lies_unread_is_read_before_a_store_opens() {
+    let (a, mirror, last) = asks_for_the_last_yes();
+    let serves = Claim { stand: Stand::Serving, term: Some(Term::for_test(2_000, None, 2)), accepts: true, whole: true, ..Claim::opening(false) };
+    let other = Played::start(serves, &[&a.id]);
+    wait("they have met", || !other.agent.peers().is_empty());
+    let held = a.driver.as_ref().unwrap().hold();
+    other.tell(&a.id);
+    std::thread::sleep(Duration::from_millis(500));
+    mirror.answer(&last);
+    std::thread::sleep(Duration::from_millis(500));
+    drop(held);
+    wait("it follows the other", || a.status().follows == Some(other.id.clone()));
+    assert!(!a.shop.doors.lock().unwrap().contains(&Doors::Open), "it opened beside one that serves");
+}
+
 /// A stop is not a death: what was accepted last goes to the mirror first, and the advertisement is withdrawn.
 #[test]
 fn a_store_that_stops_sends_what_its_mirror_lacks_and_withdraws() {
@@ -960,7 +1085,7 @@ fn a_client_cannot_advertise_the_state_of_a_store() {
 #[test]
 fn what_dead_lives_said_does_not_pile_up() {
     let y = id();
-    let (mut a, b) = {
+    let (mut a, mut b) = {
         let a = One::start(&id(), Start::new(Part::Primary, &[&y]).config(empty));
         wait("it serves", || a.stand() == Stand::Serving);
         let b = One::start(&y, Start::new(Part::Mirror, &[&a.id]));
@@ -978,6 +1103,10 @@ fn what_dead_lives_said_does_not_pile_up() {
     let of_a = |n: &One| n.adverts().iter().filter(|x| x.0 == a.id).count();
     wait("one is left at each", || of_a(&a) == 1 && of_a(&b) == 1);
     wait("one serves and the other has compared", || [&a, &b].iter().filter(|n| n.stand() == Stand::Serving).count() == 1 && same(&a, &b));
+    // what another node said is not this one's to remove, however long ago
+    b.kill();
+    std::thread::sleep(10 * LOOK);
+    assert_eq!(a.adverts().iter().filter(|x| x.0 == b.id).count(), 1);
 }
 
 /// A store of one name has one driver on a node. The second is refused by name, and when the first is gone it may start.
@@ -1001,4 +1130,72 @@ fn a_second_driver_of_one_store_is_refused() {
     let (agent, shop) = (Arc::clone(&a.agent), Arc::clone(&a.shop) as Arc<dyn Companion<Text>>);
     let again = a.runtime.as_ref().unwrap().block_on(async move { StoreDriver::start_with(agent, config, shop, || Store::open("a", None)).await });
     assert!(again.is_ok(), "{:?}", again.err());
+}
+
+/// A policy on `{name}.store`, signed by an authority that the nodes list, says who may serve. A store of a node without the role is asked by
+/// nobody and followed by nobody. What any member writes there changes nothing, whether a signed policy stands or none.
+#[cfg(all(feature = "compliance", feature = "tls"))]
+#[test]
+fn a_policy_on_the_stores_name_says_who_may_serve() {
+    use crate::test_util::{authority_line, policy_by};
+    let certs = std::env::temp_dir().join(format!("ledger-policy-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&certs);
+    let listed = |start: Start| {
+        let certs = certs.clone();
+        let node = move |config: &mut GossipConfig| {
+            let mut tls = crate::TlsConfig::default();
+            tls.auto_cert_dir = certs.clone();
+            config.tls = Some(tls);
+            config.capability_authorities = vec![authority_line(7)];
+        };
+        Start { node: Box::new(node), ..start }
+    };
+    let (a, b) = pair(listed(Start::new(Part::Auto, &[])), |a| listed(Start::new(Part::Auto, &[a])));
+    let policy = |name: &str, roles: &[&str], ms: u64| {
+        let _in = b.runtime.as_ref().unwrap().enter();
+        let record = policy_by(7, b.agent.fleet_id().unwrap(), ("shop", name), roles, ms);
+        assert!(b.agent.carry_standing_record(&record.to_text()).unwrap().in_force);
+    };
+    let asked = |n: &One| who_serves(&n.agent, "shop", "orders");
+    let one_again = || (a.stand() == Stand::Serving) != (b.stand() == Stand::Serving) && asked(&a).is_some() && asked(&a) == asked(&b);
+    wait("the mirror's node knows whom to ask", || asked(&b) == Some(a.id.clone()));
+    // what any member may write, and no listed authority signed
+    let junk = |name: &str| {
+        let _in = b.runtime.as_ref().unwrap().enter();
+        let key = format!("{}shop/{name}/x", mycelium_core::tls::standing::CAPABILITY_POLICY_PREFIX);
+        assert!(b.agent.kv().set(key.clone(), bytes::Bytes::from_static(b"anything")));
+        wait("it is there", || a.agent.kv().get(&key).is_some());
+    };
+    junk("orders.store");
+    junk("orders.primary");
+    for _ in 0..6 {
+        std::thread::sleep(LOOK);
+        assert_eq!((a.stand(), b.stand(), asked(&b)), (Stand::Serving, Stand::Mirror, Some(a.id.clone())), "no member shuts a store out");
+    }
+    assert!([&a, &b].iter().all(|n| n.shop.warned.lock().unwrap().iter().all(|w| !matches!(w, Warning::MayNotServe | Warning::OldPolicy { .. }))));
+    // A listed authority signed this one, and dated it ahead: until then, or until it signs another, nobody may serve, and each serves its own callers
+    let early = policy_by(7, b.agent.fleet_id().unwrap(), ("shop", "orders.store"), &[], mycelium_core::sim_seam::wall_now_ms() + 3_600_000);
+    {
+        let _in = b.runtime.as_ref().unwrap().enter();
+        assert!(b.agent.kv().set(early.path(), early.encode()));
+    }
+    wait("each takes the role for itself", || asked(&a).is_none() && asked(&b).is_none() && a.stand() == Stand::Serving && b.stand() == Stand::Serving);
+    policy("orders.store", &[], 500);
+    wait("one again, by a policy in force", one_again);
+    policy("orders.store", &["operator"], 1_000);
+    wait("one that may not serve is not asked", || asked(&b).is_none());
+    wait("nor followed", || b.stand() == Stand::Serving);
+    assert!(!may_serve(&b.agent, "shop", "orders"));
+    wait("each says so of itself", || [&a, &b].iter().all(|n| n.shop.warned.lock().unwrap().contains(&Warning::MayNotServe)));
+    policy("orders.store", &[], 2_000);
+    wait("one again", one_again);
+    // one of 2.x, on a name that nobody advertises now
+    policy("orders.primary", &["operator"], 1_000);
+    let old = Warning::OldPolicy { on: "orders.primary".into() };
+    wait("it is named", || [&a, &b].iter().all(|n| n.shop.warned.lock().unwrap().contains(&old)));
+    assert!(asked(&b).is_some(), "and decides nothing");
+    junk("orders.store");
+    std::thread::sleep(6 * LOOK);
+    wait("still one", one_again);
+    let _ = std::fs::remove_dir_all(&certs);
 }
