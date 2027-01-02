@@ -74,6 +74,9 @@ probe, the digest compare, "ended", its confirmation, and "do you serve?".
   bound the other does not apply what it writes (`Hlc::admit`), so the two see each other one way only, and only the one that is ahead can know it. `Sight::ahead_of`
   compares stamps and not clocks: stamps are what is refused, and they stay ahead when a clock is set right. It begins at three quarters of *one* bound, since the
   other's own stamps may have been drawn one bound along, and ends at half. Only a store that could serve counts, so the one furthest behind of those never yields.
+  **Yielding needs calls that get through**, and between nodes with an HTTP port they do not: `frame_self` dates each, and `gateway_caller::verify_at` refuses a date past one
+  drift bound as `stale`. Then a slow store serves beside the other, and a fast one yields and stays an empty copy. This is a stated limit, not a case the machine handles:
+  a store that stopped on `stale` would stop the one that has the items in favour of one that cannot get them, and a refusal is not signed, so any member could cause it.
 - **What is below the highest term heard of a node is late, and is refused.** A replayed message of an earlier life would hide what
   the present one holds. But a node without a log whose clock was set back draws a lower term for its present life. Its
   advertisement tells the two apart: only a life that goes on writes it again, and from then on, a look later, it is believed. Messages

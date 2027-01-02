@@ -862,35 +862,150 @@ fn a_primary_that_comes_back_ahead_leaves_the_role_to_its_mirror() {
     assert_eq!((a.live(), b.live()), (ids.clone(), ids));
 }
 
-/// The same under `[tls]`, where a node refuses the other's certificate entry too for its date, and so knows no key of it: the calls between two stores get through all the
-/// same. One clock is an hour slow or an hour fast. The store that is behind serves in the end, both have every item, and a node without a store finds it.
-#[cfg(feature = "tls")]
-#[test]
-fn stores_an_hour_apart_under_tls_keep_every_item_and_one_serves() {
+/// What a store's node has, next to its clock: `[tls]` with the fleet's certificates, and an HTTP port, as one that serves a companion's gateway.
+#[cfg(feature = "gateway")]
+fn on_a_node_with(certs: Option<std::path::PathBuf>, port: bool, start: Start) -> Start {
+    let node = move |config: &mut GossipConfig| {
+        #[cfg(feature = "tls")]
+        if let Some(certs) = &certs {
+            let mut tls = crate::TlsConfig::default();
+            tls.auto_cert_dir = certs.clone();
+            config.tls = Some(tls);
+        }
+        #[cfg(not(feature = "tls"))]
+        let _ = &certs;
+        if port {
+            config.http_port = Some(crate::test_util::alloc_port());
+        }
+    };
+    Start { node: Box::new(node), ..start }
+}
+
+/// A place for the certificates of one scene, if it has any.
+#[cfg(feature = "gateway")]
+fn certs_for(scene: &str, tls: bool) -> Option<std::path::PathBuf> {
+    let dir = std::env::temp_dir().join(format!("ledger-apart-{scene}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    (tls && cfg!(feature = "tls")).then_some(dir)
+}
+
+/// **Where two stores an hour apart can hand over, and where not** (`docs/operations/companions.md`, "When a clock is wrong"). A store with items serves, and an empty one
+/// joins it. A node with an HTTP port dates its calls, and the other refuses them: beside a slow store both serve, and a fast one is no copy. In each the one that is ahead
+/// says so, and a caller finds the one that has the items or has been given them.
+#[cfg(feature = "gateway")]
+fn stores_an_hour_apart(tls: bool, port: bool, hands_over: bool) {
     for off in [-HOUR, HOUR] {
-        let certs = std::env::temp_dir().join(format!("ledger-apart-{}-{off}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&certs);
-        let under_tls = |start: Start| {
-            let certs = certs.clone();
-            let node = move |config: &mut GossipConfig| {
-                let mut tls = crate::TlsConfig::default();
-                tls.auto_cert_dir = certs.clone();
-                config.tls = Some(tls);
-            };
-            Start { node: Box::new(node), ..start }
-        };
+        let what = format!("{off} ms, tls {tls}, port {port}");
+        let certs = certs_for(&format!("joins-{tls}-{port}-{off}"), tls);
+        let on = |start: Start| on_a_node_with(certs.clone(), port, start);
         let (x, y, z) = (id(), id(), id());
-        let a = One::start(&x, under_tls(Start::new(Part::Auto, &[])));
+        let a = One::start(&x, on(Start::new(Part::Auto, &[])));
         wait("it serves alone", || a.stand() == Stand::Serving);
         let ids: BTreeSet<ItemId> = (0..500).map(|i| a.put(&format!("{i}"))).collect();
-        let b = One::start(&y, under_tls(Start { ahead_ms: off, ..Start::new(Part::Auto, &[&x]) }));
-        let c = One::start(&z, under_tls(Start::new(Part::Auto, &[&x, &y]).caller()));
-        let (serves, other) = if off < 0 { (&b, &a) } else { (&a, &b) };
-        one_serves(&format!("{off} ms, under tls"), Some(&serves.id), &[&a, &b], &c);
-        wait("both hold everything", || a.live() == ids && b.live() == ids);
-        let more = serves.put("one more");
-        wait("the other hears of it", || other.live().contains(&more));
-        let _ = std::fs::remove_dir_all(&certs);
+        let b = One::start(&y, on(Start { ahead_ms: off, ..Start::new(Part::Auto, &[&x]) }));
+        let c = One::start(&z, on(Start::new(Part::Auto, &[&x, &y]).caller()));
+        let (behind, ahead) = if off < 0 { (&b, &a) } else { (&a, &b) };
+        if hands_over {
+            one_serves(&what, Some(&behind.id), &[&a, &b], &c);
+            wait("both hold everything", || a.live() == ids && b.live() == ids);
+            let more = behind.put("one more");
+            wait("the other hears of it", || ahead.live().contains(&more));
+        } else {
+            let stands = if off < 0 { [Stand::Serving, Stand::Serving] } else { [Stand::Serving, Stand::Mirror] };
+            wait(&format!("the two stand so: {what}"), || [a.stand(), b.stand()] == stands && ahead.status().ahead_of.is_some());
+            wait("the one that is behind refuses the other's calls", || behind.agent.task_ctx.caller_refusals.to_json().as_object().is_some_and(|by| !by.is_empty()));
+            for _ in 0..20 {
+                assert_eq!([a.stand(), b.stand()], stands, "{what}");
+                assert!(a.live() == ids && b.live().is_empty(), "{what}");
+                std::thread::sleep(LOOK);
+            }
+            wait("a caller finds the one with the items", || c.finds() == Some(x.clone()));
+        }
+        assert!(ahead.status().ahead_of.is_some_and(|(of, _)| of == behind.id) && behind.status().ahead_of.is_none(), "{what}");
+        assert!(ahead.shop.warned.lock().unwrap().iter().any(|w| matches!(w, Warning::ClockAhead { .. })), "{what}");
+        if let Some(certs) = certs {
+            let _ = std::fs::remove_dir_all(certs);
+        }
+    }
+}
+
+#[cfg(all(feature = "gateway", feature = "tls"))]
+#[test]
+fn stores_an_hour_apart_under_tls_keep_every_item_and_one_serves() {
+    stores_an_hour_apart(true, false, true);
+}
+
+#[cfg(feature = "gateway")]
+#[test]
+fn stores_an_hour_apart_on_nodes_with_an_http_port_do_not_hand_over() {
+    stores_an_hour_apart(false, true, false);
+}
+
+#[cfg(all(feature = "gateway", feature = "tls"))]
+#[test]
+fn stores_an_hour_apart_under_tls_with_an_http_port_do_not_hand_over() {
+    stores_an_hour_apart(true, true, false);
+}
+
+/// Two stores with logs that both served, since one clock was wrong, become one when that clock is right and its node has been started again. Each item that either took
+/// is there, and what one of the two finished is done in both, though the other had handed it out as well.
+#[cfg(feature = "gateway")]
+fn two_that_both_served_become_one(tls: bool, off: i64) {
+    let what = format!("{off} ms, tls {tls}");
+    let certs = certs_for(&format!("again-{tls}-{off}"), tls);
+    let on = |start: Start| on_a_node_with(certs.clone(), true, start);
+    let (x, y, z) = (id(), id(), id());
+    let (disk, other_disk) = (Mem::new(), Mem::new());
+    let mut a = One::start(&x, on(Start::new(Part::Auto, &[]).disk(&disk)));
+    wait("the first serves", || a.stand() == Stand::Serving);
+    let mut b = One::start(&y, on(Start::new(Part::Auto, &[&x]).disk(&other_disk)));
+    let both: Vec<ItemId> = (0..20).map(|i| a.put(&format!("{i}"))).collect();
+    wait("the second has them", || b.stand() == Stand::Mirror && b.live().len() == both.len());
+    // both are started again, and the clock of one is wrong now. The one that is behind does not see the other, and serves beside it or alone
+    let (left, other_left) = (disk.after_a_kill(), other_disk.after_a_kill());
+    a.kill();
+    b.kill();
+    let a = One::start(&x, on(Start::new(Part::Auto, &[&y]).disk(&left)));
+    wait("the right one serves", || a.stand() == Stand::Serving);
+    let mut b = One::start(&y, on(Start { ahead_ms: off, ..Start::new(Part::Auto, &[&x]).disk(&other_left) }));
+    let mut all: BTreeSet<ItemId> = both.iter().copied().collect();
+    if off < 0 {
+        wait(&format!("both serve: {what}"), || a.stand() == Stand::Serving && b.stand() == Stand::Serving);
+        let (one, same) = (a.take(600_000).unwrap(), b.take(600_000).unwrap());
+        assert_eq!(one.id, same.id, "handed out twice");
+        a.store().finish(one).unwrap();
+        all.remove(&one.id);
+        all.insert(b.put("only there"));
+    } else {
+        wait(&format!("the fast one mirrors: {what}"), || b.stand() == Stand::Mirror && b.status().ahead_of.is_some());
+    }
+    all.insert(a.put("only here"));
+    std::thread::sleep(LOOK * 20);
+    assert!(a.live() != b.live(), "neither has heard of the other's: {what}");
+    let again = other_left.after_a_kill();
+    b.kill();
+    let b = One::start(&y, on(Start::new(Part::Auto, &[&x]).disk(&again)));
+    let c = One::start(&z, on(Start::new(Part::Auto, &[&x, &y]).caller()));
+    one_serves(&format!("the clock is right again: {what}"), None, &[&a, &b], &c);
+    wait(&format!("both hold the items of both: {what}"), || a.live() == all && b.live() == all);
+    if let Some(certs) = certs {
+        let _ = std::fs::remove_dir_all(certs);
+    }
+}
+
+#[cfg(feature = "gateway")]
+#[test]
+fn two_that_both_served_become_one_once_the_clock_is_right() {
+    for off in [-HOUR, HOUR] {
+        two_that_both_served_become_one(false, off);
+    }
+}
+
+#[cfg(all(feature = "gateway", feature = "tls"))]
+#[test]
+fn two_that_both_served_under_tls_become_one_once_the_clock_is_right() {
+    for off in [-HOUR, HOUR] {
+        two_that_both_served_become_one(true, off);
     }
 }
 
