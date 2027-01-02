@@ -1428,8 +1428,8 @@ jobs:
       # By directory, never by file (verification policy rule 3): a named list left five node-free test files
       # out of CI until 2026-10-06. The live gateway suite skips itself here (no MYCELIUM_TEST_HOST) and runs in
       # its own step below against a plain node.
-      # The root is named: without it pytest takes the first package for one, and the other two packages' conftest.py then acts on every test.
-      - run: pytest --rootdir=. langgraph-checkpoint-mycelium/tests mycelium-py/tests strands-session-mycelium/tests -v
+      # The root is named: without it pytest takes the first package for one, and the other two packages' conftest.py then acts on every test. asyncio_mode is what two of the packages set for themselves, which a named root does not read.
+      - run: pytest --rootdir=. -o asyncio_mode=auto langgraph-checkpoint-mycelium/tests mycelium-py/tests strands-session-mycelium/tests -v
         env:
           MYCELIUM_TEST_PORT: 8101
           MYCELIUM_TEST_PORT_B: 8102
@@ -1910,7 +1910,7 @@ jobs:
           for p in $(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; [print(p["name"]) for p in json.load(sys.stdin)["packages"]]'); do
             cargo test -p "$p" --no-default-features --no-fail-fast -- --list || exit 1
           done
-          pytest --collect-only -q langgraph-checkpoint-mycelium/tests mycelium-py/tests strands-session-mycelium/tests tests/a2a-sdk
+          pytest --rootdir=. --collect-only -q langgraph-checkpoint-mycelium/tests mycelium-py/tests strands-session-mycelium/tests tests/a2a-sdk
           echo "@@test-universe@@ end"
       # The script-style suites this workflow runs, case by case: each suite's --list prints one
       # `@@case-list@@ <suite>::<case>` line per case without running anything, and each case prints
