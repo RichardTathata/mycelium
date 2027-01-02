@@ -581,7 +581,9 @@ async fn admit_after(ctx: &Arc<TaskCtx>, principal: &str, call: Option<&Admitted
             work = Some(if call.unstoppable_at.is_some() { guard.unconfirmed() } else { guard });
         }
     }
-    if let Some(why) = lapsed.filter(|w| !w.is_empty()) {
+    // A revoked mandate refuses the call by itself, also where the preflight could not tell that it was and the rule asked for none. (There is no
+    // shadow rung here that would have to go on.)
+    if let Some(why) = lapsed.filter(|w| !w.is_empty()).or_else(|| revoked.then(|| "its term is revoked".to_string())) {
         #[cfg(feature = "metrics")]
         metrics::counter!("mycelium_provider_mandate_lapsed_total").increment(1);
         // The permit's record says `Attempted`; this one, citing the same attempt, says nothing ran.
@@ -592,13 +594,13 @@ async fn admit_after(ctx: &Arc<TaskCtx>, principal: &str, call: Option<&Admitted
         // revocation the same way whichever side of the preflight it landed on. What lapsed for want of a fresh word, or is no longer
         // established for any other reason, is *authority not established*, with `mandate_lapsed_before_run`.
         let (says, reason, code, detail) = if revoked {
-            ("action denied", "action_denied", -32030, super::action_evaluator::MANDATE_REVOKED)
+            ("action denied: the call's mandate is revoked", "action_denied", -32030, super::action_evaluator::MANDATE_REVOKED)
         } else {
-            ("authority not established", "authority_not_established", -32031, "mandate_lapsed_before_run")
+            ("authority not established: the call's mandate was established at the provider's preflight and is no longer", "authority_not_established", -32031, "mandate_lapsed_before_run")
         };
         return Err(ProviderRefusal {
             reason: reason.into(),
-            message: format!("{says}: the call's mandate was established at the provider's preflight and is no longer ({why}); nothing ran ({detail})"),
+            message: format!("{says} ({why}); nothing ran ({detail})"),
             code,
             data: json!({ "reason": reason, "detail": detail, "found": why }),
         });

@@ -262,7 +262,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A removed node says so of itself**, as an error in its own log, with what to do; it ran on in silence.
 - **`mycelium doctor` lists nothing about single sign-on on a node without `[oidc]`**, and judges the node's certificate by its file, before the start
   (`id.revocation_authority`).
-- **Breaking: a revoked mandate or grant is denied** (`deprecations.md` §319). A call that presents a revoked one is refused also where the rule asks for
+- **Breaking: a revoked mandate or grant is denied** (`deprecations.md` §319). Under the `ReferenceEvaluator` a call that presents a revoked one is refused also where the rule asks for
   none: send it without, or with a new one. Each door answers `action_denied` (`-32030`) with `data.detail` `mandate_revoked`, where it said
   `authority_not_established`; the evidence record says `deny`, `prove_denials` lists it, and both SDKs have `mandate_revoked` / `mandateRevoked`.
 - **Breaking: a provider's refusal is an error, and never the call's result** (`deprecations.md` §317). `POST /gateway/rpc/call` answered `200` with `"ok": true` and the

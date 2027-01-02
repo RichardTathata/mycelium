@@ -78,7 +78,7 @@ confirmed stop, checked against the class's bound. CI runs it.
   answered at the preflight: `action_denied`, `data.detail` `mandate_revoked`; and the evidence journal records that
   nothing ran, `execution: none`, beside the permit, as it does after an `at_capacity` refusal of a permit; under a
   seat claim that window can be a consensus round long). The catalogue's `mandate_lapsed_before_run` is the wire
-  `detail` under the reason `authority_not_established`. With
+  `detail` under the reason `authority_not_established`, except for a revocation. With
   enforcement off no authority is checked; an attached cohort budget still verifies the caller context and admits by
   cohort.
 - **Guarantee:** [`prov.enforcement`](../reference/guarantee-catalogue.md#prov.enforcement).

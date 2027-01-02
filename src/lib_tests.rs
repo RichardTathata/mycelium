@@ -19186,6 +19186,101 @@ async fn the_overlays_two_doors_give_back_a_claim_the_kind_door_refused_after() 
     assert_eq!(second.0, 403, "the same refusal: {second:?}");
 }
 
+/// **A mandate that is revoked between the preflight and the start refuses the call also where the rule asks for none** and the preflight could
+/// not say how the mandate stands: no word of its authority had come. Seen failing first: the call ran.
+#[cfg(all(feature = "compliance", feature = "a2a"))]
+#[tokio::test]
+async fn a_mandate_whose_revocation_comes_after_the_preflight_runs_nothing_where_no_rule_asks_for_one() {
+    use crate::agent::gateway_authority::{possession_request, ExecutionAuthority, PresentedMandate};
+    use crate::agent::provider_enforcement::test_hooks::PAUSE;
+    use crate::config::TlsConfig;
+    use crate::knowledge::issuer::TrustedExternalIssuers;
+    use crate::knowledge::IssuerId;
+    use crate::mandate::authority::{ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint};
+    use crate::mandate::grant::{EntitlementTable, GrantVerifier};
+    use crate::mandate::{Mandate, PrincipalId, ResourceAuthority, TermId};
+    use crate::{ReferenceEvaluator, Rule};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let authority_key = ed25519_dalek::SigningKey::from_bytes(&[59u8; 32]);
+    let port = alloc_port();
+    let cert_dir = std::env::temp_dir().join(format!("late-revocation-{port}"));
+    let _ = std::fs::remove_dir_all(&cert_dir);
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = port;
+    cfg.tls = Some({
+        let mut tls = TlsConfig::default();
+        tls.auto_cert_dir = cert_dir.clone();
+        tls
+    });
+    cfg.persistence.get_or_insert_with(crate::test_util::memory);
+    let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg));
+    let me = agent.node_id().clone();
+    let tool = format!("tool:open@{me}");
+    agent.with_action_evaluator(Arc::new(
+        ReferenceEvaluator::new("rev-open").with_catalogue("cat", "1").map_action("tools/call", tool.clone()).allow(Rule::new("*", "tools/call", tool.clone())),
+    ));
+    let operator = || PrincipalId::new("operator:acme").unwrap();
+    let mut entitlements = EntitlementTable::new();
+    entitlements.entitle("depot", operator());
+    let mut external = TrustedExternalIssuers::new();
+    external.trust(IssuerId::new("operator:acme").unwrap(), authority_key.verifying_key().to_bytes()).unwrap();
+    let freshness = FreshnessPolicy { freshness_ms: 120_000, interval_ms: 30_000, delivery_ms: 10_000 };
+    let gate = ExecutionGate::strict(ResourceAuthority::new("depot", 1), ResourceTier::Serialised, ClockModel { skew_ms: 500 }, freshness).unwrap();
+    agent.with_execution_authority(Arc::new(ExecutionAuthority::new(gate, GrantVerifier::new(entitlements), external)));
+    agent.with_provider_enforcement();
+    agent.start().await.unwrap();
+    let ran = Arc::new(AtomicUsize::new(0));
+    let r2 = Arc::clone(&ran);
+    let _tool = agent.mcp().register_mcp_tool("open", serde_json::json!({}), move |_args| {
+        let r = Arc::clone(&r2);
+        async move { r.fetch_add(1, Ordering::SeqCst); Ok(serde_json::json!("ran")) }
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    let wall_ms = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    let fleet = agent.fleet_id().expect("a node with [tls]");
+    let grant = crate::mandate::test_sign::grant(&authority_key, Mandate {
+        holder: PrincipalId::new(format!("node:{me}")).unwrap(),
+        established_by: operator(),
+        purpose: "open".into(),
+        scope: "depot".into(),
+        operations: vec!["tools/call:tool:open".into()],
+        epoch: 1,
+        term: TermId::new("t1").unwrap(),
+        valid_from_ms: 0,
+        valid_until_ms: wall_ms() + 600_000,
+    }, fleet);
+    let arguments = serde_json::json!({"n": 1});
+    let digest = crate::agent::action_evaluator::arguments_digest(&serde_json::to_vec(&arguments).unwrap());
+    let proof = agent.prove_possession(&grant.mandate, &possession_request("tools/call", &tool, &digest)).expect("a tls identity");
+    let presented = serde_json::to_value(PresentedMandate::new(grant, &proof)).unwrap();
+    let payload = serde_json::json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"open","arguments":arguments}}).to_string().into_bytes();
+    let called = || {
+        let (agent, me, presented, tool, payload) = (Arc::clone(&agent), me.clone(), presented.clone(), tool.clone(), payload.clone());
+        async move {
+            let b = agent.service().rpc_call_with_mandate(me, "mcp.invoke", payload, &presented, &tool, Duration::from_secs(20)).await.said().unwrap();
+            serde_json::from_slice::<serde_json::Value>(&b).unwrap()
+        }
+    };
+    // The premise: nobody can say how the mandate stands, no rule asks, and the call runs.
+    let r = called().await;
+    assert!(r.get("error").is_none() && ran.load(Ordering::SeqCst) == 1, "{r}");
+
+    let (reached, resume) = (Arc::new(tokio::sync::Notify::new()), Arc::new(tokio::sync::Notify::new()));
+    PAUSE.pin().insert(me.to_string(), (Arc::clone(&reached), Arc::clone(&resume)));
+    let call = tokio::spawn(called());
+    tokio::time::timeout(Duration::from_secs(10), reached.notified()).await.expect("the call is between its preflight and its start");
+    let revoking = RevocationCheckpoint { authority: operator(), scope: "depot".into(), seq: 1, issued_at_ms: wall_ms(), revoked: std::iter::once(TermId::new("t1").unwrap()).collect() };
+    agent.offer_revocation_checkpoint(&crate::mandate::test_sign::checkpoint(&authority_key, revoking, fleet)).expect("an authority is attached");
+    resume.notify_one();
+    let r = call.await.unwrap();
+    let ran = ran.load(Ordering::SeqCst);
+    agent.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
+    assert_eq!((r["error"]["code"].as_i64(), r["error"]["data"]["detail"].as_str(), ran), (Some(-32030), Some("mandate_revoked"), 1), "{r}");
+}
+
 /// **Closure plan C3: authority where the work happens.** One node with provider enforcement on,
 /// a policy requiring a mandate for `depot`, and its own execution authority.
 ///

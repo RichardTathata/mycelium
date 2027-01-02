@@ -337,7 +337,8 @@ from a real denial. Those call for opposite responses: redeploy and retry, versu
 
 **`detail` is there where the refusal has a name of its own.** `mandate_revoked`, under `action_denied`, says that the mandate or grant
 presented is revoked. It will never be admitted again: send the call without it, or with a new one. Whoever presents a mandate asks to
-be judged by it, so the call is refused also where the rule asks for none.
+be judged by it, so the `ReferenceEvaluator` refuses the call also where the rule asks for none. An evaluator of your own decides for itself:
+read `envelope.mandate`, and set `Decision::detail`.
 
 ### In the SDKs
 

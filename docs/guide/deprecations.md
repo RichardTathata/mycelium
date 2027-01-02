@@ -14445,6 +14445,11 @@ A revocation was answered as what nobody could decide, so a client tried again, 
 What could not be confirmed stays `authority_not_established`: no fresh word from the authority, or a key where something else than the signed
 revocation was written. So does the gateway's own mandate for a call that may be cancelled (`call_mandate_not_established`, `cause: revoked`).
 
+**Where it does not reach.** The refusal before any rule is the `ReferenceEvaluator`'s. An evaluator of your own sees the revoked mandate in
+`envelope.mandate` and decides; a provider that enforces stops such a call all the same, before the work starts. The failed event of a streamed `/a2a`
+send has the sentence and no `data`. A call stopped between preflight and start leaves its permit and `execution: none` in the journal, which
+`prove_denials` does not list.
+
 **Will the compiler tell me?** No.
 
 - **Code:** `src/agent/gateway_authority.rs` (`assess`), `src/agent/action_evaluator.rs` (`Decision::detail`, `MANDATE_REVOKED`), `src/agent/provider_enforcement.rs` (`admit_after`).

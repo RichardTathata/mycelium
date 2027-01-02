@@ -423,7 +423,8 @@ pub struct Decision {
     /// Meaningful only on a `Permit`.
     pub cancellable: bool,
     /// The refusal by one word, for a program that acts on it: `mandate_revoked` where the mandate presented is revoked.
-    /// It reaches the caller as `data.detail`. `None` from every constructor.
+    /// It reaches the caller as `data.detail`. `None` from every constructor. [`ReferenceEvaluator`] denies a revoked mandate
+    /// and says so; an evaluator of your own reads [`ActionEnvelope::mandate`] and decides, and sets this if its callers should know.
     pub detail: Option<&'static str>,
 }
 
@@ -1214,7 +1215,7 @@ pub struct AeEvidence {
     pub checked: Vec<String>,
     /// The evaluator's human-legible reason. Never policy text.
     pub reason: String,
-    /// **What could not be established or evaluated**, as the caller was told it ([`Decision::errors`]): that a mandate is revoked, or which
+    /// **What could not be established or evaluated**, as the caller was told it ([`Decision::errors`]): that no fresh word on a mandate came, or which
     /// fact is missing. At most [`MAX_ERRORS`](Self::MAX_ERRORS) lines of at most [`MAX_ERROR_BYTES`](Self::MAX_ERROR_BYTES) of text, and one more that
     /// says how many were left out; a character that does not show, or that changes how the text around it is shown, is written as its
     /// number. Absent where there is none, and on a record written before the field existed.

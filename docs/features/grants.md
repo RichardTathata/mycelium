@@ -302,7 +302,7 @@ This feature is turned on in code.
 - [`requiring_grant`](../../src/agent/action_evaluator.rs) — a policy rule that applies only under a grant.
 - `a_grant_is_bound_to_its_arguments_and_expires_on_the_wall_clock`, in
   [`src/agent/gateway_authority.rs`](../../src/agent/gateway_authority.rs): the matching digest established, another
-  refused by name, a revoked term not established, the window read on the clock passed in.
+  refused by name, a revoked term too, the window read on the clock passed in.
 - `a_revoked_grant_is_refused_at_every_door_and_stops_admitted_work`, in
   [`src/agent/http/grant_tests.rs`](../../src/agent/http/grant_tests.rs): a slow call under a grant stopped by the
   revocation within the drain bound, a second grant revoked before use refused at the doors, a bystander's revocation
