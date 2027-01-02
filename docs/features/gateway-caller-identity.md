@@ -113,7 +113,8 @@ one of three questions. The end-to-end run is a test in
 - **Not built:** the gateway attests who its client is; it does not authenticate the client beyond the credential it
   presented, and the presented mandate rides beside the context, carried, not verified, until the provider verifies
   it ([rbac § 7](../operations/rbac.md#7-gateway-caller-identity--who-a-provider-sees-behind-a-gateway-call)).
-- **A call refused `unknown_signer` is sent again.** A provider trusts a gateway's key by the gateway's certificate record. A
+- **A call refused `unknown_signer` is sent again.** A provider trusts a gateway's key by the gateway's certificate record. From the second copy on the call
+  brings that record, so it does not hang on who passed it on ([the first call](../guide/09-security.md#whose-call-it-is)). A
   call that comes straight from the gateway comes behind that record; one to a provider that has just joined can cross a third
   node and overtake it, and is refused before anything runs. The gateway sends the same signed envelope again, after waits of
   0.1, 0.2, 0.4, 0.8 and 1.6 s and as far as the call's own timeout allows. A provider that knows the key by then serves the

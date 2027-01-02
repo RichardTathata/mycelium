@@ -99,6 +99,8 @@ pub struct TransportBounds {
     /// them is one their node has revoked (post-360 plan row Q) — a compromised key still in use, or a
     /// record signed before the revocation replayed. `GET /stats` `kv_revoked_key_refused`.
     pub kv_revoked_key_refused: AtomicU64,
+    /// Certificate records that calls brought and that were checked: at most as many as [`ProofAllowance`] gives one connection.
+    pub call_records_checked: AtomicU64,
     /// The same, under a key its node **retired** when it replaced it and never called stolen: the last frames before a
     /// rotation can arrive after the record that ends their key, and their content comes with the next state pull.
     /// `GET /stats` `kv_retired_key_refused`.

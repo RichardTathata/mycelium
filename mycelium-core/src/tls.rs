@@ -30,6 +30,21 @@ pub type RecordJudge = std::sync::Arc<dyn Fn(&crate::node_id::NodeId) + Send + S
 #[cfg(feature = "tls")]
 pub type RevocationProof = std::sync::Arc<dyn Fn(&str, &[u8], &mut dyn FnMut() -> bool) -> Option<crate::node_id::NodeId> + Send + Sync>;
 
+/// **A certificate record that a call brings with it**: the caller's, and whether the call is signed with the key that it certifies.
+#[cfg(feature = "tls")]
+pub struct Brought {
+    pub record: bytes::Bytes,
+    pub signed_by: SignedBy,
+}
+
+/// Whether what was read is signed with this key.
+#[cfg(feature = "tls")]
+pub type SignedBy = Box<dyn Fn(&[u8; 32]) -> bool + Send>;
+
+/// What the call of this kind and payload brings, if it brings a record ([`NodeTls::set_call_reader`]). Nothing of it is checked yet.
+#[cfg(feature = "tls")]
+pub type CallReader = std::sync::Arc<dyn Fn(&str, &bytes::Bytes) -> Option<Brought> + Send + Sync>;
+
 /// Told the stamp of each write this node signs, before the write leaves ([`NodeTls::set_signed_stamp_sink`]).
 #[cfg(feature = "tls")]
 pub type SignedStampSink = std::sync::Arc<dyn Fn(u64) + Send + Sync>;
@@ -81,6 +96,8 @@ pub struct NodeTls {
     record_judge: std::sync::OnceLock<RecordJudge>,
     #[cfg(feature = "tls")]
     revocation_proof: std::sync::OnceLock<RevocationProof>,
+    #[cfg(feature = "tls")]
+    call_reader: std::sync::OnceLock<CallReader>,
     /// This node's current certificate record: its certificate and the CA's endorsement of its key pair ([`NodeRecord`]),
     /// published at `sys/identity-cert/{node}/{key}`. Rotates with the identity.
     #[cfg(feature = "tls")]
@@ -191,6 +208,17 @@ impl NodeTls {
     #[cfg(feature = "tls")]
     pub fn set_record_hooks(&self, own: OwnRecord, judge: RecordJudge, proof: RevocationProof) {
         let _ = (self.own_record.set(own), self.record_judge.set(judge), self.revocation_proof.set(proof));
+    }
+
+    /// Install what finds the certificate record in a call that brings one. Set once at start.
+    #[cfg(feature = "tls")]
+    pub fn set_call_reader(&self, reader: CallReader) {
+        let _ = self.call_reader.set(reader);
+    }
+
+    #[cfg(feature = "tls")]
+    pub(crate) fn call_reader(&self) -> Option<&CallReader> {
+        self.call_reader.get()
     }
 
     #[cfg(feature = "tls")]
@@ -2531,6 +2559,7 @@ mod imp {
             own_record: std::sync::OnceLock::new(),
             record_judge: std::sync::OnceLock::new(),
             revocation_proof: std::sync::OnceLock::new(),
+            call_reader: std::sync::OnceLock::new(),
             node_record: arc_swap::ArcSwap::from_pointee(node_record),
             cert_verifier: arc_swap::ArcSwap::from_pointee(super::MemberCheck::new(cert_verifier, &roots)),
             roots: arc_swap::ArcSwap::from_pointee(roots),
