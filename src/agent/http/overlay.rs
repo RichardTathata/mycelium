@@ -542,6 +542,7 @@ pub(super) fn electorate_mismatch_response(group: Option<&str>, detail: &str) ->
 }
 
 /// **409 `expired_before_grant`**: this call won, after its lease had run out. Nobody holds the slot.
+#[cfg(feature = "consensus")]
 fn expired_before_grant_response() -> axum::response::Response {
     (StatusCode::CONFLICT, Json(json!({ "ok": false, "error": "expired_before_grant",
         "detail": crate::ConsistencyError::ExpiredBeforeGrant.to_string() }))).into_response()

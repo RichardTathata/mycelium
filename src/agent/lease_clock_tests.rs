@@ -142,9 +142,13 @@ async fn a_renewal_from_a_wrong_clock_is_refused_and_the_old_lease_stands() {
     assert!(next.is_some(), "and ends");
 }
 
-/// The two others stand still, and answer `n`'s call when its lease of 1 s has run out.
+/// The two others stand still from here on, and answer `n`'s call when its lease of 1 s has run out.
 fn frozen(nodes: &[Node]) {
-    for n in &nodes[1..] { n.rt.spawn(async { std::thread::sleep(Duration::from_millis(2_500)) }); }
+    for n in &nodes[1..] {
+        let (stands, still) = std::sync::mpsc::channel();
+        n.rt.spawn(async move { let _ = stands.send(()); std::thread::sleep(Duration::from_millis(2_500)) });
+        still.recv().expect("it stands still");
+    }
 }
 
 /// **Who wins after the lease has run out is told that, and the slot is free**: by a clock two minutes behind too, where the lease has not ended. A lock, a lock that is waited
