@@ -162,18 +162,21 @@ async fn a_lease_that_ran_out_before_the_answer_is_told_so_and_frees_the_slot() 
     frozen(&nodes);
     let late = lock(&nodes[0], "l", 1).await;
     let next = lock(&nodes[1], "l", 30).await;
-    let taken = lock(&nodes[0], "l", 1).await;
+    // Another's lock, held by a node whose clock is right: one of node 1's, two minutes behind, would be over for the others.
+    let held = lock(&nodes[2], "m", 30).await;
+    let taken = lock(&nodes[0], "m", 1).await;
     frozen(&nodes);
     let a = Arc::clone(&nodes[0].a);
     let waited = nodes[0].rt.spawn(async move { a.consensus().locks().lock("w", Duration::from_secs(1), Duration::from_secs(20)).await.map(|_| ()) }).await.unwrap();
     frozen(&nodes);
     let a = Arc::clone(&nodes[0].a);
     let leader = nodes[0].rt.spawn(async move { a.consensus().elect_leader_with("g", LeaderTerm::Lease(Duration::from_secs(1))).await.map(|l| l.leader) }).await.unwrap();
-    let (late, next, taken) = (late.map(|_| ()), next.map(|_| ()), taken.map(|_| ()));
+    let (late, next, held, taken) = (late.map(|_| ()), next.map(|_| ()), held.map(|_| ()), taken.map(|_| ()));
     stop(nodes).await;
     assert!(met);
     assert!(matches!(late, Err(ConsistencyError::ExpiredBeforeGrant)), "{late:?}");
     assert!(next.is_ok(), "nobody holds it: {next:?}");
+    assert!(held.is_ok(), "{held:?}");
     assert!(matches!(taken, Err(ConsistencyError::Superseded)), "{taken:?}");
     assert!(waited.is_ok(), "it tries again: {waited:?}");
     assert!(matches!(leader, Err(ConsistencyError::ExpiredBeforeGrant)), "{leader:?}");
