@@ -926,8 +926,9 @@ have the call.
 
 **A copy sent after `unknown_signer` brings the caller's certificate record** (`Envelope::nr`, `connection::take_record_of_a_call`). Whoever passes records on does so once, and who misses one
 waits for the next exchange of state: 1 of 144 starts of four nodes ended with a callee that refused every call by relays for a minute. It travels in the call, since a relay that holds the
-record would not pass it on by itself. It is taken at the connection, before the call is handed on: its checks come out of that connection's `ProofAllowance`; it must name the caller and
-be for the key that signed the call; it fills an empty place or one that holds no genuine record, under the receiver's own time; an ended key and a removed member bring nothing.
+record would not pass it on by itself. It is taken at the connection, before the call is handed on: its checks come out of an allowance that the
+connection has for calls alone, since honest relays pass calls on unread and junk in them would use up what revocations need; it must name the caller and
+be for the key that signed the call; it fills an empty place or one that holds no genuine record, under the receiver's own time, just past what stands there; an ended key and a removed member bring nothing.
 
 What decides is how the call came, not what it says: `Signal::straight` is set by the connection, and by the node's own call path for a call to itself. A signal
 that `mesh().emit` sends is never `straight` on its own node, since its bytes can be somebody else's (a hosted component's). Tests: `src/own_connection_tests.rs`.

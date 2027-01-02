@@ -568,9 +568,27 @@ async fn a_record_in_a_call_is_taken_only_for_its_own_caller() {
     keeper.abort();
     a.peer_list_tx.send_if_modified(|l| { *l = Arc::clone(&set); true });
     // Any member can write something at the path first: that is no record, and gives way.
-    let _ = b.kv().set(path.clone(), Bytes::from_static(b"not a record"));
+    // Dated ahead, as far as a node takes it: an ordinary stamp would not win over that.
+    let ahead = mycelium_core::hlc::pack(mycelium_core::sim_seam::wall_now_ms() + 300_000, 0);
+    mycelium_core::store::apply_and_notify(&b.task_ctx.kv_state, &mycelium_core::framing::GossipUpdate {
+        nonce: 1, sender: c.node_id().id_hash(), ttl: 1, is_tombstone: false, timestamp: ahead, key: Arc::from(path.as_str()), value: Bytes::from_static(b"not a record") });
     let honest = a.service().rpc_call(b.node_id().clone(), WHO, Bytes::from_static(b"honest"), Duration::from_secs(2)).await;
     let _ = until(Duration::from_secs(10), || refused() >= 400).await;
+    let ran: Vec<_> = ran.lock().unwrap().iter().map(|(_, _, body)| body.clone()).collect();
+    // C, an honest relay, passes junk calls on and A's next revocation behind them: that has a bound of its own, and ends A's third key.
+    let others = ["sys/identity-cert/", "sys/identity-signed/", "sys/identity-proof/", "sys/identity/"].map(|p| format!("{p}{}", a.node_id()));
+    b.task_ctx.kv_state.frame_filter.pin().insert(79, Arc::new(move |v: &crate::store::FrameView<'_>| matches!(v, crate::store::FrameView::Kv { key, .. } if others.iter().any(|m| key.starts_with(m.as_str())))));
+    a.peer_list_tx.send_modify(|l| *l = vec![c.node_id().clone()].into());
+    c.peer_list_tx.send_modify(|l| *l = vec![a.node_id().clone(), b.node_id().clone()].into());
+    let (junk, done) = (with_record(&signed(b"junk"), &other.node_record()), std::cell::Cell::new(false));
+    let flood = async { while !done.get() { for _ in 0..8 { in_the_name_of(a.node_id(), c, b, mine, &junk, b""); } tokio::time::sleep(Duration::from_millis(5)).await; } };
+    let change = async {
+        a.rotate_identity(Duration::from_millis(300)).await.expect("a fourth key");
+        let heard = until(Duration::from_secs(3), || b.task_ctx.is_key_revoked(a.node_id(), &key)).await;
+        done.set(true);
+        heard
+    };
+    let ((), revoked) = tokio::join!(flood, change);
     let (checked, most) = (counted() - begun.1, 64 + u64::try_from(begun.0.elapsed().as_millis() / 250).unwrap() + 8);
     // D has a new key, of which B hears nothing, and is removed.
     let d = &nodes[2];
@@ -582,16 +600,17 @@ async fn a_record_in_a_call_is_taken_only_for_its_own_caller() {
     in_the_name_of(d.node_id(), c, b, mine, &with_record(&call, &tls(d).node_record()), b"");
     tokio::time::sleep(Duration::from_millis(500)).await;
     let (of_removed, looked) = (b.kv().get(&of_d).is_some() || b.task_ctx.trusted_keys(d.node_id()).contains(&tls(d).verifying_key_bytes()), counted() - n);
-    let ran: Vec<_> = ran.lock().unwrap().iter().map(|(_, _, body)| body.clone()).collect();
     for n in &nodes { n.shutdown().await; }
     assert!(known && ended, "setup: {known} {ended}");
     assert!(wrong.is_empty(), "TAKEN, or not told: (what, told, records held, {before} before) {wrong:?}; {path}");
     assert!((1..=most).contains(&checked), "{checked} records checked, at most {most}");
+    assert!(revoked, "HELD UP: a genuine revocation, by junk in calls that an honest relay passed on");
     assert_eq!((honest, ran), (Ok(Bytes::from_static(b"honest")), vec![Bytes::from_static(b"honest")]), "HELD UP by the junk, or something else ran");
     assert_eq!((of_removed, looked), (false, 0), "a removed node's record: (taken, records looked at); {of_d}");
 }
 
-/// **A call that the record would make too large goes without it**, as it went before, and is never refused for its size.
+/// **A call under a mandate has room for the record**, which has a bound of its own; one that would fill the frame goes without it, as it went before, and is never refused for its
+/// size. What is no record gets none of that room.
 #[tokio::test]
 async fn a_call_with_no_room_for_the_record_goes_without() {
     let (nodes, _) = fleet(2, over(tls_dir("no-room"))).await;
@@ -600,8 +619,17 @@ async fn a_call_with_no_room_for_the_record_goes_without() {
     let framed = |n: usize| crate::agent::gateway_caller::frame_self(&a.task_ctx, b.node_id(), WHO, Bytes::from(vec![7; n]));
     let grown = |n: usize| { let f = framed(n); let w = crate::agent::gateway_caller::with_own_record(&a.task_ctx, &f); (w.len() - f.len(), w.len()) };
     let (small, large, over) = (grown(10), grown(most - 1_000), grown(most + 30_000));
+    let mandate = serde_json::json!({ "m": "x".repeat(7_000) });
+    let under = crate::agent::gateway_caller::frame_with_context_and_mandate(&a.task_ctx, b.node_id(), WHO, "token:x/y", &[], Bytes::from_static(b"x"), Some(&mandate), None).expect("it fits by itself");
+    let with = crate::agent::gateway_caller::with_own_record(&a.task_ctx, &under);
+    let read = |f: &Bytes| matches!(crate::agent::gateway_caller::split_frame(f), crate::agent::gateway_caller::Frame::Framed { .. });
+    let room = (with.len() > 8_192 + 7, read(&with));
+    // The same bytes under another field's name.
+    let stuffed = { let mut f = with.to_vec(); let at = f.windows(5).position(|w| w == b"\"nr\":").unwrap(); f[at + 1..at + 3].copy_from_slice(b"ot"); Bytes::from(f) };
     for n in &nodes { n.shutdown().await; }
-    assert!(small.0 > 500 && small.0 < 8_192, "{small:?}");
+    assert_eq!(room, (true, true), "a call under a mandate brings the record, and is read");
+    assert!(!read(&stuffed), "room for something else than a record");
+    assert!(small.0 > 500 && small.0 < 16_384, "{small:?}");
     assert_eq!((large.0, over.0), (0, 0), "just under, and over, the limit for what a frame carries");
     assert!(small.1 < most);
 }

@@ -460,7 +460,7 @@ fn judge_applied_record(ctx: &CoreCtx, (node, key): &(NodeId, [u8; 32]), path: &
 /// is asked for by whoever sends the call, so it comes out of this connection's `allowance`; with none left the call is judged as if it had brought nothing.
 ///
 /// **Nothing newer and nothing ended is undone.** An ended key is not looked at. A record that stands at its path and proves itself stays; only an empty place, or one with
-/// something else in it, is written, under this node's own time and not one the caller names. Then the key is judged like any other.
+/// something else in it, is written, under this node's own time and not one the caller names: just past what is there, which a member may have dated ahead. Then the key is judged like any other.
 #[cfg(feature = "tls")]
 async fn take_record_of_a_call(ctx: &CoreCtx, of: &NodeId, brought: crate::tls::Brought, allowance: &mut crate::bounds::ProofAllowance, wal: Option<&Arc<crate::persistence::WalHandle>>) {
     let crate::tls::Brought { record, signed_by } = brought;
@@ -473,11 +473,12 @@ async fn take_record_of_a_call(ctx: &CoreCtx, of: &NodeId, brought: crate::tls::
     let rest = format!("{of}/{}", key.iter().map(|b| format!("{b:02x}")).collect::<String>());
     if !certificate_record_proves_itself(ctx, &rest, &record) || !signed_by(&key) { return; }
     let path = format!("{}{rest}", crate::signal::kv_ns::IDENTITY_CERT);
+    let over = ctx.kv_state.store.pin().get(path.as_str()).map_or(0, |e| e.timestamp.saturating_add(1));
     let held = stored(ctx, &path).filter(|held| certificate_record_proves_itself(ctx, &rest, held));
     let record = match held {
         Some(held) => held,
         None => {
-            let update = GossipUpdate { nonce: ANTI_ENTROPY_NONCE, sender: ctx.node_id.id_hash(), ttl: 1, is_tombstone: false, timestamp: ctx.hlc.tick(), key: Arc::from(path.as_str()), value: record.clone() };
+            let update = GossipUpdate { nonce: ANTI_ENTROPY_NONCE, sender: ctx.node_id.id_hash(), ttl: 1, is_tombstone: false, timestamp: ctx.hlc.tick().max(over), key: Arc::from(path.as_str()), value: record.clone() };
             apply_inbound_then_append(wal, &ctx.kv_state, &update, Origin::Sender(update.sender), ctx.node_id.as_str(), ctx.node_id.id_hash(), &ctx.sys_namespace_violations, None).await;
             record
         }
@@ -649,6 +650,9 @@ pub async fn handle_connection(
     let mut signer_mismatch_warn = crate::bounds::WarnGate::default();
     #[cfg(feature = "tls")]
     let mut proof_allowance = crate::bounds::ProofAllowance::default();
+    // One of their own for records that calls bring: an honest relay passes calls on unread, and junk in them must not use up what a genuine revocation needs.
+    #[cfg(feature = "tls")]
+    let mut call_allowance = crate::bounds::ProofAllowance::default();
     // Its own gate (#624's review, finding 4): a 2.32 peer's stream of bare signatures must not use up the
     // minute's warning a signer mismatch or a revoked key would have had.
     #[cfg(feature = "tls")]
@@ -1348,7 +1352,7 @@ pub async fn handle_connection(
                 // Before the call is handed on, and it alone: every other kind of frame has its record from the connection it came on.
                 #[cfg(feature = "tls")]
                 if addressed_here && sender != node_id && let Some(brought) = tls.as_ref().and_then(|t| t.call_reader()).and_then(|read| read(&kind, &payload)) {
-                    take_record_of_a_call(&task_ctx, &sender, brought, &mut proof_allowance, wal.as_ref()).await;
+                    take_record_of_a_call(&task_ctx, &sender, brought, &mut call_allowance, wal.as_ref()).await;
                 }
                 // A request with no signature counts on its sender's own connection alone, and only while the key that made the connection is the
                 // sender's: a session outlives the end of its key.

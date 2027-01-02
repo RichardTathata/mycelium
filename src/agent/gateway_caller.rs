@@ -324,6 +324,21 @@ pub(crate) struct ExchangedToken {
 pub(crate) const REPLAY_WINDOW_PER_GATEWAY: usize = 65_536;
 /// Upper bound on an envelope: a principal, a node id, a few scopes.
 pub(crate) const MAX_ENVELOPE_BYTES: usize = 8 * 1024;
+/// As much more where the caller's certificate record is in it ([`Envelope::nr`]), for the record alone: a call under a mandate has to have room for it too.
+pub(crate) const RECORD_ROOM: usize = 16 * 1024;
+/// How the record stands in an envelope.
+const RECORD_FIELD: &[u8] = b"\"nr\":\"";
+
+/// Whether an envelope is within its bound: [`MAX_ENVELOPE_BYTES`] without the record it may carry, and that within [`RECORD_ROOM`].
+fn within_bounds(envelope: &[u8]) -> bool {
+    envelope.len() <= MAX_ENVELOPE_BYTES || {
+        let record = envelope.windows(RECORD_FIELD.len()).position(|w| w == RECORD_FIELD).map_or(0, |at| {
+            let text = &envelope[at + RECORD_FIELD.len()..];
+            text.iter().position(|b| *b == b'"').map_or(0, |end| end + RECORD_FIELD.len() + 2)
+        });
+        record <= RECORD_ROOM && envelope.len() - record <= MAX_ENVELOPE_BYTES
+    }
+}
 /// How old a caller envelope may be when a provider verifies it, before the clock-drift allowance:
 /// 300 s, the longest any gateway door waits for an answer (`SERVED_RPC_TTL_MS`), so an envelope
 /// older than this is answering no *gateway* caller that still waits (post-360 hardening row E). An
@@ -1273,8 +1288,8 @@ fn note_answered(answer: &Result<Bytes, super::rpc::RpcError>, begun: std::time:
     let _ = (answer, begun);
 }
 
-/// `framed` with this node's certificate record in its envelope ([`Envelope::nr`]); as it was where the record is not at hand, or has no room: in the envelope
-/// ([`MAX_ENVELOPE_BYTES`]), or in a frame that a large payload fills. Then the call goes as it went before, until the provider has the record by another way.
+/// `framed` with this node's certificate record in its envelope ([`Envelope::nr`]); as it was where the record is not at hand, or has no room, in the envelope
+/// ([`RECORD_ROOM`]) or in a frame that a large payload fills; the log says so. Then the call goes as it went before, until the provider has the record by another way.
 #[cfg(feature = "tls")]
 pub(crate) fn with_own_record(ctx: &TaskCtx, framed: &Bytes) -> Bytes {
     use base64::Engine as _;
@@ -1284,10 +1299,13 @@ pub(crate) fn with_own_record(ctx: &TaskCtx, framed: &Bytes) -> Bytes {
         env.nr = Some(base64::engine::general_purpose::STANDARD.encode(ctx.tls.get()?.node_record()));
         let envelope = serde_json::to_vec(&env).ok()?;
         // As much room as a write leaves for what stands around it in the frame.
-        if envelope.len() > MAX_ENVELOPE_BYTES || envelope.len() + app.len() > mycelium_core::framing::MAX_KV_WRITE_BYTES { return None; }
+        if !within_bounds(&envelope) || envelope.len() + app.len() > mycelium_core::framing::MAX_KV_WRITE_BYTES { return None; }
         put_frame(&envelope, app)
     };
-    with().unwrap_or_else(|| framed.clone())
+    with().unwrap_or_else(|| {
+        tracing::warn!(bytes = framed.len(), "the provider does not know this node's key, and the call has no room for its certificate record: it is refused until the provider has the record by gossip");
+        framed.clone()
+    })
 }
 
 /// **Test-only:** `framed` signed anew with `key` and bringing `record`, as one who has both would send it.
@@ -1308,13 +1326,14 @@ pub(crate) fn brings_a_record(fleet: sig::FleetId, kind: &str, payload: &Bytes) 
     use base64::Engine as _;
     if payload.len() < 8 { return None; }
     let Frame::Framed { envelope, app } = split_frame(&payload.slice(8..)) else { return None };
-    const FIELD: &[u8] = b"\"nr\":\"";
-    if !envelope.windows(FIELD.len()).any(|w| w == FIELD) { return None; }
+    if !envelope.windows(RECORD_FIELD.len()).any(|w| w == RECORD_FIELD) { return None; }
     let env: Envelope = serde_json::from_slice(&envelope).ok()?;
     let record = base64::engine::general_purpose::STANDARD.decode(env.nr.as_deref()?).ok()?;
     let carried = sig::Signature::from_base64(env.sig.as_deref()?).ok()?;
-    let said = envelope_payload(&env, kind, &app);
-    let signed_by = move |key: &[u8; 32]| sig::PublicKey::from_bytes(sig::Suite::Ed25519, key).is_ok_and(|key| sig::verify(&sig::domain::CALL_ENVELOPE, fleet, &[key], &said, &carried).is_ok());
+    let kind = kind.to_owned();
+    // What is signed covers the whole payload: made only when a check has been granted.
+    let signed_by = move |key: &[u8; 32]| sig::PublicKey::from_bytes(sig::Suite::Ed25519, key)
+        .is_ok_and(|key| sig::verify(&sig::domain::CALL_ENVELOPE, fleet, &[key], &envelope_payload(&env, &kind, &app), &carried).is_ok());
     Some(mycelium_core::tls::Brought { record: record.into(), signed_by: Box::new(signed_by) })
 }
 
@@ -1338,7 +1357,7 @@ async fn send_until_known<'a>(
     ctx: &'a TaskCtx,
     target: NodeId,
     kind: std::sync::Arc<str>,
-    mut framed: Bytes,
+    framed: Bytes,
     mut way: Way<'a>,
     refused: Option<Refused>,
     timeout: std::time::Duration,
@@ -1354,7 +1373,7 @@ async fn send_until_known<'a>(
     let mut copies = Copies { kind: std::sync::Arc::clone(&kind), replies: super::rpc::Replies::new(ctx, &target), newest: 0, newest_refused: false, refusal: None };
     // Once the provider has said that it does not know this node's key.
     #[cfg(feature = "tls")]
-    let mut brings_record = false;
+    let (mut framed, mut brings_record) = (framed, false);
     let mut waits = UNKNOWN_SIGNER_RESEND_MS.into_iter().map(Duration::from_millis);
     let mut at_once = true;
     if let Some(r) = refused {
@@ -2070,7 +2089,7 @@ pub(crate) fn split_frame(after_nonce: &Bytes) -> Frame {
         return Frame::Malformed("unsupported caller-context frame version");
     }
     let len = u16::from_be_bytes([after_nonce[hdr - 2], after_nonce[hdr - 1]]) as usize;
-    if len > MAX_ENVELOPE_BYTES {
+    if len > MAX_ENVELOPE_BYTES + RECORD_ROOM || after_nonce.get(hdr..hdr + len).is_some_and(|envelope| !within_bounds(envelope)) {
         return Frame::Malformed("envelope length exceeds the bound");
     }
     if after_nonce.len() < hdr + len {

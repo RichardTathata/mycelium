@@ -233,7 +233,7 @@ A provider takes a call once, whether it comes signed or not. So it refuses one 
 while its sender made 65,536 others to it.
 **The first call after a node has joined, or has changed its key,** can reach a provider that does not know the key yet. The provider refuses it, and the caller sends it again with its
 certificate record in the call, at most five times within 3.1 seconds: as a rule the second copy gets through, a tenth of a second later. Give such a call a timeout of two seconds or more. A call
-whose payload fills the frame, within 64 KiB of 10 MiB, has no room for the record and waits until the provider has it by gossip.
+whose payload fills the frame, within 64 KiB of 10 MiB, has no room for the record: it is refused until the provider has it by gossip, and the caller's log says so.
 A request built by hand as a signal is refused under `[tls]`, since a gateway's client can have its gateway send one, and a hosted component its node.
 **Not proven:** who wrote an **answer**: a node that passes it on can change it or make one up, a refusal
 too, and the call still does not run twice; the sender of a signal that is no
