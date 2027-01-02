@@ -1231,17 +1231,25 @@ jobs:
           test -z "$(find fleet ca -type f -name '*.key.pem' -perm /077 -o -name node.toml -perm /077 -o -name ca-key.pem -perm /077)"
           for n in one two three; do bash fleet.sh doctor $n > doctor.log || { cat doctor.log; exit 1; }; bash fleet.sh start $n; done
           for n in one two three; do peers $n 2; done
-          # A node that comes later has the authorities' keys of the others, and a list of gateways that was changed by hand stays.
+          # A node that comes later has the authorities' keys of the others, from whichever has them, and a list of gateways that was changed by hand stays.
           key=$(printf 'ab%.0s' $(seq 32))
-          for n in one two three; do sed -i "s/^gateways = .*/&\nmembership_authorities = [\"pair:$key\"]/" fleet/$n/node.toml; done
+          for n in two three; do sed -i "s/^gateways = .*/&\nmembership_authorities = [\"pair:ef\", \"pair:$key\"] # see [ops], zed]/" fleet/$n/node.toml; done
           sed -i 's/^gateways = .*/gateways = ["127.0.0.1:7961"]/' fleet/three/node.toml
+          # Without what setup noted of its own lists, an empty one is still the user's.
+          cp fleet/two/node.toml two.toml; sed -i 's/^gateways = .*/gateways = []/' fleet/two/node.toml; mv fleet/.gateways noted
+          bash fleet.sh setup > again.log; cat again.log; grep -qx 'gateways = \[\]' fleet/two/node.toml; mv two.toml fleet/two/node.toml; mv noted fleet/.gateways
+          grep -q 'membership_authorities: two has it, and not: one\.' again.log
           # An address that is none changes nothing, and the next setup goes on as if it had not been.
           mkdir before; for n in one two three; do cp fleet/$n/node.toml before/$n; done; echo 'four 127.0.0.x:7964' >> nodes.conf
           if bash fleet.sh setup; then echo 'setup took an address that is none'; exit 1; fi
-          for n in one two three; do cmp before/$n fleet/$n/node.toml; done; test ! -e fleet/four; rm -r before; sed -i 's/127.0.0.x/127.0.0.1/' nodes.conf
+          for n in one two three; do cmp before/$n fleet/$n/node.toml; done; test ! -e fleet/four; sed -i 's/127.0.0.x/127.0.0.1/' nodes.conf
+          # Nor does a setup that would have to choose between two lists of authorities.
+          sed -i 's/pair:ab/pair:cd/' fleet/three/node.toml; cp fleet/three/node.toml before/three
+          if bash fleet.sh setup > differ.log; then echo 'setup chose between two lists'; exit 1; fi; grep 'membership_authorities is not the same' differ.log
+          for n in one two three; do cmp before/$n fleet/$n/node.toml; done; test ! -e fleet/four; rm -r before; sed -i 's/pair:cd/pair:ab/' fleet/three/node.toml
           bash fleet.sh setup; bash fleet.sh start four
           grep -q 7964 fleet/two/node.toml
-          grep -q '^membership_authorities = \["pair:abab' fleet/four/node.toml
+          grep -qx "membership_authorities = \[\"pair:$key\", \"pair:ef\"\]" fleet/four/node.toml
           grep -qx 'gateways = \["127.0.0.1:7961"\]' fleet/three/node.toml
           peers four 3; peers one 3
           # A program's call through its own node's gateway, to a program on another machine: taken once the other node has the new list.
