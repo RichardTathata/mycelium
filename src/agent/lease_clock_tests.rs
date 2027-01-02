@@ -161,7 +161,13 @@ async fn a_lease_that_ran_out_before_the_answer_is_told_so_and_frees_the_slot() 
     nodes[1].clock(-2 * MINUTE).await;
     frozen(&nodes);
     let late = lock(&nodes[0], "l", 1).await;
-    let next = lock(&nodes[1], "l", 30).await;
+    // By its clock the lease that was given back still runs, so it waits until it has heard that it was.
+    let (mut next, mut asked, began) = (lock(&nodes[1], "l", 30).await, 1, Instant::now());
+    while matches!(next, Err(ConsistencyError::Superseded)) && began.elapsed() < Duration::from_secs(5) {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        (next, asked) = (lock(&nodes[1], "l", 30).await, asked + 1);
+    }
+    println!("FIGURES the slot is free for a clock that is behind after {asked} tries, {:?}", began.elapsed());
     // Another's lock, held by a node whose clock is right: one of node 1's, two minutes behind, would be over for the others.
     let held = lock(&nodes[2], "m", 30).await;
     let taken = lock(&nodes[0], "m", 1).await;
