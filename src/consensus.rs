@@ -4125,7 +4125,7 @@ impl ConsensusEngine {
         let mut promisers: AHashSet<NodeId> = AHashSet::new();
         promisers.insert(me.clone());
         let mut clocks = bound_ms.map(|bound_ms| Clocks {
-            bound_ms, asked_ms: mycelium_core::sim_seam::wall_now_ms(), agree: promisers.clone(), apart: AHashSet::new(), last: None, by_ms: 0,
+            bound_ms, asked_ms: mycelium_core::sim_seam::wall_now_ms(), agree: promisers.clone(), apart: AHashSet::new(), last: None, ahead: false, by_ms: 0,
         });
         // What this ballot may carry after these reports: see the end of this function.
         let choose = |mut reports: Vec<AcceptReport>, made_in: &[MadeIn]| {
@@ -4937,26 +4937,27 @@ struct Clocks {
     asked_ms: u64,
     agree:    AHashSet<NodeId>,
     apart:    AHashSet<NodeId>,
-    /// The last one that is apart, and how far it is ahead of this node; negative: behind.
+    /// The last one that is apart, whether it is ahead of this node, and by how much.
     last:     Option<NodeId>,
-    by_ms:    i64,
+    ahead:    bool,
+    by_ms:    u64,
 }
 
 impl Clocks {
     fn heard(&mut self, voter: NodeId, at_ms: u64, now_ms: u64) {
-        // The answer was given at some time between the question and now.
-        let by = if at_ms > now_ms { at_ms as i64 - now_ms as i64 } else if at_ms < self.asked_ms { at_ms as i64 - self.asked_ms as i64 } else { 0 };
-        if by.unsigned_abs() <= self.bound_ms {
+        // The answer was given at some time between the question and now. `at_ms` is whatever the other node wrote.
+        let (ahead, by) = if at_ms > now_ms { (true, at_ms - now_ms) } else { (false, self.asked_ms.saturating_sub(at_ms)) };
+        if by <= self.bound_ms {
             self.agree.insert(voter);
         } else {
             self.last = Some(voter.clone());
             self.apart.insert(voter);
-            self.by_ms = by;
+            (self.ahead, self.by_ms) = (ahead, by);
         }
     }
 
     fn said(&self) -> Arc<str> {
-        let (way, by) = (if self.by_ms < 0 { "ahead of" } else { "behind" }, self.by_ms.unsigned_abs() / 1_000);
+        let (way, by) = (if self.ahead { "behind" } else { "ahead of" }, self.by_ms / 1_000);
         let of = self.last.as_ref().map_or_else(String::new, |n| format!(" {n}'s"));
         Arc::from(format!(
             "this node's clock is {by} s {way}{of}: one of the two must be set right. {} acceptors differ from this node by more than {} s and {} agree, itself among them, \
@@ -6765,10 +6766,11 @@ mod consensus_msg_auth_tests {
     #[test]
     fn a_clock_is_apart_only_outside_the_time_it_was_asked_in() {
         let (me, other) = (NodeId::new("127.0.0.1", 1).unwrap(), NodeId::new("127.0.0.1", 2).unwrap());
-        for (at, agrees) in [(1_000, true), (901, true), (6_099, true), (899, false), (6_101, false)] {
-            let mut c = Clocks { bound_ms: 100, asked_ms: 1_000, agree: [me.clone()].into_iter().collect(), apart: AHashSet::new(), last: None, by_ms: 0 };
+        for (at, agrees) in [(1_000, true), (901, true), (6_099, true), (899, false), (6_101, false), (1 << 63, false), (u64::MAX, false)] {
+            let mut c = Clocks { bound_ms: 100, asked_ms: 1_000, agree: [me.clone()].into_iter().collect(), apart: AHashSet::new(), last: None, ahead: false, by_ms: 0 };
             c.heard(other.clone(), at, 6_000);
             assert_eq!((c.agree.contains(&other), c.apart.contains(&other)), (agrees, !agrees), "{at}");
+            assert!(agrees || c.said().contains(if at > 6_000 { " behind " } else { " ahead of " }), "{at}: {}", c.said());
         }
     }
 

@@ -496,12 +496,17 @@ clock was more than ten minutes ahead must be restarted too, for its tokens stay
 - **A node with a right clock waits for nothing**: it goes on at the first quorum. Where that quorum holds an acceptor with a wrong clock it hears one more.
 - The node with the wrong clock is told at once where a quorum disagrees with it.
 - **As many wrong clocks as leave no quorum that agrees stop every lease**, from a difference of five minutes on: one of two nodes, two of three, three of five. In a fleet of two both nodes are told, each after
-  `phase1_timeout`, 5 s by default, for neither can tell whose clock is wrong.
+  `phase1_timeout`, 5 s by default, for neither can tell whose clock is wrong. The same in a fleet of three with one node
+  down and another's clock wrong: the healthy one waits 5 s and is told `ClockApart` too.
 - A lease that it holds already goes on to its end; it cannot renew it.
 - A value that another node proposed it carries on as before, and so it does a value of its own that it has accepted already. The founding of an
   [electorate](#discovery-is-not-an-electorate) and a migration are not checked.
 
-**What this does not cover.** A quorum whose clocks are wrong together agrees. A node that is its own quorum asks nobody. A member that lies can write any end, and may ask for a long lease
+**What this does not cover: clocks that differ by less than five minutes.** Most leases are shorter than that, a leader's is 30 s by default. A node that is two minutes behind
+passes the check, and a 30 s lock that it gets has already ended for everybody else: **two nodes can hold it.** A lease is only as good as the clocks are close. Keep them within a small part of your
+shortest lease (NTP), or set `max_clock_drift_ms` lower, and let the resource check the [fencing token](#dev-notes).
+
+Nor does it cover these. A quorum whose clocks are wrong together agrees. A node that is its own quorum asks nobody. A member that lies can write any end, and may ask for a long lease
 openly: a lease's length has no limit outside the gateway's routes. After a token from a clock that was ahead, the next holder's can be lower; a resource that remembers the highest one
 refuses it until time has caught up. With `max_clock_drift_ms = 0` nothing is compared.
 

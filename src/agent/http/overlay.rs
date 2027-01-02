@@ -436,11 +436,8 @@ pub(super) async fn gw_overlay_elect(
         crate::consensus::ConsensusResult::Committed { .. }
         | crate::consensus::ConsensusResult::Superseded { .. }
         | crate::consensus::ConsensusResult::AlreadyDecided { .. } => {
-            if converge {
-                tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
-            }
             // The live leader: a leadership whose lease lapsed or that was released is no leader. Its record can still be on
-            // its way when another member's acceptor has said what is decided, so that one is waited for, as the library does.
+            // its way, so it is waited for, up to a second and not longer than it takes, as the library does.
             let decided = crate::consensus::live_decision_told(&ctx.agent_ctx, &slot, watch.told()).await;
             if let Some(decided) = decided
                 && let Some(leader) = std::str::from_utf8(&decided.value).ok().and_then(|s| s.parse::<crate::NodeId>().ok()) {

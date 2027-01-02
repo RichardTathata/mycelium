@@ -211,6 +211,10 @@ async fn the_gateway_says_that_a_lease_ran_out_before_the_answer() {
         nodes.push(node);
     }
     let met = within!(20, nodes.iter().all(|n| n.a.peers().len() == 2 && n.a.mesh().group_members("g").len() == 3)).is_some();
+    // Nobody is slow: a leader for 1 s is one. Seen failing first: the route waited a whole second before it looked, and no such lease was ever granted.
+    let brief = reqwest::Client::new().post(format!("http://127.0.0.1:{}/gateway/overlay/elect", ports[3])).header("authorization", "Bearer t")
+        .json(&serde_json::json!({"group": "g", "ttl_secs": 1})).send().await.unwrap();
+    let brief = (brief.status().as_u16(), brief.json::<serde_json::Value>().await.unwrap());
     let mut said = Vec::new();
     for (path, body) in [("lock/acquire", serde_json::json!({"name": "l", "ttl_secs": 1})), ("elect", serde_json::json!({"group": "g", "ttl_secs": 1}))] {
         frozen(&nodes);
@@ -219,6 +223,7 @@ async fn the_gateway_says_that_a_lease_ran_out_before_the_answer() {
     }
     stop(nodes).await;
     assert!(met);
+    assert_eq!((brief.0, brief.1["basis"].as_str()), (200, Some("decided")), "{brief:?}");
     for (status, body) in &said {
         assert_eq!((*status, body["error"].as_str()), (409, Some("expired_before_grant")), "{said:?}");
         assert!(body["detail"].as_str().is_some_and(|d| d.contains("longer lease")), "{body}");
