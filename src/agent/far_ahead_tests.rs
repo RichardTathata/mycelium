@@ -13,9 +13,9 @@ use std::time::{Duration, Instant};
 const DAY: i64 = 86_400_000;
 const MINUTE: i64 = 60_000;
 
-struct Node {
-    a: Arc<GossipAgent>,
-    rt: tokio::runtime::Handle,
+pub(super) struct Node {
+    pub(super) a: Arc<GossipAgent>,
+    pub(super) rt: tokio::runtime::Handle,
     /// `true`: with a shutdown; `false`: as a process that is killed.
     stop: tokio::sync::oneshot::Sender<bool>,
     thread: std::thread::JoinHandle<()>,
@@ -23,7 +23,7 @@ struct Node {
 
 impl Node {
     /// Started on a thread whose clock is `ahead_ms` off.
-    async fn start(cfg: GossipConfig, ahead_ms: i64) -> Self {
+    pub(super) async fn start(cfg: GossipConfig, ahead_ms: i64) -> Self {
         let (ready, is_ready) = tokio::sync::oneshot::channel();
         let (stop, stopped) = tokio::sync::oneshot::channel::<bool>();
         let thread = std::thread::spawn(move || {
@@ -41,12 +41,12 @@ impl Node {
     }
 
     /// On the node's own thread, by its own clock.
-    async fn on<T: Send + 'static>(&self, f: impl FnOnce(&GossipAgent) -> T + Send + 'static) -> T {
+    pub(super) async fn on<T: Send + 'static>(&self, f: impl FnOnce(&GossipAgent) -> T + Send + 'static) -> T {
         let a = Arc::clone(&self.a);
         self.rt.spawn(async move { f(&a) }).await.unwrap()
     }
 
-    async fn clock(&self, ahead_ms: i64) {
+    pub(super) async fn clock(&self, ahead_ms: i64) {
         self.on(move |_| step(ahead_ms)).await;
     }
 
@@ -71,7 +71,7 @@ impl Node {
         self.a.task_ctx.transport_bounds.kv_stamps_refused()
     }
 
-    async fn stopped(self) {
+    pub(super) async fn stopped(self) {
         self.ends(true).await;
     }
 
@@ -88,7 +88,7 @@ impl Node {
     }
 }
 
-fn config(port: u16, peers: &[u16], data: Option<PathBuf>) -> GossipConfig {
+pub(super) fn config(port: u16, peers: &[u16], data: Option<PathBuf>) -> GossipConfig {
     let mut cfg = GossipConfig::default();
     cfg.bind_port = port;
     cfg.bootstrap_peers = peers.iter().map(|p| NodeId::new("127.0.0.1", *p).unwrap()).collect();
@@ -112,6 +112,8 @@ macro_rules! within {
         }
     }};
 }
+
+pub(super) use within;
 
 /// **A clock that was a year ahead for a while costs the fleet nothing, and the node a restart.** What the node writes meanwhile is applied nowhere else, so
 /// its keys and its capability stay as they were. After the restart, with `[persistence]` too, its later writes win and its capability is found. What it had

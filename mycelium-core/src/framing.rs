@@ -52,7 +52,7 @@ pub const WIRE_VERSION: u8 = 13;
 /// followed by the signed bytes of every vector in `tests/fixtures/sig-v3/`: a changed signed layout is another digest too. In the
 /// log at a node's start and on `GET /stats` (`wire_digest`), so two builds that both say 13 can be told apart. It is not on the
 /// wire, and no peer checks it.
-pub const WIRE_DIGEST: &str = "d4bdacbedd97";
+pub const WIRE_DIGEST: &str = "ccc82bc1b688";
 
 /// What a refusal of a frame or a datagram of another version tells the operator to do.
 pub(crate) fn version_hint(received: u8, spoken: u8) -> &'static str {

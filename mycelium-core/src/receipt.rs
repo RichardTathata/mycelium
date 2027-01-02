@@ -540,6 +540,11 @@ pub enum CommitError {
         /// What disagreed.
         detail: Arc<str>,
     },
+    /// This node's clock does not agree with the electorate's: nothing was proposed, and nothing will be until it is set right.
+    ClockApart {
+        slot: Arc<str>,
+        detail: Arc<str>,
+    },
 }
 
 impl std::fmt::Display for CommitError {
@@ -578,6 +583,7 @@ impl std::fmt::Display for CommitError {
                 f,
                 "electorate stale: slot {slot} on group {group} was proposed at epoch {epoch}, and a member answered for epoch {seen_epoch} — nothing was decided"
             ),
+            CommitError::ClockApart { slot, detail } => write!(f, "{slot}: clock apart, nothing was proposed: {detail}"),
             CommitError::ElectorateMismatch { slot, group, detail } => write!(
                 f,
                 "electorate mismatch: slot {slot}{} — {detail}; nothing was proposed",

@@ -1332,11 +1332,14 @@ impl GossipAgent {
                         crate::config::OnUnreadable::Quarantine => {
                             // What this node votes now may not survive a restart, so it votes no more.
                             let why = format!("the startup snapshot that repairs the log failed: {e}");
-                            crate::persistence::withhold_votes(&kv_dir, &why).map_err(|e| GossipError::InvalidField {
-                                field: "persistence",
-                                reason: format!("{why}, and the mark that it votes no more cannot be written: {e}"),
-                            })?;
-                            self.withhold_votes(why);
+                            // Where files were set aside the mark is there already, and a refusal now would leave the next start with nothing of them.
+                            if unreadable.is_none() {
+                                crate::persistence::withhold_votes(&kv_dir, &why).map_err(|e| GossipError::InvalidField {
+                                    field: "persistence",
+                                    reason: format!("{why}, and the mark that it votes no more cannot be written: {e}"),
+                                })?;
+                                self.withhold_votes(why);
+                            }
                             warn!("persistence: the startup snapshot that repairs the WAL failed: {e}; starting without the repair under `on_unreadable = \"quarantine\"` — appends before the next successful snapshot may not survive a restart");
                         }
                     }

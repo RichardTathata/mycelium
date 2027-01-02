@@ -631,6 +631,9 @@ a member of it ([guide 04 § Discovery is not an electorate](../guide/04-consens
 {"ok": false, "error": "electorate_not_governed", "group": null, "detail": "…"}
 ```
 
+**503 `clock_apart`** — this node gets no lock, leader or other decision of its own, because its clock does not agree with the others'; `detail` says by how much. Set the clock right
+(NTP): this node's, or that of the node it names. If this node's was more than ten minutes ahead, restart it too. The others go on while a quorum's clocks agree ([guide 04](../guide/04-consensus.md#the-proposers-clock-must-agree-with-the-others)).
+
 **409 `electorate_mismatch`** — the electorate and this node's view disagree; `detail` says how. Most often the group
 roster differs from the members (`GET /gateway/govern` lists each electorate's `members`;
 `GET /gateway/mesh/group?group=G` the roster): a node joined or left an electorate, whose membership is fixed at

@@ -196,6 +196,7 @@ pub(super) fn commit_error_response(err: crate::CommitError) -> axum::response::
         CommitError::NotAMember { group, .. } => not_a_member_response(&group),
         CommitError::ElectorateNotGoverned { group, .. } => electorate_not_governed_response(group.as_deref()),
         CommitError::ElectorateStale { group, epoch, seen_epoch, .. } => electorate_stale_response(&group, epoch, seen_epoch),
+        CommitError::ClockApart { detail, .. } => clock_apart_response(&detail),
         CommitError::ElectorateMismatch { group, detail, .. } => electorate_mismatch_response(group.as_deref(), &detail),
         // `CommitError` is `#[non_exhaustive]` in `mycelium-core`: a refusal this build does not
         // name is still a refusal, and its `Display` says what it is.
@@ -326,8 +327,7 @@ pub(super) async fn gw_overlay_lock_acquire(
         let guard = match granted {
             Ok(g) => { acquiring.granted(); g }
             // The decision converged after the guard's own deadline (review D7): its own code.
-            Err(crate::ConsistencyError::Timeout { .. }) => return (StatusCode::CONFLICT,
-                Json(json!({ "ok": false, "error": "expired_before_grant" }))).into_response(),
+            Err(crate::ConsistencyError::ExpiredBeforeGrant) => return expired_before_grant_response(),
             Err(_) => return (StatusCode::CONFLICT,
                 Json(json!({ "ok": false, "error": "superseded" }))).into_response(),
         };
@@ -359,6 +359,7 @@ pub(super) async fn gw_overlay_lock_acquire(
         crate::consensus::ConsensusResult::ElectorateNotGoverned { group, .. } => electorate_not_governed_response(group.as_deref()),
         crate::consensus::ConsensusResult::ElectorateStale { group, epoch, seen_epoch, .. } => electorate_stale_response(&group, epoch, seen_epoch),
         crate::consensus::ConsensusResult::ElectorateMismatch { group, detail, .. } => electorate_mismatch_response(group.as_deref(), &detail),
+        crate::consensus::ConsensusResult::ClockApart { detail, .. } => clock_apart_response(&detail),
     }
 }
 
@@ -435,11 +436,8 @@ pub(super) async fn gw_overlay_elect(
         crate::consensus::ConsensusResult::Committed { .. }
         | crate::consensus::ConsensusResult::Superseded { .. }
         | crate::consensus::ConsensusResult::AlreadyDecided { .. } => {
-            if converge {
-                tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
-            }
             // The live leader: a leadership whose lease lapsed or that was released is no leader. Its record can still be on
-            // its way when another member's acceptor has said what is decided, so that one is waited for, as the library does.
+            // its way, so it is waited for, up to a second and not longer than it takes, as the library does.
             let decided = crate::consensus::live_decision_told(&ctx.agent_ctx, &slot, watch.told()).await;
             if let Some(decided) = decided
                 && let Some(leader) = std::str::from_utf8(&decided.value).ok().and_then(|s| s.parse::<crate::NodeId>().ok()) {
@@ -451,6 +449,7 @@ pub(super) async fn gw_overlay_elect(
                         "lease_ends_in_ms": l.deadline.map(|at| at.saturating_duration_since(received).as_millis() as u64),
                     })).into_response();
                 }
+            if converge && crate::consensus::won_too_late(&ctx.agent_ctx, &slot, &value) { return expired_before_grant_response(); }
             (StatusCode::CONFLICT, Json(json!({ "ok": false, "error": "superseded" }))).into_response()
         }
         crate::consensus::ConsensusResult::Timeout { ballots_tried, .. } =>
@@ -479,6 +478,7 @@ pub(super) async fn gw_overlay_elect(
         crate::consensus::ConsensusResult::ElectorateNotGoverned { group, .. } => electorate_not_governed_response(group.as_deref()),
         crate::consensus::ConsensusResult::ElectorateStale { group, epoch, seen_epoch, .. } => electorate_stale_response(&group, epoch, seen_epoch),
         crate::consensus::ConsensusResult::ElectorateMismatch { group, detail, .. } => electorate_mismatch_response(group.as_deref(), &detail),
+        crate::consensus::ConsensusResult::ClockApart { detail, .. } => clock_apart_response(&detail),
     }
 }
 
@@ -539,6 +539,19 @@ pub(super) fn electorate_mismatch_response(group: Option<&str>, detail: &str) ->
     (StatusCode::CONFLICT, Json(json!({
         "ok": false, "error": "electorate_mismatch", "group": group, "detail": detail,
     }))).into_response()
+}
+
+/// **409 `expired_before_grant`**: this call won, after its lease had run out. Nobody holds the slot.
+fn expired_before_grant_response() -> axum::response::Response {
+    (StatusCode::CONFLICT, Json(json!({ "ok": false, "error": "expired_before_grant",
+        "detail": crate::ConsistencyError::ExpiredBeforeGrant.to_string() }))).into_response()
+}
+
+/// **503 `clock_apart`**: this node's clock does not agree with the electorate's, so nothing was proposed; `detail` says by how much. An operator's to put
+/// right: trying again does not help before.
+#[cfg(feature = "consensus")]
+pub(super) fn clock_apart_response(detail: &str) -> axum::response::Response {
+    (StatusCode::SERVICE_UNAVAILABLE, Json(json!({ "ok": false, "error": "clock_apart", "detail": detail }))).into_response()
 }
 
 /// **403 `electorate_not_governed`**: an exclusive outcome (a lock, a leader, a consistent write) was asked of a

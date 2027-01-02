@@ -84,10 +84,12 @@ fn the_phase_one_wrapper_composes_what_the_engines_prepare_phase_composes() {
         .split("\n    }\n").next().expect("which ends");
     let at = |needle: &str| body.find(needle).unwrap_or_else(|| panic!("prepare_phase no longer says `{needle}`"));
     let report = at("reports.push(carry.report(slot, accepted_ballot, accepted_digest, accepted, accepted_is_envelope));");
-    let hears = at("if let Some(group) = &tagged { reports = carry_hears(reports, &made_in, group, &self.lineage(group)); }");
+    let hears = at("if let Some(group) = &tagged { reports = carry_hears(reports, made_in, group, &self.lineage(group)); }");
     let aside = at("set_aside_finished(&mut reports, 0, false, self.ended(slot));");
-    let choice = at("Phase1::Ready(phase1_choice(current, &reports, carry))");
-    assert!(report < hears && hears < aside && aside < choice, "report, hear (a carry that asked), set aside, choose — in that order");
+    let choice = at("phase1_choice(current, &reports, carry)");
+    let chosen = at("let choice = choose(reports, &made_in);");
+    assert!(hears < aside && aside < choice, "hear (a carry that asked), set aside, choose — in that order");
+    assert!(report < chosen && body.matches("phase1_choice(").count() == 1, "over every report, and by that one rule");
     assert_eq!(body.matches("set_aside_finished(").count(), 1, "one set-aside, with the ended ballot alone");
     let at = |needle: &str| wrapper.find(needle).unwrap_or_else(|| panic!("the wrapper no longer says `{needle}`"));
     let report = at("carry.report(slot, *b, Some(value_digest(e)), Some(e.clone()), true)");

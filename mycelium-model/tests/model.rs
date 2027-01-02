@@ -78,6 +78,13 @@ fn the_acceptor_decides_one_value_inside_a_life() {
     explore("acceptor", SlotModel::acceptor(), 7_842_599, &[slot::DECIDED, slot::REDECIDED]);
 }
 
+/// **Phase 1 may hear more than a quorum** and stop at any time after it: one value is still decided. The engine goes on hearing where the first quorum holds an
+/// acceptor whose clock is wrong.
+#[test]
+fn a_proposer_that_hears_more_promises_decides_one_value() {
+    explore("hearing more", SlotModel::acceptor().with_hearing_more(), 7_893_499, &[slot::DECIDED, slot::REDECIDED]);
+}
+
 /// **A proposer that lost a ballot stands back for its rival** (#882): one value is still decided, and a proposer with a
 /// ballot left can always come to draw it. Every schedule here is one of the run above with the waits left out, so safety
 /// needed no run; that nobody waits for ever does.

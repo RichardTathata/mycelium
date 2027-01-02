@@ -34,6 +34,12 @@ pub enum ConsistencyError {
     ElectorateStale { group: Arc<str>, epoch: u64, seen_epoch: u64 },
     /// **The electorate and this node's view disagree** (P2) — see `ConsensusResult::ElectorateMismatch`.
     ElectorateMismatch { group: Option<Arc<str>>, detail: Arc<str> },
+    /// **This node's clock does not agree with the electorate's**, so nothing was proposed. Trying again does not help until its clock is set right. See
+    /// `ConsensusResult::ClockApart`.
+    ClockApart { detail: Arc<str> },
+    /// **This call won, and its lease had run out before it could be told** (slow or frozen voters): nobody holds the slot, and nobody else wanted it. Try
+    /// again, or ask for a longer lease. Over HTTP **409** `expired_before_grant`.
+    ExpiredBeforeGrant,
 }
 
 impl std::fmt::Display for ConsistencyError {
@@ -61,6 +67,9 @@ impl std::fmt::Display for ConsistencyError {
                 write!(f, "electorate stale: group {group} proposed at epoch {epoch}, a member holds epoch {seen_epoch}"),
             Self::ElectorateMismatch { group, detail } =>
                 write!(f, "electorate mismatch{}: {detail}", group.as_deref().map(|g| format!(" on group {g}")).unwrap_or_default()),
+            Self::ClockApart { detail } => write!(f, "clock apart: {detail}"),
+            Self::ExpiredBeforeGrant =>
+                write!(f, "won too late: the lease had run out before the decision was made; try again, or ask for a longer lease"),
             Self::ElectorateNotGoverned { group: None } =>
                 write!(f, "electorate not governed: the whole cluster is not an electorate group, and \
                            this node requires one for an exclusive outcome (set `consensus_electorate`)"),

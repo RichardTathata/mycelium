@@ -328,6 +328,8 @@ mod call_journal_tests;
 mod call_cancel_kept_tests;
 #[cfg(all(test, not(feature = "sim")))]
 mod far_ahead_tests;
+#[cfg(all(test, feature = "consensus", not(feature = "sim")))]
+mod lease_clock_tests;
 /// B1, PR 2: the cancel-forward and its reply on the control lane.
 #[cfg(all(test, feature = "compliance"))]
 mod call_cancel_lane_tests;
