@@ -345,7 +345,7 @@ pub(crate) fn repair_own_record(ctx: &Arc<TaskCtx>, slot: &str, merged: &Accepto
     let stored = ctx.kv_state.store.pin().get(key.as_str()).and_then(|e| e.data.clone()).and_then(|b| decode_acceptor(&b));
     let fresh = merge_records(merged, &now);
     let record = match stored { Some(stored) => merge_records(&stored, &fresh), None => fresh };
-    let upd = engine.kv_set_returning(key, engine.acceptor_record(&record));
+    let upd = engine.kv_set_returning(key, crate::consensus::encode_acceptor(&record));
     engine.wal_try(&upd);
 }
 

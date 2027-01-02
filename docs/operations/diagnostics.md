@@ -250,8 +250,8 @@ alertable scalar, the snapshot field is the relational detail, and the diagnosis
   `consensus_split_undeterminable`, and is **not** on the split gauge or its alert. Honest failovers after a holder died without releasing land there too, so read that counter as a report.
   A smaller `max_clock_drift_ms` narrows the window.
 - **Expected trips that are not lies:**
-  - two merged defaults, a 2.32.0 member, and CR30's carry gap with `consensus_record_acceptance_group` off, wherever
-    this node holds both records;
+  - two merged defaults, and a migration that [carried an outvoted value](../features/consensus-electorates.md#what-a-migration-does-not-cover),
+    wherever this node holds both records;
   - a partition longer than the grace (the row notes the marker if it comes later; the count stands);
   - this node's clock lagging its peers by more than `max_clock_drift_ms`. Each row carries the drift bound and this
     node's `kv_future_stamps`.

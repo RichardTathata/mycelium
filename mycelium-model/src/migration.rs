@@ -195,7 +195,7 @@ pub enum Recording {
 pub enum Role {
     /// An ordinary proposal in the predecessor, by this member.
     Predecessor(Node),
-    /// The successor's carry ballot (`CarryPrepare` / `CarryPropose`).
+    /// The successor's carry ballot (`CarryPrepareTagged` / `CarryPropose`).
     Carry,
     /// An ordinary proposal in the successor.
     Successor,

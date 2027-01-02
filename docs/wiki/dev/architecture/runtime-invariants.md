@@ -143,7 +143,7 @@ refuses every later one, so no value of the retired group is chosen after the re
 **tagged with the group a claim passed through** (`AcceptorSlot::groups`, record tag `0x04`, restored at start), which
 is what a retired member's **manifest** enumerates (`CarryManifestRequest`/`Page`, paged, after `close_for_carry`); a
 successor member unions a strict majority's manifests into the carry set, carries each slot with one `propose_carry`
-ballot (`CarryPrepare`/`CarryPropose`, admitted per predecessor, never stopping at a live record) and decides the
+ballot (`CarryPrepareTagged`/`CarryPropose`, admitted per predecessor, never stopping at a live record) and decides the
 completion `electorate/{g}/carried/{p}` (`Completion`, certified), before which an ordinary proposal on the successor
 is refused at the door and every acceptor (`migration_complete`) and after which the predecessor is never read. A
 group retires only once every predecessor is complete or dropped (`retirable`, checked by every acceptor at the
@@ -157,17 +157,17 @@ CR30, 2026-11-14, #787): the acceptor memory is one record per slot whatever gro
 electorates holds its predecessor acceptance in the record it answers the successor from, and a carry adopted one
 the predecessor had outvoted. `AcceptorSlot::made_in` (`MadeIn::{Unknown, NoGroup, Group}`) is set at every claim
 on every node (`ConsensusEngine::made_in`, from the gate) and read in the promise's own `compute`
-(`prepare_slot_tagged`). **The carrier decides, not the acceptor**: with `consensus_record_acceptance_group` a
+(`prepare_slot_tagged`). **The carrier decides, not the acceptor**: a
 carry sends `CarryPrepareTagged`, each promiser answers `PrepareAckTagged` with what it holds and where it was made,
 and `carry_hears` runs over the whole quorum, the carrier's own memory included — every report made in a group of
 the successor's lineage (`ConsensusEngine::lineage`: the successor and the ancestors whose verified electorates
 the carrier holds): only the successor's; any unknown, outside every group, or naming a group outside the lineage:
-all of them, as before. The switch also writes the group to
-the record (tag `0x05`; a node at 2.40.1 or earlier reads it as no record, hence off by default in 2.41.0). Two shapes not to
+all of them. The group is in
+the record with the acceptance (tag `0x05`), on every node. Two shapes not to
 return to: a rule on ballots at the proposer (ballots of two groups do not compare — counting the manifest's
 acceptance as a report lets a re-carry replace the successor's own decision), and a filter at the acceptor (it
 cannot see the other reports; hiding a recorded predecessor acceptance while an unrecorded one is heard decided
-the outvoted value where the old rule did not — #787's review, F1). A carry that asks adopts nothing from a refusal
+the outvoted value where the old rule did not — #787's review, F1). A carry adopts nothing from a refusal
 (the refusal of a proposal is a separate read of memory, and carries no group). A manifest still reports the
 member's one record whichever group made it.
 No lock was added — the caches are papaya maps and sets. A dead member lowers the group's fault tolerance until the

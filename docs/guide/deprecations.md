@@ -4179,6 +4179,9 @@ or not another member has first deleted the marker's key.
 
 *Numbered 107: §105 and §106 were taken by #785 and #786.*
 
+**Closed in 3.0.0:** every node writes the group and every carry asks for it. The switch is removed: a file or an environment that
+sets it to anything but `true` refuses the start.
+
 A migration (§34) moves who decides from a retired electorate to its successor by carrying each slot the retired
 one may have decided. **When the two electorates share a member, the successor could decide a value the
 predecessor had outvoted.** The shared member has one acceptor record per slot; it answered the carry's prepare

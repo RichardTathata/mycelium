@@ -1059,8 +1059,8 @@ preflight a tool gets, refused without it, seen admitted first; the raw routes s
 
 #### CR30 · A carry hears only acceptances made in the successor *(found by CR10's model, 2026-11-14)*
 
-**State (2026-11-15):** **step 1 delivered** (#787, released in v2.41.0), **and modelled** — CR10's model calls the engine's `carry_hears`, `prepare_slot_tagged` and `claim_envelope_in`: with every node recording the overlapping-electorate migration holds (`overlap` 584,220 states, `contended` 7,938,958 in CI, and at ballots ≤ 3 110,929,684 once by hand), the reviewer's mixed case holds (2,190,145), and with nobody recording, or the stale acceptance unrecorded and a carrier not holding the chosen value, the old counterexample is pinned (`what-is-proven.md#acceptor-design-model-checked`); **step 2 — the switch on by default — one MINOR
-later**, *buildable* once step 1 has shipped in a release. Decided by the maintainer on 2026-11-14: record the
+**State (2026-11-15):** **step 1 delivered** (#787, released in v2.41.0), **and modelled** — CR10's model calls the engine's `carry_hears`, `prepare_slot_tagged` and `claim_envelope_in`: with every node recording the overlapping-electorate migration holds (`overlap` 584,220 states, `contended` 7,938,958 in CI, and at ballots ≤ 3 110,929,684 once by hand), the reviewer's mixed case holds (2,190,145), and with nobody recording, or the stale acceptance unrecorded and a carrier not holding the chosen value, the old counterexample is pinned (`what-is-proven.md#acceptor-design-model-checked`); **step 2 delivered in
+3.0.0:** every node writes the group and every carry asks, and the switch is gone. Decided by the maintainer on 2026-11-14: record the
 group an acceptance is made in, in two steps, and treat an acceptance of unknown group as today. #787's review
 (F1) showed that filtering at the acceptor cannot deliver the second half; the decision moved to the carrier.
 
@@ -1091,8 +1091,9 @@ recorded predecessor acceptance while an unrecorded one is heard is worse than h
   a node's own record is counted and undone — by a last-writer-wins write (CR13 bounds what outlasts it), and not
   on a withheld slot.
 
-**Step 2:** the default becomes `true`; the four default-pinning tests invert; the ledger row narrows to
-acceptances of unknown group.
+**Step 2 (3.0.0):** every node writes the group and every carry asks for it; the switch, `CarryPrepare` and the writing of the older
+record shape are removed, and a configuration that still opts out is refused. The tests that pinned the default now pin a
+report of unknown group, and the ledger row is narrowed to that.
 
 **Exit (step 1):** the model's trace as an engine test deciding the predecessor's value with the switch on, seen
 deciding the other without it; the default pinned by tests that name the gap; the rule on its own; the record's
@@ -1110,10 +1111,8 @@ successor ballots above the predecessor's protect it); give an acceptance of unk
 (a slot is tagged at a promise too, so a single tag does not say where its acceptance was made); sign the
 acceptor record (the owner-signed inventory row).
 
-**Not built, stated:** with the switch off — the default — the gap stands, and where the carrier holds the
-predecessor's record the completion run does not decide and leaves the outvoted value accepted by a majority of
-the successor. With it on, a report of unknown group falls back to today's rule for that ballot; a carry needs a
-successor majority at 2.41.0 (`what-is-proven.md`, `deprecations.md` §107).
+**Not built, stated:** a report of unknown group, or of one outside the lineage, makes the carry hear everything for that ballot
+(`what-is-proven.md`); the acceptor record is unsigned.
 
 **Size:** M (step 1), S (step 2).
 

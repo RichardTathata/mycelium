@@ -321,7 +321,7 @@ predecessor is never consulted again.*
      a restarted member holds only by digest, travels by digest and is resolved from a decision record the reporter
      or the completer holds. **No cap on |S|.**
    - **carry**: for each slot in S with an acceptance, one ballot of G2 proposing the acceptance's decision
-     envelope **whole** (`ConsensusEngine::propose_carry`, on the wire `CarryPrepare` / `CarryPropose` — `PrepareIn` /
+     envelope **whole** (`ConsensusEngine::propose_carry`, on the wire `CarryPrepareTagged` / `CarryPropose` — `PrepareIn` /
      `ProposeIn` naming the predecessor, so an acceptor admits it as soon as *that* predecessor's retirement is
      visible to it, while an ordinary proposal on G2 waits) — value, window, lineage, original proposer and token
      kept, as any adoption keeps them (`lock-lifecycle.md` §4): a lock keeps its holder's window; a released or
@@ -331,16 +331,14 @@ predecessor is never consulted again.*
      and what it must hear is **acceptances made in G2** — an earlier carry's — the highest of which wins. The
      acceptor memory is one record per slot whatever group asks, so a member of both G1 and G2 answers a carry's
      prepare from the same record it answered G1 from; its acceptance made in G1 is G1's, already counted in the
-     manifests, and the ballot numbers of two groups do not compare (critique plan CR30). Every node from 2.41.0
-     keeps, beside an acceptance, the group it was made in (`MadeIn`); a carrier with
-     `consensus_record_acceptance_group` asks each promiser for it (`CarryPrepareTagged` / `PrepareAckTagged`) and
+     manifests, and the ballot numbers of two groups do not compare (critique plan CR30). Every node
+     keeps, beside an acceptance, the group it was made in (`MadeIn`), in memory and in its durable record; the carrier
+     asks each promiser for it (`CarryPrepareTagged` / `PrepareAckTagged`) and
      decides over its whole promise quorum, its own memory included (`carry_hears`): **when every reported
      acceptance was made in a group of G2's lineage — G2, its predecessors, theirs, as far as the carrier holds each
      verified electorate (`ConsensusEngine::lineage`) — the carry hears only those made in G2; when any is of
-     unknown group, was made outside every group, or names a group outside the lineage, it hears all of them, as
-     before 2.41.0.** The acceptor hides nothing — it cannot see the
-     other reports, and hearing a part is worse than hearing all (§8.5). A carrier without the switch — the default
-     in 2.41.0 — asks and hears as before. A slot in S with promises only has nothing to carry: no
+     unknown group, was made outside every group, or names a group outside the lineage, it hears all of them.** The acceptor hides nothing — it cannot see the
+     other reports, and hearing a part is worse than hearing all (§8.5). A slot in S with promises only has nothing to carry: no
      value was chosen in G1 (ii). Sequential, one ballot per slot — a one-off cost proportional to |S|, stated.
    - **completion**: a decision of G2 on `electorate/G2/carried/G1` (`Completion { group, epoch, predecessor,
      predecessor_epoch, passes_default, slots: |S|, digest(S) }`), certified by a strict majority of G2 and adopted
@@ -424,9 +422,8 @@ failing first with its mechanism disabled:
   have** (corrected 2026-11-14, critique plan CR30 — the sentence used to say "G2 held nothing"): a member of both
   G1 and G2 holds its G1 acceptance in the one record it answers G2 from, and a G1 acceptance that G1 outvoted,
   reported to the carry, was adopted over the value G1 decided. The argument therefore needs each acceptance's group
-  to be known, and holds **for a carry ballot whose carrier asks for it and whose promise quorum reports only
-  acceptances that name theirs** (`consensus_record_acceptance_group` on the carrier; on the members, so that the
-  group survives a restart). Then: an acceptance made in G2 is never replaced by one made in G1 on the same member (a
+  to be known, and holds **for a carry ballot whose promise quorum reports only
+  acceptances that name theirs**, which every node writes down with the acceptance. Then: an acceptance made in G2 is never replaced by one made in G1 on the same member (a
   member answers a carry only once G1's retirement is visible to it, which closes G1 there — **checked for the direct
   predecessor only**: for an older ancestor the argument relies on that group's retirement record having reached the
   member by gossip, which the carry does not check, and no earlier rule is right in that state either) — **that
@@ -440,11 +437,10 @@ failing first with its mechanism disabled:
   that ballot — see §8.5. *Tests:* `a_carry_decides_what_the_predecessor_decided_whatever_an_overlapping_member_holds`
   (every step a real proposal; on main G2 decided the outvoted value),
   `a_carry_decides_what_the_predecessor_chose_whatever_an_overlapping_member_holds`,
-  `a_carrier_that_asks_is_answered_by_members_that_do_not_write_the_group`,
   `a_recarry_does_not_put_a_predecessors_higher_acceptance_in_the_successor`, the reviewer's
   `rev787_a_carrier_that_is_the_shared_member_does_not_adopt_its_own_outvoted_acceptance`,
   `rev787_a_member_of_the_first_and_third_electorate_does_not_hand_the_third_its_outvoted_acceptance` and
-  `rev787_r6b_…` / `rev787_r6c_…` (a quorum with one unknown report, and with one member not writing the group),
+  `rev787_r6b_…` (a quorum with one unknown report),
   and the rule alone, `a_carry_hears_the_successors_acceptances_only_when_every_report_names_its_group`; the carried locks, consistent write and chosen value of
   `after_the_completion_the_successor_survives_the_predecessors_departure_and_its_own_restart`;
   `a_completion_run_that_stops_mid_carry_is_resumed_by_the_next` (the next run re-carries the first slot and keeps
@@ -622,8 +618,7 @@ attempt it holds; the argument above then needs every other adopter of `k` to re
   member and the carrier, neither holds the decision's record yet (the predecessor's proposer stopped, or lagged,
   after it committed), and the carry adopts the outvoted acceptance. It is **detected, not prevented**: the carry is
   counted on `commit_conflicts` and `mycelium_electorate_carry_conflicts_total` and the completion reports the slot.
-  - **By default (2.41.0) this stands.** A carrier without `consensus_record_acceptance_group` carries as 2.40.1
-    did, whatever the members record. Where the carrier holds the predecessor's record the carry decides nothing
+  - **What happens then.** Where the carrier holds the predecessor's record the carry decides nothing
     new — the carrier's own acceptor refuses its proposal of the adopted value — and leaves that value accepted by
     a majority of the successor. How the run ends depends on which answer the carrier reads first (corrected
     2026-12-15). If it reads its own refusal first, every ballot ends before any commit is attempted and the run
@@ -634,13 +629,11 @@ attempt it holds; the argument above then needs every other adopter of `k` to re
     is the completion run's *not decided* error, and the migration does not complete. In vote-first order it is the
     carry conflict: `commit_conflicts`, `mycelium_electorate_carry_conflicts_total`, the warning, and the slot in the
     completion's `conflicts`. The read is the record's value in both.
-  - **Prevented for a carry ballot whose carrier has the switch on and whose promise quorum reports only
-    acceptances that name their group** (§8.3 (iii)). The switch is off by default in 2.41.0 and on by default one
-    MINOR later, because a release before 2.41.0 reads the record it writes (`0x05`) as no record and ignores the
-    question a carrier asks.
-  - **A report of unknown group makes the carry hear everything, as before** — never worse than before, and not
-    fixed for that ballot. An acceptance has no group when it was made before its node ran 2.41.0, or its node
-    restarted while its own switch was off. An acceptance made outside every electorate group counts the same way,
+  - **Prevented for a carry ballot whose promise quorum reports only acceptances that name a group of the lineage**
+    (§8.3 (iii)). Every node writes the group with the acceptance and every carrier asks for it; there is no setting.
+  - **A report of unknown group makes the carry hear everything** — never worse than without the rule, and not
+    fixed for that ballot. This release writes the group with every
+    acceptance, so a report names none only where the record was rewritten. An acceptance made outside every electorate group counts the same way,
     and so does one naming a group outside the successor's lineage (a non-exclusive slot may be proposed on any
     electorate group): either can have replaced an acceptance made in the successor. The lineage is what the
     carrier can name from the verified electorates it holds; an ancestor it cannot see is outside it. **Why not hear the named
@@ -662,8 +655,8 @@ attempt it holds; the argument above then needs every other adopter of `k` to re
     record to name another group is counted and undone while the owner is up (not on a withheld slot, whose
     repaired record is left alone; and the undoing is a last-writer-wins write, which a copy stamped ahead within
     the drift bound outlasts — CR13), and believed at the owner's next start otherwise.
-  Until the completing node and every shared member have the switch on: migrate between electorates that share no
-  member, or wait until the fleet has converged on the predecessor's decisions before retiring it.
+  Where a slot was accepted outside the lineage: migrate between electorates that share no member, or wait until the fleet
+  has converged on the predecessor's decisions before retiring it.
 - **The guarantee starts when genesis is chosen.** A member that has touched a genesis attempt refuses an untagged
   proposal on the group until one is adopted.
 - **Genesis assumes its members agree on the roster.** Each acceptor checks a genesis against the roster it sees, and
@@ -784,7 +777,7 @@ as `Prepare` was in 2.30.0): a node predating them ignores them, so an electorat
 out rather than commits**. `PrepareIn` and `ProposeIn` are row A's `PrepareTerm` and `ProposeTerm` naming an electorate:
 the value is the decision envelope, and they are answered with `PrepareAckTerm` and `PromiseTerm`. The migration
 (§8.3) appends four more: `CarryManifestRequest` / `CarryManifestPage` (under `PROPOSE` and `VOTE`, to one node each)
-and `CarryPrepare` / `CarryPropose` (`PrepareIn` / `ProposeIn` naming the predecessor a carry ballot carries from); a
+and `CarryPrepareTagged` / `CarryPropose` (`PrepareIn` / `ProposeIn` naming the predecessor a carry ballot carries from); a
 retirement and a completion are ordinary `PrepareIn`/`ProposeIn` on `electorate/{g}/retire` and
 `electorate/{g}/carried/{p}`, a drop on `electorate/{g}/drop/{p}`. **What a 2.31.0 or 2.32.0 node makes of it:** it
 ignores the four variants, so a predecessor with a strict majority of un-upgraded members cannot be enumerated (the
@@ -799,23 +792,13 @@ node-owned acceptor record of a slot never claimed on an electorate group is unc
 acceptor record carries no group tag; its slots are reported untagged by an upgraded reporter that shares them and
 skipped only when the successor may not decide them at all.
 
-**The acceptor record's tag `0x05` and two more messages (2.41.0, critique plan CR30).** `0x05` is `0x04` with the
+**The acceptor record's tag `0x05` and the tagged answer (critique plan CR30).** `0x05` is `0x04` with the
 group count allowed to be zero and, after the groups, where the acceptance was made: `0x00` outside any electorate
-group, or `0x01` and a length-prefixed group name. A node from 2.41.0 reads `0x02`–`0x05` and keeps the group in
-memory whatever its configuration; it **writes** `0x05` only with `consensus_record_acceptance_group`, so with the
-switch off its records are byte-identical to 2.40.1's while no `0x05` record is in its store. **A node at 2.40.1 or earlier reads
-`0x05` as no record**: restarted over such a record it has forgotten that promise and acceptance, and its guard
-cannot decode a peer's copy either. With the switch on every acceptance is `0x05`, cluster-scoped and electorate
-slots included. So the switch goes on only when every node is at 2.41.0 or later, and a fleet that has turned it on
-does not downgrade below 2.41.0; turning it off again stops the writing, a record already `0x05` stays so until its
-slot is next written, and that write drops the group for good while memory keeps it until the next start.
-`CarryPrepareTagged` and `PrepareAckTagged` are appended to `ConsensusMsg` after every earlier variant (wire v12):
-`CarryPrepare` and `PrepareAckTerm` with, in the answer, where the reported acceptance was made. A carrier sends the
-tagged prepare only with the switch on and then counts only tagged answers; **a node before 2.41.0 ignores it, so a
-carry that asks needs a strict majority of the successor at 2.41.0 or later and times out rather than decides without
-one** (`a_carry_that_asks_times_out_when_a_successor_quorum_cannot_answer_it`). A carrier without the switch sends
-`CarryPrepare`, which every node answers as before. A refusal carries no group: a carry that asks adopts nothing
-from a refusal, and starts every ballot from the envelope it carries.
+group, or `0x01` and a length-prefixed group name. Every acceptance is written in it, cluster-scoped and electorate slots
+included; `0x02`–`0x04` are read, with the group unknown. `PrepareAckTagged` is `PrepareAckTerm` with where the reported
+acceptance was made, and a carry counts only tagged answers: without a strict majority of the successor that answers it times out
+rather than decides (`a_carry_times_out_when_no_successor_quorum_answers_its_prepare`). A refusal carries no group: a carry
+adopts nothing from a refusal, and starts every ballot from the envelope it carries.
 
 The cluster-scoped exclusive verbs (`distributed_lock`, `LockService`, `consistent_set`, the lock and consistent routes,
 the log claim, `mycelium-commitment`'s linearizable award, `set_capability_authz_via_consensus`) decide in the fleet's

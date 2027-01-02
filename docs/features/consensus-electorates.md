@@ -33,11 +33,6 @@ This feature is turned on in code: `consensus` is a default feature of `mycelium
 - [`consensus_require_electorate`](../reference/configuration.md#consensus_require_electorate): refuse a
   safety-sensitive proposal outside an electorate.
 - [`persistence`](../reference/configuration.md#persistence): required on an electorate member.
-- [`consensus_record_acceptance_group`](../reference/configuration.md#consensus_record_acceptance_group): write the
-  group each acceptance is made in, and have this node's own carry ask for it, so a migration between electorates
-  that share a member carries only what the predecessor decided. Off by default in 2.41.0; turn it on once every
-  node runs 2.41.0 or later — on the node that completes the migration and on every member of both electorates —
-  before migrating.
 - **Where a vote goes** needs no setting (upgrading from a release that had one:
   [upgrade note](../guide/deprecations.md#262-consensus_votes_to_proposer-is-removed-a-vote-always-goes-where-2440s-default-sent-it-and-there-is-one-vote-form-300-874)): this node sends its phase-2 vote `Individual` to the proposer,
   as its promises and refusals already go, **only for a `Cluster` or `Groups` proposal, or a `Group` proposal of a
@@ -146,14 +141,20 @@ in [`src/lib_tests.rs`](../../src/lib_tests.rs).
   once its genesis is known, and a forgotten promise withholds the slot only when a peer's copy of this node's record
   arrives before the next higher ballot. A member restarted over an empty or older store is otherwise not detected
   ([what-is-proven § disaster recovery](../operations/what-is-proven.md#disaster-recovery-electorate-lost-majority)).
-- **Does not hold by default:** a successor electorate that shares a member with its predecessor can decide a
-  value the predecessor outvoted, unless the node completing the migration has
-  `consensus_record_acceptance_group` on and every acceptance its carry hears of names its group — detected (the
-  completion reports the conflict), not prevented
-  ([ledger](../operations/what-is-proven.md#carry-across-overlapping-electorates-keeps-value)). Where the carrier
-  holds the decision's record, the carry decides nothing new but can leave the outvoted value accepted by a majority
-  of the successor. The run then returns *not decided*, or completes with the slot counted as a conflict, including
-  when the record is the value it set out to carry ([deprecations §228](../guide/deprecations.md)).
+- <a id="what-a-migration-does-not-cover"></a>**What a migration does not cover.** A member of both groups may still hold a value
+  that the old group outvoted. Every node writes down the group each of its acceptances was made in, and the node that completes a
+  migration asks for it, so such a value is set aside. Two cases are left:
+  - **Something was accepted for the slot outside both groups.** One acceptance was made outside every electorate, as before
+    the fleet declared its first, or in a group the new one does not descend from. The completing node then cannot tell which
+    values count, listens to all of them, and can carry one that was outvoted.
+  - **Somebody rewrote the record.** A node's own record of what it accepted is not signed, so a member of the fleet can change the
+    group it names. A node that is running notices, counts it and writes the record back; one that is down believes it
+    at its next start.
+
+  A migration that carried another value than the old group's is counted, and the completion names the slot under `conflicts`: it is
+  detected, not prevented ([ledger](../operations/what-is-proven.md#carry-across-overlapping-electorates-keeps-value)). Where the
+  completing node holds the decision's record, nothing new is decided, but most of the new group can be left holding the
+  outvoted value. The run then returns *not decided*, or completes with the slot counted as a conflict.
 - **Consensus messages are never shed under load; a full queue can still drop one, counted** (2.41.0;
   [deprecations §183](../guide/deprecations.md), provisional). The signal mesh's load-shed exempts the four
   `consensus.*` kinds: an electorate is fixed, so shedding a prepare, proposal or vote moves no work to another node

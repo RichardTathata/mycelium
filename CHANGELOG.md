@@ -41,6 +41,12 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   environment that still names the switch refuses the start, at any value:** delete `consensus_votes_to_proposer` and
   `GOSSIP_CONSENSUS_VOTES_TO_PROPOSER` first. There is no opt-out: an electorate whose voters cannot dial its proposer
   pays the flood. A voter sends one frame a vote, `VoteForValue`; `VoteWithLocality` is gone. **Source break:** the `GossipConfig` field.
+- **Breaking: `consensus_record_acceptance_group`** (critique plan CR30). Every node writes the electorate group each acceptance was made in, and
+  the node that completes a migration always asks for it, so a successor that shares a member with its predecessor no longer decides a
+  value the predecessor outvoted because one node was set differently. **A configuration file or an environment
+  (`GOSSIP_CONSENSUS_RECORD_ACCEPTANCE_GROUP`) that still sets it to `false` refuses the start; `true` starts, and is logged as having no
+  effect.** [Two cases are left](docs/features/consensus-electorates.md#what-a-migration-does-not-cover). The consensus message `CarryPrepare` is
+  gone. **Source break:** the `GossipConfig` field.
 - **`persisted` is removed from a consensus commit: the receipt is the only durability answer** (2026-12-25,
   `deprecations.md` §263). Gone from `ConsensusResult::Committed`, from the JSON of
   `POST /gateway/overlay/consistent/set` and `POST /gateway/consensus/cross_group_propose`, and from `CommitResult` in

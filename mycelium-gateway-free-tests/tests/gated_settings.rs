@@ -49,7 +49,6 @@ const HARMLESS: &[(&str, &str)] = &[
     ("max_drain_secs", "a span of mandates, which are refused here"),
     ("grant_retention_secs", "a span of records that this build does not write"),
     ("collect_expired_records", "collects records that this build does not write"),
-    ("consensus_record_acceptance_group", "the form of a record that this build does not write"),
     ("egress", "every outbound client is the gateway feature's"),
 ];
 
