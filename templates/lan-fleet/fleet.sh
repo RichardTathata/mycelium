@@ -44,7 +44,9 @@ case "${1:-}" in
       keys=""; who=""; without=""
       while read -r name at; do
         f="fleet/$name/node.toml"; if [ ! -f "$f" ]; then continue; fi
-        here=$(line "$f" $k | tr ',' '\n' | tr -d ' \t' | sed '/^$/d' | sort -u | tr '\n' ',' | sed -e 's/,$//' -e 's/,/, /g')   # whatever their order
+        # Up to the first `]`, which no key has: a comment behind the list may have one.
+        here=$(sed -n "s/^$k = \[\([^]]*\)\].*/\1/p" "$f" | tr ',' '\n' | tr -d ' \t' | sed '/^$/d' | sort -u | tr '\n' ',' | sed -e 's/,$//' -e 's/,/, /g')   # whatever their order
+        if echo "$here" | tr ',' '\n' | grep -qvE '^ *("[^"]*")?$'; then echo "$f: \`$k\` is no list of quoted names on one line. Mend it, and run setup again. Nothing is changed"; exit 1; fi
         if [ -z "$here" ]; then without="$without $name"
         elif [ -z "$keys" ]; then keys=$here; who=$name
         elif [ "$keys" != "$here" ]; then
@@ -53,7 +55,7 @@ case "${1:-}" in
         fi
       done <<< "$all"
       if [ -n "$keys" ]; then yours="$yours$k = [$keys]
-"; if [ -n "$without" ]; then missing="$missing$k: $who has it, and not:$without. Add \`$k = [$keys]\` before the first line in square brackets there, copy the file, and start the node again. Until then it ignores what that authority signs.
+"; if [ -n "$without" ]; then missing="$missing$k: $who has it, and not:$without. Write \`$k = [$keys]\` before the first line in square brackets there, or in the place of an empty one, copy the file, and start the node again. Until then it ignores what that authority signs.
 "; fi; fi
     done
     if [ -n "$first" ] && grep -q '^gateways = ' "$first" && ! ours "$(line "$first" gateways)"; then has=$(line "$first" gateways); fi

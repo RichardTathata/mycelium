@@ -1233,7 +1233,7 @@ jobs:
           for n in one two three; do peers $n 2; done
           # A node that comes later has the authorities' keys of the others, from whichever has them, and a list of gateways that was changed by hand stays.
           key=$(printf 'ab%.0s' $(seq 32))
-          for n in two three; do sed -i "s/^gateways = .*/&\nmembership_authorities = [\"pair:$key\"]/" fleet/$n/node.toml; done
+          for n in two three; do sed -i "s/^gateways = .*/&\nmembership_authorities = [\"pair:ef\", \"pair:$key\"] # see [ops], zed]/" fleet/$n/node.toml; done
           sed -i 's/^gateways = .*/gateways = ["127.0.0.1:7961"]/' fleet/three/node.toml
           # Without what setup noted of its own lists, an empty one is still the user's.
           cp fleet/two/node.toml two.toml; sed -i 's/^gateways = .*/gateways = []/' fleet/two/node.toml; mv fleet/.gateways noted
@@ -1249,7 +1249,7 @@ jobs:
           for n in one two three; do cmp before/$n fleet/$n/node.toml; done; test ! -e fleet/four; rm -r before; sed -i 's/pair:cd/pair:ab/' fleet/three/node.toml
           bash fleet.sh setup; bash fleet.sh start four
           grep -q 7964 fleet/two/node.toml
-          grep -q '^membership_authorities = \["pair:abab' fleet/four/node.toml
+          grep -qx "membership_authorities = \[\"pair:$key\", \"pair:ef\"\]" fleet/four/node.toml
           grep -qx 'gateways = \["127.0.0.1:7961"\]' fleet/three/node.toml
           peers four 3; peers one 3
           # A program's call through its own node's gateway, to a program on another machine: taken once the other node has the new list.
