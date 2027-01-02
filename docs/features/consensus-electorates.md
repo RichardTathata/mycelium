@@ -143,13 +143,16 @@ in [`src/lib_tests.rs`](../../src/lib_tests.rs).
   ([what-is-proven § disaster recovery](../operations/what-is-proven.md#disaster-recovery-electorate-lost-majority)).
 - <a id="what-a-migration-does-not-cover"></a>**What a migration does not cover.** A member of both groups may still hold a value
   that the old group outvoted. Every node writes down the group each of its acceptances was made in, and the node that completes a
-  migration asks for it, so such a value is set aside. Two cases are left:
+  migration asks for it, so such a value is set aside. Three cases are left:
   - **Something was accepted for the slot outside both groups.** One acceptance was made outside every electorate, as before
     the fleet declared its first, or in a group the new one does not descend from. The completing node then cannot tell which
     values count, listens to all of them, and can carry one that was outvoted.
   - **Somebody rewrote the record.** A node's own record of what it accepted is not signed, so a member of the fleet can change the
     group it names. A node that is running notices, counts it and writes the record back; one that is down believes it
     at its next start.
+  - **Two migrations followed each other closely.** A node that has not heard yet what the group before the last one came from, or that it
+    retired, can listen to too much, or let a value of that group replace one the new group had accepted. After two migrations in a
+    row, wait until the first has reached every node.
 
   A migration that carried another value than the old group's is counted, and the completion names the slot under `conflicts`: it is
   detected, not prevented ([ledger](../operations/what-is-proven.md#carry-across-overlapping-electorates-keeps-value)). Where the

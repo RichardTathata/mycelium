@@ -45,7 +45,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the node that completes a migration always asks for it, so a successor that shares a member with its predecessor no longer decides a
   value the predecessor outvoted because one node was set differently. **A configuration file or an environment
   (`GOSSIP_CONSENSUS_RECORD_ACCEPTANCE_GROUP`) that still sets it to `false` refuses the start; `true` starts, and is logged as having no
-  effect.** [Two cases are left](docs/features/consensus-electorates.md#what-a-migration-does-not-cover). The consensus message `CarryPrepare` is
+  effect.** [Three cases are left](docs/features/consensus-electorates.md#what-a-migration-does-not-cover). The consensus message `CarryPrepare` is
   gone. **Source break:** the `GossipConfig` field.
 - **`persisted` is removed from a consensus commit: the receipt is the only durability answer** (2026-12-25,
   `deprecations.md` §263). Gone from `ConsensusResult::Committed`, from the JSON of

@@ -667,7 +667,7 @@ a forgery, or a write by hand.
 **The acceptor's memory guard** (`GET /stats` → `electorate_persistence_refused`,
 `acceptor_memory_empty_for_electorate`, `acceptor_promises_forgotten`, `consensus_votes_without_persistence`; `mycelium_acceptor_guard_total{event}`). The
 event `group_rewritten` (the metric only, 2.41.0) counts a copy of this node's own acceptor record that named another
-electorate group for an acceptance the node holds — a record it did not write, since an acceptor record is unsigned
+electorate group, or none, for an acceptance the node holds — a record it did not write, since an acceptor record is unsigned
 and any member can overwrite it; the node writes its record back from memory and withholds nothing (on a slot already withheld it writes nothing:
 the record there is the repaired one). That write is last-writer-wins like any other, so a copy stamped ahead of this
 node's clock, within the drift bound, outlasts it until the clock catches up — watch

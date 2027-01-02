@@ -227,7 +227,7 @@ it. **What it needs:** a reachable strict majority of the old group — to retir
 and of the successor; a group that lost its majority cannot migrate (its repair is the disaster-recovery
 procedure, not built). **When the successor shares a member with the old group** — replacing one
 member is exactly that — nothing has to be set: a node writes down the group each acceptance was made in, and the carry asks for
-it, so an acceptance the old group outvoted is not carried. Two cases are left
+it, so an acceptance the old group outvoted is not carried. Three cases are left
 ([what is not covered](../features/consensus-electorates.md#what-a-migration-does-not-cover)); the completion reports such a slot
 under `conflicts`. A completion run interrupted by a restart is simply run again. A group retires only
 once every predecessor it names is complete — a retirement not yet visible counts as incomplete, and every
