@@ -560,7 +560,7 @@ impl std::fmt::Display for CallerError {
                 f,
                 "caller context issued at {issued_at_ms} ms is outside the accepted window at {now_ms} ms (at most \
                  {CALLER_CONTEXT_MAX_AGE_MS} ms old plus the clock-drift bound, never beyond that bound ahead; \
-                 with a drift bound of 0, at most that age either way)"
+                 with a drift bound of 0, at most that age either way). Are the clocks of both nodes in step?"
             ),
             CallerError::Replayed { issued_at_ms, id } => write!(
                 f,
@@ -2230,14 +2230,12 @@ fn verify_at(ctx: &TaskCtx, req: &RpcRequest, now: crate::mandate::Moment) -> Re
         Frame::Malformed(why) => return Err(CallerError::Malformed(why.to_string())),
         // The node's own act, unsigned: the way it came shows whose, or nothing does.
         Frame::Own { issued_at_ms, .. } => {
-            if !req.0.straight {
-                return Err(CallerError::NotShown);
-            }
-            // As an envelope dated so: kept until its time came, such calls would fill the window and put its floor ahead of every later one's.
+            // As an envelope dated so: kept until its time came, such calls would fill the window and put its floor ahead of every later one's. Asked first: a node with
+            // such a clock may be unknown here for that very reason, its records being dated so too, and is told what is wrong.
             if shows_who_calls(ctx) && too_far_ahead(ctx, issued_at_ms, now) {
                 return Err(CallerError::Stale { issued_at_ms, now_ms: now.wall_ms });
             }
-            return Ok(None);
+            return if req.0.straight { Ok(None) } else { Err(CallerError::NotShown) };
         }
         Frame::Framed { envelope, .. } => envelope,
     };
@@ -2268,6 +2266,8 @@ fn verify_at(ctx: &TaskCtx, req: &RpcRequest, now: crate::mandate::Moment) -> Re
         let keys = if TEST_KEYS_NOT_LEARNED.pin().contains(&format!("{} {via}", ctx.node_id)) { vec![] } else { keys };
         let signer = sig::verify(&sig::domain::CALL_ENVELOPE, tls.fleet(), &keys, &envelope_payload(&env, req.kind(), &req.payload()), &carried)
             .map_err(|r| match r {
+                // Refused either way, and sent again in vain: its key may be missing because its clock is ahead.
+                sig::Refusal::NoKey | sig::Refusal::KeyKind | sig::Refusal::KeyHint if too_far_ahead(ctx, env.t, now) => CallerError::Stale { issued_at_ms: env.t, now_ms: now.wall_ms },
                 sig::Refusal::NoKey | sig::Refusal::KeyKind | sig::Refusal::KeyHint => CallerError::UnknownSigner,
                 sig::Refusal::Signature | sig::Refusal::TooManyKeys => CallerError::BadSignature,
                 other => CallerError::Malformed(other.to_string()),

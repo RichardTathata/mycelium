@@ -14403,7 +14403,7 @@ write over. Now the connection or a signature shows it, or the call is refused: 
 | two `bulk_serve` of one kind on a node | both run a call | one runs it |
 | a request built by hand: a signal whose payload begins with a number, sent by `emit`, by `MeshHandle::request` to a kind that `rpc_rx` serves, or by a hosted component's `mesh.emit` | taken, as before | refused: `missing` |
 | `Signal` | has the field `straight`: the way it came shows its sender | the same |
-| a call from a node whose clock is ahead by more than `max_clock_drift_ms` | as before | refused: `stale`, as a gateway's |
+| a call from a node whose clock is ahead by more than `max_clock_drift_ms` | as before | refused: `stale`, as a gateway's, also where the provider does not hold its key |
 | a call that waits unread while its sender makes 65,536 others to the same node, of any kind | as before | dropped, and its caller has `Timeout`, as a gateway's |
 
 **Will the compiler tell me?** For a `Signal` literal only.
