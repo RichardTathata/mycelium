@@ -99,6 +99,10 @@ pub struct Signal {
     pub process: u64,
     /// The process of this node it named, or 0: it came by the straight road, for whoever is there.
     pub named:   u64,
+    /// Whether [`sender`](Self::sender) is shown by the way it came: on a connection whose certificate names that node, with a key this node trusted when
+    /// it came; or this node's own call to itself. Bytes that this node emitted to itself otherwise (`mesh().emit`) are `false`: they may be somebody else's. From
+    /// another node without `[tls]` nothing is shown, and it is `true`.
+    pub straight: bool,
 }
 
 /// If `key` is a group-membership key belonging to `node_id_str`, returns the group name.
@@ -2044,7 +2048,7 @@ mod reorder_tests {
             scope:   crate::signal::SignalScope::Cluster,
             payload: Bytes::new(),
             sender:  sender.clone(),
-            nonce, process: 0, named: 0
+            nonce, process: 0, named: 0, straight: true
         }
     }
 
@@ -2183,7 +2187,7 @@ mod bound_tests {
     fn sig(kind: &str, sender: NodeId) -> Signal {
         Signal {
             kind: Arc::from(kind), scope: SignalScope::Cluster,
-            payload: Bytes::from_static(b"x"), sender, nonce: 0, process: 0, named: 0
+            payload: Bytes::from_static(b"x"), sender, nonce: 0, process: 0, named: 0, straight: true
         }
     }
 

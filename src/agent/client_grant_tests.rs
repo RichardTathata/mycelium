@@ -247,8 +247,9 @@ async fn a_possession_proof_for_another_fleet_runs_nothing_and_spends_nothing() 
     let ran_after = ran.load(Ordering::SeqCst);
     a.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
-    for (answer, why) in said.iter().zip(["WrongHolder", "WrongHolder", "not a signature in the form a record carries"]) {
-        assert!(answer.get("result").is_none() && answer.to_string().contains(why), "{why}: {answer}");
+    // The bare one is of random bytes: now and then its first is the number of a suite, and it reads as a signature, which is not the holder's.
+    for (answer, why) in said.iter().zip([["WrongHolder"; 2], ["WrongHolder"; 2], ["not a signature in the form a record carries", "WrongHolder"]]) {
+        assert!(answer.get("result").is_none() && why.iter().any(|w| answer.to_string().contains(w)), "{why:?}: {answer}");
     }
     assert_eq!(ran_before, 0, "none of them ran");
     assert!(honest.get("result").is_some() && ran_after == 1, "and none spent the grant: {honest}");

@@ -744,7 +744,7 @@ fn evict_stale_tasks(tasks: &papaya::HashMap<String, A2aTask>, now: Instant) {
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 fn new_task_id(hlc: &crate::hlc::Hlc) -> String {
-    format!("{:016x}-{:016x}", hlc.tick(), fastrand::u64(1..))
+    format!("{:016x}-{:016x}", hlc.tick(), mycelium_core::sim_seam::rng_u64_from("a2a/task-id", 1))
 }
 
 fn text_from_message(msg: &Value) -> String {

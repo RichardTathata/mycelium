@@ -118,3 +118,41 @@ async fn an_application_can_refuse_a_call() {
     let Err(RpcError::Refused(r)) = got else { panic!("{got:?}") };
     assert_eq!((r.reason.as_str(), r.message.as_str(), r.data), ("closed_on_sunday", "come back tomorrow", Value::Null));
 }
+
+/// **A bulk call whose result has a refusal's words runs once, and its caller has the result**: it is the application's, in whatever form.
+#[tokio::test]
+async fn a_bulk_result_with_the_words_of_a_refusal_is_a_result() {
+    use crate::CallerError::UnknownSigner;
+    let (agent, _) = fleet_of_one().await;
+    let forms = [
+        json!({ "jsonrpc": "2.0", "id": 7, "error": { "code": -32022, "message": format!("caller context refused: {UnknownSigner}"), "data": { "reason": UnknownSigner.code() } } }),
+        json!({ "error": "caller_context_refused", "detail": UnknownSigner.to_string() }),
+    ];
+    let (ran, r) = { let ran = Arc::new(std::sync::atomic::AtomicUsize::new(0)); (Arc::clone(&ran), ran) };
+    let _serving = agent.service().bulk_serve("t.echo", move |_, p| { r.fetch_add(1, std::sync::atomic::Ordering::SeqCst); async move { p } });
+    let mut got = Vec::new();
+    for form in &forms {
+        got.push(agent.service().bulk_call(agent.node_id().clone(), "t.echo", Bytes::from(form.to_string()), Duration::from_secs(8)).await.map(|b| serde_json::from_slice::<Value>(&b).unwrap()));
+    }
+    agent.shutdown().await;
+    assert_eq!((got, ran.load(std::sync::atomic::Ordering::SeqCst)), (forms.map(Ok).to_vec(), 2), "TWICE, or LOST");
+}
+
+/// **Without `[tls]` a refused bulk call is not sent again**: no provider keeps its id there, and any member can make the refusal up.
+#[tokio::test]
+async fn a_refused_bulk_call_is_not_sent_again_without_tls() {
+    let (agent, _) = fleet_of_one().await;
+    let mut tickets = agent.mesh().signal_rx(crate::signal::signal_kind::INVOKE_BULK);
+    let (a, came) = (Arc::clone(&agent), Arc::new(std::sync::atomic::AtomicUsize::new(0)));
+    let n = Arc::clone(&came);
+    tokio::spawn(async move {
+        while let Some(ticket) = tickets.recv().await {
+            n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            crate::agent::rpc::rpc_refuse_ctx(&a.task_ctx, &ticket.into(), crate::agent::rpc::caller_refusal_body(&crate::CallerError::UnknownSigner));
+        }
+    });
+    let got = agent.service().bulk_call(agent.node_id().clone(), "t.echo", Bytes::from_static(b"x"), Duration::from_secs(8)).await;
+    agent.shutdown().await;
+    assert!(matches!(&got, Err(crate::BulkError::Refused(r)) if r.reason == "unknown_signer"), "{got:?}");
+    assert_eq!(came.load(std::sync::atomic::Ordering::SeqCst), 1, "TWICE: the ticket was sent again");
+}

@@ -318,6 +318,9 @@ pub(crate) struct ExchangedToken {
 /// (it might be a replay of one forgotten), so the bound fails closed. Ids are kept for the
 /// freshness window — 300 s plus `max_clock_drift_ms`, 600 s at the default drift bound — so the floor
 /// engages past about 109 calls a second, sustained, from one gateway to one provider.
+///
+/// Under `[tls]` a node that is no gateway has such a window too ([`OwnCall`]). One window holds a sender's calls of **every kind**, and a call enters it when its receiver
+/// reads it: one that waits for a slow receiver while its sender makes this many others is refused, unanswered.
 pub(crate) const REPLAY_WINDOW_PER_GATEWAY: usize = 65_536;
 /// Upper bound on an envelope: a principal, a node id, a few scopes.
 pub(crate) const MAX_ENVELOPE_BYTES: usize = 8 * 1024;
@@ -462,6 +465,9 @@ pub enum CallerError {
     Unsigned,
     /// The signer is not a key this node trusts for `via` (never learned, or revoked).
     UnknownSigner,
+    /// The request says it is its sender's own act, is not signed, and did not come on a connection whose certificate names that node with a key this
+    /// node trusts now. The caller sends it again, signed.
+    NotShown,
     /// The signature does not verify over this request in this fleet: a field or the payload was changed, or it was
     /// made in another fleet or by another key.
     BadSignature,
@@ -524,6 +530,7 @@ impl CallerError {
             CallerError::NotANamedGateway { .. } => NOT_A_NAMED_GATEWAY,
             CallerError::Unsigned => "unsigned",
             CallerError::UnknownSigner => "unknown_signer",
+            CallerError::NotShown => "sender_not_shown",
             CallerError::BadSignature => "bad_signature",
             CallerError::Missing => "missing",
             CallerError::Removed => "removed",
@@ -582,9 +589,10 @@ impl std::fmt::Display for CallerError {
             ),
             CallerError::Unsigned => f.write_str("caller context is unsigned on an authenticated mesh"),
             CallerError::UnknownSigner => f.write_str("caller context signer is not a trusted key for the gateway"),
+            CallerError::NotShown => f.write_str("the request is not signed, and did not come on a connection its sender made with a key this node trusts"),
             CallerError::BadSignature => f.write_str("caller context signature does not verify"),
             CallerError::Missing => f.write_str(
-                "caller context missing from a node that promises one on every RPC (a raw gateway emission is not the node's action)",
+                "the request says nothing of whose act it is: a call is made with `rpc_call`, which says it; bytes sent as a signal are not a call",
             ),
             CallerError::ClientSignature(code) => write!(f, "the client's signature on this call was refused: {code}"),
             CallerError::ClientReplayed => f.write_str("the client's signature was already received (a replay of cn)"),
@@ -1169,7 +1177,7 @@ pub(crate) async fn gateway_rpc_call_with_mandate(
     let stop = || super::call_cancel::not_to_be_sent(ctx, minted_term.as_deref());
     #[cfg(not(all(feature = "gateway", feature = "tls")))]
     let stop = || false;
-    let sent = call_until_known(ctx, target, kind, framed, timeout, &stop).await.map_err(dispatch_error);
+    let sent = call_until_known(ctx, target, std::sync::Arc::clone(&kind), framed, timeout, &stop).await.map_err(dispatch_error);
     // #864: a call that never left this node will not run; its term is revoked on disk, as one cancelled before
     // it was sent is, so the window it opened does not admit it later. Nothing to forward: nothing was sent.
     // §9 O17: `not_sent` is true whether or not the revocation is on disk yet, so the answer waits for it no
@@ -1183,7 +1191,7 @@ pub(crate) async fn gateway_rpc_call_with_mandate(
     }
     // #753: every copy was refused for want of this node's key, and the call was cancelled before another: its caller is told
     // that, not the refusal it could do nothing about.
-    if unknown_signer_refused(&sent) && stop() {
+    if unknown_signer_refused(&kind, &sent) && stop() {
         refused("cancelled_before_sent");
         return Err(GatewayDispatchError::CancelledBeforeSent);
     }
@@ -1219,21 +1227,75 @@ pub(crate) async fn call_until_known(
     stop: impl Fn() -> bool,
 ) -> Result<Bytes, super::rpc::RpcError> {
     let begun = mycelium_core::sim_seam::mono_instant();
-    let answer = send_until_known(ctx, target, kind, framed, timeout, stop, begun).await;
-    // The call's, whatever number of copies it took. One that never left has none.
+    let answer = send_until_known(ctx, target, kind, framed, Way::Request, None, timeout, stop, begun).await;
+    note_answered(&answer, begun);
+    answer
+}
+
+/// An [`OwnCall`], sent unsigned **once**, and as a rule answered: this waits for that one answer and no more. Where the provider does not see whose call it is (this node's key
+/// changed and the connection is of the old one, or the provider does not hold the new key yet), it goes on as [`call_until_known`] does, signed.
+///
+/// Nobody listens to the first copy between its refusal and `hear_again`. An answer in that moment is lost, and the call ends with the refusal although it ran: it takes
+/// a refusal that a relay made up. Nothing runs twice: the signed copy has the id of the first, and a provider that ran that one drops it.
+pub(crate) async fn call_as_itself(ctx: &TaskCtx, target: NodeId, kind: std::sync::Arc<str>, own: OwnCall, timeout: std::time::Duration) -> Result<Bytes, super::rpc::RpcError> {
+    let (begun, deadline) = (mycelium_core::sim_seam::mono_instant(), super::rpc::ends_in(timeout));
+    let first = super::rpc::PendingReply::register(ctx, &target, super::rpc::draw_nonce);
+    let nonce = first.nonce();
+    let as_it_is = Some((own.name, own.sealed.clone()));
+    if !super::rpc::send_request(ctx, &target, std::sync::Arc::clone(&kind), nonce, own.bare, timeout, false, as_it_is).await {
+        return Err(super::rpc::RpcError::NotSent);
+    }
+    let mut answer = first.wait(deadline).await;
+    let not_shown = refused_as(&kind, &answer, &CallerError::NotShown);
+    if not_shown || refused_as(&kind, &answer, &CallerError::UnknownSigner) {
+        let refused = Refused { nonce, refusal: answer, at_once: not_shown };
+        answer = send_until_known(ctx, target, kind, own.sealed.bytes(), Way::Request, Some(refused), timeout, || false, begun).await;
+    }
+    note_answered(&answer, begun);
+    answer
+}
+
+/// The first copy of a call, refused: its number, the answer, and whether the next goes at once, since only the signature was missing.
+struct Refused {
+    nonce: u64,
+    refusal: Result<Bytes, RpcError>,
+    at_once: bool,
+}
+
+/// How long the call took, whatever number of copies it took. One that never left has no time.
+fn note_answered(answer: &Result<Bytes, super::rpc::RpcError>, begun: std::time::Instant) {
     #[cfg(feature = "metrics")]
     if !matches!(answer, Err(super::rpc::RpcError::NotSent)) {
         let took = mycelium_core::sim_seam::mono_instant().saturating_duration_since(begun);
         metrics::histogram!("gossip_rpc_latency_ms").record(took.as_secs_f64() * 1000.0);
     }
-    answer
+    #[cfg(not(feature = "metrics"))]
+    let _ = (answer, begun);
 }
 
-async fn send_until_known(
-    ctx: &TaskCtx,
+/// How the copies of a call go.
+enum Way<'a> {
+    /// As a request.
+    Request,
+    /// As a bulk call's tickets.
+    Tickets(super::bulk::Tickets<'a>),
+}
+
+/// [`call_until_known`] for a bulk call, whose ticket is the request. Sent again only under `[tls]`, where the provider keeps the call's id: without, no honest one
+/// refuses a ticket, and a refusal that somebody made up would run the call twice.
+pub(crate) async fn bulk_until_known(ctx: &TaskCtx, target: NodeId, framed: Bytes, tickets: super::bulk::Tickets<'_>, timeout: std::time::Duration, begun: std::time::Instant) -> Result<Bytes, RpcError> {
+    send_until_known(ctx, target, std::sync::Arc::from(crate::signal::signal_kind::INVOKE_BULK), framed, Way::Tickets(tickets), None, timeout, || !shows_who_calls(ctx), begun).await
+}
+
+/// `refused`: the copy before these, if there was one.
+#[allow(clippy::too_many_arguments)] // one call's
+async fn send_until_known<'a>(
+    ctx: &'a TaskCtx,
     target: NodeId,
     kind: std::sync::Arc<str>,
     framed: Bytes,
+    mut way: Way<'a>,
+    refused: Option<Refused>,
     timeout: std::time::Duration,
     stop: impl Fn() -> bool,
     begun: std::time::Instant,
@@ -1244,9 +1306,25 @@ async fn send_until_known(
     // One for the call, and looked at first: a flood of refusals neither moves it nor hides it.
     let deadline = sleep(left());
     tokio::pin!(deadline);
-    let mut copies = Copies { replies: super::rpc::Replies::new(ctx, &target), newest: 0, newest_refused: false, refusal: None };
+    let mut copies = Copies { kind: std::sync::Arc::clone(&kind), replies: super::rpc::Replies::new(ctx, &target), newest: 0, newest_refused: false, refusal: None };
     let mut waits = UNKNOWN_SIGNER_RESEND_MS.into_iter().map(Duration::from_millis);
+    let mut at_once = true;
+    if let Some(r) = refused {
+        // A late answer to it is the call's as well.
+        copies.replies.hear_again(r.nonce);
+        (copies.refusal, at_once) = (Some(r.refusal), r.at_once);
+    }
     loop {
+        if !std::mem::take(&mut at_once) {
+            let Some(wait) = waits.next().filter(|wait| *wait < left()) else {
+                return copies.refusal.unwrap_or(Err(super::rpc::RpcError::Timeout));
+            };
+            tracing::debug!(%target, %kind, ?wait, "the provider does not know this node's key yet: sending the call again");
+            tokio::select! { biased;
+                _ = sleep(wait) => {}
+                answer = copies.first_answer() => return answer,
+            }
+        }
         // Here every copy sent so far has been refused, or none was sent.
         if let Some(refusal) = &copies.refusal
             && stop()
@@ -1254,9 +1332,16 @@ async fn send_until_known(
             return refusal.clone();
         }
         let nonce = copies.register();
-        let sent = tokio::select! { biased;
-            sent = super::rpc::send_request(ctx, &target, std::sync::Arc::clone(&kind), nonce, framed.clone(), left(), copies.refusal.is_some()) => sent,
-            answer = copies.first_answer() => return answer,
+        let again = copies.refusal.is_some();
+        let sent = match &mut way {
+            Way::Request => tokio::select! { biased;
+                sent = super::rpc::send_request(ctx, &target, std::sync::Arc::clone(&kind), nonce, framed.clone(), left(), again, None) => sent,
+                answer = copies.first_answer() => return answer,
+            },
+            Way::Tickets(tickets) => {
+                tickets.send(ctx, &target, nonce, &framed, left(), again);
+                true
+            }
         };
         if !sent {
             // This copy never left, and those before it were refused: nothing ran.
@@ -1268,19 +1353,12 @@ async fn send_until_known(
                 answer = copies.answer() => if let Some(answer) = answer { return answer },
             }
         }
-        let Some(wait) = waits.next().filter(|wait| *wait < left()) else {
-            return copies.refusal.unwrap_or(Err(super::rpc::RpcError::Timeout));
-        };
-        tracing::debug!(%target, %kind, ?wait, "the provider does not know this node's key yet: sending the call again");
-        tokio::select! { biased;
-            _ = sleep(wait) => {}
-            answer = copies.first_answer() => return answer,
-        }
     }
 }
 
 /// The copies [`call_until_known`] has sent, and what came back.
 struct Copies<'a> {
+    kind: std::sync::Arc<str>,
     replies: super::rpc::Replies<'a>,
     /// The copy sent last, and whether it was refused. Each one before it was, or it would not have been sent.
     newest: usize,
@@ -1306,7 +1384,7 @@ impl Copies<'_> {
         if answer == Err(RpcError::Busy) && let Some(refusal) = &self.refusal {
             return Some(refusal.clone());
         }
-        if !matches!(&answer, Ok(reply) if refused_for_unknown_signer(reply)) && !unknown_signer(&answer) {
+        if !refused_as(&self.kind, &answer, &CallerError::UnknownSigner) && !refused_as(&self.kind, &answer, &CallerError::NotShown) {
             return Some(answer);
         }
         self.newest_refused |= copy == self.newest;
@@ -1324,33 +1402,40 @@ impl Copies<'_> {
     }
 }
 
-/// Is `answer` the node's refusal for [`CallerError::UnknownSigner`]?
-fn unknown_signer(answer: &Result<Bytes, RpcError>) -> bool {
-    matches!(answer, Err(RpcError::Refused(r)) if r.reason == CallerError::UnknownSigner.code())
-}
-
-/// [`unknown_signer`], and the same in the two forms of their own, as a gateway has it.
+/// [`refused_as`] for [`CallerError::UnknownSigner`], as a gateway has the answer.
 #[cfg(any(feature = "gateway", test))]
-fn unknown_signer_refused(sent: &Result<Bytes, GatewayDispatchError>) -> bool {
+fn unknown_signer_refused(kind: &str, sent: &Result<Bytes, GatewayDispatchError>) -> bool {
     match sent {
-        Ok(reply) => refused_for_unknown_signer(reply),
+        Ok(reply) => reply_refuses_as(kind, reply, &CallerError::UnknownSigner),
         Err(GatewayDispatchError::Refused(r)) => r.reason == CallerError::UnknownSigner.code(),
         Err(_) => false,
     }
 }
 
-/// Is `answer` a receive boundary's refusal for [`CallerError::UnknownSigner`] in a form of its own: the MCP
-/// tool loop's, or `llm.invoke`'s?
-fn refused_for_unknown_signer(answer: &[u8]) -> bool {
+/// Is `answer` a receive boundary's refusal for `why`: the node's own, by its kind, or one in a form of its own ([`reply_refuses_as`])?
+fn refused_as(kind: &str, answer: &Result<Bytes, RpcError>, why: &CallerError) -> bool {
+    match answer {
+        Err(RpcError::Refused(r)) => r.reason == why.code(),
+        Ok(reply) => reply_refuses_as(kind, reply, why),
+        Err(_) => false,
+    }
+}
+
+/// Is `answer` a receive boundary's refusal for `why` (one with nothing of the call's in its text) in a form of its own? The MCP tool loop and `llm.invoke`
+/// have one. **Under any other kind it is an application's answer, whatever its words**: taken for a refusal it would have the call sent again.
+fn reply_refuses_as(kind: &str, answer: &[u8], why: &CallerError) -> bool {
+    use crate::signal::signal_kind::{LLM_INVOKE, MCP_INVOKE};
     // Every one of them is short; a large answer is not parsed.
-    if answer.len() > 4_096 {
+    if ![MCP_INVOKE, LLM_INVOKE].contains(&kind) || answer.len() > 4_096 {
         return false;
     }
     let Ok(v) = serde_json::from_slice::<serde_json::Value>(answer) else { return false };
-    let code = CallerError::UnknownSigner.code();
-    let says = |t: &serde_json::Value| t.as_str().is_some_and(|t| t.starts_with("caller context refused"));
-    v["error"]["code"] == -32022 && says(&v["error"]["message"]) && v["error"]["data"]["reason"] == code
-        || v["error"] == "caller_context_refused" && v["detail"] == CallerError::UnknownSigner.to_string()
+    if kind == LLM_INVOKE {
+        return v["error"] == "caller_context_refused" && v["detail"] == why.to_string();
+    }
+    v["error"]["code"] == -32022
+        && v["error"]["message"].as_str().is_some_and(|t| t.starts_with("caller context refused"))
+        && v["error"]["data"]["reason"] == why.code()
 }
 
 /// The dispatch's error for an RPC error: `NotSent` is the gateway's own fact (#864); every other is the provider's
@@ -1454,7 +1539,7 @@ fn refused(reason: &'static str) {
 
 // ── Wire envelope ────────────────────────────────────────────────────────────
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "fuzz-internals", derive(Debug, PartialEq))]
 struct Envelope {
     v: u8,
@@ -1792,6 +1877,58 @@ fn put_frame(envelope: &[u8], app: Bytes) -> Option<Bytes> {
     Some(buf.freeze())
 }
 
+/// Whether the mesh shows who calls: a node with `[tls]` says with each call of its own whose act it is, and takes none that does not show it.
+pub(crate) fn shows_who_calls(ctx: &TaskCtx) -> bool {
+    #[cfg(feature = "tls")]
+    {
+        ctx.tls.get().is_some()
+    }
+    #[cfg(not(feature = "tls"))]
+    {
+        let _ = ctx;
+        false
+    }
+}
+
+/// **This node's own call, under `[tls]`, at a node that is no gateway.** It goes unsigned, with the time and the id of its envelope alone ("the act of the node that sends this"), which the
+/// connection proves: its certificate names the caller, and the provider takes it on no other. A client of a gateway cannot send one ([`carries_caller_frame`]).
+/// Where the call turns to the relays, or was not believed, it is the signed self envelope of [`frame_self`]: one for the call, signed when first needed.
+/// **Both have one time and one id**, and a provider admits those once ([`ReplayWindows::once`]): an answer is not signed, so a relay that carries it can put a refusal in its
+/// place, and the signed form that this draws must not run what the unsigned one ran.
+pub(crate) struct OwnCall {
+    bare: Bytes,
+    name: mycelium_core::framing::CallName,
+    sealed: mycelium_core::framing::Sealed,
+}
+
+impl OwnCall {
+    /// `name`: the process it is for, chosen before, and the one it is signed for.
+    pub(crate) fn new(ctx: &TaskCtx, target: &NodeId, kind: &std::sync::Arc<str>, app: Bytes, name: mycelium_core::framing::CallName) -> Self {
+        use mycelium_core::framing::CallName;
+        let op = match name { CallName::Process(p) | CallName::Again(p) => p, CallName::StraightOnly | CallName::AsKnown => 0 };
+        let env = Envelope {
+            v: CALLER_CONTEXT_VERSION, p: node_principal(&ctx.node_id), via: ctx.node_id.to_string(), s: Vec::new(), t: ctx.hlc.moment().wall_ms, n: ctx.hlc.tick(),
+            o: target.to_string(), op, sig: None, m: None, r: None, cs: None, cn: None, ot: None, cm: None, x: Default::default(),
+        };
+        let bare = put_frame(&[env.t.to_le_bytes(), env.n.to_le_bytes()].concat(), app.clone()).unwrap_or_default();
+        let kind = std::sync::Arc::clone(kind);
+        #[cfg(feature = "tls")]
+        let tls = ctx.tls.get().cloned();
+        let sealed = mycelium_core::framing::Sealed::new(move || {
+            let mut env = env.clone();
+            #[cfg(feature = "tls")]
+            if let Some(tls) = &tls {
+                env.sig = sign_with(tls, &sig::domain::CALL_ENVELOPE, &envelope_payload(&env, &kind, &app));
+            }
+            #[cfg(not(feature = "tls"))]
+            let _ = (&kind, &mut env);
+            // A node's id is short: it fits.
+            serde_json::to_vec(&env).ok().and_then(|bytes| put_frame(&bytes, app.clone())).unwrap_or_default()
+        });
+        Self { bare, name, sealed }
+    }
+}
+
 /// The **self envelope** a gateway node wraps around its own RPCs
 /// (`principal = node:{self}`, no scopes): what makes a bare RPC-shaped frame from that node
 /// distinguishable from its own action. Falls back to the bare payload only if the envelope
@@ -1811,7 +1948,11 @@ fn attest(ctx: &TaskCtx, env: &Envelope, kind: &str, app: &[u8]) -> Option<Strin
 /// `tls` identity.
 #[cfg(feature = "tls")]
 pub(crate) fn sign_as(ctx: &TaskCtx, domain: &sig::Domain<sig::Fleet>, payload: &[u8]) -> Option<String> {
-    let tls = ctx.tls.get()?;
+    sign_with(ctx.tls.get()?, domain, payload)
+}
+
+#[cfg(feature = "tls")]
+fn sign_with(tls: &crate::tls::NodeTls, domain: &sig::Domain<sig::Fleet>, payload: &[u8]) -> Option<String> {
     let key = sig::SecretKey::ed25519(&tls.signing_key());
     // Fails only for a key of another suite, or a backend that Ed25519 does not use.
     Some(sig::sign(domain, tls.fleet(), &key, payload).ok()?.to_base64())
@@ -1822,7 +1963,7 @@ fn attest(_ctx: &TaskCtx, _env: &Envelope, _kind: &str, _app: &[u8]) -> Option<S
     None
 }
 
-/// A nonce-stripped RPC payload, classified. Three outcomes, never two (review finding 4): a
+/// A nonce-stripped RPC payload, classified. Four outcomes (review finding 4): a
 /// recognised frame that is malformed is **not** an unframed payload.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Frame {
@@ -1830,6 +1971,8 @@ pub(crate) enum Frame {
     Unframed(Bytes),
     /// A well-formed frame: the envelope bytes and the application payload after it.
     Framed { envelope: Bytes, app: Bytes },
+    /// The sender's own act, unsigned ([`OwnCall`]): when it was made, its id, and the application payload after them.
+    Own { issued_at_ms: u64, id: u64, app: Bytes },
     /// The frame magic prefix is present but the frame cannot be used: an unsupported version, a
     /// truncated header, a declared length beyond the bound or beyond the payload. The
     /// application payload is undefined; the request must be refused.
@@ -1877,7 +2020,12 @@ pub(crate) fn split_frame(after_nonce: &Bytes) -> Frame {
     if after_nonce.len() < hdr + len {
         return Frame::Malformed("envelope truncated");
     }
-    Frame::Framed { envelope: after_nonce.slice(hdr..hdr + len), app: after_nonce.slice(hdr + len..) }
+    let (envelope, app) = (after_nonce.slice(hdr..hdr + len), after_nonce.slice(hdr + len..));
+    // No JSON envelope is as short as the two numbers of an own act.
+    match envelope.as_chunks::<8>() {
+        ([at, id], []) => Frame::Own { issued_at_ms: u64::from_le_bytes(*at), id: u64::from_le_bytes(*id), app },
+        _ => Frame::Framed { envelope, app },
+    }
 }
 
 /// Fuzz hook (§12.6): drive the caller-context **envelope** decode exactly as [`verify`] does, up
@@ -2070,13 +2218,27 @@ fn verify_at(ctx: &TaskCtx, req: &RpcRequest, now: crate::mandate::Moment) -> Re
         return Err(CallerError::Removed);
     }
     let env_bytes = match req.frame() {
+        // **Under `[tls]` bytes with no envelope are refused, also on their sender's own connection.** A client can have its gateway send them as a signal
+        // (`signal/emit`, `shard/emit`), and they leave on the gateway's connection: taken for a call, they would be the gateway's act. A node says with each call
+        // of its own that it is one ([`OwnCall`]), and those routes take no payload that says so ([`carries_caller_frame`]).
         Frame::Unframed(_) => {
-            if sender_promises_envelopes(ctx, req.sender()) {
+            if shows_who_calls(ctx) || sender_promises_envelopes(ctx, req.sender()) {
                 return Err(CallerError::Missing);
             }
             return Ok(None);
         }
         Frame::Malformed(why) => return Err(CallerError::Malformed(why.to_string())),
+        // The node's own act, unsigned: the way it came shows whose, or nothing does.
+        Frame::Own { issued_at_ms, .. } => {
+            if !req.0.straight {
+                return Err(CallerError::NotShown);
+            }
+            // As an envelope dated so: kept until its time came, such calls would fill the window and put its floor ahead of every later one's.
+            if shows_who_calls(ctx) && too_far_ahead(ctx, issued_at_ms, now) {
+                return Err(CallerError::Stale { issued_at_ms, now_ms: now.wall_ms });
+            }
+            return Ok(None);
+        }
         Frame::Framed { envelope, .. } => envelope,
     };
     let env: Envelope =
@@ -2133,11 +2295,7 @@ fn verify_at(ctx: &TaskCtx, req: &RpcRequest, now: crate::mandate::Moment) -> Re
     // an RPC frame does not make this node observe the sender's clock, so a zero tolerance refused
     // every envelope from a gateway a few ms ahead).
     let drift = ctx.config.max_clock_drift_ms;
-    // With no drift bound the future is still bounded — by the age bound, so a far-future envelope
-    // (a re-dated replay on an unsigned mesh) is refused (#613's final review).
-    let ahead_bound = if drift == 0 { CALLER_CONTEXT_MAX_AGE_MS } else { drift };
-    let too_far_ahead = env.t.saturating_sub(now.wall_ms) > ahead_bound;
-    if now.ended_ms.saturating_sub(env.t) > CALLER_CONTEXT_MAX_AGE_MS.saturating_add(drift) || too_far_ahead {
+    if now.ended_ms.saturating_sub(env.t) > CALLER_CONTEXT_MAX_AGE_MS.saturating_add(drift) || too_far_ahead(ctx, env.t, now) {
         return Err(CallerError::Stale { issued_at_ms: env.t, now_ms: now.ended_ms });
     }
 
@@ -2191,6 +2349,13 @@ fn verify_at(ctx: &TaskCtx, req: &RpcRequest, now: crate::mandate::Moment) -> Re
         envelope_id: env.n,
         call_mandate: env.cm.map(Box::new),
     }))
+}
+
+/// Is a call dated further ahead of this node's clock than it may be? With no drift bound the future is still bounded — by the age bound, so a far-future
+/// envelope (a re-dated replay on an unsigned mesh) is refused (#613's final review).
+fn too_far_ahead(ctx: &TaskCtx, issued_at_ms: u64, now: crate::mandate::Moment) -> bool {
+    let drift = ctx.config.max_clock_drift_ms;
+    issued_at_ms.saturating_sub(now.wall_ms) > if drift == 0 { CALLER_CONTEXT_MAX_AGE_MS } else { drift }
 }
 
 /// Identity-and-lifecycle I5: the envelope's exchanged token at this provider. A provider that verifies them — its
@@ -2269,6 +2434,11 @@ fn received(ctx: &TaskCtx, req: &RpcRequest) -> Result<Option<GatewayCaller>, Ca
         }
     };
     let verified = verify_at(ctx, req, now).inspect_err(count)?;
+    if let Frame::Own { issued_at_ms, id, .. } = req.frame()
+        && shows_who_calls(ctx)
+    {
+        ctx.caller_replay.once(req.sender(), issued_at_ms, id, req.0.nonce, now.forget_ms, ctx.config.max_clock_drift_ms).inspect_err(count)?;
+    }
     if let Some(c) = &verified {
         ctx.caller_replay.admit_uncounted(c, now.forget_ms, ctx.config.max_clock_drift_ms).inspect_err(count)?;
         // Identity-and-lifecycle I1: the client's `cn`, once per (principal, key, instance).
@@ -2311,7 +2481,7 @@ fn received(ctx: &TaskCtx, req: &RpcRequest) -> Result<Option<GatewayCaller>, Ca
 }
 
 /// Every gateway's recent envelope ids, as one provider has received them (post-360 row E). Kept only
-/// for **signed** envelopes: without a `tls` identity an envelope can be forged outright, and a window
+/// for **signed** envelopes, and under `[tls]` for a node's own act on its own connection: without a `tls` identity an envelope can be forged outright, and a window
 /// keyed on forgeable gateways would be memory anyone could fill. Each window holds at most
 /// [`REPLAY_WINDOW_PER_GATEWAY`] ids, and a window left empty past the freshness bound — a gateway that
 /// went quiet, left or was removed — is dropped by a sweep every [`REPLAY_SWEEP_EVERY`] admissions.
@@ -2332,7 +2502,8 @@ pub(crate) const REPLAY_SWEEP_EVERY: u64 = 4_096;
 /// floor below which an envelope is refused because an eviction forgot what was there.
 #[derive(Default)]
 struct ReplayWindow {
-    seen: std::collections::BTreeSet<(u64, u64)>,
+    /// With the frame that brought it, for a sender's unsigned own act; 0 for an envelope.
+    seen: std::collections::BTreeMap<(u64, u64), u64>,
     floor: Option<(u64, u64)>,
 }
 
@@ -2340,7 +2511,7 @@ impl ReplayWindow {
     /// Forget what `verify` would refuse as stale anyway; a floor below the horizon refuses nothing
     /// `verify` would not, so it goes too.
     fn prune(&mut self, horizon: u64) {
-        while self.seen.first().is_some_and(|&(t, _)| t < horizon) {
+        while self.seen.first_key_value().is_some_and(|(&(t, _), _)| t < horizon) {
             self.seen.pop_first();
         }
         if self.floor.is_some_and(|(t, _)| t < horizon) {
@@ -2361,27 +2532,37 @@ impl ReplayWindows {
     /// counts it itself, in `replayed` or — for a control kind's late twin (B1, M2) — in
     /// `control_late_duplicates`.
     pub(crate) fn admit_uncounted(&self, caller: &GatewayCaller, now_ms: u64, drift_ms: u64) -> Result<(), CallerError> {
-        use std::sync::atomic::Ordering;
         if !matches!(caller.attestation, CallerAttestation::Signed { .. }) {
             return Ok(());
         }
-        let id = caller.envelope_id;
-        let key = (caller.issued_at_ms, id);
+        self.once(&caller.via, caller.issued_at_ms, caller.envelope_id, 0, now_ms, drift_ms)
+    }
+
+    /// Admit the call that `via` made at `issued_at_ms` under `id`, once, whether it comes signed or as an [`OwnCall`] on `via`'s own connection. `via` is proven before.
+    /// `frame`: for an own act the nonce of the frame it came in, which is not 0. **Each receiver of the kind reads that one frame**, and all have the call, as two serving
+    /// streams do; what is refused is another copy.
+    fn once(&self, via: &NodeId, issued_at_ms: u64, id: u64, frame: u64, now_ms: u64, drift_ms: u64) -> Result<(), CallerError> {
+        use std::sync::atomic::Ordering;
+        let key = (issued_at_ms, id);
         let horizon = now_ms.saturating_sub(CALLER_CONTEXT_MAX_AGE_MS.saturating_add(drift_ms));
         let outcome = loop {
-            let window = std::sync::Arc::clone(self.by_gateway.pin().get_or_insert_with(caller.via.clone(), Default::default));
+            let window = std::sync::Arc::clone(self.by_gateway.pin().get_or_insert_with(via.clone(), Default::default));
             let mut w = window.lock();
             // A sweep may have removed this window between the lookup and the lock; an entry added to
             // a removed window would be forgotten, so look again.
-            if !self.by_gateway.pin().get(&caller.via).is_some_and(|cur| std::sync::Arc::ptr_eq(cur, &window)) {
+            if !self.by_gateway.pin().get(via).is_some_and(|cur| std::sync::Arc::ptr_eq(cur, &window)) {
                 continue;
             }
             w.prune(horizon);
-            if w.floor.is_some_and(|f| key <= f) || !w.seen.insert(key) {
-                break Err(CallerError::Replayed { issued_at_ms: caller.issued_at_ms, id });
+            if w.floor.is_some_and(|f| key <= f) {
+                break Err(CallerError::Replayed { issued_at_ms, id });
             }
+            if let Some(&by) = w.seen.get(&key) {
+                break if by != 0 && by == frame { Ok(()) } else { Err(CallerError::Replayed { issued_at_ms, id }) };
+            }
+            w.seen.insert(key, frame);
             if w.seen.len() > REPLAY_WINDOW_PER_GATEWAY
-                && let Some(oldest) = w.seen.pop_first()
+                && let Some((oldest, _)) = w.seen.pop_first()
             {
                 w.floor = Some(w.floor.map_or(oldest, |f| f.max(oldest)));
             }
@@ -2641,7 +2822,7 @@ mod tests {
             scope: crate::signal::SignalScope::Individual(sender.clone()),
             payload: buf.freeze(),
             sender: sender.clone(),
-            nonce: 7, process: 0, named: 0
+            nonce: 7, process: 0, named: 0, straight: true
         })
     }
 
@@ -3183,21 +3364,26 @@ mod tests {
         assert_eq!(plants, (Ok(Some(named)), Ok(None)));
     }
 
-    /// **The refusal a call is sent again for is recognised at every door that gives it, and nothing else is.**
+    /// **The refusals a call is sent again for are recognised at every door that gives them, and nothing else is.**
     #[test]
-    fn a_refusal_for_an_unknown_signer_is_recognised_at_each_door() {
-        let says = |v: serde_json::Value| refused_for_unknown_signer(v.to_string().as_bytes());
-        let (e, other) = (CallerError::UnknownSigner, CallerError::BadSignature);
-        let mcp = |e: &CallerError| serde_json::json!({"jsonrpc": "2.0", "id": 7,
-            "error": {"code": -32022, "message": format!("caller context refused: {e}"), "data": {"reason": e.code()}}});
-        let llm = |e: &CallerError| serde_json::json!({"error": "caller_context_refused", "detail": e.to_string()});
-        let node = |e: &CallerError| Err(RpcError::Refused(Box::new(super::super::rpc::Refusal::new(e.code(), e.to_string()))));
-        assert!(unknown_signer(&node(&e)) && !unknown_signer(&node(&other)), "rpc_rx and the serve stream");
-        assert!(says(mcp(&e)) && says(llm(&e)), "the tool loop and llm.invoke");
-        assert!(!refused_for_unknown_signer(&super::super::rpc::caller_refusal_body(&e)), "the same words as a result");
-        assert!(!says(mcp(&other)) && !says(llm(&other)));
-        assert!(!says(serde_json::json!({"result": mcp(&e)})) && !says(serde_json::json!({"reason": "unknown_signer"})), "a tool's own answer");
-        assert!(!refused_for_unknown_signer(b"unknown_signer") && !refused_for_unknown_signer(b""));
+    fn a_refusal_that_has_a_call_sent_again_is_recognised_at_each_door() {
+        for (e, other) in [(CallerError::UnknownSigner, CallerError::BadSignature), (CallerError::NotShown, CallerError::UnknownSigner)] {
+            let is = |kind: &str, answer: Result<Bytes, RpcError>| refused_as(kind, &answer, &e);
+            let says = |kind: &str, v: serde_json::Value| is(kind, Ok(Bytes::from(v.to_string())));
+            let node = |e: &CallerError| Err(RpcError::Refused(Box::new(super::super::rpc::Refusal::new(e.code(), e.to_string()))));
+            let mcp = |e: &CallerError| serde_json::json!({"jsonrpc": "2.0", "id": 7,
+                "error": {"code": -32022, "message": format!("caller context refused: {e}"), "data": {"reason": e.code()}}});
+            let llm = |e: &CallerError| serde_json::json!({"error": "caller_context_refused", "detail": e.to_string()});
+            let (tool, prompt, bulk) = (crate::signal::signal_kind::MCP_INVOKE, crate::signal::signal_kind::LLM_INVOKE, crate::signal::signal_kind::INVOKE_BULK);
+            for kind in ["depot.count", tool, prompt, bulk] {
+                assert!(is(kind, node(&e)) && !is(kind, node(&other)), "the node's own, {kind}");
+                assert!(!is(kind, Ok(super::super::rpc::caller_refusal_body(&e).into())), "the same words as a result, {kind}");
+                assert_eq!((says(kind, mcp(&e)), says(kind, llm(&e))), (kind == tool, kind == prompt), "each form under its own kind alone, {kind}");
+                assert!(!says(kind, mcp(&other)) && !says(kind, llm(&other)));
+                assert!(!says(kind, serde_json::json!({"result": mcp(&e)})) && !says(kind, serde_json::json!({"reason": e.code()})), "a tool's own answer, {kind}");
+                assert!(!is(kind, Ok(Bytes::from_static(e.code().as_bytes()))) && !is(kind, Ok(Bytes::new())) && !is(kind, Err(RpcError::Timeout)));
+            }
+        }
     }
 
     /// **What travels beside the statement can be neither taken out, put in nor changed.** The mandate, the gateway's `call:`

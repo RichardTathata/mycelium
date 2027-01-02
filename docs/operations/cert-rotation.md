@@ -18,9 +18,9 @@ both at once. See [`../guide/09-security.md`](../guide/09-security.md).
    published too; no key is trusted for being in it.
 3. Waits `propagation` for that to gossip cluster-wide.
 4. Atomically cuts over the active key + rustls configs. New gossip signatures
-   and **new** TLS handshakes use the new key immediately; **existing**
-   connections keep their CA-trusted session (no listener restart, no dropped
-   frames).
+   and **new** TLS handshakes use the new key immediately. The connections this
+   node made are closed once what is queued on them is written, and made anew
+   under the new key; those its peers made to it stay (no listener restart).
 5. **Retires the old key**: writes a record, signed by the new key pair, that the old one signs nothing more for this node
    ([§2](#2-what-happens-to-a-replaced-key)).
 

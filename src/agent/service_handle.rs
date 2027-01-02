@@ -168,8 +168,8 @@ impl ServiceHandle {
     /// Refuses an incoming RPC request, which has not run: its caller has [`RpcError::Refused`] with `reason`, a stable name of yours, and `message`, a
     /// sentence; a client of a gateway has a `403`. What [`rpc_respond`](Self::rpc_respond) sends is the call's result, also where it tells of an error.
     ///
-    /// Two reasons are the node's own, and not for you: `unknown_signer`, at which a gateway sends the call again, and `cancelled`, which says that the
-    /// call may have run.
+    /// Three reasons are the node's own, and not for you: `unknown_signer` and `sender_not_shown`, at which the caller's node sends the call again, and
+    /// `cancelled`, which says that the call may have run.
     pub fn rpc_refuse(&self, request: &RpcRequest, reason: &str, message: &str) {
         super::rpc::rpc_refuse_ctx(&self.ctx, request, super::rpc::Refusal::new(reason, message).body());
     }
@@ -207,11 +207,13 @@ impl ServiceHandle {
     ///
     /// - [`BulkError::NoHttpPort`] — this node serves no `/bulk/{id}`.
     /// - [`BulkError::PayloadTooLarge`] — over this node's `max_bulk_payload_bytes`; nothing sent.
+    /// - [`BulkError::Refused`] — the target refused the call for who made it. Where it only did not hold this node's key yet, the call has been sent again
+    ///   for some seconds before.
     /// - [`BulkError::Timeout`] — no `bulk.result` before `timeout`. **It can be permanent:** a
     ///   responder that refuses the fetch (a payload over *its* cap, this node's certificate not
     ///   verifying there, no roots for an `https` ticket, a responder too old for one) sends nothing
     ///   back, so a retry is not always right; the responder logs and counts the reason
-    ///   (`SystemStats::bulk_fetches_refused`). A typed refusal reported back is not built.
+    ///   (`SystemStats::bulk_fetches_refused`). That refusal is not reported back.
     pub async fn bulk_call(
         &self,
         target:  NodeId,

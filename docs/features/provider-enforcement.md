@@ -124,7 +124,7 @@ confirmed stop, checked against the class's bound. CI runs it.
   ([`key-less-principal-is-bound-to-its-gateway`](../operations/what-is-proven.md#key-less-principal-is-bound-to-its-gateway) bounds what a rule for a key-less client proves against a member that frames an envelope). The wasm host's MCP
   bridge hands an admitted tool call to its component inside the process, so `/mcp` → tool → component is decided
   once at the provider, as the client; no call "from this node" is exempt, and a frame that names the provider as
-  its sender is decided as `node:{provider}`. A cohort budget counts these calls, with enforcement off too.
+  its sender is decided as `node:{provider}`, or refused before that under `[tls]` where nothing shows that the provider sent it. A cohort budget counts these calls, with enforcement off too.
 - **What a stopped call is answered.** Once the authority has asked a running `skill.invoke`, `mcp.invoke` or `llm.invoke` to
   stop, its caller is answered `cancelled`, whatever the receiver replies then, a result it finished meanwhile included; the
   caller's gateway records `unknown`. The reply of a hosted capability (`cap.invoke/…`) and of a registered door kind passes
@@ -135,7 +135,8 @@ confirmed stop, checked against the class's bound. CI runs it.
   payload carries no causal fields, so the exposure policy reads a direct call as a root; a
   capability whose namespace or name holds `@` is refused `malformed_call` at an enforcing provider; and a
   component's own `mesh.emit` of a `cap.invoke/…` kind its host listed is a member's call like any other —
-  decided at the provider that receives it as `node:{the emitting node}`. `wire-check`'s authority overlay reads
+  decided at the provider that receives it as `node:{the emitting node}`; under `[tls]` it is refused before that, since
+  [nothing shows that the node called](../guide/09-security.md#whose-call-it-is). `wire-check`'s authority overlay reads
   an edge to a hosted component as this door decides it — `cap.invoke` on `cap:{ns}/{name}`, for the calling node
   — since 2026-11-18 ([ledger](../operations/what-is-proven.md#wire-check-reads-a-hosted-edge-as-its-provider-decides)).
 - **Not built: two receivers no decision is made at** (#785's review, 2026-11-14):

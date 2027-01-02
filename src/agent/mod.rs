@@ -145,6 +145,8 @@ pub(crate) mod fleet_history;
 pub(crate) mod federation_http;
 #[cfg(feature = "gateway")]
 mod http;
+#[cfg(all(test, feature = "gateway", feature = "tls"))]
+pub(crate) use http::new_handle_id_for_test;
 /// SR1: routes handed to the gateway with their policy.
 #[cfg(feature = "gateway")]
 pub use http::{Admission, DeclaredRoute, DeclaredRoutes, RoutePolicy};
@@ -167,7 +169,7 @@ mod inbound_route;
 pub(crate) mod tasks;
 mod state_machine;
 mod scatter;
-mod bulk;
+pub(crate) mod bulk;
 mod mailbox;
 pub(crate) mod intent;
 mod cluster_tuner;
@@ -3557,7 +3559,7 @@ impl GossipAgent {
     ///    key. Byzantine-scope (CFT-not-BFT), tracked for a fix in
     ///    `docs/design/identity-authentication.md`.
     /// 3. Wait `propagation` for that to gossip.
-    /// 4. Cut over: atomically swap the active key + cert ([`NodeTls::activate`](mycelium_core::tls::NodeTls::activate)).
+    /// 4. Cut over (and then make this node's own connections anew, each once its queue is written): atomically swap the active key + cert ([`NodeTls::activate`](mycelium_core::tls::NodeTls::activate)).
     ///    New gossip signatures and new TLS handshakes use the new key (configs are
     ///    read per connection); existing connections keep their CA-trusted session —
     ///    no listener restart. The `new‖old` identity entry is retained so the prior
@@ -3677,9 +3679,17 @@ impl GossipAgent {
             let sealed = helpers::encode_sealed_identity(&history, &proof);
             let _ = self.kv().set(format!("sys/identity-signed/{}", self.node_id), Bytes::from(sealed));
         }
+        // 6. What goes out from here leaves on connections of the new key.
+        #[cfg(test)]
+        if KEEPS_ITS_LINKS.pin().contains(&self.node_id) { return Ok(new_vk); }
+        tasks::remake_links(&self.task_ctx, &self.peer_writers);
         Ok(new_vk)
     }
 }
+
+/// Test hook: a node whose connections stand when it changes its key, as one does that is opened in the moment of the change.
+#[cfg(test)]
+pub(crate) static KEEPS_ITS_LINKS: std::sync::LazyLock<papaya::HashSet<NodeId>> = std::sync::LazyLock::new(papaya::HashSet::new);
 
 /// RBAC — signed node-role advertisement + verified read (WS1; `compliance` feature).
 #[cfg(feature = "compliance")]
@@ -3806,10 +3816,9 @@ impl GossipAgent {
     /// ⇒ unrestricted; otherwise admits if `sender`'s NodeId is listed or it holds
     /// a listed role (verified via [`roles_of`](Self::roles_of)).
     ///
-    /// **Identity-bound:** under the `tls` identity, an incoming RPC/invoke frame's
-    /// sender is signature-verified at the connection layer, so `request.sender()`
-    /// is a trustworthy input. Call this in a provider's `rpc_rx` serve loop before
-    /// honoring an invocation — `authorized_callers` is only *enforced* where the
+    /// **Give it a request from [`rpc_rx`](crate::ServiceHandle::rpc_rx)**: under `[tls]` the boundary there has shown whose call it is, by the connection
+    /// it came on or by a signature, and refused it otherwise. The `sender` of a signal from another receiver is a claim. So is every sender without
+    /// `[tls]`. `authorized_callers` is *enforced* only where the
     /// provider serves, never at the caller's resolve (which the caller controls).
     pub fn caller_authorized(&self, sender: &NodeId, allow: &[Arc<str>]) -> bool {
         if allow.is_empty() {
