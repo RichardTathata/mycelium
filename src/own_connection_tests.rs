@@ -134,6 +134,35 @@ async fn calls_dated_ahead_do_not_shut_out_the_next() {
     assert_eq!(ahead, REPLAY_WINDOW_PER_GATEWAY + 1, "each one dated ahead is refused");
 }
 
+/// **A node whose clock is ahead is told so, also where its key is not known**: its records are dated ahead too, and may be refused for it. Seen failing first: `sender_not_shown`, and
+/// for the signed copy `unknown_signer`, which is sent again for seconds and says nothing of clocks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_whose_clock_is_ahead_is_told_so() {
+    use crate::agent::gateway_caller::{frame_with_context_at, node_principal, verify_received, TEST_KEYS_NOT_LEARNED};
+    let (nodes, _) = fleet(2, over(tls_dir("clock-ahead"))).await;
+    let (a, b) = (&nodes[0], &nodes[1]);
+    let unknown = format!("{} {}", b.node_id(), a.node_id());
+    TEST_KEYS_NOT_LEARNED.pin().insert(unknown.clone());
+    let said = |frame: Vec<u8>, nonce: u64| {
+        let mut payload = BytesMut::new();
+        payload.put_u64_le(nonce);
+        payload.put(&frame[..]);
+        verify_received(&b.task_ctx, &crate::RpcRequest::from(crate::signal::Signal {
+            kind: Arc::from(WHO), scope: SignalScope::Individual(b.node_id().clone()), payload: payload.freeze(), sender: a.node_id().clone(), nonce, process: 0, named: 0, straight: false,
+        })).map(|_| ()).map_err(|e| e.code())
+    };
+    let now = mycelium_core::sim_seam::wall_now_ms();
+    let out = [now, now + 3_600_000].map(|at| {
+        let mut own = own_act();
+        own[7..15].copy_from_slice(&at.to_le_bytes());
+        let signed = frame_with_context_at(&a.task_ctx, b.node_id(), WHO, &node_principal(a.node_id()), &[], Bytes::from_static(b"x"), None, None, at).expect("it fits");
+        (said(own, 2 * at), said(signed.to_vec(), 2 * at + 1))
+    });
+    TEST_KEYS_NOT_LEARNED.pin().remove(&unknown);
+    for n in &nodes { n.shutdown().await; }
+    assert_eq!(out, [(Err("sender_not_shown"), Err("unknown_signer")), (Err("stale"), Err("stale"))], "(unsigned, signed), now and an hour ahead");
+}
+
 /// **Bytes that this node only passes on are not its call, on this node either.** A hosted component's `mesh.emit` and an application's own send bytes as they get them, to
 /// every node, this one among them: they may say "the act of the node that sends this". No handler runs, here or there; the node's call to itself does.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
