@@ -524,7 +524,7 @@ fn bridge_timeout_ms(#[allow(unused_variables)] tool: &str) -> u64 {
 enum Asked {
     /// A request off the mesh, through `rpc_rx` — verified and, at an enforcing provider, decided there. Held until
     /// it is answered: its admission (a cohort place, registered work) lasts as long.
-    Mesh(mycelium::RpcRequest),
+    Mesh(Box<mycelium::RpcRequest>),
     /// The MCP bridge, in process.
     #[cfg(feature = "gateway")]
     Bridge(tokio::sync::oneshot::Sender<Result<Vec<u8>, Vec<u8>>>),
@@ -643,7 +643,7 @@ async fn serve_loop(
         };
         let Some(req) = req else { return };
         let payload = req.payload().to_vec();
-        if !serve_one(&agent, &served, &mut slot, payload, Asked::Mesh(req)).await {
+        if !serve_one(&agent, &served, &mut slot, payload, Asked::Mesh(Box::new(req))).await {
             return;
         }
     }
@@ -659,7 +659,7 @@ async fn serve_loop(
                 biased;
                 _ = &mut retired => return,
                 req = &mut recv => match req {
-                    Some(req) => (req.payload().to_vec(), Asked::Mesh(req)),
+                    Some(req) => (req.payload().to_vec(), Asked::Mesh(Box::new(req))),
                     None => return,
                 },
                 call = next_bridged(&mut bridged) => {
