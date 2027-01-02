@@ -26,6 +26,7 @@ const REFUSED: &[(&str, &str)] = &[
     ("oidc", "[oidc]\nissuer = \"https://idp.example\"\naudience = \"mycelium\""),
     ("tls", "[tls]\nauto_cert_dir = \"tls\""),
     ("membership_authorities", "membership_authorities = [\"pair:abababababababababababababababababababababababababababababababab\"]"),
+    ("gateways", "gateways = [\"127.0.0.1:7003\"]"),
     ("capability_authorities", "capability_authorities = [\"pair:abababababababababababababababababababababababababababababababab\"]"),
 ];
 
