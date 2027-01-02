@@ -101,6 +101,7 @@ nav:
           - Scaffolds: templates/README.md
           - Governed call, Rust: templates/governed-call/README.md
           - Governed call, Python: templates/governed-call-py/README.md
+          - One fleet on a network: templates/lan-fleet/README.md
           - Two domains: templates/two-domains/README.md
           - Contributing: CONTRIBUTING.md
   - Operations:

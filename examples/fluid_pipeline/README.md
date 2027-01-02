@@ -109,7 +109,7 @@ here). Each worker ([`worker/worker.py`](worker/worker.py)) runs
 lane-addressed, not content-matched: classic Linda retrieves tuples by template
 matching over one flat bag; this space keeps Linda's generative decoupling and
 blocking pull but replaces matching with **named per-stage FIFO lanes**
-([`mycelium-tuple-space/src/store.rs`](../../mycelium-tuple-space/src/store.rs) —
+([`mycelium-tuple-space/src/queues.rs`](../../mycelium-tuple-space/src/queues.rs) —
 per-stage queues + parked waiters). Payloads are opaque; an item is "at stage B"
 because it sits in the `stage-b` lane, and `complete(id, "stage-c", out)` moves
 it atomically to the next lane. A B-worker never searches for A-output — it just
@@ -195,8 +195,8 @@ plain processes; the short version:
 
 ```bash
 cargo build --example three_node_demo
-MYCELIUM_ROLE=node MYCELIUM_PORT=15400 MYCELIUM_HTTP_PORT=15500 \
+MYCELIUM_ROLE=node MYCELIUM_PORT=15400 MYCELIUM_HTTP_PORT=15500 MYCELIUM_HOSTNAME=127.0.0.1 \
   MYCELIUM_TUPLE_ROLE=primary MYCELIUM_TUPLE_NS=pipeline \
   ./target/debug/examples/three_node_demo &
-# … worker nodes with MYCELIUM_TUPLE_ROLE=client, then worker.py / coordinator.py
+# … worker nodes with MYCELIUM_TUPLE_ROLE=client and MYCELIUM_PEERS=127.0.0.1:15400, then worker.py / coordinator.py
 ```

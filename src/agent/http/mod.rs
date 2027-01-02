@@ -138,8 +138,10 @@ pub(crate) mod grants;
 pub(crate) use grants::{decide_grant, GrantDecision, GrantRefusal};
 #[cfg(all(test, feature = "compliance"))]
 pub(crate) use grants::hold_issue_after_checkpoint;
+#[cfg(all(test, any(feature = "compliance", all(feature = "tls", feature = "consensus"))))]
+pub(crate) use mcp_bridge::TEST_DISPATCH_TIMEOUT_MS;
 #[cfg(all(test, feature = "tls", feature = "consensus"))]
-pub(crate) use mcp_bridge::{TEST_DISPATCH_TIMEOUT_MS, TEST_LAST_TIMEOUT};
+pub(crate) use mcp_bridge::TEST_LAST_TIMEOUT;
 #[cfg(feature = "a2a")]
 pub(crate) use mcp_bridge::note_misplaced_causal_headers;
 /// `/mcp`'s dispatch timeout, read by the cancel tests' 30 s race (#868).
@@ -565,7 +567,7 @@ pub(super) fn build_gateway(
     // SOC 2 WS-B: operator-facing key revocation (compromise remediation). The crypto +
     // cluster-wide exclusion already exist; this is the missing trigger surface.
     #[cfg(feature = "compliance")]
-    let gateway = gateway.route("/identity/revoke", post(gw_identity_revoke));
+    let gateway = gateway.route("/identity/revoke", get(gw_identity_own_keys).post(gw_identity_revoke));
     #[cfg(feature = "tls")]
     let gateway = gateway.route("/identity/revoked", get(gw_identity_revoked)).route("/identity/carry", post(gw_identity_carry)).route("/authority/carry", post(gw_authority_carry));
     // Identity-and-lifecycle I1: publish a service's client certificate (its principal's newest key).

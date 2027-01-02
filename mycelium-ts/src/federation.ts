@@ -29,6 +29,8 @@
  */
 
 import { pathSegment } from "./wire";
+import { nodeFetch } from "./version";
+import { readJson } from "./json";
 
 /** One partner, as the gateway reports it. */
 export interface PartnerLink {
@@ -93,6 +95,24 @@ export class FederationError extends Error {
   get nothingWasSent(): boolean {
     return !this.sent;
   }
+
+  /** The gateways tried, in order, so an operator can go and look. Empty where the refusal named none. */
+  get attemptedVia(): string[] {
+    const v = this.body["attempted_via"];
+    return Array.isArray(v) ? v.map(String) : [];
+  }
+
+  /** The HTTP status the partner answered with; `null` where no answer of the partner is behind this error. */
+  get partnerStatus(): number | null {
+    const v = this.body["partner_status"];
+    return typeof v === "number" ? v : null;
+  }
+
+  /** The JSON-RPC code the partner answered with (`-32603`, say); `null` for an answer without one. */
+  get partnerCode(): number | null {
+    const v = this.body["partner_code"];
+    return typeof v === "number" ? v : null;
+  }
 }
 
 /**
@@ -111,12 +131,6 @@ export class DeliveryUnknownError extends FederationError {
     super(kind, detail, sent, delivery, status, body);
     this.name = "DeliveryUnknownError";
   }
-
-  /** The gateways tried, in order, so an operator can go and look. */
-  get attemptedVia(): string[] {
-    const v = this.body["attempted_via"];
-    return Array.isArray(v) ? (v as string[]) : [];
-  }
 }
 
 /** What `delivery` can say. */
@@ -125,7 +139,7 @@ const DELIVERIES = ["none", "refused", "completed", "unknown"];
 async function raiseFor(resp: Response): Promise<never> {
   let body: Record<string, unknown> = {};
   try {
-    const parsed: unknown = await resp.json();
+    const parsed: unknown = await readJson(resp);
     if (parsed && typeof parsed === "object") body = parsed as Record<string, unknown>;
   } catch {
     // A proxy in the path can answer HTML. Fall through with an empty body and fail closed
@@ -149,23 +163,23 @@ export class Federation {
   ) {}
 
   private async get(path: string): Promise<Record<string, unknown>> {
-    const resp = await fetch(`${this.base}${path}`, {
+    const resp = await nodeFetch(this.base, path, {
       headers: this.auth,
       signal: AbortSignal.timeout(this.timeout),
     });
     if (!resp.ok) await raiseFor(resp);
-    return (await resp.json()) as Record<string, unknown>;
+    return (await readJson(resp)) as Record<string, unknown>;
   }
 
   private async post(path: string, body: unknown): Promise<Record<string, unknown>> {
-    const resp = await fetch(`${this.base}${path}`, {
+    const resp = await nodeFetch(this.base, path, {
       method: "POST",
       headers: { "content-type": "application/json", ...this.auth },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(this.timeout),
     });
     if (!resp.ok) await raiseFor(resp);
-    return (await resp.json()) as Record<string, unknown>;
+    return (await readJson(resp)) as Record<string, unknown>;
   }
 
   // ── Read (federation:read) ────────────────────────────────────────────────

@@ -93,6 +93,22 @@ test("delivery unknown is its own type", async () => {
   expect(err).toBeInstanceOf(DeliveryUnknownError);
   expect(err.attemptedVia).toEqual(["gw-1", "gw-2"]);
   expect(err.nothingWasSent).toBe(false);
+  expect([err.partnerStatus, err.partnerCode]).toEqual([null, null]);
+});
+
+test.each([
+  ["unknown", DeliveryUnknownError],
+  ["refused", FederationError],
+  ["none", FederationError],
+])("what the partner answered and the gateways tried are fields: %s", async (delivery, cls) => {
+  const body = { error: "e", detail: "d", sent: delivery !== "none", delivery, partner_status: 200, partner_code: -32603, attempted_via: ["gw-1"] };
+  stub(body, 502);
+  let err = (await fed().call("b.example", "x").catch((e: unknown) => e)) as FederationError;
+  expect(err.constructor).toBe(cls);
+  expect([err.partnerStatus, err.partnerCode, err.attemptedVia]).toEqual([200, -32603, ["gw-1"]]);
+  stub({ ...body, partner_code: null, partner_status: "200", attempted_via: null }, 502);
+  err = (await fed().call("b.example", "x").catch((e: unknown) => e)) as FederationError;
+  expect([err.partnerStatus, err.partnerCode, err.attemptedVia]).toEqual([null, null, []]);
 });
 
 test("a partner refusal is not delivery unknown", async () => {

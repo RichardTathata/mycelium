@@ -11,7 +11,7 @@ const x = new Uint8Array([1]);
 const calls: Array<[string, () => Promise<unknown>]> = [
   ["put", () => new TupleSpace("127.0.0.1", 1).put("s", x)],
   ["putKeyed", () => new TupleSpace("127.0.0.1", 1).putKeyed("s", "k", x)],
-  ["complete", () => new TupleSpace("127.0.0.1", 1).complete(1, "s", x)],
+  ["complete", () => new TupleSpace("127.0.0.1", 1).complete("00000000000000000000000000000001.0", "s", x)],
   ["post", () => new Blackboard("127.0.0.1", 1).post({ k: "v" }, x)],
 ];
 

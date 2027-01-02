@@ -1015,6 +1015,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f1dd6dbb5841937940781866fa1281a1ff7bd3bf827091440879f9994983d5c2"
 dependencies = [
  "block-buffer 0.12.1",
+ "const-oid",
  "crypto-common 0.2.2",
 ]
 
@@ -2396,7 +2397,7 @@ dependencies = [
  "ryu",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "socket2 0.5.9",
  "subtle",
  "thiserror 1.0.69",
@@ -2459,7 +2460,7 @@ dependencies = [
  "reqwest 0.12.28",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "tokio",
 ]
 
@@ -2478,7 +2479,7 @@ dependencies = [
  "reqwest 0.12.28",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -2510,6 +2511,7 @@ dependencies = [
  "rustls-webpki",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "socket2 0.5.9",
  "thiserror 1.0.69",
  "tokio",
@@ -2530,7 +2532,7 @@ dependencies = [
  "mycelium-tuple-space",
  "rusqlite",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "tokio",
  "tracing",
 ]
@@ -2575,7 +2577,7 @@ dependencies = [
  "reqwest 0.12.28",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "tempfile",
  "tokio",
  "tracing",
@@ -2586,7 +2588,7 @@ dependencies = [
 name = "mycelium-sim"
 version = "2.46.0"
 dependencies = [
- "sha2 0.10.9",
+ "sha2 0.11.3",
 ]
 
 [[package]]
@@ -2607,9 +2609,7 @@ dependencies = [
  "metrics",
  "mycelium",
  "mycelium-core",
- "papaya",
  "parking_lot 0.12.3",
- "proptest",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
@@ -2644,7 +2644,7 @@ dependencies = [
  "seccompiler",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "sysinfo",
  "time",
  "tokio",

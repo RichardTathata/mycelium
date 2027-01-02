@@ -871,6 +871,7 @@ pub(crate) async fn declare_outcome(
         return Err(ElectorateError::MembershipFrozen { group: group.to_string() });
     }
     if !roster.contains(&ctx.node_id) { return Err(ElectorateError::NotAMember); }
+    crate::agent::acceptor_guard::may_vote(ctx)?;
     // A member with no `[persistence]` declares nothing (`acceptor_guard`, detection 1): refused by name before anything is sent.
     if ctx.config.persistence.is_none() {
         crate::agent::acceptor_guard::note_persistence_refused(ctx, group, 0, "declare");
@@ -968,6 +969,7 @@ pub(crate) async fn retire_outcome(ctx: &Arc<TaskCtx>, group: &str, successor: &
         return Err(ElectorateError::NotDecided(format!("{group} has no electorate visible here yet")));
     };
     if !cur.contains(&ctx.node_id) { return Err(ElectorateError::NotAMember); }
+    crate::agent::acceptor_guard::may_vote(ctx)?;
     // Successor first: the successor is declared, naming this group, before this group retires into it. Not visible
     // yet is gossip — retried; visible and not naming it, or itself retired, is refused.
     match engine.electorate_view(successor) {
@@ -1025,6 +1027,7 @@ pub(crate) async fn drop_outcome(ctx: &Arc<TaskCtx>, group: &str, predecessor: &
         return Err(ElectorateError::NotDecided(format!("{group} has no electorate visible here yet")));
     };
     if !cur.contains(&ctx.node_id) { return Err(ElectorateError::NotAMember); }
+    crate::agent::acceptor_guard::may_vote(ctx)?;
     if !cur.predecessors.contains(predecessor) {
         return Err(ElectorateError::Refused(format!("{predecessor} is not a predecessor of {group}")));
     }

@@ -36,7 +36,7 @@ This feature is turned on in code.
   (`grant:read`), `POST /gateway/grants/{agent}/{request}` (`grant:issue` or `grant:relay`) with
   `{"decision": "issue"|"refuse", "ttl_secs", "reason", "signed"}`, the decider's signature naming the block (the
   block is the request record's tool, resource, digest and expiry; a decision naming none is `403
-  decision_names_nothing` by default, below), and `POST /gateway/grants/{agent}/{request}/revoke`
+  decision_names_nothing`, below), and `POST /gateway/grants/{agent}/{request}/revoke`
   (the same scopes) with `{"reason", "signed"}` at the node that issued. `GET /gateway/grants/issued/{request}` (`grant:read`,
   [`gw_grants_issued`](../../src/agent/http/grants.rs)) is what a supervisor reads before that: for each holder with this
   request, the state this node can vouch for and the grant it signed, with the arguments of the request's record. **It shows every
@@ -172,9 +172,8 @@ This feature is turned on in code.
     - refuses a consent decider's issue or refusal with no block `decision_shown_missing`, a block with no grade `400
       decision_shown_ungraded`, a block on a revocation `400 decision_shown_on_revoke` (a revocation names the grant at
       its path), and a signed body with `shown` beside `signed` `400 bad_request`;
-    - refuses a service's issue or refusal **naming nothing** `403 decision_names_nothing`, unless the
-      gateway sets `gateway_accept_unnamed_decisions` — one release only, each one answered counted (`/stats`
-      `grant_decisions_unnamed`, `mycelium_gateway_decisions_unnamed_total{decision}`; `deprecations.md` §123).
+    - refuses a service's issue or refusal **naming nothing** `403 decision_names_nothing`: the answer says what is
+      missing, and no setting admits one.
 
     So a member who rewrites the request record after the decider read it no longer moves the decision onto another
     tool, resource, digest or expiry (#813's review, F1, the rewrite half). **The provider is unchanged, and trusts the
@@ -224,8 +223,7 @@ This feature is turned on in code.
       at it, so no earlier process minted that id and no member wrote one for an earlier process to answer); this
       process recorded the request when it minted it (in memory, never the KV); the decision's signed `shown` block
       names exactly what was minted, not the KV record a member can rewrite; and it was signed no earlier than the
-      mint less the drift bound ahead. An unnamed signed decision (`gateway_accept_unnamed_decisions`) names nothing to
-      compare and stays fenced. The memory holds at most 4 096 minted requests; past that, after the expired are
+      mint less the drift bound ahead. The memory holds at most 4 096 minted requests; past that, after the expired are
       pruned, a request is not recorded and stays fenced (`minted_unrecorded`); `minted` is its size. **Not built:** a
       request created on another node (a node agent on a member, decided at this gateway) is not this process's, and
       stays fenced for the drift bound after the gateway's start where it cannot remember — such a gateway needs
@@ -252,8 +250,7 @@ This feature is turned on in code.
       (`journal_undecoded`), and raises the start fence.
   - From the SDKs: `grant_decide(record, decision, …, signer=…)` / `grantDecide(record, decision, { signer })`, the
     record as `grants_pending()` / `grantsPending()` lists it or the stream reports it, naming its block
-    (`shown_from_record` / `shownFromRecord`); the ids-only form is kept for one release, deprecated (a gateway after
-    I7-S refuses it by default). `grant_revoke(…, signer=…)` / `grantRevoke(…, { signer })` are unchanged: a
+    (`shown_from_record` / `shownFromRecord`). `grant_revoke(…, signer=…)` / `grantRevoke(…, { signer })` are unchanged: a
     revocation names no block. The node is read from `GET /health` unless given. `ClientSigner.sign_grant_decision(…,
     shown=…)` / `signGrantDecision(…, { shown })` and Rust's `ClientSigner::sign_grant_decision_naming` /
     `sign_grant_decision_naming` sign alone. `tests/fixtures/decision/vector.json` pins the message and the signature
@@ -268,7 +265,7 @@ This feature is turned on in code.
     in [`src/agent/grant_shown_tests.rs`](../../src/agent/grant_shown_tests.rs):
     `a_record_another_member_rewrote_after_the_decider_read_it_is_refused_naming_the_field` (a second member rewrites
     each field over gossip), `a_record_that_disagrees_with_itself_is_refused_whoever_carries_it` and
-    `a_decision_naming_nothing_is_refused_by_default_and_admitted_counted_under_the_opt_out` and
+    `a_decision_naming_nothing_is_refused_and_told_what_is_missing` and
     `an_answered_decision_re_sent_after_the_window_is_told_it_was_answered`; the vector's
     `the_shown_decision_vector_is_the_same_in_every_language`; I7-S's second PR's in
     [`src/agent/grant_spent_tests.rs`](../../src/agent/grant_spent_tests.rs):
@@ -486,16 +483,26 @@ has no row for this feature. The tests: in [`src/mandate/grant.rs`](../../src/ma
     `.refused`. The journal is not compacted: a member that never stops makes it grow by about 8 MB an hour, or 64 MB with the longest keys.
   - **What `200` says:** this node has ended the grant and stopped work under it here, its disk has the revocation, and the store
     held both records when it read them back. `stands` names what is at each: `signed`; for `revoked` also `deletion`, where the node's store
-    is full (`max_store_entries`) and took no new value: a door refuses on that too, and the signed record follows when there is room. **It does not say that a provider knows.** That takes as long as the message, and a provider that is
+    is full (`max_store_entries`) and took no new value: a door refuses on that too, and the signed record follows when there is room. **It does not say that a provider knows.** The answer may take as
+    long as the limits of its synced writes together ([`wal_ack_timeout_ms`](../reference/configuration.md#wal_ack_timeout_ms) for each); the grant is
+    ended at this node before the first of them. That a provider knows takes as long as the message, and a provider that is
     away learns of it when it is back. `503 superseded` says that a member keeps writing over the records; the detail says
     whether the grant is refused all the same. `507 store_full`: the checkpoint was deleted too, and a deletion at `…/revoked` is all there
     is. New calls are refused; work under way at another node goes on until the signed record has room, which the node keeps trying.
     `503 not_durable`: the log on this node's disk did not take it. The node has ended the grant all the same and sent the revocation to the
     others. Repeat it until the disk takes it; the detail says whether the decision journal has it, without which a restart before then
     may forget it here.
-  - **Work under way** is stopped by the issuing node's signature alone, not by what a member writes. **While a member writes over the
-    grant's records without a pause, a provider may not get to read that signature**: the work may then go on until the member stops, or the
-    grant ends, an hour after its issue at most. *Not built.*
+  - **Work under way** is stopped by the issuing node's signature alone, not by what a member writes. A provider reads
+    it as it arrives ([`read_on_arrival`](../../src/agent/grant_revocations.rs)), so a member that writes over it at once, or holds the key with a
+    later stamp, or fills the provider's store, does not keep the work going. **What it still can:** fill the queue of 1,024 before its one reader, by
+    sending records in the form of a revocation faster than that verifies them, about 25,000 a second, or in the moment in which a busy machine does not let it run.
+    That is counted (`/stats` `kv_arrivals_missed`), and the provider then reads the signature from the store, if it still stands there, or
+    when the issuing node writes it again. Where a member holds the key with a later stamp it never stands there, and without this reader nothing
+    stops the work but the grant's own end.
+    It reads the revocations of grants this node has heard of, by a node it takes grants from; one that comes before its grant waits in the store
+    and is read there. **Not bounded:** what a node it takes grants from has revoked, and this one has read in the store, it remembers until it
+    restarts, one entry a grant; where every member may issue, any member can add to that, at keys that fit. Such a node can also fill the queue. The
+    reader is one task: if it ended by a defect it would not be started again before the node is, and the store alone would be read.
   - **Under such a member a revocation may also be refused late**: it travels behind what the member writes. 1.6 s after the `200` is the most
     seen, on slow cores; no limit is promised. A call that begins in that time may run.
   - **What can still hide a revocation**, until an honest answer comes or the grant ends, an hour after its issue at most. *Not built.*

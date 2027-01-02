@@ -527,6 +527,9 @@ pub struct ExecutionAuthority {
     pub(crate) call_kv_reads: std::sync::atomic::AtomicU64,
     #[cfg(test)]
     pub(crate) call_rescans: std::sync::atomic::AtomicU64,
+    /// Test-only: revocations this authority was told of by their arrival, before any reader of the store.
+    #[cfg(test)]
+    pub(crate) told_on_arrival: std::sync::atomic::AtomicU64,
     /// Test-only: written keys the feeder has taken from its queue and dealt with — how a test knows it has caught up.
     #[cfg(test)]
     pub(crate) call_keys_seen: std::sync::atomic::AtomicU64,
@@ -635,6 +638,9 @@ pub(crate) fn feed_grant_checkpoint(ctx: &super::TaskCtx, authority: &ExecutionA
     for key in [grant_checkpoint_key(grant), super::grant_revocations::revocation_key(&grant_base(grant))] {
         if let Some(bytes) = mycelium_core::ops::kv_get(ctx, &key)
             && let Ok(signed) = serde_json::from_slice::<crate::mandate::authority::SignedRevocationCheckpoint>(&bytes)
+            // The grant's own issuer's, for this grant: what is verified is kept.
+            && signed.checkpoint.authority == grant.established_by
+            && signed.checkpoint.scope == grant.scope
         {
             let _ = authority.offer_checkpoint(&signed, now_ms, super::fleet_of(ctx), &super::gateway_member_keys(ctx));
         }
@@ -1062,6 +1068,8 @@ impl ExecutionAuthority {
             #[cfg(test)]
             call_rescans: std::sync::atomic::AtomicU64::new(0),
             #[cfg(test)]
+            told_on_arrival: std::sync::atomic::AtomicU64::new(0),
+            #[cfg(test)]
             call_keys_seen: std::sync::atomic::AtomicU64::new(0),
         }
     }
@@ -1094,6 +1102,12 @@ impl ExecutionAuthority {
     #[cfg(all(feature = "gateway", feature = "tls"))]
     pub(crate) fn takes_grants_from(&self, request: &str, authority: &crate::mandate::PrincipalId) -> bool {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).verifier.is_entitled(&format!("{}{request}", crate::mandate::grant::GRANT_SCOPE_PREFIX), authority)
+    }
+
+    /// Is every term `c` revokes known to be revoked here?
+    #[cfg(all(feature = "gateway", feature = "tls"))]
+    pub(crate) fn knows_revoked(&self, c: &crate::mandate::authority::RevocationCheckpoint) -> bool {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).revocations.knows_revoked(c)
     }
 
     /// Does this authority already hold a checkpoint of `authority` for `scope` at or past `seq`?
@@ -1194,6 +1208,14 @@ impl ExecutionAuthority {
     /// handler's own time to stop.
     pub fn sweep_interval_ms(&self) -> u64 {
         (self.state.lock().unwrap_or_else(|e| e.into_inner()).gate.freshness().freshness_ms / 20).clamp(100, 5_000)
+    }
+
+    /// [`sweep`](Self::sweep) at every [`sweep_interval_ms`](Self::sweep_interval_ms), for as long as it is polled.
+    pub(crate) async fn keep_sweeping(&self, now_ms: impl Fn() -> u64) {
+        loop {
+            mycelium_core::sim_seam::sleep_ms("authority/sweep", self.sweep_interval_ms()).await;
+            self.sweep(now_ms());
+        }
     }
 
     /// Stop records of cancelled work (the newest `1024`), for measuring T_drain with
@@ -1935,6 +1957,83 @@ pub(crate) mod tests {
         )
         .unwrap();
         ExecutionAuthority::new(gate, GrantVerifier::new(t), external(authority_key, holder))
+    }
+
+    /// **Work whose right ends stops within the bound its class declares**, whatever the moment between two sweeps at which the right ends, and
+    /// whether it is revoked or runs out. For two classes, whose bounds are far apart: the one that is swept seldom takes longer than the other's
+    /// bound, so neither bound holds for both. On a paused clock, as the node's own loop sweeps: a machine that stands still changes nothing here.
+    /// The work takes all the time it declared to stop and to confirm it. Seen failing with the loop waiting two intervals instead of one.
+    #[tokio::test(start_paused = true)]
+    async fn work_stops_within_its_own_classs_bound_and_not_within_anothers() {
+        use crate::mandate::authority::{drain_report, Continuation, DrainBound, StopContract};
+        use std::sync::Arc;
+        const SKEW: u64 = 10;
+        const TO_STOP: u64 = 50;
+        const TO_CONFIRM: u64 = 50;
+        let (key, holder) = keys();
+        let mut classes = Vec::new();
+        for freshness in [
+            FreshnessPolicy { freshness_ms: 2_000, interval_ms: 1_000, delivery_ms: 500 },
+            FreshnessPolicy { freshness_ms: 40_000, interval_ms: 20_000, delivery_ms: 5_000 },
+        ] {
+            let (mut longest, mut bound) = (0, 0);
+            for (revoked, phase) in (0..40u64).flat_map(|n| [(true, n), (false, n)]) {
+                let began = tokio::time::Instant::now();
+                let now = move || 1_000_000 + began.elapsed().as_millis() as u64;
+                let mut table = EntitlementTable::new();
+                table.entitle("depot", PrincipalId::new("operator:acme").unwrap());
+                let clock = ClockModel { skew_ms: SKEW };
+                let gate = ExecutionGate::strict(ResourceAuthority::new("depot", 1), ResourceTier::Serialised, clock, freshness).unwrap();
+                let p = Arc::new(ExecutionAuthority::new(gate, GrantVerifier::new(table), external(&key, &holder)));
+                let every = p.sweep_interval_ms();
+                let class = StopContract {
+                    continuation: Continuation::ReauthorizeAt { interval_ms: every },
+                    cancellation_latency_ms: Some(TO_STOP),
+                    confirmation_latency_ms: Some(TO_CONFIRM),
+                };
+                let DrainBound::Bounded(ms) = class.drain_bound(clock, 0) else { panic!("this class has a bound") };
+                bound = ms;
+                let said = |seq, terms: &[&str]| {
+                    let c = RevocationCheckpoint {
+                        authority: PrincipalId::new("operator:acme").unwrap(),
+                        scope: "depot".into(),
+                        seq,
+                        issued_at_ms: now(),
+                        revoked: terms.iter().map(|t| TermId::new(t).unwrap()).collect(),
+                    };
+                    let members = HashMap::<NodeId, MemberKeys>::new();
+                    p.offer_checkpoint(&crate::mandate::test_sign::checkpoint(&key, c, FLEET), now(), Some(FLEET), &members)
+                };
+                assert_eq!(said(1, &[]), crate::mandate::authority::CheckpointOffer::Accepted);
+                // The right ends somewhere in the fourth or the fifth interval, `phase` twentieths in: over two, so that a loop that skips
+                // every other sweep is found out.
+                let ends = now() + 3 * every + phase * every / 20 + 1;
+                let m = mandate(1, if revoked { ends + 600_000 } else { ends });
+                let guard = p.begin(AuthorizedWork::new(mandate_operation(OP, RES), Some(m), u64::MAX), Arc::new(now));
+                let work = tokio::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(0)).await;
+                    guard.stop_asked().await;
+                    tokio::time::sleep(std::time::Duration::from_millis(TO_STOP)).await;
+                    guard.cancelled().await;
+                    tokio::time::sleep(std::time::Duration::from_millis(TO_CONFIRM)).await;
+                });
+                let sweeper = tokio::spawn({ let p = Arc::clone(&p); async move { p.keep_sweeping(now).await } });
+                tokio::time::sleep(std::time::Duration::from_millis(ends - now())).await;
+                assert_eq!((p.running_count(), p.stop_records().len()), (1, 0), "it runs while its right does");
+                if revoked {
+                    assert_eq!(said(2, &["t1"]), crate::mandate::authority::CheckpointOffer::Accepted);
+                }
+                tokio::time::timeout(std::time::Duration::from_secs(60), work).await.expect("the work was stopped").unwrap();
+                sweeper.abort();
+                let report = drain_report(ends, &[], &p.stop_records());
+                let took = report.t_drain_confirmed_ms.expect("a confirmed stop");
+                assert!(took <= bound, "swept every {every} ms, revoked {revoked}, phase {phase}: stopped after {took} ms, the bound is {bound} ms");
+                longest = longest.max(took);
+            }
+            classes.push((longest, bound));
+        }
+        let [(_, often), (seldom, _)] = classes[..] else { panic!("two classes") };
+        assert!(seldom > often, "the class that is swept seldom took {seldom} ms at most, within the other's bound of {often} ms");
     }
 
     pub(crate) fn mandate(epoch: u64, until: u64) -> Mandate {

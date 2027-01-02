@@ -41,6 +41,7 @@ fn destination(tag: &str) -> SqliteDestination {
         SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
     let _ = std::fs::remove_file(&path);
+    SqliteDestination::declare_new(&path).unwrap();
     SqliteDestination::open(&path, "depot-ledger", ledger_handler()).unwrap()
 }
 

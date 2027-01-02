@@ -1,7 +1,9 @@
 import { refusal } from "./refusal";
-import { DEFAULT_TIMEOUT_MS, authHeaders, baseUrl, resolveToken, type ClientOptions } from "./auth";
+import { DEFAULT_TIMEOUT_MS, baseUrl, resolveToken, type ClientOptions } from "./auth";
+import { nodeFetch, requestHeaders } from "./version";
 import type { CausalOptions } from "./types";
 import { withCausal } from "./wire";
+import { readJson } from "./json";
 /**
  * mycelium/blackboard — TypeScript client for the Mycelium Blackboard.
  *
@@ -20,21 +22,21 @@ import { withCausal } from "./wire";
  * const bb = new Blackboard("127.0.0.1", 7946, "microgrid");
  * const claimed = await bb.claim({ kind: "surplus", feeder: "4" });
  * if (claimed) {
- *   const [id, attrs, payload] = claimed;
- *   await bb.ack(id);            // consumed once
+ *   const [claim, attrs, payload] = claimed;
+ *   await bb.ack(claim);            // consumed once
  * }
  * ```
  */
 
 export class BlackboardNotFoundError extends Error {
-  constructor(id: number) {
-    super(`unknown claim id ${id}`);
+  constructor(claim: string) {
+    super(`the claim ${claim} is over, or unknown`);
     this.name = "BlackboardNotFoundError";
   }
 }
 
 /** A fact: `[id, attributes, payload]`. */
-export type Fact = [number, Record<string, string>, Uint8Array];
+export type Fact = [string, Record<string, string>, Uint8Array];
 
 function toB64(data: Uint8Array): string {
   return Buffer.from(data).toString("base64");
@@ -42,9 +44,12 @@ function toB64(data: Uint8Array): string {
 function fromB64(b64: string): Uint8Array {
   return new Uint8Array(Buffer.from(b64, "base64"));
 }
-function decodeFact(f: { id: number; attributes: Record<string, string>; payload_b64: string }): Fact {
+function decodeFact(f: { id: string; attributes: Record<string, string>; payload_b64: string }): Fact {
   return [f.id, f.attributes, fromB64(f.payload_b64)];
 }
+
+/** A claimed fact: `[claim, attributes, payload]`. */
+export type Claimed = [string, Record<string, string>, Uint8Array];
 
 /** Async client for one board namespace via a node's HTTP gateway. */
 export class Blackboard {
@@ -58,81 +63,87 @@ export class Blackboard {
     opts: ClientOptions = {},
   ) {
     this.baseUrl = baseUrl(host, port, opts.scheme);
-    this.auth = authHeaders(resolveToken(opts.token));
+    this.auth = requestHeaders(resolveToken(opts.token));
     this.timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   }
 
   /** Post a fact (Linda `out`) — non-destructive. Returns the fact id. */
-  async post(attributes: Record<string, string>, payload: Uint8Array): Promise<number> {
-    const r = await fetch(`${this.baseUrl}/gateway/bb/post`, {
+  async post(attributes: Record<string, string>, payload: Uint8Array): Promise<string> {
+    const r = await nodeFetch(this.baseUrl, "/gateway/bb/post", {
       method: "POST",
       headers: { "Content-Type": "application/json", ...this.auth },
       signal: AbortSignal.timeout(this.timeoutMs),
       body: JSON.stringify({ ns: this.ns, attributes, payload_b64: toB64(payload) }),
     });
     if (!r.ok) throw await refusal("blackboard post", r);
-    return ((await r.json()) as { id: number }).id;
+    return ((await readJson(r)) as { id: string }).id;
   }
 
   /** Non-destructive read (Linda `rd`): all facts matching the predicate. */
   async read(eq: Record<string, string> = {}, present: string[] = []): Promise<Fact[]> {
-    const r = await fetch(`${this.baseUrl}/gateway/bb/read`, {
+    const r = await nodeFetch(this.baseUrl, "/gateway/bb/read", {
       method: "POST",
       headers: { "Content-Type": "application/json", ...this.auth },
       signal: AbortSignal.timeout(this.timeoutMs),
       body: JSON.stringify({ ns: this.ns, eq, present }),
     });
     if (!r.ok) throw await refusal("blackboard read", r);
-    const body = (await r.json()) as { facts: { id: number; attributes: Record<string, string>; payload_b64: string }[] };
+    const body = (await readJson(r)) as { facts: { id: string; attributes: Record<string, string>; payload_b64: string }[] };
     return body.facts.map(decodeFact);
   }
 
   /**
-   * Competitive destructive claim (Linda `in`): claim one matching fact, or `null`.
+   * Competitive destructive claim (Linda `in`): claim one matching fact, or `null`. Resolves with `[claim, attributes, payload]`: the
+   * claim, not the fact's id, is what {@link ack} and {@link release} take.
    * `causal` (adopter-surface Y11) rides in the body's `_meta`: read only when an exposure rule on the node
    * selects this door, onto its decision record — work naming an unresolved effect as its parent is then held (403).
    */
-  async claim(eq: Record<string, string> = {}, present: string[] = [], causal?: CausalOptions): Promise<Fact | null> {
-    const r = await fetch(`${this.baseUrl}/gateway/bb/claim`, {
+  async claim(eq: Record<string, string> = {}, present: string[] = [], causal?: CausalOptions): Promise<Claimed | null> {
+    const r = await nodeFetch(this.baseUrl, "/gateway/bb/claim", {
       method: "POST",
       headers: { "Content-Type": "application/json", ...this.auth },
       signal: AbortSignal.timeout(this.timeoutMs),
       body: JSON.stringify(withCausal({ ns: this.ns, eq, present }, causal)),
     });
     if (!r.ok) throw await refusal("blackboard claim", r);
-    const body = (await r.json()) as { claimed: boolean; fact?: { id: number; attributes: Record<string, string>; payload_b64: string } };
-    return body.claimed && body.fact ? decodeFact(body.fact) : null;
+    const body = (await readJson(r)) as { claimed: boolean; claim?: string; fact?: { id: string; attributes: Record<string, string>; payload_b64: string } };
+    if (!body.claimed || !body.fact || !body.claim) return null;
+    const [, attributes, payload] = decodeFact(body.fact);
+    return [body.claim, attributes, payload];
   }
 
-  /** Terminal ack: the claimed fact was consumed. */
-  async ack(id: number): Promise<void> {
-    const r = await fetch(`${this.baseUrl}/gateway/bb/ack`, {
+  /**
+   * Terminal ack: the claimed fact was consumed. Also taken after the claim's time was up; if another claimer acked it first, this
+   * throws {@link BlackboardNotFoundError}: both did the work, and the first ack counts.
+   */
+  async ack(claim: string): Promise<void> {
+    const r = await nodeFetch(this.baseUrl, "/gateway/bb/ack", {
       method: "POST",
       headers: { "Content-Type": "application/json", ...this.auth },
       signal: AbortSignal.timeout(this.timeoutMs),
-      body: JSON.stringify({ ns: this.ns, id }),
+      body: JSON.stringify({ ns: this.ns, id: claim }),
     });
-    if (r.status === 404) throw new BlackboardNotFoundError(id);
+    if (r.status === 404) throw new BlackboardNotFoundError(claim);
     if (!r.ok) throw await refusal("blackboard ack", r);
   }
 
   /** Release a claim: the fact returns to claimable. */
-  async release(id: number): Promise<void> {
-    const r = await fetch(`${this.baseUrl}/gateway/bb/release`, {
+  async release(claim: string): Promise<void> {
+    const r = await nodeFetch(this.baseUrl, "/gateway/bb/release", {
       method: "POST",
       headers: { "Content-Type": "application/json", ...this.auth },
       signal: AbortSignal.timeout(this.timeoutMs),
-      body: JSON.stringify({ ns: this.ns, id }),
+      body: JSON.stringify({ ns: this.ns, id: claim }),
     });
-    if (r.status === 404) throw new BlackboardNotFoundError(id);
+    if (r.status === 404) throw new BlackboardNotFoundError(claim);
     if (!r.ok) throw await refusal("blackboard release", r);
   }
 
   /** Live `[available, inflight]` counts for the board. */
   async depth(): Promise<[number, number]> {
-    const r = await fetch(`${this.baseUrl}/gateway/bb/depth?ns=${encodeURIComponent(this.ns)}`, { headers: this.auth, signal: AbortSignal.timeout(this.timeoutMs) });
+    const r = await nodeFetch(this.baseUrl, `/gateway/bb/depth?ns=${encodeURIComponent(this.ns)}`, { headers: this.auth, signal: AbortSignal.timeout(this.timeoutMs) });
     if (!r.ok) throw await refusal("blackboard depth", r);
-    const body = (await r.json()) as { available: number; inflight: number };
+    const body = (await readJson(r)) as { available: number; inflight: number };
     return [body.available, body.inflight];
   }
 }

@@ -594,7 +594,7 @@ fn base(actor: &str, operation: &str, resource: &str) -> ActionEnvelope {
 /// | incomplete allow-list | ✅ `incomplete_allow_list` | |
 /// | **substitution** | ⚠️ partial | §9's row is about **reusing a decision bound to one argument digest for a different one**. The seam holds no decision cache — it evaluates each envelope once — so there is nothing here to substitute *into*. `arguments_are_evaluated_not_inherited` checks only that the digest rides in the envelope and does not change the outcome of a fresh evaluation. Anything that caches decisions must gate the reuse itself; this suite cannot do it for them. |
 /// | **shared identity** | ❌ | a property of the evidence *record* (it carries no `execution_identity`), not of the decision. Gated where the record is written. |
-/// | **unobserved route** | ❌ | an effect that never reached the enforcement point produces no decision to judge. This is posture rule 6's territory: it is answered by `coverage.complete: false` naming the route, and no fixture about decisions can speak to an action that made none. |
+/// | **unobserved route** | ❌ | an effect that never reached the enforcement point produces no decision to judge. This is posture rule 6's territory: it is in no record, and no fixture about decisions can speak to an action that made none. |
 ///
 /// Also not covered: a permit returned **with evaluation errors**, and a **panicking** evaluator.
 /// Both are seam behaviours triggered by how an evaluator misbehaves rather than by what a policy

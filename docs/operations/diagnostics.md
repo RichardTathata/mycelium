@@ -662,7 +662,7 @@ A rising
 a forgery, or a write by hand.
 
 **The acceptor's memory guard** (`GET /stats` → `electorate_persistence_refused`,
-`acceptor_memory_empty_for_electorate`, `acceptor_promises_forgotten`; `mycelium_acceptor_guard_total{event}`). The
+`acceptor_memory_empty_for_electorate`, `acceptor_promises_forgotten`, `consensus_votes_without_persistence`; `mycelium_acceptor_guard_total{event}`). The
 event `group_rewritten` (the metric only, 2.41.0) counts a copy of this node's own acceptor record that named another
 electorate group for an acceptance the node holds — a record it did not write, since an acceptor record is unsigned
 and any member can overwrite it; the node writes its record back from memory and withholds nothing (on a slot already withheld it writes nothing:
@@ -678,6 +678,10 @@ named slot is **withheld** — no answer, no vote, no proposal from this node �
 repaired record (the merged record is written to the node's own key at detection, so that start holds it). A peer
 writing a forged copy with a higher ballot trips the same wire (one slot, liveness; counted as a `sys/` namespace
 violation). A proposal on a withheld slot ends `Timeout` (`mycelium_consensus_timeouts_total{reason="acceptor_withheld"}`).
+
+**A node that takes part in no vote** (`GET /stats` → `votes_withheld`, the reason; `null` on a node that votes). A start set its files aside, or could not
+repair them, under `on_unreadable = "quarantine"`. Proposers get no answer from it and wait for the others until their timeout; what it is asked to
+propose ends `Timeout` at once. Retire it and take in a new node ([persistence modes](deployment.md#persistence-modes)).
 
 ## An election was refused: `electorate_unavailable`
 

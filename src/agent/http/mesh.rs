@@ -795,7 +795,7 @@ fn respond(ctx: &Arc<HttpCtx>, principal: &str, body: serde_json::Value) -> axum
     let mut buf = BytesMut::with_capacity(8 + result.len());
     buf.put_u64_le(nonce);
     buf.put(result);
-    mycelium_core::ops::emit_answer(&ctx.agent_ctx, Arc::from(crate::signal::signal_kind::RPC_RESULT), sender, process, buf.freeze());
+    mycelium_core::ops::emit_reply(&ctx.agent_ctx, Arc::from(crate::signal::signal_kind::RPC_RESULT), sender, process, buf.freeze());
 
     Json(json!({ "ok": true })).into_response()
 }

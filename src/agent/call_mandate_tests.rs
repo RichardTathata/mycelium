@@ -46,6 +46,7 @@ async fn node(freshness_ms: u64) -> Node {
         tls.auto_cert_dir = dir.clone();
         tls
     });
+    cfg.persistence.get_or_insert_with(crate::test_util::memory);
     let a = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg));
     let gate = ExecutionGate::strict(
         ResourceAuthority::new("unused", 1),

@@ -162,7 +162,7 @@ function-calling reliability. Proven patterns:
 
 ```toml
 [capability.policy]
-authorized_callers = ["orchestrator"]
+authorized_callers = ["orchestrator"]   # needs a runner built with `compliance`; another refuses the file
 max_concurrent = 4
 ```
 

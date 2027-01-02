@@ -153,7 +153,7 @@ declare assertion status; P9 is not evaluable here"* — which is an honest null
 
 Per §4 of the parent record. Specific to this plane:
 
-- The P9 primary-local scan is a `read`. `BoardStore::read` filters and clones under the lock and
+- The P9 primary-local scan is a `read`. `Store::waiting_where` filters and clones under the lock and
   touches none of the `BoardStats` counters (verified against `store.rs`), so the scan cannot move
   the posture P8 watches. **Preserve that property**: a scan that incremented `posted`/`claimed`
   would make the detector trip on its own operation, the worst false positive.

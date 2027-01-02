@@ -17,11 +17,11 @@
 use super::revocation::hex32;
 use super::TaskCtx;
 use crate::error::GossipError;
-use super::record_memory::{Pass, RecordMemory};
+use super::record_memory::{turns, Pass, RecordMemory};
 use super::revocation::Rows;
 use crate::node_id::NodeId;
 use mycelium_core::removal::{KeyEnd, RevocationKind};
-use mycelium_core::tls::ca_revocation::SignedCaRevocation;
+use mycelium_core::tls::ca_revocation::{SignedCaRevocation, MAX_RECORD};
 use mycelium_core::tls::{sha256, NodeTls};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -31,11 +31,11 @@ use std::sync::Arc;
 /// (`IdentityLedger::more`), and checks as many as [`slice`] says before it takes that lock.
 const FRESH_PER_PASS: usize = 64;
 
-/// **How many records of one node a pass checks for the first time, before it takes the judging lock**: a quarter of those it knows,
-/// or none where [`FRESH_PER_PASS`] is as many. Each pass reads the whole pile, so with a fixed number the time would grow with the
-/// square of the pile.
-pub(crate) fn slice(known: usize) -> usize {
-    if known / 4 > FRESH_PER_PASS { known / 4 } else { 0 }
+/// **How many records of one node a pass checks for the first time, before it takes the judging lock**: a quarter of the `pile` the
+/// store holds for it, or none where [`FRESH_PER_PASS`] is as many. Which of those that wait it is, is drawn at each pass ([`turns`]), so each has
+/// one chance in four, and after a few passes it has had its turn.
+pub(crate) fn slice(pile: usize) -> usize {
+    if pile / 4 > FRESH_PER_PASS { pile / 4 } else { 0 }
 }
 
 /// Records found not to be the CA's, by the hash of path and bytes, with the CA keys they were tried against.
@@ -136,7 +136,7 @@ pub(super) fn take_up(ctx: &TaskCtx, tls: &NodeTls, node: &NodeId, rows: &Rows, 
 /// says: kept here, a connection's fold that ends meanwhile would write over it.
 pub(super) fn check_ahead(ctx: &TaskCtx, tls: &NodeTls, node: &NodeId, rows: &Rows) -> Refused {
     let refused = &ctx.identity_ledger.ca_ended.refused;
-    match slice(refused.held(node)) {
+    match slice(rows.len()) {
         0 => Refused::new(),
         most => look(ctx, tls, node, rows, &refused.pass(node), &Refused::new(), most).0,
     }
@@ -147,9 +147,9 @@ pub(super) fn check_ahead(ctx: &TaskCtx, tls: &NodeTls, node: &NodeId, rows: &Ro
 fn look(ctx: &TaskCtx, tls: &NodeTls, node: &NodeId, rows: &Rows, pass: &Pass<'_, [u8; 32]>, ahead: &Refused, most: usize) -> (Refused, u64) {
     let (held, under) = (&ctx.identity_ledger.ca_ended, tls.ca_keys());
     let counted: HashSet<String> = held.records(node).iter().map(SignedCaRevocation::path).collect();
-    let (mut learnt, mut fresh, mut waiting) = (Refused::new(), 0usize, 0u64);
+    let (mut learnt, mut waiting) = (Refused::new(), Vec::new());
     for (path, bytes) in rows {
-        if counted.contains(&**path) {
+        if bytes.len() > MAX_RECORD || counted.contains(&**path) {
             continue;
         }
         let digest = sha256(&[path.as_bytes(), &[0], bytes].concat());
@@ -160,26 +160,21 @@ fn look(ctx: &TaskCtx, tls: &NodeTls, node: &NodeId, rows: &Rows, pass: &Pass<'_
             learnt.insert(digest, under);
             continue;
         }
-        let read = SignedCaRevocation::decode(bytes).ok().filter(|r| r.revocation.node_id == *node && r.path() == **path);
-        let (tried, signed) = match &read {
-            Some(_) if fresh == most => {
-                waiting += 1;
-                continue;
-            }
-            Some(r) => {
-                fresh += 1;
-                #[cfg(test)]
-                ctx.identity_ledger.revocations_checked.fetch_add(1, Ordering::Relaxed);
-                tls.verify_ca_revocation(r)
-            }
-            None => (under, false),
-        };
-        match read.filter(|_| signed) {
-            Some(r) => count(ctx, tls, &r),
-            None => drop(learnt.insert(digest, tried)),
+        match SignedCaRevocation::decode(bytes).ok().filter(|r| r.revocation.node_id == *node && r.path() == **path) {
+            Some(r) => waiting.push((digest, r)),
+            None => drop(learnt.insert(digest, under)),
         }
     }
-    (learnt, waiting)
+    turns(&mut waiting, most);
+    for (digest, r) in waiting.iter().take(most) {
+        #[cfg(test)]
+        ctx.identity_ledger.revocations_checked.fetch_add(1, Ordering::Relaxed);
+        match tls.verify_ca_revocation(r) {
+            (_, true) => count(ctx, tls, r),
+            (tried, false) => drop(learnt.insert(*digest, tried)),
+        }
+    }
+    (learnt, waiting.len().saturating_sub(most) as u64)
 }
 
 fn count(ctx: &TaskCtx, tls: &NodeTls, signed: &SignedCaRevocation) {

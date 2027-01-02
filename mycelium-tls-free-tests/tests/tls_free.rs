@@ -63,3 +63,25 @@ async fn a_tls_table_this_build_cannot_enforce_refuses_to_start() {
         }
     }
 }
+
+/// **A setting of the provider's enforcement or of call mandates is refused by a build that has neither**, by name. Seen failing first: each was
+/// read, and nothing was checked or minted.
+#[tokio::test]
+async fn a_security_setting_this_build_would_ignore_refuses_to_start() {
+    type Set = fn(&mut GossipConfig);
+    let cases: [(&str, Set); 2] = [
+        ("protected_rpc_kinds", |c| c.protected_rpc_kinds = vec!["depot.custom".into()]),
+        ("gateway_mint_call_mandates", |c| c.gateway_mint_call_mandates = true),
+    ];
+    for (name, set) in cases {
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = free_port();
+        cfg.persistence = Some(mycelium::test_util::memory());
+        set(&mut cfg);
+        let agent = GossipAgent::new(NodeId::new("127.0.0.1", cfg.bind_port).unwrap(), cfg);
+        match agent.start().await {
+            Err(GossipError::InvalidField { field, reason }) => assert!(field == name && reason.contains("`tls`"), "{name}: {field}: {reason}"),
+            other => panic!("{name} must refuse to start, got {other:?}"),
+        }
+    }
+}

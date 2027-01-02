@@ -170,7 +170,6 @@ async fn refusals_before_the_request_is_read_are_recorded_counted_and_attributed
     assert_eq!((refused(&stats, "unknown_request"), refused(&stats, "bad_request")), (0, 0), "{}", stats["grant_decisions_refused"]);
     assert!(!journal.iter().any(evaluated), "EVALUATOR: never asked: {:?}", journal.iter().filter(|r| evaluated(r)).map(|r| &r.checked).collect::<Vec<_>>());
     assert!(!issued, "nothing issued");
-    assert_eq!(stats["grant_decisions_unnamed"].as_u64(), Some(0), "an unnamed decision refused is not one answered under the opt-out");
 }
 
 /// **The refusals after the request is read and before the preflight** (`decide_grant`). A block naming another

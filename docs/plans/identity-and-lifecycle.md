@@ -3756,11 +3756,13 @@ Items found while building a row that the row does not own. Each names its home,
     read. The first call to a peer whose *host* was away, when every node's dials timed out: each leaves the frame to the
     others (`left_to_relays`) until one connects. And a peer that turns away only this node (#1198): one whose port refuses it,
     or that closes its connections, as at `max_connections` or `max_connections_per_source`. This node's calls to it, which went by
-    relay in 2.x, fail for up to about 30 s before they do; the time can start again when the writer is replaced. Under TLS too;
+    relay in 2.x, fail for half a minute and more before they do (29 to 37 s measured with a health tick of 10 s, longer with a longer one, by how often they come); the time can start again when the writer is replaced. Under TLS too;
     only a peer that cuts the handshake off, as at its cap, costs one dial. And, under TLS in a fleet of four, the first
-    call to a node back behind a port that stayed open while it was away (a proxy that accepts and closes), which #1198 is to mend. **In a fleet larger than the forwarding set** (eight at that size; #1194): a call to a peer in no
-    node's set, a newcomer above all, floods to nodes that cannot hand it over, and ends uncounted. With one relay and
-    providers joining one by one, 30 of 60 first calls were lost, all from the eighth provider on (2026-12-26). The evidence, with its bounds:
+    call to a node back behind a port that stayed open while it was away (a proxy that accepts and closes), which #1198 is to mend. Beside it: the first
+    call to a peer outside the forwarding set that has just restarted ends as `CalleeRestarted`, though nothing ran it, because the writer is given the frame
+    under the last name it may have to go to relays with. A mend: give the writer the frame unnamed and the name beside it, written in only when it goes
+    to relays. In a fleet larger than the forwarding set (eight at that size) a call to a peer in no node's
+    set went by relay and was lost, half of the first calls to nodes that had just joined; it goes straight since #1194. The evidence, with its bounds:
     [what-is-proven](../operations/what-is-proven.md#requests-and-replies-reach-a-restarted-peer).
 - **O3 · Refusing an unsigned call from a certificate holder** *(**built 2026-12-20, closed on evidence below**, scheduled by the maintainer for v2.44.0; I1's "then refused"; `deprecations.md` §87, closed by §242)*. A `token:` principal with
   a client certificate on record calling without `cs` is counted (`gateway_actions_unsigned`, `provider_actions_unsigned`)

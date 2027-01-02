@@ -1734,6 +1734,12 @@ mod tests {
     /// and replay announce and close with the same bytes.
     const FAR_DEADLINE: u64 = 4_000_000_000_000;
 
+    /// The digest stays what it is, whatever version of `sha2` computes it: taken with 0.10.9.
+    #[test]
+    fn a_records_hash_is_pinned() {
+        assert_eq!(sha256_hex(b"hello commitment"), "6b7b142b5f7a6464dfef6836c525a314c411566b64e1e37980f40155cafa7656");
+    }
+
     /// The announcement that stands, as a caller that read it and kept it holds it.
     fn head(net: &ContractNet, requirement: &str) -> Announcement {
         net.announcement(requirement).expect("announced")

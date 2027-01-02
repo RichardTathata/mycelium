@@ -116,6 +116,7 @@ async fn node_with(opts: Opts) -> Node {
     ];
     // An operator's protected kind, served to an SDK agent over `rpc/serve` (the doors that cannot stop a call).
     cfg.protected_rpc_kinds = vec![CUSTOM.into(), PLAIN_RPC.into()];
+    cfg.persistence.get_or_insert_with(crate::test_util::memory);
     let a = Arc::new(GossipAgent::new(id.clone(), cfg));
     let me = id.to_string();
     // `Lenient` (#926): these tests are of admission and cancellation, not of evidence durability. Under `Strict` an

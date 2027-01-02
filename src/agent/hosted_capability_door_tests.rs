@@ -97,6 +97,7 @@ async fn door(opts: Opts) -> Door {
         tls_cfg.auto_cert_dir = dir.join("tls");
         tls_cfg
     });
+    cfg.persistence.get_or_insert_with(crate::test_util::memory);
     let a = Arc::new(GossipAgent::new(id.clone(), cfg));
     let me = node_principal(&id);
     a.with_evidence_journal(EvidenceJournal::open(dir.join("evidence.log"), EvidenceProfile::Strict).unwrap());

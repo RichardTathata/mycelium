@@ -39,6 +39,7 @@ const CODES: &[(i64, PartnerSays)] = &[
     (-32026, Refused), // … cancelled before it was sent
     (-32027, Refused), // … its store is full
     (-32028, Refused), // … no queue took it
+    (-32029, Refused), // … the provider was full, and says so: nothing ran
     (-32030, Refused), // the evaluator: denied
     (-32031, Refused), // … authority not established
     (-32032, Refused), // … the decision could not be recorded

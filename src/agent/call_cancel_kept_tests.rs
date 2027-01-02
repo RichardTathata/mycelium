@@ -188,27 +188,31 @@ async fn a_gateway_without_its_journal_reads_a_bounded_number_and_says_what_it_d
     let cancel = n.kv(&own).unwrap();
     let forged = Bytes::from(String::from_utf8_lossy(&cancel).replacen("\"seq\":2", "\"seq\":3", 1));
     assert_ne!(forged, cancel);
-    // As after a restart, and without its own loop, which writes again what it holds.
-    n.a.shutdown().await;
+    // As after a restart with an empty disk: it holds nothing of the call, so its own loop writes nothing again.
     call_issuer::test_forget_issued(n.ctx(), &term);
     for key in [&at, &window] {
         member_writes(&n, key, None, 1_000);
     }
-    let forge = |from: u32, to: u32| for i in from..to {
+    let forge = |n_of_them: u32, ahead_ms: u64| for i in 0..n_of_them {
         let key = call_revocation_key(&n.gateway(), &term, &CallTag::from_hex(&format!("{i:032x}")).unwrap());
-        member_writes(&n, &key, Some(&forged), 1_000);
+        member_writes(&n, &key, Some(&forged), ahead_ms);
     };
-    forge(0, 200);
+    forge(200, 1_000);
     let found = call_issuer::begin_revoke(n.ctx(), &term).map(|p| p.repeat);
     call_issuer::test_forget_issued(n.ctx(), &term);
-    forge(200, 300);
+    // While it held the call its loop may have written the cancel again, at every key and newer than those: all of it is past once more.
+    for key in [&at, &window] {
+        member_writes(&n, key, None, 60_000);
+    }
+    forge(300, 60_000);
     let hidden = call_issuer::begin_revoke(n.ctx(), &term).map(|p| p.repeat);
     // The checkpoint alone is known, and then held.
-    member_writes(&n, &at, Some(&cancel), 2_000);
+    member_writes(&n, &at, Some(&cancel), 120_000);
     let member = NodeId::new("127.0.0.1", 1).unwrap();
     let pending = call_issuer::begin_revoke(n.ctx(), &term).unwrap();
     crate::store::apply_and_notify(&n.ctx().kv_state, &crate::framing::make_gossip_update_stamped(&member, 5, Arc::from(at.as_str()), Bytes::from_static(b"~"), false, u64::MAX));
     let held = call_issuer::finish_revoke(n.ctx(), &pending).await;
+    n.a.shutdown().await;
     cleared(&[&n.dir]);
     assert_eq!(found, Ok(true), "its own, among 200 newer ones");
     assert_eq!(hidden, Err(RevokeRefusal::UnknownTerm), "behind 300");
@@ -279,4 +283,33 @@ async fn the_gateway_writes_a_cancel_again_at_a_slowing_pace() {
     }).await;
     cleared(&[&n.dir]);
     assert!((230..=260).contains(&written), "{written}");
+}
+
+/// **At `/a2a` a cancel that does not stand is told by its reason**, and not by the sentence alone: a member holds both records by the latest
+/// stamp there is, `tasks/cancel` is answered `-32603` with `data.reason` `cancel_not_standing`, and the call has stopped all the same.
+#[cfg(feature = "a2a")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cancel_that_does_not_stand_has_a_reason_at_a2a() {
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, more_doors: true, ..Opts::default() }).await;
+    let _bound = super::call_cancel_tests::bound(&g, super::call_cancel_tests::NOT_THIS_TESTS_BOUND_MS);
+    assert!(until(|| crate::store::scan_kv_prefix(&g.ctx().kv_state, "cap/").iter().any(|(k, _)| k.contains("depot")), Duration::from_secs(20)).await);
+    let g = Arc::new(g);
+    let send = serde_json::json!({"id": "t-1", "skillId": "depot/dispatch", "message": {"role": "user", "parts": [{"type": "text", "text": "go"}]}});
+    let g2 = Arc::clone(&g);
+    let answered = tokio::spawn(async move { super::call_cancel_tests::a2a(&g2, "alice-secret", "tasks/send", send).await });
+    p.running(1).await;
+    let term = g.ctx().call_issuer.issued_terms().pop().expect("minted");
+    let member = NodeId::new("127.0.0.1", 1).unwrap();
+    for (key, value) in [(call_checkpoint_key(&g.gateway(), &term), Some(Bytes::from_static(b"~"))), (call_issuer::revocation_key(g.ctx(), &term).unwrap(), None)] {
+        let update = crate::framing::make_gossip_update_stamped(&member, 5, Arc::from(key), value.clone().unwrap_or_default(), value.is_none(), u64::MAX);
+        crate::store::apply_and_notify(&g.ctx().kv_state, &update);
+    }
+    let v = super::call_cancel_tests::a2a(&g, "alice-secret", "tasks/cancel", serde_json::json!({"id": "t-1"})).await;
+    let stopped = until(|| p.authority.running_count() == 0, Duration::from_secs(20)).await;
+    answered.abort();
+    g.a.shutdown().await;
+    p.a.shutdown().await;
+    cleared(&[&cert_dir]);
+    assert_eq!((v["error"]["code"].as_i64(), v["error"]["data"]["reason"].as_str()), (Some(-32603), Some("cancel_not_standing")), "{v}");
+    assert!(stopped, "the provider was told");
 }

@@ -1,10 +1,6 @@
 //! **Effect ids across a tuple space's restart** (ER3, R4-01): a `TupleConsumer` commits each item
-//! under `tuple/{namespace}/{stage}/{id}`, so the tuple id is the effect's identity. A space with no
-//! id history — a transient one, or a WAL that was deleted — used to start its ids at 0, and a new
-//! item after a restart reused an id the destination had already committed: the same payload came
-//! back `Replayed` with no write, a changed payload `Conflict` and stuck in flight. A fresh id space
-//! now starts from the wall clock, so new work is `Fresh`; a WAL with history keeps its ids, so a
-//! real redelivery is still `Replayed`.
+//! under `tuple/{namespace}/{stage}/{id}/{hop}`, so the item's id and hop are the effect's identity. New work after a
+//! restart is `Fresh`, with a log, without one and after it was lost; an item that the log brings back is `Replayed`.
 //!
 //! The restart is modelled in-process, the way `recovery.rs` models it: the space is shut down and a
 //! new one built in the same namespace, over the same destination.
@@ -97,6 +93,7 @@ async fn first_life(persist: bool, wal: &Path, destination: &Arc<SqliteDestinati
 async fn new_work_after_a_transient_restart_is_fresh_not_replayed() {
     let dir = scratch("same-payload");
     let db = dir.join("ledger.sqlite");
+    SqliteDestination::declare_new(&db).unwrap();
     let destination = Arc::new(SqliteDestination::open(&db, "ledger", ledger_handler()).unwrap());
     first_life(false, &dir.join("unused.wal"), &destination, b"credit 5").await;
     assert_eq!(business_rows(&db), 1);
@@ -116,6 +113,7 @@ async fn new_work_after_a_transient_restart_is_fresh_not_replayed() {
 async fn changed_work_after_a_transient_restart_is_not_a_conflict() {
     let dir = scratch("changed-payload");
     let db = dir.join("ledger.sqlite");
+    SqliteDestination::declare_new(&db).unwrap();
     let destination = Arc::new(SqliteDestination::open(&db, "ledger", ledger_handler()).unwrap());
     first_life(false, &dir.join("unused.wal"), &destination, b"credit 5").await;
 
@@ -139,9 +137,10 @@ async fn a_deleted_wal_does_not_recycle_effect_ids() {
     let dir = scratch("deleted-wal");
     let wal = dir.join("orders.wal");
     let db = dir.join("ledger.sqlite");
+    SqliteDestination::declare_new(&db).unwrap();
     let destination = Arc::new(SqliteDestination::open(&db, "ledger", ledger_handler()).unwrap());
     first_life(true, &wal, &destination, b"credit 5").await;
-    std::fs::remove_file(&wal).expect("the WAL is removed between runs");
+    std::fs::remove_dir_all(&wal).expect("the WAL is removed between runs");
 
     let (agent, space) = primary(true, &wal).await;
     let consumer = TupleConsumer::new(Arc::clone(&space), Arc::clone(&destination), "orders");
@@ -160,6 +159,7 @@ async fn a_retained_wal_redelivery_is_still_replayed() {
     let dir = scratch("retained-wal");
     let wal = dir.join("orders.wal");
     let db = dir.join("ledger.sqlite");
+    SqliteDestination::declare_new(&db).unwrap();
     let destination = Arc::new(SqliteDestination::open(&db, "ledger", ledger_handler()).unwrap());
     let taken_id;
     {
@@ -179,6 +179,25 @@ async fn a_retained_wal_redelivery_is_still_replayed() {
     assert_eq!(consumed.id, taken_id, "the same item, with its id intact");
     assert_eq!(consumed.receipt.dedup, DedupOutcome::Replayed);
     assert_eq!(business_rows(&db), 1);
+    stop(agent, space).await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An item that comes back to a stage is other work there, though its id is the same: its effect is committed again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_item_that_comes_back_to_a_stage_is_new_work() {
+    let dir = scratch("same-stage");
+    let db = dir.join("ledger.sqlite");
+    SqliteDestination::declare_new(&db).unwrap();
+    let destination = Arc::new(SqliteDestination::open(&db, "ledger", ledger_handler()).unwrap());
+    let (agent, space) = primary(false, &dir.join("unused.wal")).await;
+    let consumer = TupleConsumer::new(Arc::clone(&space), Arc::clone(&destination), "orders");
+    let put = space.put("work", Bytes::from_static(b"credit 5")).await.expect("put");
+    let first = consumer.consume_one_advancing("work", "work", WAIT, WAIT, Bytes::clone).await.expect("first pass");
+    let second = consumer.consume_one("work", WAIT, WAIT).await.expect("second pass");
+    assert_eq!((first.id, second.id.id, second.id.hop), (put, put.id, put.hop + 1));
+    assert_eq!((first.receipt.dedup, second.receipt.dedup), (DedupOutcome::Fresh, DedupOutcome::Fresh));
+    assert_eq!(business_rows(&db), 2);
     stop(agent, space).await;
     let _ = std::fs::remove_dir_all(&dir);
 }

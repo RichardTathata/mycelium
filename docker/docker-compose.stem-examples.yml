@@ -58,6 +58,8 @@ x-stem: &stem
     dockerfile: docker/Dockerfile.stem
   restart: "no"
   environment: &stem-env
+    # gossip without TLS, which a node refuses beyond one machine unless this says it is meant: this network is private
+    GOSSIP_ALLOW_PLAINTEXT_MESH: "1"
     RUST_LOG: "warn,mycelium_wasm_host=info"
 
 services:

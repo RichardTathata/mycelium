@@ -60,17 +60,15 @@ test("grantDecide posts the decision naming the record, and returns the record's
   expect(calls.every((c) => c.auth === "Bearer super")).toBe(true);
 });
 
-test("the ids-only form names nothing, and a record lacking a field it names is refused before it is sent", async () => {
-  // I7-S: the deprecated ids-only form sends no block (a gateway after I7-S refuses it by default).
+test("a decision takes the record and no bare ids, and a record lacking a field it names is refused before it is sent", async () => {
   const agent = new MyceliumAgent("127.0.0.1", 8300, 5, { token: "super" });
-  await agent.grantDecide("node:127.0.0.1:7946", "r1", "issue", { ttlSecs: 120 });
-  expect(calls.map((c) => c.body)).toEqual([{ decision: "issue", ttl_secs: 120 }]);
+  await expect(agent.grantDecide("node:127.0.0.1:7946" as never, "issue")).rejects.toThrow(/names its agent and request/);
   for (const field of ["tool", "resource", "arguments_digest", "expires_at_ms"]) {
     const r: Record<string, unknown> = row("r1");
     delete r[field];
     await expect(agent.grantDecide(r as never, "issue")).rejects.toThrow(/names tool/);
   }
-  expect(calls).toHaveLength(1);
+  expect(calls).toHaveLength(0);
 });
 
 test("grantsStream yields the requests and answers it is sent, naming each", async () => {

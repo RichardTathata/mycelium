@@ -4,7 +4,7 @@
 
 Mycelium's security model has three layers that compose independently:
 
-1. **Transport security** — mTLS on every gossip TCP connection (`--features tls`)
+1. **Transport security** — mTLS on every gossip TCP connection, required beyond one machine
 2. **Node identity** — a key pair per node, and a certificate from the fleet's CA that names the node; the certificate is gossiped
 3. **Data integrity** — Ed25519-signed KV writes at the wire level (v10+)
 
@@ -58,18 +58,13 @@ any node without querying a central service — directly relevant to HIPAA
 
 ## Enabling transport security
 
-The `tls` feature is opt-in and compiles completely away without it:
+The `tls` feature is a default one. Without it in the build, or without `[tls]` in the configuration, a node starts only
+where its mesh stays on one machine: it listens on loopback and every bootstrap peer is there. Elsewhere it refuses, unless
+`allow_plaintext_mesh = true` says that the network itself is the boundary. `mycelium init <dir> --template lan-fleet`
+writes a fleet with its CA and certificates.
 
-```toml
-# Cargo.toml
-mycelium = { version = "0.1", features = ["tls"] }
-```
-
-```bash
-cargo build --lib --features tls
-```
-
-With `tls` enabled, configure TLS in `GossipConfig`:
+Configure TLS in `GossipConfig`, in the `[tls]` table of a file, or with `GOSSIP_TLS_AUTO_CERT_DIR`,
+`GOSSIP_TLS_CA_CERT_PEM`, `GOSSIP_TLS_CERT_PEM` and `GOSSIP_TLS_KEY_PEM`:
 
 ```rust
 use mycelium::{GossipConfig, TlsConfig};
@@ -253,7 +248,7 @@ there for one release with a warning; **since 2.18.2 it is refused** — `403 {"
 `/gateway/signal/sse/{kind}`) answer the same `403` for a protected kind since 2.32.0 — a `mesh:read`
 token cannot observe protected work, which would be every such request's frame, mandate included. The same `403`
 answers **the substrate's own kinds** at every door that takes a kind — `consensus.propose`, `consensus.vote`,
-`consensus.commit`, `consensus.nack`, `sys.explain`, `sys.replica-sync.v1`, `sys.call-cancel.v1`, `sys.process-ask.v1`, `sys.process-is.v1`, `invoke.bulk`, and anything starting
+`consensus.commit`, `consensus.nack`, `sys.explain`, `sys.replica-sync.v1`, `sys.call-cancel.v1`, `sys.process-ask.v1`, `sys.process-is.v1`, `sys.call-busy.v1`, `invoke.bulk`, and anything starting
 `consensus.` or `sys.` — the RPC reply kinds (`rpc.result`, `bulk.result`) on the send routes, and a hosted
 capability's `cap.invoke/…` on the streams and the send routes, whose door is `/mcp`
 ([deprecations.md §103](deprecations.md)). A tap on `consensus.propose` read every proposed value in scope; an
@@ -404,7 +399,7 @@ of where a node reads secrets are in
 | Control | Framework | Mycelium mechanism |
 |---------|-----------|-------------------|
 | Audit Controls | HIPAA §164.312(b) | Skill invocations sealed into a signed, hash-chained per-node trail (`compliance`); HLC-ordered and replicated to all nodes |
-| Transmission Security | HIPAA §164.312(e) | mTLS on all gossip TCP connections (`--features tls`) |
+| Transmission Security | HIPAA §164.312(e) | mTLS on all gossip TCP connections |
 | Integrity | HIPAA §164.312(c)(1) | Hash-chained, Ed25519-signed audit records verifiable via `audit_verify` / `GET /gateway/audit` (`compliance`); gossip-replicated to all nodes |
 | Authentication | HIPAA §164.312(d) | A certificate from the fleet's CA for each node, with the node's key and name |
 | Anomaly Detection | SOC 2 CC7.2 | Audit trail queryable from any node; no central log aggregator |
