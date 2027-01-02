@@ -1273,6 +1273,51 @@ fn note_answered(answer: &Result<Bytes, super::rpc::RpcError>, begun: std::time:
     let _ = (answer, begun);
 }
 
+/// `framed` with this node's certificate record in its envelope ([`Envelope::nr`]); as it was where the record is not at hand, or has no room: in the envelope
+/// ([`MAX_ENVELOPE_BYTES`]), or in a frame that a large payload fills. Then the call goes as it went before, until the provider has the record by another way.
+#[cfg(feature = "tls")]
+pub(crate) fn with_own_record(ctx: &TaskCtx, framed: &Bytes) -> Bytes {
+    use base64::Engine as _;
+    let with = || {
+        let Frame::Framed { envelope, app } = split_frame(framed) else { return None };
+        let mut env: Envelope = serde_json::from_slice(&envelope).ok()?;
+        env.nr = Some(base64::engine::general_purpose::STANDARD.encode(ctx.tls.get()?.node_record()));
+        let envelope = serde_json::to_vec(&env).ok()?;
+        // As much room as a write leaves for what stands around it in the frame.
+        if envelope.len() > MAX_ENVELOPE_BYTES || envelope.len() + app.len() > mycelium_core::framing::MAX_KV_WRITE_BYTES { return None; }
+        put_frame(&envelope, app)
+    };
+    with().unwrap_or_else(|| framed.clone())
+}
+
+/// **Test-only:** `framed` signed anew with `key` and bringing `record`, as one who has both would send it.
+#[cfg(all(test, feature = "tls"))]
+pub(crate) fn signed_anew(framed: &Bytes, fleet: sig::FleetId, kind: &str, key: &sig::SecretKey, record: &[u8]) -> Bytes {
+    use base64::Engine as _;
+    let Frame::Framed { envelope, app } = split_frame(framed) else { panic!("a signed call") };
+    let mut env: Envelope = serde_json::from_slice(&envelope).expect("an envelope");
+    env.sig = Some(sig::sign(&sig::domain::CALL_ENVELOPE, fleet, key, &envelope_payload(&env, kind, &app)).expect("a signature").to_base64());
+    env.nr = Some(base64::engine::general_purpose::STANDARD.encode(record));
+    put_frame(&serde_json::to_vec(&env).expect("JSON"), app).expect("it fits")
+}
+
+/// The record that a call with this `payload` brings, and whether the call is signed with a key ([`mycelium_core::tls::CallReader`]). Every call addressed to this node
+/// comes by here, so what has none is told by a look at the envelope's bytes.
+#[cfg(feature = "tls")]
+pub(crate) fn brings_a_record(fleet: sig::FleetId, kind: &str, payload: &Bytes) -> Option<mycelium_core::tls::Brought> {
+    use base64::Engine as _;
+    if payload.len() < 8 { return None; }
+    let Frame::Framed { envelope, app } = split_frame(&payload.slice(8..)) else { return None };
+    const FIELD: &[u8] = b"\"nr\":\"";
+    if !envelope.windows(FIELD.len()).any(|w| w == FIELD) { return None; }
+    let env: Envelope = serde_json::from_slice(&envelope).ok()?;
+    let record = base64::engine::general_purpose::STANDARD.decode(env.nr.as_deref()?).ok()?;
+    let carried = sig::Signature::from_base64(env.sig.as_deref()?).ok()?;
+    let said = envelope_payload(&env, kind, &app);
+    let signed_by = move |key: &[u8; 32]| sig::PublicKey::from_bytes(sig::Suite::Ed25519, key).is_ok_and(|key| sig::verify(&sig::domain::CALL_ENVELOPE, fleet, &[key], &said, &carried).is_ok());
+    Some(mycelium_core::tls::Brought { record: record.into(), signed_by: Box::new(signed_by) })
+}
+
 /// How the copies of a call go.
 enum Way<'a> {
     /// As a request.
@@ -1293,7 +1338,7 @@ async fn send_until_known<'a>(
     ctx: &'a TaskCtx,
     target: NodeId,
     kind: std::sync::Arc<str>,
-    framed: Bytes,
+    mut framed: Bytes,
     mut way: Way<'a>,
     refused: Option<Refused>,
     timeout: std::time::Duration,
@@ -1307,6 +1352,9 @@ async fn send_until_known<'a>(
     let deadline = sleep(left());
     tokio::pin!(deadline);
     let mut copies = Copies { kind: std::sync::Arc::clone(&kind), replies: super::rpc::Replies::new(ctx, &target), newest: 0, newest_refused: false, refusal: None };
+    // Once the provider has said that it does not know this node's key.
+    #[cfg(feature = "tls")]
+    let mut brings_record = false;
     let mut waits = UNKNOWN_SIGNER_RESEND_MS.into_iter().map(Duration::from_millis);
     let mut at_once = true;
     if let Some(r) = refused {
@@ -1330,6 +1378,10 @@ async fn send_until_known<'a>(
             && stop()
         {
             return refusal.clone();
+        }
+        #[cfg(feature = "tls")]
+        if !brings_record && copies.refusal.as_ref().is_some_and(|r| refused_as(&kind, r, &CallerError::UnknownSigner)) {
+            (framed, brings_record) = (with_own_record(ctx, &framed), true);
         }
         let nonce = copies.register();
         let again = copies.refusal.is_some();
@@ -1585,6 +1637,10 @@ struct Envelope {
     /// (the id inside the signature), so one lifted from another envelope does not fit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cm: Option<serde_json::Value>,
+    /// The **certificate record** of the node that signed this (`via`), in base64, on a copy sent after the provider said that it does not know the key. It proves itself, so
+    /// `sig` does not cover it, and the copy is the same call as the first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    nr: Option<String>,
     /// Fields this version does not define, kept so a verifier can see them: a `correlation` or `parent` placed here
     /// (adopter-surface X4) sits outside every signature and is never read — counted, and the record's field stays
     /// empty. Never produced by this crate; absent on the wire when empty, so the envelope's bytes are unchanged.
@@ -1845,7 +1901,7 @@ fn frame_envelope_with_id(
         cn: client.map(|c| c.1.clone()),
         ot: ot.map(str::to_string),
         cm: mint.and_then(|mint| mint(id)),
-        x: Default::default(),
+        nr: None, x: Default::default(),
     };
     env.sig = attest(ctx, &env, kind, &app);
     let env_bytes = serde_json::to_vec(&env).ok()?;
@@ -1908,7 +1964,7 @@ impl OwnCall {
         let op = match name { CallName::Process(p) | CallName::Again(p) => p, CallName::StraightOnly | CallName::AsKnown => 0 };
         let env = Envelope {
             v: CALLER_CONTEXT_VERSION, p: node_principal(&ctx.node_id), via: ctx.node_id.to_string(), s: Vec::new(), t: ctx.hlc.moment().wall_ms, n: ctx.hlc.tick(),
-            o: target.to_string(), op, sig: None, m: None, r: None, cs: None, cn: None, ot: None, cm: None, x: Default::default(),
+            o: target.to_string(), op, sig: None, m: None, r: None, cs: None, cn: None, ot: None, cm: None, nr: None, x: Default::default(),
         };
         let bare = put_frame(&[env.t.to_le_bytes(), env.n.to_le_bytes()].concat(), app.clone()).unwrap_or_default();
         let kind = std::sync::Arc::clone(kind);
@@ -3102,7 +3158,7 @@ mod tests {
         let unsigned = serde_json::to_vec(&Envelope { cm: None, op: 0,
             v: 1, p: "oidc:idp/mallory".into(), via: a.node_id().to_string(), s: vec![], t: 0, sig: None,
             m: None,
-            r: None, n: 1, o: a.node_id().to_string(), cs: None, cn: None, ot: None, x: Default::default(),
+            r: None, n: 1, o: a.node_id().to_string(), cs: None, cn: None, ot: None, nr: None, x: Default::default(),
         }).unwrap();
         let req = request_from(a.node_id(), "k", raw_frame(&unsigned, b""));
         assert_eq!(verify(&a.task_ctx, &req), Err(CallerError::Unsigned));
@@ -3113,7 +3169,7 @@ mod tests {
             let mut forged = Envelope { cm: None, op: 0,
                 v: 1, p: "oidc:idp/mallory".into(), via: a.node_id().to_string(), s: vec![], t: 0, sig: None,
                 m: None,
-                r: None, n: 1, o: a.node_id().to_string(), cs: None, cn: None, ot: None, x: Default::default(),
+                r: None, n: 1, o: a.node_id().to_string(), cs: None, cn: None, ot: None, nr: None, x: Default::default(),
             };
             let fleet = a.task_ctx.tls.get().unwrap().fleet();
             forged.sig = Some(sig::sign(&sig::domain::CALL_ENVELOPE, fleet, &rogue, &envelope_payload(&forged, "k", b"payload")).unwrap().to_base64());
@@ -3231,7 +3287,7 @@ mod tests {
         let env = serde_json::to_vec(&Envelope { cm: None, op: 0,
             v: 1, p: "oidc:idp/admin".into(), via: a.node_id().to_string(), s: vec![], t: 0, sig: None,
             m: None,
-            r: None, n: 1, o: a.node_id().to_string(), cs: None, cn: None, ot: None, x: Default::default(),
+            r: None, n: 1, o: a.node_id().to_string(), cs: None, cn: None, ot: None, nr: None, x: Default::default(),
         }).unwrap();
         let bytes = raw_frame(&env, br#"{"prompt":"review/echo","input":"unverified call","context":{}}"#);
         let req = request_from(a.node_id(), "llm.invoke", bytes.clone());
@@ -3449,7 +3505,7 @@ mod tests {
                 s: serde_json::from_value(vector["states"]["scopes"].clone()).unwrap(), t: vector["states"]["issued_at_ms"].as_u64().unwrap(),
                 n: vector["states"]["id"].as_u64().unwrap(), o: says("target").into(), op: vector["states"]["target_process"].as_u64().unwrap(), sig: None, m: Some(vector["states"]["m"].clone()),
                 r: vector["states"]["resource"].as_str().map(str::to_string), cs: serde_json::from_value(vector["states"]["cs"].clone()).unwrap(), cn: serde_json::from_value(vector["states"]["cn"].clone()).unwrap(),
-                ot: vector["states"]["ot"].as_str().map(str::to_string), x: Default::default() };
+                ot: vector["states"]["ot"].as_str().map(str::to_string), nr: None, x: Default::default() };
             let ours: String = envelope_payload(&env, says("kind"), says("application_payload").as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
             assert_eq!(ours, vector["payload_hex"].as_str().unwrap());
         }
@@ -3560,7 +3616,7 @@ mod tests {
         let bare = || Envelope {
             v: CALLER_CONTEXT_VERSION, p: "node:127.0.0.1:7000".into(), via: "127.0.0.1:7000".into(), s: vec![], t: 1_800_000_000_000,
             n: 117_964_800_000_000_001, o: "127.0.0.1:7001".into(), op: 0, sig: None, m: None, r: None, cs: None, cn: None, ot: None, cm: None,
-            x: Default::default(),
+            nr: None, x: Default::default(),
         };
         let full = Envelope {
             p: "oidc:https://idp.example/ålice".into(), s: vec!["mesh:write".into(), "tool:*".into()], sig: Some(signature.clone()),

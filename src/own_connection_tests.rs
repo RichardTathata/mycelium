@@ -439,6 +439,173 @@ async fn a_bulk_call_before_the_callers_key_is_sent_again_and_runs_once() {
     assert!(named.len() > 1 && named[0] == 0 && named[1..].iter().all(|n| *n == process), "a ticket sent again is for the process the first was for: {named:?}, {process}");
 }
 
+/// The path of `of`'s certificate record.
+#[cfg(feature = "test-frame-filter")]
+fn record_path(of: &GossipAgent) -> String {
+    let key = of.task_ctx.tls.get().unwrap().verifying_key_bytes();
+    format!("sys/identity-cert/{}/{}", of.node_id(), key.iter().map(|b| format!("{b:02x}")).collect::<String>())
+}
+
+/// `callee` hears nothing of the identity of `of` from here on, by any frame that carries a write: as when the one that passes it on has missed it.
+#[cfg(feature = "test-frame-filter")]
+fn misses_the_records(callee: &GossipAgent, of: &NodeId) {
+    let mine = ["sys/identity-cert/", "sys/revocation/", "sys/identity-signed/", "sys/identity-proof/", "sys/identity/"].map(|p| format!("{p}{of}"));
+    callee.task_ctx.kv_state.frame_filter.pin().insert(79, Arc::new(move |v: &crate::store::FrameView<'_>| matches!(v, crate::store::FrameView::Kv { key, .. } if mine.iter().any(|m| key.starts_with(m.as_str())))));
+}
+
+/// `frame`, a signed call without its number, with `record` in its envelope.
+#[cfg(feature = "test-frame-filter")]
+fn with_record(frame: &[u8], record: &[u8]) -> Vec<u8> {
+    use base64::Engine as _;
+    let len = u16::from_be_bytes([frame[5], frame[6]]) as usize;
+    let mut env: serde_json::Value = serde_json::from_slice(&frame[7..7 + len]).unwrap();
+    env["nr"] = base64::engine::general_purpose::STANDARD.encode(record).into();
+    let env = serde_json::to_vec(&env).unwrap();
+    [&frame[..5], &u16::try_from(env.len()).unwrap().to_be_bytes()[..], &env, &frame[7 + len..]].concat()
+}
+
+/// **A call to a node that has missed the caller's certificate brings it**, and gets through on its second copy. Who passes records on does so once, and who misses one waits for
+/// the next exchange of state, a minute here: 1 of 144 starts of four nodes ended so, and no call by relays was answered meanwhile. The record is stored under the callee's own
+/// time. Seen failing first: `unknown_signer` after a second and a half, each time.
+#[cfg(feature = "test-frame-filter")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_by_relays_brings_the_record_that_the_callee_has_missed() {
+    let (nodes, _, keeper) = by_relays(over(tls_dir("brings"))).await;
+    let (a, b) = (&nodes[0], &nodes[3]);
+    let ran = serve(b);
+    let known = settled(a, b).await;
+    misses_the_records(b, a.node_id());
+    a.rotate_identity(Duration::from_millis(300)).await.expect("a new key");
+    let path = record_path(a);
+    let (key, missed) = (a.task_ctx.tls.get().unwrap().verifying_key_bytes(), b.kv().get(&path).is_none());
+    let unknown = missed && !b.task_ctx.trusted_keys(a.node_id()).contains(&key);
+    let refusals = || b.task_ctx.caller_refusals.to_json()["unknown_signer"].as_u64().unwrap_or(0);
+    let before = refusals();
+    let t = std::time::Instant::now();
+    let answer = a.service().rpc_call(b.node_id().clone(), WHO, Bytes::from_static(b"brings"), Duration::from_secs(2)).await;
+    let (took, refused, learned) = (t.elapsed(), refusals() - before, b.task_ctx.trusted_keys(a.node_id()).contains(&key));
+    let next = call(a, b.node_id(), "next").await;
+    let stamp = |n: &GossipAgent| n.task_ctx.kv_state.store.pin().get(path.as_str()).map(|e| e.timestamp);
+    let (at_a, at_b) = (stamp(a), stamp(b));
+    let (ran, again) = (ran.lock().unwrap().iter().map(|(_, _, body)| body.clone()).collect::<Vec<_>>(), refusals() - before);
+    keeper.abort();
+    for n in &nodes { n.shutdown().await; }
+    assert!(known && unknown, "setup: the callee does not know the new key: {known} {missed} {unknown}");
+    assert_eq!((answer, next), (Ok(Bytes::from_static(b"brings")), Ok(Bytes::from_static(b"next"))), "NOT TAKEN after {took:?}, refused {refused}");
+    assert_eq!((ran, refused, again, learned), (vec![Bytes::from_static(b"brings"), Bytes::from_static(b"next")], 1, 1, true), "(run, refused, refused in all, learned)");
+    assert!(at_a.is_some() && at_b.is_some() && at_a != at_b, "under the callee's own time: {at_a:?} {at_b:?}");
+}
+
+/// **A bulk call brings it too**, on the caller's own connection, where the record is the first frame and was missed.
+#[cfg(all(feature = "gateway", feature = "test-frame-filter"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_bulk_call_brings_the_record_too() {
+    let tls = over(tls_dir("brings-bulk"));
+    let (nodes, _) = fleet(2, move |c: &mut crate::GossipConfig| { tls(c); c.http_port = Some(crate::test_util::alloc_port()); c.http_addr = "127.0.0.1".into(); }).await;
+    let (a, b) = (&nodes[0], &nodes[1]);
+    let _serving = b.service().bulk_serve("t.bulk", move |_, p| async move { p });
+    let linked = until(Duration::from_secs(30), || connected(a, b.node_id()) && !b.task_ctx.trusted_keys(a.node_id()).is_empty()).await;
+    misses_the_records(b, a.node_id());
+    a.rotate_identity(Duration::from_millis(300)).await.expect("a new key");
+    let key = a.task_ctx.tls.get().unwrap().verifying_key_bytes();
+    let unknown = !b.task_ctx.trusted_keys(a.node_id()).contains(&key);
+    let answer = a.service().bulk_call(b.node_id().clone(), "t.bulk", Bytes::from(vec![7; 5_000]), Duration::from_secs(2)).await;
+    for n in &nodes { n.shutdown().await; }
+    assert!(linked && unknown, "setup: {linked} {unknown}");
+    assert_eq!(answer.map(|p| p.len()), Ok(5_000));
+}
+
+/// **Only the caller's own record is taken from a call, and a bounded number is looked at.** C passes calls in A's name on to B, each signed by A, with: C's record; one that another
+/// fleet's CA made for A's name, in a call signed with its key; A's real one in a call that A's key did not sign; A's for a key that has ended. Each is refused as without a record, and nothing is stored. Then
+/// junk without end: B checks as many as it does at once for one connection, and A's own call, by the other relay, gets through meanwhile, though something else stands where its record belongs. A node that was removed brings nothing.
+#[cfg(feature = "test-frame-filter")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_record_in_a_call_is_taken_only_for_its_own_caller() {
+    let (nodes, _, keeper) = by_relays(over(tls_dir("whose-record"))).await;
+    let (a, c, b) = (&nodes[0], &nodes[1], &nodes[3]);
+    let ran = serve(b);
+    let known = settled(a, b).await;
+    let tls = |n: &GossipAgent| Arc::clone(n.task_ctx.tls.get().unwrap());
+    let mine = b.task_ctx.names.mine();
+    let signed = |body: &'static [u8]| crate::agent::gateway_caller::frame_self(&a.task_ctx, b.node_id(), WHO, Bytes::from_static(body)).to_vec();
+    // A's first key, its record and a call under it, then a second key: B hears that the first has ended. Then a third, of which it hears nothing.
+    let (old_record, old_call, old_key) = (tls(a).node_record(), signed(b"ended"), tls(a).verifying_key_bytes());
+    a.rotate_identity(Duration::from_millis(300)).await.expect("a second key");
+    let ended = until(Duration::from_secs(20), || b.task_ctx.is_key_revoked(a.node_id(), &old_key)).await;
+    misses_the_records(b, a.node_id());
+    a.rotate_identity(Duration::from_millis(300)).await.expect("a third key");
+    let (path, key) = (record_path(a), tls(a).verifying_key_bytes());
+    let held = || b.kv().scan_prefix(&format!("sys/identity-cert/{}/", a.node_id())).len();
+    let (before, counted) = (held(), || b.task_ctx.transport_bounds.call_records_checked.load(std::sync::atomic::Ordering::Relaxed));
+    let other = {
+        let mut cfg = crate::TlsConfig::default();
+        cfg.auto_cert_dir = tls_dir("another-fleet").to_path_buf();
+        crate::tls::load_or_generate(&cfg, a.node_id(), Arc::default(), Arc::default()).expect("another fleet's identity for the same name")
+    };
+    let theirs = crate::agent::gateway_caller::signed_anew(&Bytes::from(signed(b"as-a")), tls(b).fleet(), WHO, &mycelium_core::sig::SecretKey::ed25519(&other.signing_key()), &other.node_record()).to_vec();
+    let refused = || { let r = b.task_ctx.caller_refusals.to_json(); ["unknown_signer", "bad_signature"].iter().filter_map(|w| r[*w].as_u64()).sum::<u64>() };
+    let mut wrong = Vec::new();
+    let mut forged = signed(b"as-a");
+    // The signature is of another body: A's key did not sign this call.
+    *forged.last_mut().unwrap() ^= 1;
+    for (what, frame) in [("C's record", with_record(&signed(b"as-a"), &tls(c).node_record())), ("another fleet's", theirs),
+                          ("not signed with it", with_record(&forged, &tls(a).node_record())), ("an ended key's", with_record(&old_call, &old_record))] {
+        let n = refused();
+        in_the_name_of(a.node_id(), c, b, mine, &frame, b"");
+        let told = until(Duration::from_secs(10), || refused() > n).await;
+        if !told || held() != before || b.task_ctx.trusted_keys(a.node_id()).contains(&key) || b.task_ctx.trusted_keys(a.node_id()).contains(&old_key) { wrong.push((what, told, held())); }
+    }
+    let begun = (std::time::Instant::now(), counted());
+    for i in 0..400u32 {
+        let mut junk = tls(a).node_record();
+        let at = junk.len() - 1 - (i as usize % 64);
+        junk[at] ^= 1 + (i / 64) as u8;
+        in_the_name_of(a.node_id(), c, b, mine, &with_record(&signed(b"junk"), &junk), b"");
+        if i % 16 == 15 { tokio::time::sleep(Duration::from_millis(1)).await; }
+    }
+    // C passes nothing else on, so that A's call comes by the other relay alone.
+    let set: Arc<[NodeId]> = vec![nodes[2].node_id().clone()].into();
+    keeper.abort();
+    a.peer_list_tx.send_if_modified(|l| { *l = Arc::clone(&set); true });
+    // Any member can write something at the path first: that is no record, and gives way.
+    let _ = b.kv().set(path.clone(), Bytes::from_static(b"not a record"));
+    let honest = a.service().rpc_call(b.node_id().clone(), WHO, Bytes::from_static(b"honest"), Duration::from_secs(2)).await;
+    let _ = until(Duration::from_secs(10), || refused() >= 400).await;
+    let (checked, most) = (counted() - begun.1, 64 + u64::try_from(begun.0.elapsed().as_millis() / 250).unwrap() + 8);
+    // D has a new key, of which B hears nothing, and is removed.
+    let d = &nodes[2];
+    misses_the_records(b, d.node_id());
+    d.rotate_identity(Duration::from_millis(300)).await.expect("a new key");
+    b.task_ctx.removed.remove(d.node_id(), Vec::new());
+    let (of_d, n) = (record_path(d), counted());
+    let call = crate::agent::gateway_caller::frame_self(&d.task_ctx, b.node_id(), WHO, Bytes::from_static(b"removed"));
+    in_the_name_of(d.node_id(), c, b, mine, &with_record(&call, &tls(d).node_record()), b"");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let (of_removed, looked) = (b.kv().get(&of_d).is_some() || b.task_ctx.trusted_keys(d.node_id()).contains(&tls(d).verifying_key_bytes()), counted() - n);
+    let ran: Vec<_> = ran.lock().unwrap().iter().map(|(_, _, body)| body.clone()).collect();
+    for n in &nodes { n.shutdown().await; }
+    assert!(known && ended, "setup: {known} {ended}");
+    assert!(wrong.is_empty(), "TAKEN, or not told: (what, told, records held, {before} before) {wrong:?}; {path}");
+    assert!((1..=most).contains(&checked), "{checked} records checked, at most {most}");
+    assert_eq!((honest, ran), (Ok(Bytes::from_static(b"honest")), vec![Bytes::from_static(b"honest")]), "HELD UP by the junk, or something else ran");
+    assert_eq!((of_removed, looked), (false, 0), "a removed node's record: (taken, records looked at); {of_d}");
+}
+
+/// **A call that the record would make too large goes without it**, as it went before, and is never refused for its size.
+#[tokio::test]
+async fn a_call_with_no_room_for_the_record_goes_without() {
+    let (nodes, _) = fleet(2, over(tls_dir("no-room"))).await;
+    let (a, b) = (&nodes[0], &nodes[1]);
+    let most = mycelium_core::framing::MAX_KV_WRITE_BYTES;
+    let framed = |n: usize| crate::agent::gateway_caller::frame_self(&a.task_ctx, b.node_id(), WHO, Bytes::from(vec![7; n]));
+    let grown = |n: usize| { let f = framed(n); let w = crate::agent::gateway_caller::with_own_record(&a.task_ctx, &f); (w.len() - f.len(), w.len()) };
+    let (small, large, over) = (grown(10), grown(most - 1_000), grown(most + 30_000));
+    for n in &nodes { n.shutdown().await; }
+    assert!(small.0 > 500 && small.0 < 8_192, "{small:?}");
+    assert_eq!((large.0, over.0), (0, 0), "just under, and over, the limit for what a frame carries");
+    assert!(small.1 < most);
+}
+
 /// **A removed member's calls end with its removal**, while its connection still stands.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_removed_members_standing_connection_proves_nothing() {

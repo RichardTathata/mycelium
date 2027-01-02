@@ -1537,6 +1537,8 @@ impl GossipAgent {
                         Arc::new(move |node| if let Some(ctx) = judge.upgrade() { super::revocation::judge_node(&ctx, node) }),
                         Arc::new(move |path, bytes, may_check| super::revocation::proves_itself(&*proof.upgrade()?, path, bytes, may_check)),
                     );
+                    let fleet = t.fleet();
+                    t.set_call_reader(Arc::new(move |kind, payload| super::gateway_caller::brings_a_record(fleet, kind, payload)));
                 }
             }
             // Seed peer_keys from any sys/identity/ entries already in the local store.
