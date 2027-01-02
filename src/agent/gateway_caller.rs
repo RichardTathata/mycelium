@@ -1309,7 +1309,7 @@ pub(crate) fn with_own_record(ctx: &TaskCtx, framed: &Bytes) -> Bytes {
 }
 
 /// **Test-only:** `framed` signed anew with `key` and bringing `record`, as one who has both would send it.
-#[cfg(all(test, feature = "tls"))]
+#[cfg(all(test, feature = "tls", feature = "test-frame-filter"))]
 pub(crate) fn signed_anew(framed: &Bytes, fleet: sig::FleetId, kind: &str, key: &sig::SecretKey, record: &[u8]) -> Bytes {
     use base64::Engine as _;
     let Frame::Framed { envelope, app } = split_frame(framed) else { panic!("a signed call") };
