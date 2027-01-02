@@ -694,7 +694,7 @@ fn stored_window(w: u64) -> u64 {
 /// Withdraw this node's tally entries whose every time has aged out of the window they were kept for (review
 /// finding 4): a tally holds only actors active within a window. Under the tally lock, so a permit published
 /// concurrently is either seen by the read or lands after the delete (N7).
-#[cfg(test)]
+#[cfg(all(test, feature = "consensus"))] // as its tests
 pub(crate) fn withdraw_aged_entries(ctx: &Arc<TaskCtx>, now_ms: u64) -> usize {
     tidy_own_entries(ctx, now_ms, true)
 }
