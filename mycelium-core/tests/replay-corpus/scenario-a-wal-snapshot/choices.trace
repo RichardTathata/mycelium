@@ -1,13 +1,16 @@
 1	n1	wall	-	now_ms()	1789000000000
-2	n1	wall	-	now_ms()	1789000000001
-3	n1	wall	-	now_ms()	1789000000002
-4	n1	fs	wal.bin	write_all d=sha256:ae45a3f70aeabe9a len=117 sync=false off=0	Ok(117)
-5	n1	fs	wal.bin	sync_data d=sha256:e3b0c44298fc1c14 len=0 sync=true off=117	Ok(0)
-6	n1	wall	-	now_ms()	1789000000003
-7	n1	fs	wal.bin#tail	read d=sha256:ae45a3f70aeabe9a len=117 sync=false off=0	Ok(117)
-8	n1	fs	snapshot.tmp	write d=sha256:c45e641f51301a12 len=187 sync=false off=0	Ok(187)
-9	n1	fs	snapshot.tmp	sync_data d=sha256:e3b0c44298fc1c14 len=0 sync=true off=187	Ok(0)
-10	n1	fs	snapshot.bin	rename d=sha256:a4401a4c27b71640 len=26 sync=false off=0	Ok(26)
-11	n1	fs	dir	sync_dir d=sha256:e3b0c44298fc1c14 len=0 sync=true off=0	Ok(0)
-12	n1	fs	wal.bin#truncate	sync_data d=sha256:e3b0c44298fc1c14 len=0 sync=true off=0	Ok(0)
-13	n1	wall	-	now_ms()	1789000000004
+2	n1	rng	kv-nonce	draw(u64)	0x411c62cd2bc9c74b
+3	n1	wall	-	now_ms()	1789000000001
+4	n1	wall	-	now_ms()	1789000000002
+5	n1	fs	wal.bin	write_all d=sha256:ae45a3f70aeabe9a len=117 sync=false off=0	Ok(117)
+6	n1	fs	wal.bin	sync_data d=sha256:e3b0c44298fc1c14 len=0 sync=true off=117	Ok(0)
+7	n1	rng	kv-nonce	draw(u64)	0xd51690e562d9ca34
+8	n1	wall	-	now_ms()	1789000000003
+9	n1	fs	wal.bin#tail	read d=sha256:ae45a3f70aeabe9a len=117 sync=false off=0	Ok(117)
+10	n1	fs	snapshot.tmp	write d=sha256:c45e641f51301a12 len=187 sync=false off=0	Ok(187)
+11	n1	fs	snapshot.tmp	sync_data d=sha256:e3b0c44298fc1c14 len=0 sync=true off=187	Ok(0)
+12	n1	fs	snapshot.bin	rename d=sha256:a4401a4c27b71640 len=26 sync=false off=0	Ok(26)
+13	n1	fs	dir	sync_dir d=sha256:e3b0c44298fc1c14 len=0 sync=true off=0	Ok(0)
+14	n1	fs	wal.bin#truncate	sync_data d=sha256:e3b0c44298fc1c14 len=0 sync=true off=0	Ok(0)
+15	n1	rng	kv-nonce	draw(u64)	0x74545eea3e951ac1
+16	n1	wall	-	now_ms()	1789000000004
