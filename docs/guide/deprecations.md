@@ -14419,6 +14419,9 @@ answer an error with its `reason`, and not a reply that cannot be read. `myceliu
 holder that refuses is no damaged copy. New: `ServiceHandle::rpc_refuse`, with which an application refuses in the same way; the skill runner and
 `mycelium-guardrails` do, for a caller who is not on their list (`unauthorized`).
 
+**Not so yet for `mcp.invoke` and `llm.invoke` between Rust members:** the tool loop and the built-in model provider word a refusal in an ordinary reply, as
+before. `rpc_call` gives `Ok` with it, and `scatter_gather` counts it in `min_ok`, so read those two kinds' replies for an `error`.
+
 **Will the compiler tell me?** No. `RpcError` and `GatewayDispatchError` may gain variants.
 
 - ***Check:*** no client of yours looks for `"error"` in what a call returned in order to learn that it was refused.
