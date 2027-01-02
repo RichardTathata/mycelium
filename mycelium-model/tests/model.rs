@@ -266,31 +266,21 @@ fn assert_a_stale_carry(path: Path<migration::MigrationState, migration::Action>
     before.nodes[1].clone()
 }
 
-/// **With the switch off — the default in 2.41.0 — the finding stands.** No node records where an acceptance was
-/// made, so no carry asks, and the carry decides `v1` as before. Pinned as the engine pins it
-/// (`a_carrier_with_the_switch_off_carries_as_before_whatever_the_members_record`).
+/// **Planted: no node records where an acceptance was made**, so no carry asks, and the carry decides `v1`.
 #[test]
-fn with_the_switch_off_a_carry_adopts_a_stale_acceptance_of_an_overlapping_member_and_the_groups_decide_two_values() {
-    let stale = assert_a_stale_carry(counterexample(MigrationModel::overlap(), migration::ONE_VALUE_ACROSS));
+fn planted_with_nobody_recording_a_carry_adopts_a_stale_acceptance_of_an_overlapping_member_and_the_groups_decide_two_values() {
+    let stale = assert_a_stale_carry(counterexample(MigrationModel::overlap().recording(Recording::Nobody), migration::ONE_VALUE_ACROSS));
     assert_eq!(stale.acc.made_in, migration::Made::Unknown, "nobody records where an acceptance was made");
 }
 
-/// **With every node recording, the carry hears only the successor's acceptances and the two groups decide one
-/// value** (critique plan CR30, #787) — the same configuration as the finding, explored in full.
+/// **The carry hears only the successor's acceptances, and the two groups decide one value** (critique plan CR30, #787) — the same
+/// configuration as the finding, explored in full.
 #[test]
-fn with_every_node_recording_a_carry_between_overlapping_electorates_keeps_the_predecessors_value() {
-    explore("migration, overlap, every node recording", MigrationModel::overlap().recording(Recording::Everyone),
-        584_220, &[migration::CARRIED_OVER]);
+fn a_carry_between_overlapping_electorates_keeps_the_predecessors_value() {
+    explore("migration, overlap", MigrationModel::overlap(), 584_220, &[migration::CARRIED_OVER]);
 }
 
-/// The contended migration at its CI bound with every node recording.
-#[test]
-fn with_every_node_recording_a_contended_migration_keeps_one_value() {
-    explore("migration, contended, every node recording", MigrationModel::contended().recording(Recording::Everyone),
-        7_938_958, &[migration::CARRIED_OVER, migration::SUCCESSOR_DECIDES]);
-}
-
-/// **The reviewer's mixed case on #787 (R6c): every node records but the one whose acceptance is stale.** The
+/// **Planted: every node records but the one whose acceptance is stale** (the reviewer's mixed case on #787, R6c). The
 /// carrier is node 2, a member of both groups holding the value the predecessor chose. Node 1's report has no
 /// group, so the carry hears every report — the old rule — and the carrier's own copy of the chosen value is the
 /// highest of them. The rule falls back, and holds.
@@ -300,12 +290,10 @@ fn with_the_stale_acceptance_unrecorded_a_carrier_holding_the_chosen_value_falls
         MigrationModel::overlap_shared_carrier().recording(Recording::AllBut(1)), 2_190_145, &[migration::CARRIED_OVER]);
 }
 
-/// **The fallback's bound, pinned: with the stale acceptance unrecorded and a carrier that does not hold the
-/// chosen value, the finding stands with the switch on.** Node 1's report has no group, so the carry hears every
-/// report — as before 2.41.0, which is what the engine states (`carry_hears`: never worse than the old rule; the
-/// sound rule once every report says where it was made) — and the quorum {3, 1} hears `v1`@1 alone. In the
-/// engine node 1 answers from memory, where every node from 2.41.0 keeps the group, so this needs node 1 to be
-/// older than 2.41.0, or restarted from a record written without the group.
+/// **Planted, and the fallback's bound: with the stale acceptance unrecorded and a carrier that does not hold the
+/// chosen value, the finding stands.** Node 1's report has no group, so the carry hears every
+/// report, which is what the engine states (`carry_hears`: the sound rule once every report says where it was made) — and the
+/// quorum {3, 1} hears `v1`@1 alone. The engine writes the group with every acceptance, so this needs a record that somebody rewrote.
 #[test]
 fn with_the_stale_acceptance_unrecorded_a_carry_falls_back_to_the_old_rule_and_the_finding_stands() {
     let model = MigrationModel::overlap().recording(Recording::AllBut(1));

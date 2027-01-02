@@ -19,11 +19,10 @@
 //!    are kept, so a lock keeps its holder's window and a released decision stays released (its marker names the
 //!    lineage). The successor's own phase 1 applies, and what it must hear is **acceptances made in the successor** —
 //!    an earlier carry's — the highest of which wins; an acceptance a member of both electorates made in the
-//!    predecessor is the predecessor's, counted in its manifest and not again here (critique plan CR30). A carrier
-//!    with `GossipConfig::consensus_record_acceptance_group` asks each promiser where its acceptance was made and
-//!    applies that rule **when every reported acceptance names its group**; when one does not — made before its
-//!    node ran 2.41.0, or kept by a node that restarted with the switch off — it hears every report, as a carrier
-//!    without the switch (the default in 2.41.0) always does. Hearing every report is the rule that can adopt a
+//!    predecessor is the predecessor's, counted in its manifest and not again here (critique plan CR30). The carrier
+//!    asks each promiser where its acceptance was made and applies that rule **when every reported acceptance names a
+//!    group of the lineage**; when one does not — it was made outside every electorate group or in an unrelated one,
+//!    or its record does not name the group — it hears every report. Hearing every report is the rule that can adopt a
 //!    successor member's outvoted predecessor acceptance over the value the predecessor decided
 //!    (`docs/design/consensus-electorate.md` §8.5);
 //! 4. **complete** — a decision of the successor on `electorate/{successor}/carried/{predecessor}`
@@ -420,9 +419,8 @@ async fn carry_slot(engine: &ConsensusEngine, ctx: &Arc<TaskCtx>, d: &Electorate
                 value for the slot than the one carried. Either two values had been chosen for it (a forced drop that raced a \
                 retirement, a 2.32.0 member, two merged defaults), or the predecessor had chosen none and an earlier carry \
                 decided another of its acceptances, or this carry heard an acceptance a successor member made in the \
-                predecessor — this node carries without consensus_record_acceptance_group, or a report did not name \
-                its group — and chose it over the predecessor's value; the successor's value stands; counted on \
-                commit_conflicts");
+                predecessor — a report did not name a group of the lineage, so every report was heard — and chose it \
+                over the predecessor's value; the successor's value stands; counted on commit_conflicts");
             Ok(Carried::Conflict)
         }
         other => Err(format!("slot {slot}: the carry ballot in {} did not decide: {other:?}", d.group)),
