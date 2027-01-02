@@ -168,8 +168,8 @@ impl ServiceHandle {
     /// Refuses an incoming RPC request, which has not run: its caller has [`RpcError::Refused`] with `reason`, a stable name of yours, and `message`, a
     /// sentence; a client of a gateway has a `403`. What [`rpc_respond`](Self::rpc_respond) sends is the call's result, also where it tells of an error.
     ///
-    /// Two reasons are the node's own, and not for you: `unknown_signer`, at which a gateway sends the call again, and `cancelled`, which says that the
-    /// call may have run.
+    /// Three reasons are the node's own, and not for you: `unknown_signer` and `sender_not_shown`, at which the caller's node sends the call again, and
+    /// `cancelled`, which says that the call may have run.
     pub fn rpc_refuse(&self, request: &RpcRequest, reason: &str, message: &str) {
         super::rpc::rpc_refuse_ctx(&self.ctx, request, super::rpc::Refusal::new(reason, message).body());
     }

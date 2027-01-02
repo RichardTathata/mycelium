@@ -625,12 +625,12 @@ async fn a_cancellable_rule_refuses_a_call_from_every_door_that_carries_no_call_
 }
 
 /// One cancellable call at a node built with `opts`, refused by `cause`, and the tool not run. `bare`: sent with no
-/// envelope at all.
+/// envelope, as a node without a gateway sends its own call.
 async fn refused_by_cause(opts: Opts, bare: bool, cm: Cm, cause: &str, found: &str) {
     let n = node_with(opts).await;
     let slow = n.tool("slow");
     let reply = if bare {
-        super::rpc::rpc_call_framed(&n.a.task_ctx, n.a.node_id().clone(), Arc::from(MCP), Bytes::from(slow.payload.clone()), Duration::from_secs(20)).await.said().expect("a reply").to_vec()
+        n.a.service().rpc_call(n.a.node_id().clone(), MCP, slow.payload.clone(), Duration::from_secs(20)).await.said().expect("a reply").to_vec()
     } else {
         n.call(&slow, None, cm).await.0.to_vec()
     };
@@ -640,8 +640,8 @@ async fn refused_by_cause(opts: Opts, bare: bool, cm: Cm, cause: &str, found: &s
 }
 
 /// **A member's own unframed call under a cancellable rule is refused, `no_envelope`** (#781's review, F3). The
-/// sender runs no gateway, so it does not promise envelopes: its bare frame is read as the node's
-/// own call, the rule permits it, and there is no envelope to carry a `call:` mandate: the unframed call that is not
+/// sender runs no gateway, so it does not promise envelopes: its unsigned call is the node's
+/// own, the rule permits it, and there is no envelope to carry a `call:` mandate: the unframed call that is not
 /// cancellable under I4. Seen failing first: with the D-2 refusal out, it runs.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unframed_call_from_a_sender_that_promises_no_envelope_is_refused_under_a_cancellable_rule() {

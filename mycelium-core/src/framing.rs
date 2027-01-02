@@ -522,14 +522,40 @@ pub enum ForwardHint {
     Individual(crate::node_id::NodeId),
     /// [`Individual`](Self::Individual), for a signal of this node's own that leaves with no process named (`to` is 0): it goes so by the
     /// straight road, and by relays only under the name [`CallName`] says. With a caller that waits until an instant (monotonic
-    /// nanoseconds), a shard that has no route for it holds it no longer than that.
-    Own(crate::node_id::NodeId, CallName, Option<u64>),
+    /// nanoseconds), a shard that has no route for it holds it no longer than that. [`Sealed`]: what relays are given in its place, if it is not
+    /// signed itself.
+    Own(crate::node_id::NodeId, CallName, Option<u64>, Option<Sealed>),
     /// [`Individual`](Self::Individual), for a reply of this node's own: a link may be opened for it, to a node this one has reason to
     /// know or that has just called over its own connection. Its target is whoever a request named as its sender.
     Reply(crate::node_id::NodeId),
     /// This node's own request or reply, given up unsent by its target's writer at a first contact that failed or was slow: to every
     /// target but that one, or to nobody. It names its process.
     Relays(crate::node_id::NodeId),
+}
+
+/// **A call as it leaves by relays, where it goes unsigned on the straight road.** On this node's own connection the certificate says whose call it is; a relay's
+/// says nothing of it. Whoever turns the call to the relays takes this in place of the frame, and only then is it signed: at most once, so that every relay
+/// is given the same bytes.
+#[derive(Clone)]
+pub struct Sealed(Arc<dyn Fn() -> bytes::Bytes + Send + Sync>);
+
+impl Sealed {
+    /// `make` runs when it is first needed, and not again.
+    pub fn new(make: impl Fn() -> bytes::Bytes + Send + Sync + 'static) -> Self {
+        let made = std::sync::OnceLock::new();
+        Self(Arc::new(move || made.get_or_init(&make).clone()))
+    }
+
+    /// The signed bytes.
+    pub fn bytes(&self) -> bytes::Bytes {
+        (self.0)()
+    }
+}
+
+impl std::fmt::Debug for Sealed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Sealed")
+    }
 }
 
 /// Which process a call of this node's own names if it leaves by relays ([`process`](crate::process)). Chosen once for each call, before it is signed.
@@ -581,7 +607,7 @@ pub fn make_gossip_update_stamped(
     timestamp:    u64,
 ) -> GossipUpdate {
     GossipUpdate {
-        nonce:        fastrand::u64(1..),
+        nonce:        crate::sim_seam::rng_u64_from("kv-nonce", 1),
         sender:       node_id.id_hash(),
         ttl,
         is_tombstone,
@@ -600,7 +626,7 @@ pub fn make_gossip_update(
     hlc:          &crate::hlc::Hlc,
 ) -> GossipUpdate {
     GossipUpdate {
-        nonce:        fastrand::u64(1..),
+        nonce:        crate::sim_seam::rng_u64_from("kv-nonce", 1),
         sender:       node_id.id_hash(),
         ttl,
         is_tombstone,

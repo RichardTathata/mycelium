@@ -100,7 +100,7 @@ impl RpcRequest {
     pub fn payload(&self) -> Bytes {
         match self.frame() {
             super::gateway_caller::Frame::Unframed(app) => app,
-            super::gateway_caller::Frame::Framed { app, .. } => app,
+            super::gateway_caller::Frame::Framed { app, .. } | super::gateway_caller::Frame::Own { app, .. } => app,
             // A recognised but malformed frame has no defined application payload: never hand a
             // handler the raw bytes as if they were one (review finding 4). Verification refuses
             // the request before any handler behind `rpc_rx` sees it.
@@ -116,7 +116,10 @@ impl RpcRequest {
     /// `true` when a caller-context frame rides on this request (well-formed or not — use
     /// [`GossipAgent::gateway_caller`](crate::GossipAgent::gateway_caller) to verify it).
     pub fn has_caller_context(&self) -> bool {
-        !matches!(self.frame(), super::gateway_caller::Frame::Unframed(_))
+        match self.frame() {
+            super::gateway_caller::Frame::Unframed(_) | super::gateway_caller::Frame::Own { .. } => false,
+            super::gateway_caller::Frame::Framed { .. } | super::gateway_caller::Frame::Malformed(_) => true,
+        }
     }
     /// NodeId of the node that sent the request.
     pub fn sender(&self)  -> &NodeId { &self.0.sender }
@@ -533,9 +536,9 @@ fn answered(sig: &Signal) -> Result<Bytes, RpcError> {
     Ok(sig.payload.slice(8..))
 }
 
-/// A correlation nonce: never 0.
-fn draw_nonce() -> u64 {
-    fastrand::u64(1..)
+/// A correlation nonce: never 0, and one that no callee can work out from those it was given: whoever holds it can answer the call.
+pub(crate) fn draw_nonce() -> u64 {
+    mycelium_core::sim_seam::rng_u64_from("call-nonce", 1)
 }
 
 /// Register `to` for the replies of `target` under a nonce from `draw` that no live call holds: the nonce, and the id
@@ -602,6 +605,16 @@ impl<'a> Replies<'a> {
         let copy = enter_pending(self.ctx, &self.target, super::ReplyTo::Every(self.tx.clone()), draw_nonce);
         self.copies.push(copy);
         copy.0
+    }
+
+    /// Hear a further reply to a copy sent before under `nonce`, whose first reply has been read. Nothing, where another call has drawn the number since.
+    pub(crate) fn hear_again(&mut self, nonce: u64) {
+        let registration = REGISTRATIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut pending = self.ctx.rpc_pending.lock().unwrap_or_else(|e| e.into_inner());
+        pending.entry(nonce).or_insert_with(|| (self.target.clone(), super::ReplyTo::Every(self.tx.clone()), registration, mycelium_core::sim_seam::mono_now_ns(), 0));
+        drop(pending);
+        // Another's entry has another registration, and is left alone when this is dropped.
+        self.copies.push((nonce, registration));
     }
 
     /// The next reply, and which copy it answers. Waits for ever where none comes. Cancel-safe.
@@ -764,7 +777,8 @@ fn respond(ctx: &TaskCtx, request: &RpcRequest, result_bytes: Bytes, how: Answer
 /// On a node that promises envelopes (a gateway,
 /// [`gateway_caller::promises_envelopes`](super::gateway_caller::promises_envelopes)) the payload
 /// is wrapped in the node's signed *self* envelope first, so a provider can tell this call from a
-/// raw gateway emission shaped like one (review finding 1). [`ServiceHandle::rpc_call`](crate::ServiceHandle::rpc_call) delegates
+/// raw gateway emission shaped like one (review finding 1). On another node with `[tls]` the call says that it is the node's own act, and the connection
+/// shows whose it is; it is signed only where it turns to the relays ([`OwnCall`](super::gateway_caller::OwnCall)). [`ServiceHandle::rpc_call`](crate::ServiceHandle::rpc_call) delegates
 /// here; gateway dispatch on a client's behalf uses [`rpc_call_framed`] with the client's envelope.
 pub(crate) async fn rpc_call_ctx(
     ctx:     &TaskCtx,
@@ -773,22 +787,27 @@ pub(crate) async fn rpc_call_ctx(
     payload: Bytes,
     timeout: Duration,
 ) -> Result<Bytes, RpcError> {
+    let begun = mycelium_core::sim_seam::mono_instant();
+    let left = || timeout.saturating_sub(mycelium_core::sim_seam::mono_instant().saturating_duration_since(begun));
     if super::gateway_caller::promises_envelopes(&ctx.config) {
-        let begun = mycelium_core::sim_seam::mono_instant();
         let _ = name_for(ctx, &target, timeout).await;
         let framed = super::gateway_caller::frame_self(ctx, &target, &kind, payload);
-        let timeout = timeout.saturating_sub(mycelium_core::sim_seam::mono_instant().saturating_duration_since(begun));
-        return super::gateway_caller::call_until_known(ctx, target, kind, framed, timeout, || false).await;
+        return super::gateway_caller::call_until_known(ctx, target, kind, framed, left(), || false).await;
+    }
+    if super::gateway_caller::shows_who_calls(ctx) {
+        let name = if target == ctx.node_id { mycelium_core::framing::CallName::StraightOnly } else { name_for(ctx, &target, timeout).await };
+        let own = super::gateway_caller::OwnCall::new(ctx, &target, &kind, payload, name);
+        return super::gateway_caller::call_as_itself(ctx, target, kind, own, left()).await;
     }
     rpc_call_framed(ctx, target, kind, payload, timeout).await
 }
 
 /// The node's own envelope around `payload` for `target`, as [`rpc_call_ctx`] wraps it: signed once here, so a caller
-/// that re-sends the result sends **the same signed bytes** (§9 O14). The bare payload where the node promises no
-/// envelopes.
+/// that re-sends the result sends **the same signed bytes** (§9 O14). The bare payload only on a mesh without
+/// `[tls]`, where the node promises no envelopes.
 #[cfg(all(feature = "gateway", feature = "tls"))] // its one caller, `call_cancel`, is
 pub(crate) fn frame_own(ctx: &TaskCtx, target: &NodeId, kind: &str, payload: Bytes) -> Bytes {
-    if super::gateway_caller::promises_envelopes(&ctx.config) {
+    if super::gateway_caller::promises_envelopes(&ctx.config) || super::gateway_caller::shows_who_calls(ctx) {
         super::gateway_caller::frame_self(ctx, target, kind, payload)
     } else {
         payload
@@ -836,12 +855,16 @@ pub(crate) async fn name_for(ctx: &TaskCtx, target: &NodeId, timeout: Duration) 
 ///
 /// #864: the request is this node's own, so it waits for room toward the target — up to the call's own timeout — instead
 /// of being dropped on a full writer queue behind this node's own gossip.
-pub(crate) async fn send_request(ctx: &TaskCtx, target: &NodeId, kind: Arc<str>, nonce: u64, payload: Bytes, wait: Duration, again: bool) -> bool {
+///
+/// `own`: for a call that is not signed, its name and what relays are given.
+#[allow(clippy::too_many_arguments)] // one call's
+pub(crate) async fn send_request(ctx: &TaskCtx, target: &NodeId, kind: Arc<str>, nonce: u64, payload: Bytes, wait: Duration, again: bool, own: Option<(mycelium_core::framing::CallName, mycelium_core::framing::Sealed)>) -> bool {
     // The name it was signed for, or, with no envelope, one chosen now: once for the call either way, since a copy sent again is the same bytes.
     let begun = mycelium_core::sim_seam::mono_instant();
-    let name = match super::gateway_caller::named_in(&payload) {
-        Some(name) => name,
-        None => name_for(ctx, target, wait).await,
+    let (name, sealed) = match (own, super::gateway_caller::named_in(&payload)) {
+        (Some((name, sealed)), _) => (name, Some(sealed)),
+        (None, Some(name)) => (name, None),
+        (None, None) => (name_for(ctx, target, wait).await, None),
     };
     // A copy of what was sent before is not the only one of its call. One that names nobody has gone straight only, and does so again.
     let name = match name {
@@ -851,11 +874,15 @@ pub(crate) async fn send_request(ctx: &TaskCtx, target: &NodeId, kind: Arc<str>,
     goes_to(ctx, target, nonce, name);
     // The caller's time runs on: the frame is held no longer than it waits.
     let wait = wait.saturating_sub(mycelium_core::sim_seam::mono_instant().saturating_duration_since(begun));
-    let mut buf = BytesMut::with_capacity(8 + payload.len());
-    buf.put_u64_le(nonce);
-    buf.put(payload);
+    let under_nonce = move |payload: Bytes| {
+        let mut buf = BytesMut::with_capacity(8 + payload.len());
+        buf.put_u64_le(nonce);
+        buf.put(payload);
+        buf.freeze()
+    };
     let wait_ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
-    let sent = mycelium_core::ops::emit_request(ctx, kind, target.clone(), buf.freeze(), wait_ms, name).await;
+    let sealed = sealed.map(|s| mycelium_core::framing::Sealed::new(move || under_nonce(s.bytes())));
+    let sent = mycelium_core::ops::emit_request(ctx, kind, target.clone(), under_nonce(payload), wait_ms, name, sealed).await;
     ctx.request_sends.note(sent);
     let handed_on = sent != mycelium_core::ops::RequestSend::NotSent;
     #[cfg(test)]
@@ -864,6 +891,9 @@ pub(crate) async fn send_request(ctx: &TaskCtx, target: &NodeId, kind: Arc<str>,
     }
     handed_on
 }
+
+/// When a wait for a reply that begins now is over.
+pub(crate) fn ends_in(timeout: Duration) -> tokio::time::Instant { tokio::time::Instant::now() + timeout }
 
 async fn call_framed(
     ctx:     &TaskCtx,
@@ -876,7 +906,7 @@ async fn call_framed(
     // Registered before the request leaves: a provider on this node can answer before `emit_signal` returns.
     let reply = PendingReply::register(ctx, &target, draw_nonce);
 
-    let deadline = tokio::time::Instant::now() + timeout;
+    let deadline = ends_in(timeout);
     if lane {
         let frame = match super::gateway_caller::named_in(&payload) {
             Some(mycelium_core::framing::CallName::Process(name)) => mycelium_core::control_lane::ControlFrame::RequestFor(name),
@@ -893,7 +923,7 @@ async fn call_framed(
         let _ = mycelium_core::ops::emit_signal_control(ctx, kind, target.clone(), buf.freeze(), frame);
         #[cfg(test)]
         after_emit::run(&ctx.node_id);
-    } else if !send_request(ctx, &target, kind, reply.nonce(), payload, timeout, false).await {
+    } else if !send_request(ctx, &target, kind, reply.nonce(), payload, timeout, false, None).await {
         return Err(RpcError::NotSent);
     }
 

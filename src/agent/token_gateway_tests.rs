@@ -148,7 +148,7 @@ async fn the_node_is_read_from_the_principals_first_part() {
         bytes::BufMut::put_u64_le(&mut buf, 42);
         bytes::BufMut::put(&mut buf, framed);
         let req = crate::RpcRequest::from(crate::signal::Signal {
-            kind: Arc::from("k"), scope: crate::signal::SignalScope::Individual(me.clone()), payload: buf.freeze(), sender: me.clone(), nonce: 7, process: 0, named: 0,
+            kind: Arc::from("k"), scope: crate::signal::SignalScope::Individual(me.clone()), payload: buf.freeze(), sender: me.clone(), nonce: 7, process: 0, named: 0, straight: true,
         });
         // Twice: refused both times for the same reason, and never as a repeat.
         [0, 1].map(|_| gateway_caller::verify_received(&a.task_ctx, &req).map(|_| ()).map_err(|e| (e.code(), e.unanswered())))

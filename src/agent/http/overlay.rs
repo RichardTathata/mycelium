@@ -332,7 +332,7 @@ pub(super) async fn gw_overlay_lock_acquire(
                 Json(json!({ "ok": false, "error": "superseded" }))).into_response(),
         };
         let token = guard.token;
-        let guard_id = format!("{:016x}", fastrand::u64(..));
+        let guard_id = format!("{:016x}", mycelium_core::sim_seam::rng_u64_from("handle-id", 0));
         ctx.lock_guards.lock().unwrap_or_else(|e| e.into_inner()).insert(guard_id.clone(), guard);
         return Json(json!({ "ok": true, "guard_id": guard_id, "token": token.to_string() })).into_response();
     }
