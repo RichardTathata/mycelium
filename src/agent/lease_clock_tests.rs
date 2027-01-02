@@ -151,7 +151,7 @@ fn frozen(nodes: &[Node]) {
     }
 }
 
-/// **Who wins after the lease has run out is told that, and the slot is free**: by a clock two minutes behind too, where the lease has not ended. A lock, a lock that is waited
+/// **Who wins after the lease has run out is told that, and the slot is free, for a clock that is behind as soon as it has heard of it**: by a clock two minutes behind too, where the lease has not ended. A lock, a lock that is waited
 /// for, and a leadership. Another's lock is `Superseded` as before. Seen failing first: `Superseded`, though nobody else had asked, and then the other waited.
 #[tokio::test]
 async fn a_lease_that_ran_out_before_the_answer_is_told_so_and_frees_the_slot() {

@@ -601,7 +601,7 @@ a monotonic HLC): stamp resource writes with it and reject stale tokens. Prefer 
 a scoped `with_lock` that guarantees release.
 
 **A lock can be won too late.** If the other nodes answer so slowly that the lease has run out before the lock is decided, nobody holds it, and the call returns
-`ExpiredBeforeGrant` (HTTP **409** `expired_before_grant`). Nobody else took it: try again, or ask for a longer `ttl`. `locks().lock` tries again by itself within its `wait`.
+`ExpiredBeforeGrant` (HTTP **409** `expired_before_grant`). Nobody else took it: try again, or ask for a longer `ttl`. A node whose clock is behind can see the lock as held for a moment longer, until it has heard that it was given back. `locks().lock` tries again by itself within its `wait`.
 An election says the same.
 
 **Hard topology.** `TopologyEnforcement::Hard` (in a group's
